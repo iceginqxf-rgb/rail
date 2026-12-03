@@ -1,0 +1,227 @@
+export type AccountSource = 'gh' | 'pat'
+
+export interface GitHubAccount {
+  login: string
+  nodeId: string
+  avatarUrl: string
+  source: AccountSource
+  enabled: boolean
+  templateProjectId: string | null
+  lastSyncAt: string | null
+  syncError: string | null
+}
+
+export interface ProjectFieldOption {
+  id: string
+  name: string
+  color?: string | null
+  description?: string | null
+}
+
+export interface ProjectField {
+  id: string
+  projectId: string
+  name: string
+  dataType: string
+  options: ProjectFieldOption[]
+}
+
+export interface RailProject {
+  id: string
+  accountLogin: string
+  number: number
+  title: string
+  shortDescription: string
+  url: string
+  closed: boolean
+  defaultRepoId: string | null
+  defaultRepoNameWithOwner: string | null
+  statusFieldId: string | null
+  priorityFieldId: string | null
+  updatedAt: string
+  itemCount: number
+}
+
+export interface IssueLabel {
+  name: string
+  color: string
+}
+
+export interface IssueAssignee {
+  login: string
+  avatarUrl: string
+}
+
+export interface RailIssue {
+  projectItemId: string
+  issueId: string
+  projectId: string
+  accountLogin: string
+  repoId: string
+  repoNameWithOwner: string
+  number: number
+  title: string
+  body: string
+  url: string
+  state: 'OPEN' | 'CLOSED'
+  stateReason: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null
+  statusOptionId: string | null
+  statusName: string
+  priorityOptionId: string | null
+  priorityName: string | null
+  parentIssueId: string | null
+  subIssuesTotal: number
+  subIssuesCompleted: number
+  commentsCount: number
+  labelsJson: string
+  assigneesJson: string
+  updatedAt: string
+  pendingSync: boolean
+}
+
+export interface RailComment {
+  id: string
+  issueId: string
+  authorLogin: string
+  authorAvatarUrl: string
+  body: string
+  url: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RailTimelineEvent {
+  id: string
+  kind:
+    | 'created'
+    | 'labeled'
+    | 'unlabeled'
+    | 'assigned'
+    | 'unassigned'
+    | 'closed'
+    | 'reopened'
+    | 'cross_referenced'
+    | 'referenced_commit'
+    | 'renamed'
+  actorLogin: string
+  actorAvatarUrl: string
+  summary: string
+  targetLabel?: string
+  targetColor?: string
+  targetUrl?: string
+  targetNumber?: number
+  createdAt: string
+}
+
+export interface IssueActivityPayload {
+  comments: RailComment[]
+  events: RailTimelineEvent[]
+}
+
+export interface RepoSummary {
+  id: string
+  accountLogin: string
+  nameWithOwner: string
+  isPrivate: boolean
+  updatedAt?: string
+}
+
+export interface CreateProjectInput {
+  accountLogin: string
+  title: string
+  description?: string
+  useTemplate: boolean
+  templateProjectId?: string
+  defaultRepoMode: 'existing' | 'create_private' | 'none'
+  existingRepoId?: string
+  existingRepoName?: string
+  newRepoName?: string
+}
+
+export interface CreateIssueInput {
+  projectId: string
+  accountLogin: string
+  repoId: string
+  repoNameWithOwner: string
+  title: string
+  body?: string
+  parentIssueId?: string | null
+  statusOptionId?: string | null
+  statusName?: string
+  priorityOptionId?: string | null
+  priorityName?: string | null
+}
+
+export interface UpdateIssueContentInput {
+  issueId: string
+  projectItemId: string
+  title?: string
+  body?: string
+}
+
+export interface UpdateIssueStatusInput {
+  projectId: string
+  projectItemId: string
+  issueId: string
+  statusOptionId: string | null
+  statusName: string
+}
+
+export interface UpdateIssuePriorityInput {
+  projectId: string
+  projectItemId: string
+  issueId: string
+  priorityOptionId: string | null
+  priorityName: string | null
+}
+
+export interface UpdateIssueAssigneesInput {
+  projectId: string
+  projectItemId: string
+  issueId: string
+  assignees: IssueAssignee[]
+}
+
+export type ThemePreference = 'system' | 'light' | 'dark'
+export type FontSizePreference = 'sm' | 'md' | 'lg'
+
+export interface SyncStatus {
+  syncing: boolean
+  lastSyncAt: string | null
+  pendingOutbox: number
+  accountErrors: Record<string, string>
+}
+
+export interface RailSnapshot {
+  accounts: GitHubAccount[]
+  projects: RailProject[]
+  fields: ProjectField[]
+  issues: RailIssue[]
+  repos: RepoSummary[]
+  syncStatus: SyncStatus
+  settings: {
+    syncIntervalSec: number
+    alwaysOnTop: boolean
+    compactMode: boolean
+    theme: ThemePreference
+    resolvedTheme: 'light' | 'dark'
+    fontSize: FontSizePreference
+    favoriteProjectIds: string[]
+  }
+}
+
+export interface OutboxRecord {
+  id: number
+  accountLogin: string
+  opType:
+    | 'update_status'
+    | 'update_priority'
+    | 'update_assignees'
+    | 'update_issue_content'
+    | 'create_issue'
+    | 'add_comment'
+  payloadJson: string
+  createdAt: string
+  attempts: number
+  lastError: string | null
+}

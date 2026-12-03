@@ -1,0 +1,681 @@
+import { isCompletedStatus, normalizeStatusKey } from '../shared/helpers'
+import type {
+  CreateIssueInput,
+  CreateProjectInput,
+  IssueActivityPayload,
+  RailComment,
+  RailIssue,
+  RailSnapshot,
+  RepoSummary,
+  UpdateIssueAssigneesInput,
+  UpdateIssueContentInput,
+  UpdateIssuePriorityInput,
+  UpdateIssueStatusInput
+} from '../shared/types'
+import { RailDatabase } from './db'
+import { discoverGhAccounts, getGhTokenForUser } from './gh-auth'
+import {
+  addIssueComment,
+  copyProjectFromTemplate,
+  createIssueInProject,
+  createPrivateRepository,
+  createProject,
+  fetchIssueDetails,
+  fetchProjectItems,
+  fetchUserNodeId,
+  fetchViewer,
+  fetchViewerProjects,
+  fetchViewerRepos,
+  GitHubGraphQLError,
+  setIssueState,
+  updateIssueAssignees,
+  updateIssueContent,
+  updateProjectItemSingleSelect
+} from './github-graphql'
+
+export type SyncListener = (snapshot: RailSnapshot) => void
+
+export class RailSyncEngine {
+  private db: RailDatabase
+  private getResolvedTheme: () => 'light' | 'dark'
+  private tokenCache = new Map<string, string>()
+  private syncing = false
+  private listeners = new Set<SyncListener>()
+  private timer: ReturnType<typeof setInterval> | null = null
+
+  constructor(db: RailDatabase, getResolvedTheme: () => 'light' | 'dark' = () => 'dark') {
+    this.db = db
+    this.getResolvedTheme = getResolvedTheme
+  }
+
+  onSnapshot(listener: SyncListener): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private emitSnapshot(): void {
+    const snap = this.getSnapshot()
+    for (const listener of this.listeners) {
+      listener(snap)
+    }
+  }
+
+  notifyAppearanceChanged(): void {
+    this.emitSnapshot()
+  }
+
+  getSnapshot(): RailSnapshot {
+    return this.db.getSnapshot(this.syncing, this.getResolvedTheme())
+  }
+
+  startBackgroundSync(): void {
+    this.stopBackgroundSync()
+    const intervalSec = Math.max(10, this.db.getAppSettings().syncIntervalSec)
+    this.timer = setInterval(() => {
+      void this.syncAll()
+    }, intervalSec * 1000)
+  }
+
+  stopBackgroundSync(): void {
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+  }
+
+  setSyncIntervalSec(sec: number): void {
+    const clamped = Math.max(10, Math.min(300, Math.round(sec)))
+    this.db.setSetting('syncIntervalSec', String(clamped))
+    this.startBackgroundSync()
+    this.emitSnapshot()
+  }
+
+  private async resolveToken(login: string, forceRefresh = false): Promise<string | null> {
+    if (!forceRefresh && this.tokenCache.has(login)) {
+      return this.tokenCache.get(login) ?? null
+    }
+
+    const pat = this.db.getPatToken(login)
+    if (pat) {
+      this.tokenCache.set(login, pat)
+      return pat
+    }
+
+    const ghToken = await getGhTokenForUser(login)
+    if (ghToken) {
+      this.tokenCache.set(login, ghToken)
+      return ghToken
+    }
+
+    return null
+  }
+
+  private async withToken<T>(login: string, fn: (token: string) => Promise<T>): Promise<T> {
+    const token = await this.resolveToken(login, false)
+    if (!token) {
+      throw new Error(`No GitHub token found for account "${login}"`)
+    }
+    try {
+      return await fn(token)
+    } catch (err) {
+      if (err instanceof GitHubGraphQLError && err.status === 401) {
+        const refreshed = await this.resolveToken(login, true)
+        if (refreshed && refreshed !== token) {
+          return await fn(refreshed)
+        }
+      }
+      throw err
+    }
+  }
+
+  async initAccounts(): Promise<void> {
+    const ghAccounts = await discoverGhAccounts()
+    for (const acc of ghAccounts) {
+      this.db.upsertAccount({
+        login: acc.login,
+        source: 'gh'
+      })
+    }
+
+    const allAccounts = this.db.listAccounts()
+    await Promise.all(
+      allAccounts.map(async (acc) => {
+        if (!acc.enabled) return
+        try {
+          const viewer = await this.withToken(acc.login, (token) => fetchViewer(token))
+          this.db.upsertAccount({
+            login: viewer.login,
+            nodeId: viewer.id,
+            avatarUrl: viewer.avatarUrl,
+            source: acc.source
+          })
+          this.db.setAccountSyncState(acc.login, null, null)
+        } catch (err) {
+          this.db.setAccountSyncState(
+            acc.login,
+            null,
+            err instanceof Error ? err.message : String(err)
+          )
+        }
+      })
+    )
+    this.emitSnapshot()
+  }
+
+  async addPatAccount(patToken: string): Promise<void> {
+    const viewer = await fetchViewer(patToken.trim())
+    this.tokenCache.set(viewer.login, patToken.trim())
+    this.db.upsertAccount({
+      login: viewer.login,
+      nodeId: viewer.id,
+      avatarUrl: viewer.avatarUrl,
+      source: 'pat',
+      patToken: patToken.trim(),
+      enabled: true
+    })
+    this.emitSnapshot()
+    await this.syncAll()
+  }
+
+  async syncAll(): Promise<void> {
+    if (this.syncing) return
+    this.syncing = true
+    this.emitSnapshot()
+
+    try {
+      await this.flushOutbox()
+
+      const accounts = this.db.listAccounts().filter((a) => a.enabled)
+      await Promise.all(
+        accounts.map(async (acc) => {
+          try {
+            await this.syncAccount(acc.login, acc.nodeId)
+            this.db.setAccountSyncState(acc.login, new Date().toISOString(), null)
+          } catch (err) {
+            this.db.setAccountSyncState(
+              acc.login,
+              null,
+              err instanceof Error ? err.message : String(err)
+            )
+          }
+        })
+      )
+    } finally {
+      this.syncing = false
+      this.emitSnapshot()
+    }
+  }
+
+  private async syncAccount(login: string, existingNodeId: string): Promise<void> {
+    await this.withToken(login, async (token) => {
+      if (!existingNodeId) {
+        const viewer = await fetchViewer(token)
+        this.db.upsertAccount({
+          login: viewer.login,
+          nodeId: viewer.id,
+          avatarUrl: viewer.avatarUrl,
+          source: this.db.getPatToken(login) ? 'pat' : 'gh'
+        })
+      }
+
+      const [projects, repos] = await Promise.all([
+        fetchViewerProjects(token),
+        fetchViewerRepos(token, login)
+      ])
+
+      this.db.replaceAccountProjects(login, projects)
+      this.db.replaceAccountRepos(login, repos)
+
+      await Promise.all(
+        projects.map(async (p) => {
+          const items = await fetchProjectItems(
+            token,
+            login,
+            p.id,
+            p.statusFieldId,
+            p.priorityFieldId
+          )
+          this.db.replaceProjectIssues(p.id, items)
+        })
+      )
+    })
+  }
+
+  async syncProject(projectId: string): Promise<void> {
+    const project = this.db.listProjects().find((p) => p.id === projectId)
+    if (!project) return
+    this.syncing = true
+    this.emitSnapshot()
+    try {
+      await this.flushOutbox()
+      await this.withToken(project.accountLogin, async (token) => {
+        const items = await fetchProjectItems(
+          token,
+          project.accountLogin,
+          project.id,
+          project.statusFieldId,
+          project.priorityFieldId
+        )
+        this.db.replaceProjectIssues(project.id, items)
+      })
+    } finally {
+      this.syncing = false
+      this.emitSnapshot()
+    }
+  }
+
+  async loadIssueComments(accountLogin: string, issueId: string): Promise<IssueActivityPayload> {
+    if (issueId.startsWith('temp-')) {
+      return { comments: this.db.listIssueComments(issueId), events: [] }
+    }
+    try {
+      const details = await this.withToken(accountLogin, (token) =>
+        fetchIssueDetails(token, issueId)
+      )
+      this.db.replaceIssueComments(issueId, details.comments)
+      this.emitSnapshot()
+      return { comments: details.comments, events: details.events }
+    } catch {
+      return { comments: this.db.listIssueComments(issueId), events: [] }
+    }
+  }
+
+  // ---- Optimistic Mutations + Outbox ----
+
+  updateIssueStatus(input: UpdateIssueStatusInput): void {
+    const issue = this.db.listIssues().find((i) => i.projectItemId === input.projectItemId)
+    if (!issue) return
+
+    const norm = normalizeStatusKey(input.statusName)
+    let nextState: 'OPEN' | 'CLOSED' = 'OPEN'
+    let nextStateReason: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null = null
+
+    if (norm === 'done') {
+      nextState = 'CLOSED'
+      nextStateReason = 'COMPLETED'
+    } else if (norm === 'canceled') {
+      nextState = 'CLOSED'
+      nextStateReason = 'NOT_PLANNED'
+    } else if (issue.state === 'CLOSED') {
+      nextState = 'OPEN'
+      nextStateReason = 'REOPENED'
+    }
+
+    this.db.optimisticUpdateIssueStatus(
+      input.projectItemId,
+      input.statusOptionId,
+      input.statusName,
+      nextState,
+      nextStateReason
+    )
+
+    const project = this.db.listProjects().find((p) => p.id === input.projectId)
+    this.db.enqueueOutbox(issue.accountLogin, 'update_status', {
+      projectId: input.projectId,
+      projectItemId: input.projectItemId,
+      issueId: input.issueId,
+      statusFieldId: project?.statusFieldId ?? null,
+      statusOptionId: input.statusOptionId,
+      prevState: issue.state,
+      nextState,
+      nextStateReason
+    })
+
+    this.emitSnapshot()
+    void this.flushOutboxAndEmit()
+  }
+
+  updateIssuePriority(input: UpdateIssuePriorityInput): void {
+    const issue = this.db.listIssues().find((i) => i.projectItemId === input.projectItemId)
+    if (!issue) return
+
+    this.db.optimisticUpdateIssuePriority(
+      input.projectItemId,
+      input.priorityOptionId,
+      input.priorityName
+    )
+
+    const project = this.db.listProjects().find((p) => p.id === input.projectId)
+    this.db.enqueueOutbox(issue.accountLogin, 'update_priority', {
+      projectId: input.projectId,
+      projectItemId: input.projectItemId,
+      priorityFieldId: project?.priorityFieldId ?? null,
+      priorityOptionId: input.priorityOptionId
+    })
+
+    this.emitSnapshot()
+    void this.flushOutboxAndEmit()
+  }
+
+  updateIssueAssignees(input: UpdateIssueAssigneesInput): void {
+    const issue = this.db
+      .listIssues()
+      .find((i) => i.issueId === input.issueId || i.projectItemId === input.projectItemId)
+    if (!issue) return
+
+    this.db.optimisticUpdateIssueAssignees(input.issueId, JSON.stringify(input.assignees))
+    this.db.enqueueOutbox(issue.accountLogin, 'update_assignees', {
+      issueId: input.issueId,
+      logins: input.assignees.map((a) => a.login)
+    })
+
+    this.emitSnapshot()
+    void this.flushOutboxAndEmit()
+  }
+
+  updateIssueContent(input: UpdateIssueContentInput): void {
+    const issue = this.db.listIssues().find((i) => i.issueId === input.issueId)
+    if (!issue) return
+
+    this.db.optimisticUpdateIssueContent(input.issueId, input.title, input.body)
+    this.db.enqueueOutbox(issue.accountLogin, 'update_issue_content', {
+      issueId: input.issueId,
+      title: input.title,
+      body: input.body
+    })
+
+    this.emitSnapshot()
+    void this.flushOutboxAndEmit()
+  }
+
+  createIssue(input: CreateIssueInput): RailIssue {
+    const now = new Date().toISOString()
+    const tempSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const tempProjectItemId = `temp-item-${tempSuffix}`
+    const tempIssueId = `temp-issue-${tempSuffix}`
+
+    const statusName = input.statusName || 'Todo'
+    const closed = isCompletedStatus(statusName)
+    const stateReason =
+      normalizeStatusKey(statusName) === 'canceled'
+        ? 'NOT_PLANNED'
+        : closed
+          ? 'COMPLETED'
+          : null
+
+    const tempIssue: RailIssue = {
+      projectItemId: tempProjectItemId,
+      issueId: tempIssueId,
+      projectId: input.projectId,
+      accountLogin: input.accountLogin,
+      repoId: input.repoId,
+      repoNameWithOwner: input.repoNameWithOwner,
+      number: 0,
+      title: input.title.trim(),
+      body: input.body ?? '',
+      url: '',
+      state: closed ? 'CLOSED' : 'OPEN',
+      stateReason,
+      statusOptionId: input.statusOptionId ?? null,
+      statusName,
+      priorityOptionId: input.priorityOptionId ?? null,
+      priorityName: input.priorityName ?? null,
+      parentIssueId: input.parentIssueId ?? null,
+      subIssuesTotal: 0,
+      subIssuesCompleted: 0,
+      commentsCount: 0,
+      labelsJson: '[]',
+      assigneesJson: '[]',
+      updatedAt: now,
+      pendingSync: true
+    }
+
+    this.db.optimisticInsertIssue(tempIssue)
+
+    const project = this.db.listProjects().find((p) => p.id === input.projectId)
+    this.db.enqueueOutbox(input.accountLogin, 'create_issue', {
+      tempProjectItemId,
+      tempIssueId,
+      projectId: input.projectId,
+      accountLogin: input.accountLogin,
+      repoId: input.repoId,
+      repoNameWithOwner: input.repoNameWithOwner,
+      title: tempIssue.title,
+      body: tempIssue.body,
+      parentIssueId: tempIssue.parentIssueId,
+      statusFieldId: project?.statusFieldId ?? null,
+      statusOptionId: tempIssue.statusOptionId,
+      statusName: tempIssue.statusName,
+      priorityFieldId: project?.priorityFieldId ?? null,
+      priorityOptionId: tempIssue.priorityOptionId,
+      priorityName: tempIssue.priorityName
+    })
+
+    this.emitSnapshot()
+    void this.flushOutboxAndEmit()
+    return tempIssue
+  }
+
+  addComment(accountLogin: string, issueId: string, body: string): RailComment {
+    const now = new Date().toISOString()
+    const tempId = `temp-comment-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const comment: RailComment = {
+      id: tempId,
+      issueId,
+      authorLogin: accountLogin,
+      authorAvatarUrl: '',
+      body,
+      url: '',
+      createdAt: now,
+      updatedAt: now
+    }
+
+    this.db.optimisticInsertComment(comment)
+    this.db.enqueueOutbox(accountLogin, 'add_comment', {
+      tempId,
+      issueId,
+      body
+    })
+
+    this.emitSnapshot()
+    void this.flushOutboxAndEmit()
+    return comment
+  }
+
+  async createProjectReverse(input: CreateProjectInput): Promise<{ projectId: string; url: string }> {
+    const account = this.db.listAccounts().find((a) => a.login === input.accountLogin)
+    if (!account) {
+      throw new Error(`Account "${input.accountLogin}" not found`)
+    }
+
+    let ownerId = account.nodeId
+    return await this.withToken(input.accountLogin, async (token) => {
+      if (!ownerId) {
+        const viewer = await fetchViewer(token)
+        ownerId = viewer.id
+      }
+
+      let defaultRepo: RepoSummary | null = null
+      if (input.defaultRepoMode === 'create_private') {
+        const repoName = (input.newRepoName || input.title)
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+        if (!repoName) {
+          throw new Error('Invalid repository name')
+        }
+        defaultRepo = await createPrivateRepository(
+          token,
+          input.accountLogin,
+          repoName,
+          input.description
+        )
+        this.db.upsertRepo(defaultRepo)
+      } else if (input.defaultRepoMode === 'existing' && input.existingRepoId) {
+        defaultRepo = {
+          id: input.existingRepoId,
+          accountLogin: input.accountLogin,
+          nameWithOwner: input.existingRepoName ?? '',
+          isPrivate: false
+        }
+      }
+
+      const templateId = input.useTemplate
+        ? input.templateProjectId || account.templateProjectId
+        : null
+
+      const created = templateId
+        ? await copyProjectFromTemplate(
+            token,
+            ownerId,
+            templateId,
+            input.title.trim(),
+            input.description
+          )
+        : await createProject(token, ownerId, input.title.trim(), input.description)
+
+      // Refresh projects for this account so fields & options are persisted cleanly
+      const projects = await fetchViewerProjects(token)
+      this.db.replaceAccountProjects(input.accountLogin, projects)
+
+      if (defaultRepo) {
+        this.db.setProjectDefaultRepo(created.id, defaultRepo.id, defaultRepo.nameWithOwner)
+      }
+
+      this.emitSnapshot()
+      return { projectId: created.id, url: created.url }
+    })
+  }
+
+  private async flushOutboxAndEmit(): Promise<void> {
+    await this.flushOutbox()
+    this.emitSnapshot()
+  }
+
+  async flushOutbox(): Promise<void> {
+    const items = this.db.listOutbox()
+    for (const op of items) {
+      try {
+        const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
+        await this.withToken(op.accountLogin, async (token) => {
+          if (op.opType === 'update_status') {
+            const statusFieldId = payload.statusFieldId as string | null
+            const statusOptionId = payload.statusOptionId as string | null
+            if (statusFieldId && statusOptionId) {
+              await updateProjectItemSingleSelect(
+                token,
+                payload.projectId as string,
+                payload.projectItemId as string,
+                statusFieldId,
+                statusOptionId
+              )
+            }
+            const nextState = payload.nextState as 'OPEN' | 'CLOSED'
+            const prevState = payload.prevState as 'OPEN' | 'CLOSED'
+            if (nextState !== prevState) {
+              await setIssueState(
+                token,
+                payload.issueId as string,
+                nextState,
+                (payload.nextStateReason as 'COMPLETED' | 'NOT_PLANNED' | null) ?? null
+              )
+            }
+            this.db.markIssueSynced(payload.projectItemId as string)
+          } else if (op.opType === 'update_priority') {
+            const priorityFieldId = payload.priorityFieldId as string | null
+            if (priorityFieldId) {
+              await updateProjectItemSingleSelect(
+                token,
+                payload.projectId as string,
+                payload.projectItemId as string,
+                priorityFieldId,
+                (payload.priorityOptionId as string | null) ?? null
+              )
+            }
+            this.db.markIssueSynced(payload.projectItemId as string)
+          } else if (op.opType === 'update_assignees') {
+            const issueId = payload.issueId as string
+            if (issueId.startsWith('temp-')) {
+              throw new Error('Waiting for issue creation to sync')
+            }
+            const logins = (payload.logins as string[]) ?? []
+            const accounts = this.db.listAccounts()
+            const resolvedIds: string[] = []
+            for (const login of logins) {
+              const localAcc = accounts.find(
+                (a) => a.login.toLowerCase() === login.toLowerCase() && a.nodeId
+              )
+              if (localAcc?.nodeId) {
+                resolvedIds.push(localAcc.nodeId)
+              } else {
+                const fetchedId = await fetchUserNodeId(token, login)
+                if (fetchedId) resolvedIds.push(fetchedId)
+              }
+            }
+            await updateIssueAssignees(token, issueId, resolvedIds)
+            this.db.markIssueSyncedByIssueId(issueId)
+          } else if (op.opType === 'update_issue_content') {
+            await updateIssueContent(token, payload.issueId as string, {
+              title: payload.title as string | undefined,
+              body: payload.body as string | undefined
+            })
+            this.db.markIssueSyncedByIssueId(payload.issueId as string)
+          } else if (op.opType === 'create_issue') {
+            const parentIssueId = payload.parentIssueId as string | null
+            if (parentIssueId && parentIssueId.startsWith('temp-')) {
+              throw new Error('Waiting for parent issue creation to sync')
+            }
+            const created = await createIssueInProject(token, {
+              repositoryId: payload.repoId as string,
+              projectId: payload.projectId as string,
+              title: payload.title as string,
+              body: (payload.body as string) ?? '',
+              parentIssueId,
+              statusFieldId: (payload.statusFieldId as string | null) ?? null,
+              statusOptionId: (payload.statusOptionId as string | null) ?? null,
+              priorityFieldId: (payload.priorityFieldId as string | null) ?? null,
+              priorityOptionId: (payload.priorityOptionId as string | null) ?? null
+            })
+            const now = new Date().toISOString()
+            const statusName = (payload.statusName as string) || 'Todo'
+            const closed = isCompletedStatus(statusName)
+            this.db.finalizeCreatedIssue(payload.tempProjectItemId as string, {
+              projectItemId: created.projectItemId,
+              issueId: created.issueId,
+              projectId: payload.projectId as string,
+              accountLogin: op.accountLogin,
+              repoId: payload.repoId as string,
+              repoNameWithOwner: payload.repoNameWithOwner as string,
+              number: created.number,
+              title: payload.title as string,
+              body: (payload.body as string) ?? '',
+              url: created.url,
+              state: closed ? 'CLOSED' : 'OPEN',
+              stateReason:
+                normalizeStatusKey(statusName) === 'canceled'
+                  ? 'NOT_PLANNED'
+                  : closed
+                    ? 'COMPLETED'
+                    : null,
+              statusOptionId: (payload.statusOptionId as string | null) ?? null,
+              statusName,
+              priorityOptionId: (payload.priorityOptionId as string | null) ?? null,
+              priorityName: (payload.priorityName as string | null) ?? null,
+              parentIssueId,
+              subIssuesTotal: 0,
+              subIssuesCompleted: 0,
+              commentsCount: 0,
+              labelsJson: '[]',
+              assigneesJson: '[]',
+              updatedAt: now,
+              pendingSync: false
+            })
+          } else if (op.opType === 'add_comment') {
+            const issueId = payload.issueId as string
+            if (issueId.startsWith('temp-')) {
+              throw new Error('Waiting for issue creation to sync')
+            }
+            const real = await addIssueComment(token, issueId, payload.body as string)
+            this.db.finalizeCreatedComment(payload.tempId as string, real)
+          }
+        })
+        this.db.removeOutbox(op.id)
+      } catch (err) {
+        this.db.markOutboxFailed(op.id, err instanceof Error ? err.message : String(err))
+      }
+    }
+  }
+}

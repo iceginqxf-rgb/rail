@@ -1,0 +1,94 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type {
+  CreateIssueInput,
+  CreateProjectInput,
+  FontSizePreference,
+  IssueActivityPayload,
+  RailComment,
+  RailIssue,
+  RailSnapshot,
+  ThemePreference,
+  UpdateIssueAssigneesInput,
+  UpdateIssueContentInput,
+  UpdateIssuePriorityInput,
+  UpdateIssueStatusInput
+} from '../shared/types'
+
+export interface RailApi {
+  getSnapshot: () => Promise<RailSnapshot>
+  syncAll: () => Promise<RailSnapshot>
+  syncProject: (projectId: string) => Promise<RailSnapshot>
+  loadComments: (accountLogin: string, issueId: string) => Promise<IssueActivityPayload>
+  updateStatus: (input: UpdateIssueStatusInput) => Promise<RailSnapshot>
+  updatePriority: (input: UpdateIssuePriorityInput) => Promise<RailSnapshot>
+  updateAssignees: (input: UpdateIssueAssigneesInput) => Promise<RailSnapshot>
+  updateIssueContent: (input: UpdateIssueContentInput) => Promise<RailSnapshot>
+  createIssue: (input: CreateIssueInput) => Promise<{ issue: RailIssue; snapshot: RailSnapshot }>
+  addComment: (
+    accountLogin: string,
+    issueId: string,
+    body: string
+  ) => Promise<{ comment: RailComment; snapshot: RailSnapshot }>
+  createProject: (
+    input: CreateProjectInput
+  ) => Promise<{ projectId: string; url: string; snapshot: RailSnapshot }>
+  setAccountEnabled: (login: string, enabled: boolean) => Promise<RailSnapshot>
+  setAccountTemplate: (login: string, projectId: string | null) => Promise<RailSnapshot>
+  setProjectDefaultRepo: (
+    projectId: string,
+    repoId: string | null,
+    repoName: string | null
+  ) => Promise<RailSnapshot>
+  addPatAccount: (token: string) => Promise<RailSnapshot>
+  removeAccount: (login: string) => Promise<RailSnapshot>
+  setSyncInterval: (sec: number) => Promise<RailSnapshot>
+  setTheme: (theme: ThemePreference) => Promise<RailSnapshot>
+  setFontSize: (fontSize: FontSizePreference) => Promise<RailSnapshot>
+  toggleFavorite: (projectId: string) => Promise<RailSnapshot>
+  openExternal: (url: string) => Promise<void>
+  setAlwaysOnTop: (flag: boolean) => Promise<RailSnapshot>
+  toggleCompactWidth: () => Promise<RailSnapshot>
+  onSyncUpdated: (cb: (snapshot: RailSnapshot) => void) => () => void
+}
+
+const api: RailApi = {
+  getSnapshot: () => ipcRenderer.invoke('rail:get-snapshot'),
+  syncAll: () => ipcRenderer.invoke('rail:sync-all'),
+  syncProject: (projectId) => ipcRenderer.invoke('rail:sync-project', projectId),
+  loadComments: (accountLogin, issueId) =>
+    ipcRenderer.invoke('rail:load-comments', accountLogin, issueId),
+  updateStatus: (input) => ipcRenderer.invoke('rail:update-status', input),
+  updatePriority: (input) => ipcRenderer.invoke('rail:update-priority', input),
+  updateAssignees: (input) => ipcRenderer.invoke('rail:update-assignees', input),
+  updateIssueContent: (input) => ipcRenderer.invoke('rail:update-issue-content', input),
+  createIssue: (input) => ipcRenderer.invoke('rail:create-issue', input),
+  addComment: (accountLogin, issueId, body) =>
+    ipcRenderer.invoke('rail:add-comment', accountLogin, issueId, body),
+  createProject: (input) => ipcRenderer.invoke('rail:create-project', input),
+  setAccountEnabled: (login, enabled) =>
+    ipcRenderer.invoke('rail:set-account-enabled', login, enabled),
+  setAccountTemplate: (login, projectId) =>
+    ipcRenderer.invoke('rail:set-account-template', login, projectId),
+  setProjectDefaultRepo: (projectId, repoId, repoName) =>
+    ipcRenderer.invoke('rail:set-project-default-repo', projectId, repoId, repoName),
+  addPatAccount: (token) => ipcRenderer.invoke('rail:add-pat-account', token),
+  removeAccount: (login) => ipcRenderer.invoke('rail:remove-account', login),
+  setSyncInterval: (sec) => ipcRenderer.invoke('rail:set-sync-interval', sec),
+  setTheme: (theme) => ipcRenderer.invoke('rail:set-theme', theme),
+  setFontSize: (fontSize) => ipcRenderer.invoke('rail:set-font-size', fontSize),
+  toggleFavorite: (projectId) => ipcRenderer.invoke('rail:toggle-favorite', projectId),
+  openExternal: (url) => ipcRenderer.invoke('rail:open-external', url),
+  setAlwaysOnTop: (flag) => ipcRenderer.invoke('rail:set-always-on-top', flag),
+  toggleCompactWidth: () => ipcRenderer.invoke('rail:toggle-compact-width'),
+  onSyncUpdated: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: RailSnapshot): void => {
+      cb(snapshot)
+    }
+    ipcRenderer.on('rail:sync-updated', listener)
+    return () => {
+      ipcRenderer.removeListener('rail:sync-updated', listener)
+    }
+  }
+}
+
+contextBridge.exposeInMainWorld('rail', api)

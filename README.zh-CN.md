@@ -1,0 +1,124 @@
+<p align="center">
+  <img src="./resources/icon.png" width="96" height="96" alt="Rail" />
+</p>
+
+<h1 align="center">Rail</h1>
+
+<p align="center">
+  <strong>衔接人与 Agent 的中间工具 —— 让每一次 Agent 长程项目都进入开发心流。</strong>
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./LICENSE">MIT License</a>
+</p>
+
+---
+
+## 为什么做 Rail？
+
+今天的 Coding Agent（Claude Code、Amp、Codex、Cursor 等）已经很擅长把拆解清晰的 Issue 推进成 PR 与代码提交，而 **GitHub Issues & Projects v2** 天然承载着人和 Agent 共同认可的项目真相。
+
+但在真正运行跨天、上百个子任务的长程 Agent 项目时，浏览器里的 GitHub 看板往往太重、太慢、太容易打断节奏。**Rail** 的定位就是坐在人与 Agent 之间的轻量本地工作台：
+- 以接近 Linear 的响应速度和信息密度，快速审查 Agent 完成度、批改状态、调整优先级与分派归属。
+- 本地优先的 SQLite 缓存 + Outbox 异步回写队列，所有点选零卡顿。
+- 一键切换 **`430px` 窄栏伴随宽度 + 窗口置顶（Always-on-Top）**，紧贴终端或编辑器，让长程 Agent 协作始终保持在心流里。
+
+---
+
+## 核心特性
+
+- **Local-First 本地 SQLite + 乐观 Outbox 队列**
+  - 基于 `sql.js`（WASM SQLite）本地持久化；状态流转、优先级、负责人指派、正文编辑与评论先瞬时生效，再通过 Outbox 队列静默双向同步回 GitHub GraphQL。
+- **多账号零配置发现（`gh` CLI + PAT）**
+  - 自动探测本机 `gh auth status` 中的多个 GitHub 账号（个人/工作账号并行展示），也支持手动添加 PAT 令牌。
+- **Linear 级 macOS 原生质感**
+  - 完整适配浅色与深色模式，内置 `Inter Variable` + `PingFang SC` 字体体系与全局三档字号缩放（`⌘-` / `⌘+` / `⌘0`），支持 `Overview` / `Activity` / `Issues` 视图以及 `List` / `Board` 双布局。
+- **键盘优先的高速编排交互**
+  - **状态切换（`S`）**：悬停状态图标显示 `Time in status` 停留时长，点击或按 `S` 打开可搜索状态面板（支持 `1`–`9` 快捷键）。
+  - **归属切换（`A`）**：点击任意头像或按 `A` 弹出 `Assign to...` 面板（`0` 清除、`1`–`9` 快选或输入 `@username` 实时指派）。
+  - **优先级调整**：支持列表行、子任务行及详情页快速切换 `No priority / Urgent / High / Medium / Low`。
+  - **子任务鱼骨树 & 进度胶囊导航**：列表内 SVG 鱼骨连线，点击进度胶囊（如 `2/12`）弹出 `Open sub-issue...` 搜索导航窗。
+  - **全局命令面板（`⌘K`）**：跨项目搜索、切换视图、触发同步一气呵成。
+- **沉浸式 Issue 二级详情页**
+  - 顶部完整父级路径面包屑（`Project › #父级 › #当前编号`）、有子任务时**Sub-issues 置顶并支持行内改状态/优先级/归属**、GitHub 真实 **Activity Timeline** 时间线日志 + 评论卡片、`<details><summary>` 折叠块、防溢出可横向滚动 Markdown 表格，以及关联 Amp 会话线程直达。
+- **反向创建 Project 与私有仓库**
+  - 支持在客户端内直接新建 GitHub Project v2（可选从模板 Project 克隆字段结构）并自动绑定或创建私有承载仓库。
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- **macOS**（Apple Silicon / Intel）
+- **Node.js** 20+ 与 **pnpm**
+- 已登录的 **GitHub CLI（`gh`）**（需包含 `repo` 与 `project` 权限）：
+  ```bash
+  gh auth login -s project,repo
+  ```
+
+### 本地开发
+
+```bash
+git clone https://github.com/iceginqxf-rgb/rail.git
+cd rail
+pnpm install
+pnpm dev
+```
+
+### 打包并安装到 `/Applications/Rail.app`
+
+```bash
+pnpm install:mac
+```
+
+该命令会自动完成构建、根据 `resources/icon.png` 生成多分辨率 `.icns` 图标、Ad-hoc 签名并安装至 `/Applications/Rail.app`（如果仅需打包到 `dist/Rail.app` 不安装，可运行 `pnpm package:mac`）。
+
+---
+
+## 常用快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `⌘ K` | 打开全局命令面板 |
+| `⌘ \` | 收起 / 展开左侧边栏 |
+| `⌘ R` | 立即全量同步 GitHub |
+| `C` | 新建 Issue |
+| `V` | 切换 List / Board 视图 |
+| `S` | 修改状态（列表悬停行或当前选中 Issue） |
+| `A` | 切换负责人（列表悬停行或当前选中 Issue） |
+| `⌘ +` / `⌘ -` / `⌘ 0` | 放大 / 缩小 / 重置全局字号 |
+| `Esc` | 返回列表 / 关闭弹窗 |
+
+---
+
+## 目录结构
+
+```text
+├── src/
+│   ├── main/          # Electron 主进程、SQLite (sql.js)、gh 鉴权、GitHub GraphQL 与 Outbox 同步引擎
+│   ├── preload/       # 类型安全的 contextBridge IPC 接口 (window.rail)
+│   ├── renderer/      # React 19 + Tailwind v4 + Zustand 前端工作区
+│   └── shared/        # 前后端共享类型与纯函数（父子树构建、状态归一化等）
+├── scripts/           # macOS .app 打包与安装脚本 (package-mac.mjs)
+├── resources/         # 应用图标资源 (icon.svg, icon.png)
+└── tests/             # Vitest 单元测试（SQLite 持久化、Outbox 队列与解析逻辑）
+```
+
+---
+
+## 后续路线图（Roadmap）
+
+围绕「衔接人 + Agent、让长程项目进入开发心流」，后续会继续补齐的实用能力包括：
+
+- [ ] **Agent 执行状态 / PR / CI 信号聚合**：直接在 Issue 行内呈现关联 PR、CI 检查状态与 Agent 运行进展。
+- [ ] **更多 Agent 会话适配器**：除 Amp 线程外，自动识别并直达 Claude Code、Codex、Cursor 等长程会话上下文。
+- [ ] **增量同步与轻量通知**：当后台 Agent 完成关键子任务或进入阻塞待验收时提供克制的桌面提醒。
+- [ ] **面向 Agent 交付的拆单模板**：一键按验收标准生成结构化父子 Issue 清单。
+- [ ] **GitHub Actions 自动构建分发**：提供带签名的 DMG 与跨平台安装包。
+
+---
+
+## 开源协议
+
+[MIT](./LICENSE)

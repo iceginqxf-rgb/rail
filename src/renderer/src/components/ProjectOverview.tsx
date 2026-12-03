@@ -1,0 +1,222 @@
+import React, { useMemo, useState } from 'react'
+import { Box, Calendar, ExternalLink, FolderGit2, PenSquare, Plus } from 'lucide-react'
+import { buildIssueTreeForProject } from '../../../shared/helpers'
+import type { RailIssue, RailProject } from '../../../shared/types'
+import { useRailStore } from '../store/useRailStore'
+import { formatShortDate, PriorityBadge, ProgressRingPill, StatusIcon } from './StatusIcons'
+
+export function ProjectOverview({
+  project,
+  issues
+}: {
+  project: RailProject
+  issues: RailIssue[]
+}): React.ReactElement {
+  const {
+    snapshot,
+    projectNotes,
+    setProjectNote,
+    setActiveTab,
+    selectIssue,
+    openCreateIssueModal
+  } = useRailStore()
+
+  const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
+  const storedNote = projectNotes[project.id]
+  const currentDescription = storedNote !== undefined ? storedNote : project.shortDescription || ''
+  const [editingDesc, setEditingDesc] = useState(false)
+  const [draftDesc, setDraftDesc] = useState(currentDescription)
+
+  const milestones = useMemo(
+    () =>
+      buildIssueTreeForProject(issues).topLevel.filter(
+        (n) => n.progressTotal > 0 || n.children.length > 0
+      ),
+    [issues]
+  )
+
+  const saveDescription = () => {
+    setProjectNote(project.id, draftDesc)
+    setEditingDesc(false)
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)]">
+      <div className="max-w-[720px] mx-auto px-8 py-10 space-y-6">
+        {/* Yellow cube badge + project title + subtitle */}
+        <div className="space-y-2.5">
+          <div className="w-8 h-8 rounded-[8px] bg-[#E5A00D]/12 border border-[#E5A00D]/25 flex items-center justify-center">
+            <Box className="w-4 h-4 text-[#E5A00D]" />
+          </div>
+
+          <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
+            {project.title}
+          </h1>
+
+          {project.shortDescription && (
+            <p className="text-[13.5px] text-[var(--text-secondary)] leading-relaxed">
+              {project.shortDescription}
+            </p>
+          )}
+        </div>
+
+        {/* Inline pill metadata bar (Linear Image 2 style) */}
+        <div className="flex flex-wrap items-center gap-2 text-[var(--fs-meta)]">
+          <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
+            <StatusIcon statusName={project.closed ? 'Done' : 'In Progress'} size={13} />
+            <span>{project.closed ? 'Completed' : 'In Progress'}</span>
+          </span>
+
+          <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+            <PriorityBadge priorityName={null} showLabel={false} subtleWhenEmpty={false} />
+            <span>No priority</span>
+          </span>
+
+          <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
+            {account?.avatarUrl && (
+              <img src={account.avatarUrl} alt="" className="w-3.5 h-3.5 rounded-full shrink-0" />
+            )}
+            <span>{project.accountLogin}</span>
+          </span>
+
+          <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] tabular-nums">
+            <Calendar className="w-3 h-3 text-[var(--text-muted)]" />
+            <span>Updated {formatShortDate(project.updatedAt) || 'Today'}</span>
+          </span>
+
+          {project.defaultRepoNameWithOwner && (
+            <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+              <FolderGit2 className="w-3 h-3 text-[var(--text-muted)]" />
+              <span>{project.defaultRepoNameWithOwner}</span>
+            </span>
+          )}
+
+          <button
+            onClick={() => void window.rail.openExternal(project.url)}
+            className="inline-flex items-center gap-1 h-[26px] px-2 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            title="在 GitHub 打开 Project"
+          >
+            <ExternalLink className="w-3 h-3" />
+            <span>GitHub</span>
+          </button>
+        </div>
+
+        {/* Full-width Write project update card button */}
+        <button
+          onClick={() => setActiveTab('activity')}
+          className="w-full h-[46px] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] flex items-center justify-center gap-2 text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <PenSquare className="w-3.5 h-3.5" />
+          <span>Write project update</span>
+        </button>
+
+        {/* Editable Description section */}
+        <section className="space-y-2 pt-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[var(--fs-ui)] font-medium text-[var(--text-secondary)]">
+              Description
+            </h2>
+            {!editingDesc && (
+              <button
+                onClick={() => {
+                  setDraftDesc(currentDescription)
+                  setEditingDesc(true)
+                }}
+                className="text-[var(--fs-meta)] text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
+              >
+                编辑
+              </button>
+            )}
+          </div>
+
+          {editingDesc ? (
+            <div className="space-y-2">
+              <textarea
+                value={draftDesc}
+                onChange={(e) => setDraftDesc(e.target.value)}
+                rows={4}
+                placeholder="输入项目目标、对应本机目录或维护说明..."
+                className="w-full p-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fs-base)] text-[var(--text-primary)] outline-none resize-y"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  onClick={() => setEditingDesc(false)}
+                  className="px-2.5 py-1 rounded-md text-[var(--fs-meta)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={saveDescription}
+                  className="px-3 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-meta)] font-medium"
+                >
+                  保存说明
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              onClick={() => {
+                setDraftDesc(currentDescription)
+                setEditingDesc(true)
+              }}
+              className="rounded-[8px] px-3 py-2.5 -mx-3 hover:bg-[var(--bg-hover)] cursor-text text-[13.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap transition-colors"
+            >
+              {currentDescription || (
+                <span className="text-[var(--text-muted)]">
+                  点击添加项目描述、上下文路径或验收说明...
+                </span>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Milestones (parent epics with progress rings) */}
+        <section className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[var(--fs-ui)] font-medium text-[var(--text-secondary)]">
+              Milestones
+            </h2>
+            <button
+              onClick={() => openCreateIssueModal()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Milestone</span>
+            </button>
+          </div>
+
+          {milestones.length === 0 ? (
+            <p className="text-[var(--fs-sm)] text-[var(--text-muted)] py-1">
+              暂无带子任务的父级 Milestone；在 Issues 中添加 sub-issues 后会自动汇总进度。
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--border-subtle)] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden">
+              {milestones.map((node) => (
+                <button
+                  key={node.issue.projectItemId}
+                  onClick={() => selectIssue(node.issue.projectItemId)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-[var(--bg-hover)] text-left transition-colors"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <StatusIcon statusName={node.issue.statusName} size={14} />
+                    <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
+                      #{node.issue.number}
+                    </span>
+                    <span className="text-[var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
+                      {node.issue.title}
+                    </span>
+                  </span>
+
+                  <ProgressRingPill
+                    completed={node.progressCompleted}
+                    total={node.progressTotal}
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}

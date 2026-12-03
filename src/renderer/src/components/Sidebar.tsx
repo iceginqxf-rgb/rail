@@ -1,0 +1,334 @@
+import React, { useState } from 'react'
+import {
+  Box,
+  ChevronDown,
+  ChevronRight,
+  Columns2,
+  Layers,
+  Pin,
+  Plus,
+  Search,
+  Settings,
+  SquarePen,
+  Star,
+  Zap
+} from 'lucide-react'
+import { isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
+import { useRailStore } from '../store/useRailStore'
+import { RailLogo } from './RailLogo'
+
+const PROJECT_COLORS = ['#E5A00D', '#5E6AD2', '#22A06B', '#E5484D', '#3E63DD', '#F76B15']
+
+function projectBadgeColor(id: string): string {
+  let hash = 0
+  for (let i = 0; i < id.length; i++) {
+    hash = (hash * 31 + id.charCodeAt(i)) | 0
+  }
+  return PROJECT_COLORS[Math.abs(hash) % PROJECT_COLORS.length]
+}
+
+export function Sidebar({
+  collapsed
+}: {
+  collapsed: boolean
+}): React.ReactElement | null {
+  const {
+    snapshot,
+    activeNav,
+    selectedProjectId,
+    setActiveNav,
+    selectProject,
+    setCreateProjectOpen,
+    openCreateIssueModal,
+    setSettingsOpen,
+    setCommandPaletteOpen,
+    toggleAlwaysOnTop,
+    toggleCompactWidth
+  } = useRailStore()
+
+  const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({})
+
+  if (collapsed || !snapshot) return null
+
+  const { accounts, projects, issues, syncStatus, settings } = snapshot
+  const enabledAccounts = accounts.filter((a) => a.enabled)
+  const openProjects = projects.filter((p) => !p.closed)
+  const favoriteProjects = openProjects.filter((p) => settings.favoriteProjectIds.includes(p.id))
+
+  const allActiveCount = issues.filter(
+    (i) => i.state === 'OPEN' && !isCompletedStatus(i.statusName)
+  ).length
+  const inProgressCount = issues.filter((i) => {
+    const k = normalizeStatusKey(i.statusName)
+    return k === 'in_progress' || k === 'in_review'
+  }).length
+
+  return (
+    <aside className="w-[250px] shrink-0 bg-[var(--bg-shell)] flex flex-col select-none px-2.5 pb-2.5 pt-1">
+      {/* Top workspace-style header row */}
+      <div className="flex items-center justify-between px-1.5 py-1.5 mb-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <RailLogo size={22} className="shrink-0 shadow-xs" />
+          <span className="font-semibold text-[var(--fs-ui)] text-[var(--text-primary)] truncate">
+            Rail
+          </span>
+          {syncStatus.pendingOutbox > 0 && (
+            <span
+              className="text-[var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 font-medium tabular-nums"
+              title="待推送到 GitHub"
+            >
+              {syncStatus.pendingOutbox}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => setCommandPaletteOpen(true)}
+            className="w-[28px] h-[28px] flex items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            title="全局搜索与命令 (⌘K)"
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => openCreateIssueModal()}
+            className="w-[28px] h-[28px] flex items-center justify-center rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+            title="新建 Issue (C)"
+          >
+            <SquarePen className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable navigation */}
+      <div className="flex-1 overflow-y-auto space-y-5 pr-0.5">
+        {/* Global cross-project views */}
+        <div className="space-y-0.5">
+          <button
+            onClick={() => setActiveNav('all_active')}
+            className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[var(--fs-ui)] font-medium transition-colors ${
+              activeNav === 'all_active'
+                ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Layers
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  activeNav === 'all_active'
+                    ? 'text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              />
+              <span className="truncate">所有活跃任务</span>
+            </span>
+            <span className="text-[var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
+              {allActiveCount}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveNav('in_progress')}
+            className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[var(--fs-ui)] font-medium transition-colors ${
+              activeNav === 'in_progress'
+                ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Zap
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  activeNav === 'in_progress'
+                    ? 'text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              />
+              <span className="truncate">进行中 / 待验收</span>
+            </span>
+            <span className="text-[var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
+              {inProgressCount}
+            </span>
+          </button>
+        </div>
+
+        {/* Favorites section (1:1 Linear) */}
+        {favoriteProjects.length > 0 && (
+          <div className="space-y-0.5">
+            <div className="px-2 py-0.5 text-[var(--fs-meta)] font-medium text-[var(--text-muted)] flex items-center gap-1">
+              <span>Favorites</span>
+            </div>
+            {favoriteProjects.map((proj) => {
+              const active = activeNav === 'project' && proj.id === selectedProjectId
+              const badgeColor = projectBadgeColor(proj.id)
+              return (
+                <button
+                  key={`fav-${proj.id}`}
+                  onClick={() => selectProject(proj.id)}
+                  className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[var(--fs-base)] font-medium transition-colors ${
+                    active
+                      ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Box className="w-3.5 h-3.5 shrink-0" style={{ color: badgeColor }} />
+                    <span className="inline-flex items-center px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--text-primary)] truncate">
+                      {proj.title}
+                    </span>
+                  </span>
+                  <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0 ml-1" />
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {/* GitHub Accounts & Projects */}
+        <div className="space-y-4">
+          <div className="flex items-center justify-between px-2">
+            <span className="text-[var(--fs-sm)] font-medium text-[var(--text-muted)]">
+              Projects
+            </span>
+            <button
+              onClick={() => setCreateProjectOpen(true)}
+              className="inline-flex items-center gap-0.5 text-[var(--fs-sm)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
+              title="新建 Project 并反向同步到 GitHub"
+            >
+              <Plus className="w-3 h-3" />
+              <span>新建</span>
+            </button>
+          </div>
+
+          {enabledAccounts.length === 0 && (
+            <div className="px-2 py-2 text-[var(--fs-meta)] text-[var(--text-muted)] leading-relaxed">
+              未检测到启用账号，请在左下角设置中检查 gh 登录或添加 PAT。
+            </div>
+          )}
+
+          <div className="space-y-4">
+            {enabledAccounts.map((acc) => {
+              const accProjects = openProjects.filter((p) => p.accountLogin === acc.login)
+              const isCollapsed = Boolean(collapsedAccounts[acc.login])
+              return (
+                <div key={acc.login}>
+                  <button
+                    onClick={() =>
+                      setCollapsedAccounts((prev) => ({ ...prev, [acc.login]: !prev[acc.login] }))
+                    }
+                    className="w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left hover:bg-[var(--bg-hover)] transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {isCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      )}
+                      {acc.avatarUrl ? (
+                        <img
+                          src={acc.avatarUrl}
+                          alt={acc.login}
+                          className="w-[18px] h-[18px] rounded-[4px] bg-[var(--bg-elevated)] ring-1 ring-[var(--border-subtle)] shrink-0"
+                        />
+                      ) : (
+                        <span className="w-[18px] h-[18px] rounded-[4px] bg-[var(--accent-soft)] ring-1 ring-[var(--border-subtle)] shrink-0" />
+                      )}
+                      <span className="text-[calc(var(--fs-base)+1px)] font-semibold text-[var(--text-primary)] truncate">
+                        {acc.login}
+                      </span>
+                    </div>
+                    {acc.syncError && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"
+                        title={acc.syncError}
+                      />
+                    )}
+                  </button>
+
+                  {!isCollapsed && (
+                    <div className="mt-1.5 space-y-1 pl-4">
+                      {accProjects.length === 0 ? (
+                        <div className="px-2 py-1 text-[var(--fs-meta)] text-[var(--text-muted)]">
+                          暂无活跃 Project
+                        </div>
+                      ) : (
+                        accProjects.map((proj) => {
+                          const active = activeNav === 'project' && proj.id === selectedProjectId
+                          const badgeColor = projectBadgeColor(proj.id)
+                          return (
+                            <button
+                              key={proj.id}
+                              onClick={() => selectProject(proj.id)}
+                              className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[var(--fs-base)] font-medium transition-colors ${
+                                active
+                                  ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <Box
+                                  className="w-3.5 h-3.5 shrink-0"
+                                  style={{ color: badgeColor }}
+                                />
+                                {active ? (
+                                  <span className="inline-flex items-center px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--text-primary)] truncate">
+                                    {proj.title}
+                                  </span>
+                                ) : (
+                                  <span className="truncate">{proj.title}</span>
+                                )}
+                              </span>
+                              <span className="text-[var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums pl-2 shrink-0">
+                                {proj.itemCount}
+                              </span>
+                            </button>
+                          )
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Single-row clean Linear-style footer */}
+      <div className="h-[34px] pt-2 mt-1 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1">
+        <button
+          onClick={() => setSettingsOpen(true)}
+          className="flex items-center gap-2 px-2 py-1 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+        >
+          <Settings className="w-3.5 h-3.5" />
+          <span>设置</span>
+        </button>
+
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => void toggleAlwaysOnTop()}
+            className={`p-1.5 rounded-md transition-colors ${
+              settings.alwaysOnTop
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={settings.alwaysOnTop ? '取消置顶悬浮' : '置顶悬浮在 Amp 旁边'}
+          >
+            <Pin className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            onClick={() => void toggleCompactWidth()}
+            className={`p-1.5 rounded-md transition-colors ${
+              settings.compactMode
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="切换窄栏伴随宽度 (430px / 1240px)"
+          >
+            <Columns2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </aside>
+  )
+}

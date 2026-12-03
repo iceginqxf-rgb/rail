@@ -1,0 +1,543 @@
+import { create } from 'zustand'
+import type {
+  CreateIssueInput,
+  CreateProjectInput,
+  FontSizePreference,
+  RailComment,
+  RailSnapshot,
+  RailTimelineEvent,
+  ThemePreference,
+  UpdateIssueAssigneesInput,
+  UpdateIssueContentInput,
+  UpdateIssuePriorityInput,
+  UpdateIssueStatusInput
+} from '../../../shared/types'
+
+export type NavMode = 'project' | 'all_active' | 'in_progress'
+export type ActiveTab = 'overview' | 'activity' | 'issues'
+export type ViewLayout = 'list' | 'board'
+export type GroupingMode = 'status' | 'priority' | 'repo'
+export type OrderingMode = 'priority' | 'updated' | 'number'
+export type NestedSubIssuesMode = 'all' | 'matching'
+export type ProjectHealth = 'on_track' | 'at_risk' | 'off_track'
+
+export interface ProjectUpdateItem {
+  id: string
+  projectId: string
+  health: ProjectHealth
+  body: string
+  authorLogin: string
+  createdAt: string
+}
+
+export interface DisplayProperties {
+  id: boolean
+  status: boolean
+  priority: boolean
+  repo: boolean
+  comments: boolean
+  updated: boolean
+  amp: boolean
+}
+
+const DISPLAY_PREFS_KEY = 'rail.display.v2'
+const ACTIVITY_STORE_KEY = 'rail.activity.v1'
+
+interface StoredDisplayPrefs {
+  viewLayout: ViewLayout
+  grouping: GroupingMode
+  ordering: OrderingMode
+  showSubIssues: boolean
+  nestedSubIssues: NestedSubIssuesMode
+  showEmptyGroups: boolean
+  displayProperties: DisplayProperties
+}
+
+const DEFAULT_DISPLAY_PROPERTIES: DisplayProperties = {
+  id: true,
+  status: true,
+  priority: true,
+  repo: false,
+  comments: false,
+  updated: true,
+  amp: true
+}
+
+interface StoredActivityData {
+  projectUpdates: Record<string, ProjectUpdateItem[]>
+  projectNotes: Record<string, string>
+}
+
+function loadActivityData(): StoredActivityData {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(ACTIVITY_STORE_KEY) : null
+    if (!raw) return { projectUpdates: {}, projectNotes: {} }
+    const parsed = JSON.parse(raw) as Partial<StoredActivityData>
+    return {
+      projectUpdates: parsed.projectUpdates ?? {},
+      projectNotes: parsed.projectNotes ?? {}
+    }
+  } catch {
+    return { projectUpdates: {}, projectNotes: {} }
+  }
+}
+
+function saveActivityData(data: StoredActivityData): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(ACTIVITY_STORE_KEY, JSON.stringify(data))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const initialActivityData = loadActivityData()
+
+function loadDisplayPrefs(): StoredDisplayPrefs {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DISPLAY_PREFS_KEY) : null
+    if (!raw) {
+      return {
+        viewLayout: 'list',
+        grouping: 'status',
+        ordering: 'priority',
+        showSubIssues: true,
+        nestedSubIssues: 'all',
+        showEmptyGroups: false,
+        displayProperties: DEFAULT_DISPLAY_PROPERTIES
+      }
+    }
+    const parsed = JSON.parse(raw) as Partial<StoredDisplayPrefs>
+    return {
+      viewLayout: parsed.viewLayout === 'board' ? 'board' : 'list',
+      grouping:
+        parsed.grouping === 'priority' || parsed.grouping === 'repo' ? parsed.grouping : 'status',
+      ordering:
+        parsed.ordering === 'updated' || parsed.ordering === 'number' ? parsed.ordering : 'priority',
+      showSubIssues: parsed.showSubIssues ?? true,
+      nestedSubIssues: parsed.nestedSubIssues === 'matching' ? 'matching' : 'all',
+      showEmptyGroups: parsed.showEmptyGroups ?? false,
+      displayProperties: {
+        ...DEFAULT_DISPLAY_PROPERTIES,
+        ...(parsed.displayProperties ?? {})
+      }
+    }
+  } catch {
+    return {
+      viewLayout: 'list',
+      grouping: 'status',
+      ordering: 'priority',
+      showSubIssues: true,
+      nestedSubIssues: 'all',
+      showEmptyGroups: false,
+      displayProperties: DEFAULT_DISPLAY_PROPERTIES
+    }
+  }
+}
+
+function saveDisplayPrefs(state: Pick<RailState, keyof StoredDisplayPrefs>): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const payload: StoredDisplayPrefs = {
+      viewLayout: state.viewLayout,
+      grouping: state.grouping,
+      ordering: state.ordering,
+      showSubIssues: state.showSubIssues,
+      nestedSubIssues: state.nestedSubIssues,
+      showEmptyGroups: state.showEmptyGroups,
+      displayProperties: state.displayProperties
+    }
+    localStorage.setItem(DISPLAY_PREFS_KEY, JSON.stringify(payload))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const initialDisplayPrefs = loadDisplayPrefs()
+
+interface RailState {
+  snapshot: RailSnapshot | null
+  activeNav: NavMode
+  selectedProjectId: string | null
+  selectedIssueItemId: string | null
+  activeTab: ActiveTab
+  viewLayout: ViewLayout
+  grouping: GroupingMode
+  ordering: OrderingMode
+  showSubIssues: boolean
+  nestedSubIssues: NestedSubIssuesMode
+  showEmptyGroups: boolean
+  displayProperties: DisplayProperties
+  showRightPanel: boolean
+  searchQuery: string
+  statusFilter: string | null
+  priorityFilter: string | null
+  showCompleted: boolean
+  commentsByIssueId: Record<string, RailComment[]>
+  timelineByIssueId: Record<string, RailTimelineEvent[]>
+  loadingCommentsFor: string | null
+  projectUpdates: Record<string, ProjectUpdateItem[]>
+  projectNotes: Record<string, string>
+
+  // Modals
+  createIssueOpen: boolean
+  createIssueDefaultStatus: string | null
+  createIssueParentId: string | null
+  createProjectOpen: boolean
+  settingsOpen: boolean
+  commandPaletteOpen: boolean
+
+  // Actions
+  setSnapshot: (snapshot: RailSnapshot) => void
+  init: () => Promise<void>
+  syncAll: () => Promise<void>
+  syncProject: (projectId: string) => Promise<void>
+  setActiveNav: (nav: NavMode) => void
+  selectProject: (projectId: string | null) => void
+  selectIssue: (projectItemId: string | null) => void
+  setActiveTab: (tab: ActiveTab) => void
+  addProjectUpdate: (
+    projectId: string,
+    health: ProjectHealth,
+    body: string,
+    authorLogin: string
+  ) => void
+  setProjectNote: (projectId: string, note: string) => void
+  setViewLayout: (layout: ViewLayout) => void
+  setGrouping: (grouping: GroupingMode) => void
+  setOrdering: (ordering: OrderingMode) => void
+  setShowSubIssues: (show: boolean) => void
+  setNestedSubIssues: (mode: NestedSubIssuesMode) => void
+  setShowEmptyGroups: (show: boolean) => void
+  toggleDisplayProperty: (key: keyof DisplayProperties) => void
+  setShowRightPanel: (show: boolean) => void
+  setSearchQuery: (q: string) => void
+  setStatusFilter: (status: string | null) => void
+  setPriorityFilter: (priority: string | null) => void
+  setShowCompleted: (show: boolean) => void
+  loadComments: (accountLogin: string, issueId: string) => Promise<void>
+
+  updateStatus: (input: UpdateIssueStatusInput) => Promise<void>
+  updatePriority: (input: UpdateIssuePriorityInput) => Promise<void>
+  updateAssignees: (input: UpdateIssueAssigneesInput) => Promise<void>
+  updateIssueContent: (input: UpdateIssueContentInput) => Promise<void>
+  createIssue: (input: CreateIssueInput) => Promise<void>
+  addComment: (accountLogin: string, issueId: string, body: string) => Promise<void>
+  createProject: (input: CreateProjectInput) => Promise<{ projectId: string; url: string }>
+
+  setAccountEnabled: (login: string, enabled: boolean) => Promise<void>
+  setAccountTemplate: (login: string, projectId: string | null) => Promise<void>
+  setProjectDefaultRepo: (
+    projectId: string,
+    repoId: string | null,
+    repoName: string | null
+  ) => Promise<void>
+  addPatAccount: (token: string) => Promise<void>
+  removeAccount: (login: string) => Promise<void>
+  setSyncInterval: (sec: number) => Promise<void>
+  setTheme: (theme: ThemePreference) => Promise<void>
+  setFontSize: (fontSize: FontSizePreference) => Promise<void>
+  toggleFavorite: (projectId: string) => Promise<void>
+  toggleAlwaysOnTop: () => Promise<void>
+  toggleCompactWidth: () => Promise<void>
+
+  openCreateIssueModal: (opts?: { defaultStatus?: string | null; parentId?: string | null }) => void
+  closeCreateIssueModal: () => void
+  setCreateProjectOpen: (open: boolean) => void
+  setSettingsOpen: (open: boolean) => void
+  setCommandPaletteOpen: (open: boolean) => void
+}
+
+export const useRailStore = create<RailState>((set, get) => ({
+  snapshot: null,
+  activeNav: 'project',
+  selectedProjectId: null,
+  selectedIssueItemId: null,
+  activeTab: 'issues',
+  viewLayout: initialDisplayPrefs.viewLayout,
+  grouping: initialDisplayPrefs.grouping,
+  ordering: initialDisplayPrefs.ordering,
+  showSubIssues: initialDisplayPrefs.showSubIssues,
+  nestedSubIssues: initialDisplayPrefs.nestedSubIssues,
+  showEmptyGroups: initialDisplayPrefs.showEmptyGroups,
+  displayProperties: initialDisplayPrefs.displayProperties,
+  showRightPanel: true,
+  searchQuery: '',
+  statusFilter: null,
+  priorityFilter: null,
+  showCompleted: true,
+  commentsByIssueId: {},
+  timelineByIssueId: {},
+  loadingCommentsFor: null,
+  projectUpdates: initialActivityData.projectUpdates,
+  projectNotes: initialActivityData.projectNotes,
+
+  createIssueOpen: false,
+  createIssueDefaultStatus: null,
+  createIssueParentId: null,
+  createProjectOpen: false,
+  settingsOpen: false,
+  commandPaletteOpen: false,
+
+  setSnapshot: (snapshot) => {
+    set((state) => {
+      let nextProjectId = state.selectedProjectId
+      if (!nextProjectId || !snapshot.projects.some((p) => p.id === nextProjectId)) {
+        nextProjectId = snapshot.projects.find((p) => !p.closed)?.id ?? snapshot.projects[0]?.id ?? null
+      }
+      return { snapshot, selectedProjectId: nextProjectId }
+    })
+  },
+
+  init: async () => {
+    const snap = await window.rail.getSnapshot()
+    get().setSnapshot(snap)
+  },
+
+  syncAll: async () => {
+    const snap = await window.rail.syncAll()
+    get().setSnapshot(snap)
+  },
+
+  syncProject: async (projectId) => {
+    const snap = await window.rail.syncProject(projectId)
+    get().setSnapshot(snap)
+  },
+
+  setActiveNav: (activeNav) =>
+    set({
+      activeNav,
+      selectedIssueItemId: null,
+      statusFilter: null,
+      activeTab: activeNav === 'project' ? get().activeTab : 'issues'
+    }),
+
+  selectProject: (projectId) =>
+    set({
+      activeNav: 'project',
+      selectedProjectId: projectId,
+      selectedIssueItemId: null,
+      statusFilter: null
+    }),
+
+  selectIssue: (projectItemId) => {
+    set({ selectedIssueItemId: projectItemId })
+    if (projectItemId) {
+      const issue = get().snapshot?.issues.find((i) => i.projectItemId === projectItemId)
+      if (issue) {
+        void get().loadComments(issue.accountLogin, issue.issueId)
+      }
+    }
+  },
+
+  setActiveTab: (activeTab) => set({ activeTab }),
+  addProjectUpdate: (projectId, health, body, authorLogin) =>
+    set((s) => {
+      const trimmed = body.trim()
+      if (!trimmed) return s
+      const item: ProjectUpdateItem = {
+        id: `upd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        projectId,
+        health,
+        body: trimmed,
+        authorLogin,
+        createdAt: new Date().toISOString()
+      }
+      const nextUpdates = {
+        ...s.projectUpdates,
+        [projectId]: [item, ...(s.projectUpdates[projectId] ?? [])]
+      }
+      saveActivityData({ projectUpdates: nextUpdates, projectNotes: s.projectNotes })
+      return { projectUpdates: nextUpdates }
+    }),
+  setProjectNote: (projectId, note) =>
+    set((s) => {
+      const nextNotes = { ...s.projectNotes, [projectId]: note }
+      saveActivityData({ projectUpdates: s.projectUpdates, projectNotes: nextNotes })
+      return { projectNotes: nextNotes }
+    }),
+  setViewLayout: (viewLayout) =>
+    set((s) => {
+      const next = { ...s, viewLayout }
+      saveDisplayPrefs(next)
+      return { viewLayout }
+    }),
+  setGrouping: (grouping) =>
+    set((s) => {
+      const next = { ...s, grouping }
+      saveDisplayPrefs(next)
+      return { grouping }
+    }),
+  setOrdering: (ordering) =>
+    set((s) => {
+      const next = { ...s, ordering }
+      saveDisplayPrefs(next)
+      return { ordering }
+    }),
+  setShowSubIssues: (showSubIssues) =>
+    set((s) => {
+      const next = { ...s, showSubIssues }
+      saveDisplayPrefs(next)
+      return { showSubIssues }
+    }),
+  setNestedSubIssues: (nestedSubIssues) =>
+    set((s) => {
+      const next = { ...s, nestedSubIssues }
+      saveDisplayPrefs(next)
+      return { nestedSubIssues }
+    }),
+  setShowEmptyGroups: (showEmptyGroups) =>
+    set((s) => {
+      const next = { ...s, showEmptyGroups }
+      saveDisplayPrefs(next)
+      return { showEmptyGroups }
+    }),
+  toggleDisplayProperty: (key) =>
+    set((s) => {
+      const displayProperties = {
+        ...s.displayProperties,
+        [key]: !s.displayProperties[key]
+      }
+      const next = { ...s, displayProperties }
+      saveDisplayPrefs(next)
+      return { displayProperties }
+    }),
+  setShowRightPanel: (showRightPanel) => set({ showRightPanel }),
+  setSearchQuery: (searchQuery) => set({ searchQuery }),
+  setStatusFilter: (statusFilter) => set({ statusFilter }),
+  setPriorityFilter: (priorityFilter) => set({ priorityFilter }),
+  setShowCompleted: (showCompleted) => set({ showCompleted }),
+
+  loadComments: async (accountLogin, issueId) => {
+    set({ loadingCommentsFor: issueId })
+    try {
+      const payload = await window.rail.loadComments(accountLogin, issueId)
+      set((s) => ({
+        commentsByIssueId: { ...s.commentsByIssueId, [issueId]: payload.comments },
+        timelineByIssueId: { ...s.timelineByIssueId, [issueId]: payload.events },
+        loadingCommentsFor: s.loadingCommentsFor === issueId ? null : s.loadingCommentsFor
+      }))
+    } catch {
+      set((s) => ({
+        loadingCommentsFor: s.loadingCommentsFor === issueId ? null : s.loadingCommentsFor
+      }))
+    }
+  },
+
+  updateStatus: async (input) => {
+    const snap = await window.rail.updateStatus(input)
+    get().setSnapshot(snap)
+  },
+
+  updatePriority: async (input) => {
+    const snap = await window.rail.updatePriority(input)
+    get().setSnapshot(snap)
+  },
+
+  updateAssignees: async (input) => {
+    const snap = await window.rail.updateAssignees(input)
+    get().setSnapshot(snap)
+  },
+
+  updateIssueContent: async (input) => {
+    const snap = await window.rail.updateIssueContent(input)
+    get().setSnapshot(snap)
+  },
+
+  createIssue: async (input) => {
+    const res = await window.rail.createIssue(input)
+    get().setSnapshot(res.snapshot)
+  },
+
+  addComment: async (accountLogin, issueId, body) => {
+    const res = await window.rail.addComment(accountLogin, issueId, body)
+    get().setSnapshot(res.snapshot)
+    set((s) => ({
+      commentsByIssueId: {
+        ...s.commentsByIssueId,
+        [issueId]: [...(s.commentsByIssueId[issueId] ?? []), res.comment]
+      }
+    }))
+  },
+
+  createProject: async (input) => {
+    const res = await window.rail.createProject(input)
+    get().setSnapshot(res.snapshot)
+    set({ activeNav: 'project', selectedProjectId: res.projectId, selectedIssueItemId: null })
+    return { projectId: res.projectId, url: res.url }
+  },
+
+  setAccountEnabled: async (login, enabled) => {
+    const snap = await window.rail.setAccountEnabled(login, enabled)
+    get().setSnapshot(snap)
+  },
+
+  setAccountTemplate: async (login, projectId) => {
+    const snap = await window.rail.setAccountTemplate(login, projectId)
+    get().setSnapshot(snap)
+  },
+
+  setProjectDefaultRepo: async (projectId, repoId, repoName) => {
+    const snap = await window.rail.setProjectDefaultRepo(projectId, repoId, repoName)
+    get().setSnapshot(snap)
+  },
+
+  addPatAccount: async (token) => {
+    const snap = await window.rail.addPatAccount(token)
+    get().setSnapshot(snap)
+  },
+
+  removeAccount: async (login) => {
+    const snap = await window.rail.removeAccount(login)
+    get().setSnapshot(snap)
+  },
+
+  setSyncInterval: async (sec) => {
+    const snap = await window.rail.setSyncInterval(sec)
+    get().setSnapshot(snap)
+  },
+
+  setTheme: async (theme) => {
+    const snap = await window.rail.setTheme(theme)
+    get().setSnapshot(snap)
+  },
+
+  setFontSize: async (fontSize) => {
+    const snap = await window.rail.setFontSize(fontSize)
+    get().setSnapshot(snap)
+  },
+
+  toggleFavorite: async (projectId) => {
+    const snap = await window.rail.toggleFavorite(projectId)
+    get().setSnapshot(snap)
+  },
+
+  toggleAlwaysOnTop: async () => {
+    const current = get().snapshot?.settings.alwaysOnTop ?? false
+    const snap = await window.rail.setAlwaysOnTop(!current)
+    get().setSnapshot(snap)
+  },
+
+  toggleCompactWidth: async () => {
+    const snap = await window.rail.toggleCompactWidth()
+    get().setSnapshot(snap)
+  },
+
+  openCreateIssueModal: (opts) =>
+    set({
+      createIssueOpen: true,
+      createIssueDefaultStatus: opts?.defaultStatus ?? null,
+      createIssueParentId: opts?.parentId ?? null
+    }),
+
+  closeCreateIssueModal: () =>
+    set({
+      createIssueOpen: false,
+      createIssueDefaultStatus: null,
+      createIssueParentId: null
+    }),
+
+  setCreateProjectOpen: (createProjectOpen) => set({ createProjectOpen }),
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen })
+}))

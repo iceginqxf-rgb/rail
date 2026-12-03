@@ -1,0 +1,895 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, FolderGit2, MessageSquare, Plus, Sparkles } from 'lucide-react'
+import type {
+  IssueAssignee,
+  ProjectField,
+  ProjectFieldOption,
+  RailIssue,
+  RailProject
+} from '../../../shared/types'
+import {
+  buildIssueTreeForProject,
+  extractAmpLinks,
+  statusSortRank,
+  type IssueTreeNode
+} from '../../../shared/helpers'
+import { useRailStore, type OrderingMode } from '../store/useRailStore'
+import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
+import { PriorityPicker } from './PriorityPicker'
+import { StatusHoverTooltip, StatusPicker } from './StatusPicker'
+import { SubIssuePopover } from './SubIssuePopover'
+import {
+  formatShortDate,
+  PriorityBadge,
+  ProgressRingPill,
+  resolvePriorityTier,
+  StatusIcon,
+  UnassignedAvatar
+} from './StatusIcons'
+
+interface Props {
+  project: RailProject | null
+  issues: RailIssue[]
+  fields: ProjectField[]
+  statusOptions: ProjectFieldOption[]
+  priorityOptions: ProjectFieldOption[]
+}
+
+interface GroupNodeEntry {
+  node: IssueTreeNode
+  visibleChildren: RailIssue[]
+  dimmed: boolean
+}
+
+interface IssueGroup {
+  key: string
+  label: string
+  kind: 'status' | 'priority' | 'repo'
+  entries: GroupNodeEntry[]
+  matchingCount: number
+}
+
+function priorityRank(name: string | null | undefined): number {
+  const tier = resolvePriorityTier(name)
+  if (tier === 'urgent') return 0
+  if (tier === 'high') return 1
+  if (tier === 'medium') return 2
+  if (tier === 'low') return 3
+  return 4
+}
+
+function compareIssues(a: RailIssue, b: RailIssue, ordering: OrderingMode): number {
+  if (ordering === 'updated') {
+    return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+  }
+  if (ordering === 'number') {
+    return b.number - a.number
+  }
+  const prDiff = priorityRank(a.priorityName) - priorityRank(b.priorityName)
+  if (prDiff !== 0) return prDiff
+  return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+}
+
+function parseFirstAssignee(assigneesJson: string): IssueAssignee | null {
+  try {
+    const arr = JSON.parse(assigneesJson) as IssueAssignee[]
+    return Array.isArray(arr) && arr.length > 0 ? arr[0] : null
+  } catch {
+    return null
+  }
+}
+
+export function IssueListView({
+  project,
+  issues,
+  fields,
+  statusOptions,
+  priorityOptions
+}: Props) {
+  const {
+    snapshot,
+    selectedIssueItemId,
+    selectIssue,
+    grouping,
+    ordering,
+    showSubIssues,
+    nestedSubIssues,
+    showEmptyGroups,
+    displayProperties,
+    updateStatus,
+    updatePriority,
+    updateAssignees,
+    openCreateIssueModal
+  } = useRailStore()
+
+  const assigneeCandidates = useMemo(() => collectAssigneeCandidates(snapshot), [snapshot])
+
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  const [collapsedParents, setCollapsedParents] = useState<Record<string, boolean>>({})
+  const [priorityPickerTarget, setPriorityPickerTarget] = useState<{
+    issue: RailIssue
+    anchorRect: DOMRect
+  } | null>(null)
+  const [statusPickerTarget, setStatusPickerTarget] = useState<{
+    issue: RailIssue
+    anchorRect: DOMRect
+  } | null>(null)
+  const [assigneePickerTarget, setAssigneePickerTarget] = useState<{
+    issue: RailIssue
+    anchorRect: DOMRect
+  } | null>(null)
+  const [subIssuePopoverTarget, setSubIssuePopoverTarget] = useState<{
+    groupKey: string
+    parentIssue: RailIssue
+    subIssues: RailIssue[]
+    anchorRect: DOMRect
+  } | null>(null)
+  const [statusHoverTarget, setStatusHoverTarget] = useState<{
+    issue: RailIssue
+    anchorRect: DOMRect
+  } | null>(null)
+
+  const hoverTimerRef = useRef<number | null>(null)
+  const hoveredRowIssueRef = useRef<RailIssue | null>(null)
+  const statusBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+  const assigneeBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+
+  const clearHoverTooltip = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+    setStatusHoverTarget(null)
+  }
+
+  const scheduleHoverTooltip = (issue: RailIssue, el: HTMLButtonElement) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current)
+    }
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null
+      setStatusHoverTarget({ issue, anchorRect: el.getBoundingClientRect() })
+    }, 160)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current)
+      }
+    }
+  }, [])
+
+  const { topLevel } = useMemo(() => buildIssueTreeForProject(issues), [issues])
+
+  const fieldsByProject = useMemo(() => {
+    const map = new Map<string, ProjectField[]>()
+    for (const f of fields) {
+      const list = map.get(f.projectId) ?? []
+      list.push(f)
+      map.set(f.projectId, list)
+    }
+    return map
+  }, [fields])
+
+  const idWidthClass = useMemo(() => {
+    let maxNumber = 0
+    for (const issue of issues) {
+      if (issue.number > maxNumber) maxNumber = issue.number
+    }
+    if (maxNumber >= 1000) return 'w-[44px]'
+    if (maxNumber >= 100) return 'w-[36px]'
+    return 'w-[30px]'
+  }, [issues])
+
+  const groups = useMemo<IssueGroup[]>(() => {
+    const sortedTopLevel = [...topLevel].sort((a, b) =>
+      compareIssues(a.issue, b.issue, ordering)
+    )
+
+    if (grouping === 'priority') {
+      const map = new Map<string, IssueTreeNode[]>()
+      const defaultOrder = ['Urgent', 'High', 'Medium', 'Low', 'No priority']
+      for (const label of defaultOrder) map.set(label, [])
+      for (const opt of priorityOptions) {
+        if (!map.has(opt.name)) map.set(opt.name, [])
+      }
+      for (const node of sortedTopLevel) {
+        const key = node.issue.priorityName || 'No priority'
+        const list = map.get(key) ?? []
+        list.push(node)
+        map.set(key, list)
+      }
+      return Array.from(map.entries())
+        .filter(([, nodes]) => showEmptyGroups || nodes.length > 0)
+        .map(([label, nodes]) => {
+          const entries = nodes.map((node) => ({
+            node,
+            visibleChildren: showSubIssues ? node.children : [],
+            dimmed: false
+          }))
+          const matchingCount = entries.reduce(
+            (sum, e) => sum + 1 + e.visibleChildren.length,
+            0
+          )
+          return { key: label, label, kind: 'priority', entries, matchingCount }
+        })
+    }
+
+    if (grouping === 'repo') {
+      const map = new Map<string, IssueTreeNode[]>()
+      for (const node of sortedTopLevel) {
+        const repoShort = node.issue.repoNameWithOwner.split('/').pop() || node.issue.repoNameWithOwner
+        const list = map.get(repoShort) ?? []
+        list.push(node)
+        map.set(repoShort, list)
+      }
+      return Array.from(map.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([label, nodes]) => {
+          const entries = nodes.map((node) => ({
+            node,
+            visibleChildren: showSubIssues ? node.children : [],
+            dimmed: false
+          }))
+          const matchingCount = entries.reduce(
+            (sum, e) => sum + 1 + e.visibleChildren.length,
+            0
+          )
+          return { key: label, label, kind: 'repo', entries, matchingCount }
+        })
+    }
+
+    // Default: grouping === 'status' (with matching-status sub-issue grouping & dimmed context parents)
+    const buckets = new Map<string, { entries: GroupNodeEntry[]; matchingCount: number }>()
+    const ensureBucket = (statusLabel: string) => {
+      let bucket = buckets.get(statusLabel)
+      if (!bucket) {
+        bucket = { entries: [], matchingCount: 0 }
+        buckets.set(statusLabel, bucket)
+      }
+      return bucket
+    }
+
+    for (const opt of statusOptions) {
+      ensureBucket(opt.name)
+    }
+
+    for (const node of sortedTopLevel) {
+      const parentStatus = node.issue.statusName || 'No Status'
+
+      if (!showSubIssues) {
+        const bucket = ensureBucket(parentStatus)
+        bucket.entries.push({ node, visibleChildren: [], dimmed: false })
+        bucket.matchingCount += 1
+        for (const child of node.children) {
+          const childStatus = child.statusName || 'No Status'
+          const childBucket = ensureBucket(childStatus)
+          childBucket.entries.push({
+            node: {
+              issue: child,
+              children: [],
+              progressCompleted: 0,
+              progressTotal: 0
+            },
+            visibleChildren: [],
+            dimmed: false
+          })
+          childBucket.matchingCount += 1
+        }
+        continue
+      }
+
+      if (nestedSubIssues === 'all') {
+        const parentBucket = ensureBucket(parentStatus)
+        parentBucket.entries.push({
+          node,
+          visibleChildren: node.children,
+          dimmed: false
+        })
+        parentBucket.matchingCount += 1 + node.children.length
+        continue
+      }
+
+      const matchingParentChildren = node.children.filter(
+        (c) => (c.statusName || 'No Status') === parentStatus
+      )
+      const parentBucket = ensureBucket(parentStatus)
+      parentBucket.entries.push({
+        node,
+        visibleChildren: matchingParentChildren,
+        dimmed: false
+      })
+      parentBucket.matchingCount += 1 + matchingParentChildren.length
+
+      // Group children whose status differs under their own status section with dimmed context parent
+      const byOtherStatus = new Map<string, RailIssue[]>()
+      for (const child of node.children) {
+        const childStatus = child.statusName || 'No Status'
+        if (childStatus === parentStatus) continue
+        const list = byOtherStatus.get(childStatus) ?? []
+        list.push(child)
+        byOtherStatus.set(childStatus, list)
+      }
+      for (const [childStatus, matchingChildren] of byOtherStatus.entries()) {
+        const childBucket = ensureBucket(childStatus)
+        childBucket.entries.push({
+          node,
+          visibleChildren: matchingChildren,
+          dimmed: true
+        })
+        childBucket.matchingCount += matchingChildren.length
+      }
+    }
+
+    return Array.from(buckets.entries())
+      .filter(([, b]) => showEmptyGroups || b.entries.length > 0)
+      .sort(([a], [b]) => statusSortRank(a) - statusSortRank(b))
+      .map(([label, b]) => ({
+        key: label,
+        label,
+        kind: 'status',
+        entries: b.entries,
+        matchingCount: b.matchingCount
+      }))
+  }, [
+    topLevel,
+    grouping,
+    ordering,
+    statusOptions,
+    priorityOptions,
+    showSubIssues,
+    nestedSubIssues,
+    showEmptyGroups
+  ])
+
+  const openStatusPicker = (issue: RailIssue, rect: DOMRect) => {
+    clearHoverTooltip()
+    setPriorityPickerTarget(null)
+    setAssigneePickerTarget(null)
+    setSubIssuePopoverTarget(null)
+    setStatusPickerTarget((prev) =>
+      prev?.issue.projectItemId === issue.projectItemId ? null : { issue, anchorRect: rect }
+    )
+  }
+
+  const openPriorityPicker = (issue: RailIssue, e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    clearHoverTooltip()
+    setStatusPickerTarget(null)
+    setAssigneePickerTarget(null)
+    setSubIssuePopoverTarget(null)
+    const rect = e.currentTarget.getBoundingClientRect()
+    setPriorityPickerTarget((prev) =>
+      prev?.issue.projectItemId === issue.projectItemId ? null : { issue, anchorRect: rect }
+    )
+  }
+
+  const openAssigneePicker = (issue: RailIssue, e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    clearHoverTooltip()
+    setStatusPickerTarget(null)
+    setPriorityPickerTarget(null)
+    setSubIssuePopoverTarget(null)
+    const rect = e.currentTarget.getBoundingClientRect()
+    setAssigneePickerTarget((prev) =>
+      prev?.issue.projectItemId === issue.projectItemId ? null : { issue, anchorRect: rect }
+    )
+  }
+
+  const openSubIssuePopover = (
+    groupKey: string,
+    parentIssue: RailIssue,
+    children: RailIssue[],
+    rect: DOMRect
+  ) => {
+    clearHoverTooltip()
+    setStatusPickerTarget(null)
+    setPriorityPickerTarget(null)
+    setAssigneePickerTarget(null)
+    setSubIssuePopoverTarget((prev) =>
+      prev?.parentIssue.issueId === parentIssue.issueId && prev.groupKey === groupKey
+        ? null
+        : { groupKey, parentIssue, subIssues: children, anchorRect: rect }
+    )
+  }
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const key = e.key.toLowerCase()
+      if (key !== 's' && key !== 'a') return
+
+      const target = e.target as HTMLElement | null
+      const isInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable
+      if (
+        isInput ||
+        statusPickerTarget ||
+        priorityPickerTarget ||
+        assigneePickerTarget ||
+        subIssuePopoverTarget
+      ) {
+        return
+      }
+
+      const targetIssue =
+        hoveredRowIssueRef.current ??
+        issues.find((i) => i.projectItemId === selectedIssueItemId) ??
+        null
+      if (!targetIssue) return
+
+      if (key === 's') {
+        const btn = statusBtnRefs.current.get(targetIssue.projectItemId)
+        if (!btn) return
+        e.preventDefault()
+        clearHoverTooltip()
+        setPriorityPickerTarget(null)
+        setAssigneePickerTarget(null)
+        setSubIssuePopoverTarget(null)
+        setStatusPickerTarget({ issue: targetIssue, anchorRect: btn.getBoundingClientRect() })
+      } else if (key === 'a') {
+        const btn = assigneeBtnRefs.current.get(targetIssue.projectItemId)
+        if (!btn) return
+        e.preventDefault()
+        clearHoverTooltip()
+        setStatusPickerTarget(null)
+        setPriorityPickerTarget(null)
+        setSubIssuePopoverTarget(null)
+        setAssigneePickerTarget({ issue: targetIssue, anchorRect: btn.getBoundingClientRect() })
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    issues,
+    selectedIssueItemId,
+    statusPickerTarget,
+    priorityPickerTarget,
+    assigneePickerTarget,
+    subIssuePopoverTarget
+  ])
+
+  const toggleGroup = (key: string) =>
+    setCollapsedGroups((s) => ({ ...s, [key]: !s[key] }))
+
+  const toggleParent = (groupKey: string, issueId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation()
+    const k = `${groupKey}:${issueId}`
+    setCollapsedParents((s) => ({ ...s, [k]: !s[k] }))
+  }
+
+  if (issues.length === 0) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] p-8 gap-2">
+        <p className="text-[var(--fs-base)] font-medium text-[var(--text-secondary)]">
+          当前视图下没有匹配的任务
+        </p>
+        <p className="text-[var(--fs-sm)]">
+          可以在顶部 Display 中开启 Completed issues，或点击右上角 New issue 创建任务
+        </p>
+      </div>
+    )
+  }
+
+  const renderIssueRow = (
+    issue: RailIssue,
+    opts: {
+      groupKey: string
+      isChild?: boolean
+      isLastChild?: boolean
+      hasChildren?: boolean
+      isExpanded?: boolean
+      dimmed?: boolean
+      children?: RailIssue[]
+      progressCompleted?: number
+      progressTotal?: number
+    }
+  ) => {
+    const selected = selectedIssueItemId === issue.projectItemId
+    const ampLinks = extractAmpLinks(issue.body)
+    const repoShort = issue.repoNameWithOwner.split('/').pop() || issue.repoNameWithOwner
+    const showProgress =
+      !opts.isChild && typeof opts.progressTotal === 'number' && opts.progressTotal > 0
+    const assignee = parseFirstAssignee(issue.assigneesJson)
+
+    return (
+      <div
+        key={`${opts.groupKey}-${opts.dimmed ? 'ctx-' : ''}${issue.projectItemId}`}
+        onClick={() => selectIssue(issue.projectItemId)}
+        onMouseEnter={() => {
+          hoveredRowIssueRef.current = issue
+        }}
+        onMouseLeave={() => {
+          if (hoveredRowIssueRef.current?.projectItemId === issue.projectItemId) {
+            hoveredRowIssueRef.current = null
+          }
+        }}
+        className={`group relative flex items-center h-[var(--row-h)] mx-3 rounded-[7px] cursor-pointer transition-colors ${
+          opts.isChild ? 'pl-[40px] pr-4' : 'px-4'
+        } ${selected ? 'bg-[var(--bg-selected)]' : 'hover:bg-[var(--bg-hover)]'} ${
+          opts.dimmed ? 'opacity-50 hover:opacity-80' : ''
+        }`}
+      >
+        {/* Parent downward tree stem when expanded */}
+        {!opts.isChild && opts.hasChildren && opts.isExpanded && (
+          <div className="pointer-events-none absolute left-[23px] bottom-0 h-[8px] w-px bg-[var(--tree-line)] rounded-t-full" />
+        )}
+
+        {/* Linear-style diagonal curved fishbone spine for sub-issues */}
+        {opts.isChild && (
+          <>
+            <div
+              className={`pointer-events-none absolute left-[23px] top-0 w-px bg-[var(--tree-line)] ${
+                opts.isLastChild ? 'h-[calc(50%-5px)]' : 'bottom-0'
+              }`}
+            />
+            <svg
+              width="10"
+              height="12"
+              viewBox="0 0 10 12"
+              fill="none"
+              className="pointer-events-none absolute left-[23px] top-[calc(50%-7px)] overflow-visible"
+            >
+              <path
+                d="M 0.5 0 V 2.8 Q 0.5 5.2 2.4 6.3 L 8.5 9.6"
+                stroke="var(--tree-line)"
+                strokeWidth="1.15"
+                strokeLinecap="round"
+              />
+            </svg>
+          </>
+        )}
+
+        {/* Priority button (opens searchable PriorityPicker popover) */}
+        {displayProperties.priority && (
+          <button
+            onClick={(e) => openPriorityPicker(issue, e)}
+            className="w-[16px] h-[22px] shrink-0 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] mr-1.5"
+            title={`优先级：${issue.priorityName || 'No priority'}（点击选择）`}
+          >
+            <PriorityBadge
+              priorityName={issue.priorityName}
+              showLabel={false}
+              subtleWhenEmpty={true}
+            />
+          </button>
+        )}
+
+        {/* Razor-straight Issue ID column (crisp medium-slate matching Linear) */}
+        {displayProperties.id && (
+          <span
+            className={`${idWidthClass} mr-2 shrink-0 text-[var(--fs-meta)] font-[450] text-[var(--text-id)] tabular-nums whitespace-nowrap select-none`}
+          >
+            #{issue.number}
+          </span>
+        )}
+
+        {/* Status circle (hover -> Time in status, click / S -> StatusPicker) */}
+        {displayProperties.status && (
+          <button
+            ref={(el) => {
+              if (el) statusBtnRefs.current.set(issue.projectItemId, el)
+              else statusBtnRefs.current.delete(issue.projectItemId)
+            }}
+            type="button"
+            onMouseEnter={(e) => {
+              if (!statusPickerTarget) scheduleHoverTooltip(issue, e.currentTarget)
+            }}
+            onMouseLeave={clearHoverTooltip}
+            onClick={(e) => {
+              e.stopPropagation()
+              openStatusPicker(issue, e.currentTarget.getBoundingClientRect())
+            }}
+            className="shrink-0 mr-2 p-0.5 rounded hover:bg-[var(--bg-hover)]"
+          >
+            <StatusIcon statusName={issue.statusName} size={14} />
+          </button>
+        )}
+
+        {/* Title (Linear style: PingFang SC + Inter 500 weight) */}
+        <div className="flex-1 min-w-0 flex items-center gap-2 pr-3">
+          <span
+            className={`text-[var(--fs-base)] font-medium tracking-[-0.006em] truncate ${
+              issue.state === 'CLOSED'
+                ? 'text-[var(--text-secondary)]'
+                : 'text-[var(--text-primary)]'
+            }`}
+          >
+            {issue.title}
+          </span>
+
+          {displayProperties.amp && ampLinks.length > 0 && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                window.rail.openExternal(ampLinks[0])
+              }}
+              className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] text-[10.5px] font-medium hover:opacity-85"
+              title="打开关联 Amp 线程"
+            >
+              <Sparkles className="w-2.5 h-2.5" />
+              <span>Amp</span>
+            </button>
+          )}
+
+          {issue.pendingSync && (
+            <span
+              className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#E5A00D]"
+              title="待同步至 GitHub"
+            />
+          )}
+        </div>
+
+        {/* Minimalist Linear right metadata column */}
+        <div className="shrink-0 flex items-center gap-4 text-[var(--fs-meta)] text-[var(--text-muted)] whitespace-nowrap">
+          {showProgress && (
+            <ProgressRingPill
+              completed={opts.progressCompleted ?? 0}
+              total={opts.progressTotal ?? 0}
+              onClick={
+                opts.children && opts.children.length > 0
+                  ? (e) => {
+                      e.stopPropagation()
+                      openSubIssuePopover(
+                        opts.groupKey,
+                        issue,
+                        opts.children!,
+                        e.currentTarget.getBoundingClientRect()
+                      )
+                    }
+                  : opts.hasChildren
+                    ? (e) => toggleParent(opts.groupKey, issue.issueId, e)
+                    : undefined
+              }
+            />
+          )}
+
+          {displayProperties.repo && (
+            <span
+              className="max-w-[120px] truncate text-[var(--text-muted)]"
+              title={issue.repoNameWithOwner}
+            >
+              {repoShort}
+            </span>
+          )}
+
+          {displayProperties.comments && issue.commentsCount > 0 && (
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              <MessageSquare className="w-3 h-3 opacity-70" />
+              <span>{issue.commentsCount}</span>
+            </span>
+          )}
+
+          {/* Clickable Assignee avatar slot -> Assign to... [A] */}
+          <button
+            ref={(el) => {
+              if (el) assigneeBtnRefs.current.set(issue.projectItemId, el)
+              else assigneeBtnRefs.current.delete(issue.projectItemId)
+            }}
+            type="button"
+            onClick={(e) => openAssigneePicker(issue, e)}
+            className="w-[22px] h-[22px] flex items-center justify-center rounded-full hover:bg-[var(--bg-hover)] shrink-0 transition-colors"
+            title={assignee ? `负责人: ${assignee.login}（点击切换 / A）` : '点击指派负责人 (A)'}
+          >
+            {assignee ? (
+              assignee.avatarUrl ? (
+                <img
+                  src={assignee.avatarUrl}
+                  alt={assignee.login}
+                  className="w-4 h-4 rounded-full object-cover"
+                />
+              ) : (
+                <span className="w-4 h-4 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] text-[9.5px] font-semibold flex items-center justify-center uppercase">
+                  {assignee.login.slice(0, 1)}
+                </span>
+              )
+            ) : (
+              <UnassignedAvatar size={15} />
+            )}
+          </button>
+
+          {displayProperties.updated && (
+            <span className="w-[44px] text-right tabular-nums whitespace-nowrap shrink-0">
+              {formatShortDate(issue.updatedAt)}
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const pickerPriorityOptions = priorityPickerTarget
+    ? (fieldsByProject
+        .get(priorityPickerTarget.issue.projectId)
+        ?.find((f) => f.name.toLowerCase() === 'priority')?.options ?? priorityOptions)
+    : []
+
+  const pickerStatusOptions = statusPickerTarget
+    ? (fieldsByProject
+        .get(statusPickerTarget.issue.projectId)
+        ?.find((f) => f.name.toLowerCase() === 'status')?.options ?? statusOptions)
+    : []
+
+  return (
+    <div
+      onScroll={clearHoverTooltip}
+      className="flex-1 overflow-y-auto py-3 space-y-3.5 relative"
+    >
+      {groups.map((group) => {
+        const isCollapsed = Boolean(collapsedGroups[group.key])
+
+        return (
+          <section key={group.key}>
+            {/* Soft rounded inset Linear group header bar */}
+            <div
+              onClick={() => toggleGroup(group.key)}
+              className="group/hdr sticky top-0 z-10 mx-3 px-4 h-[38px] rounded-[7px] flex items-center justify-between bg-[var(--bg-group)]/95 backdrop-blur-xs cursor-pointer select-none"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0 transition-transform duration-150 ${
+                    isCollapsed ? '-rotate-90' : ''
+                  }`}
+                />
+
+                {group.kind === 'status' ? (
+                  <StatusIcon statusName={group.label} size={14} />
+                ) : group.kind === 'priority' ? (
+                  <PriorityBadge priorityName={group.label} showLabel={false} subtleWhenEmpty />
+                ) : (
+                  <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                )}
+
+                <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
+                  {group.label}
+                </span>
+                <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
+                  {group.matchingCount}
+                </span>
+              </div>
+
+              {project && group.kind === 'status' && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    openCreateIssueModal({ defaultStatus: group.label })
+                  }}
+                  className="p-1 rounded text-[var(--text-muted)] opacity-0 group-hover/hdr:opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-opacity"
+                  title={`在 ${group.label} 下新建任务`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {!isCollapsed && (
+              <div className="py-1">
+                {group.entries.map((entry) => {
+                  const hasChildren = showSubIssues && entry.visibleChildren.length > 0
+                  const parentKey = `${group.key}:${entry.node.issue.issueId}`
+                  const isExpanded = hasChildren && !collapsedParents[parentKey]
+                  const sortedChildren = isExpanded
+                    ? [...entry.visibleChildren].sort((a, b) => compareIssues(a, b, ordering))
+                    : []
+
+                  return (
+                    <div key={`${group.key}-${entry.node.issue.projectItemId}`}>
+                      {renderIssueRow(entry.node.issue, {
+                        groupKey: group.key,
+                        hasChildren,
+                        isExpanded,
+                        dimmed: entry.dimmed,
+                        children: entry.node.children,
+                        progressCompleted: entry.node.progressCompleted,
+                        progressTotal: entry.node.progressTotal
+                      })}
+                      {isExpanded &&
+                        sortedChildren.map((child, idx) =>
+                          renderIssueRow(child, {
+                            groupKey: group.key,
+                            isChild: true,
+                            isLastChild: idx === sortedChildren.length - 1
+                          })
+                        )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        )
+      })}
+
+      {priorityPickerTarget && (
+        <PriorityPicker
+          issue={priorityPickerTarget.issue}
+          priorityOptions={pickerPriorityOptions}
+          anchorRect={priorityPickerTarget.anchorRect}
+          onClose={() => setPriorityPickerTarget(null)}
+          onSelect={(optionId, priorityName) => {
+            const targetIssue = priorityPickerTarget.issue
+            void updatePriority({
+              projectId: targetIssue.projectId,
+              projectItemId: targetIssue.projectItemId,
+              issueId: targetIssue.issueId,
+              priorityOptionId: optionId,
+              priorityName
+            })
+          }}
+        />
+      )}
+
+      {statusHoverTarget &&
+        !statusPickerTarget &&
+        !priorityPickerTarget &&
+        !assigneePickerTarget &&
+        !subIssuePopoverTarget && (
+        <StatusHoverTooltip
+          statusName={statusHoverTarget.issue.statusName}
+          updatedAt={statusHoverTarget.issue.updatedAt}
+          anchorRect={statusHoverTarget.anchorRect}
+        />
+      )}
+
+      {statusPickerTarget && (
+        <StatusPicker
+          issue={statusPickerTarget.issue}
+          statusOptions={pickerStatusOptions}
+          anchorRect={statusPickerTarget.anchorRect}
+          onClose={() => setStatusPickerTarget(null)}
+          onSelect={(optionId, statusName) => {
+            const targetIssue = statusPickerTarget.issue
+            void updateStatus({
+              projectId: targetIssue.projectId,
+              projectItemId: targetIssue.projectItemId,
+              issueId: targetIssue.issueId,
+              statusOptionId: optionId,
+              statusName
+            })
+          }}
+        />
+      )}
+
+      {assigneePickerTarget && (
+        <AssigneePicker
+          issue={assigneePickerTarget.issue}
+          candidates={assigneeCandidates}
+          anchorRect={assigneePickerTarget.anchorRect}
+          onClose={() => setAssigneePickerTarget(null)}
+          onSelect={(assignees) => {
+            const targetIssue = assigneePickerTarget.issue
+            void updateAssignees({
+              projectId: targetIssue.projectId,
+              projectItemId: targetIssue.projectItemId,
+              issueId: targetIssue.issueId,
+              assignees
+            })
+          }}
+        />
+      )}
+
+      {subIssuePopoverTarget && (
+        <SubIssuePopover
+          subIssues={[...subIssuePopoverTarget.subIssues].sort((a, b) =>
+            compareIssues(a, b, ordering)
+          )}
+          anchorRect={subIssuePopoverTarget.anchorRect}
+          isInlineExpanded={!collapsedParents[`${subIssuePopoverTarget.groupKey}:${subIssuePopoverTarget.parentIssue.issueId}`]}
+          onToggleInlineExpand={() =>
+            toggleParent(
+              subIssuePopoverTarget.groupKey,
+              subIssuePopoverTarget.parentIssue.issueId
+            )
+          }
+          onClose={() => setSubIssuePopoverTarget(null)}
+          onSelectSubIssue={(sub) => selectIssue(sub.projectItemId)}
+        />
+      )}
+    </div>
+  )
+}

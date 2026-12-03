@@ -1,0 +1,9 @@
+node_modules
+dist
+out
+.DS_Store
+*.db
+*.db-tmp
+.env
+.env.local
+resources/icon.icns

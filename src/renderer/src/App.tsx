@@ -1,0 +1,392 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import { PanelLeft, RefreshCw } from 'lucide-react'
+import { isCompletedStatus, normalizeStatusKey } from '../../shared/helpers'
+import type { FontSizePreference } from '../../shared/types'
+import { CommandPalette } from './components/CommandPalette'
+import { CreateIssueModal } from './components/CreateIssueModal'
+import { CreateProjectModal } from './components/CreateProjectModal'
+import { IssueBoardView } from './components/IssueBoardView'
+import { IssueDetailDrawer } from './components/IssueDetailDrawer'
+import { IssueListView } from './components/IssueListView'
+import { ProjectHeader } from './components/ProjectHeader'
+import { ProjectActivity } from './components/ProjectActivity'
+import { ProjectOverview } from './components/ProjectOverview'
+import { ProjectPropertiesPanel } from './components/ProjectPropertiesPanel'
+import { SettingsModal } from './components/SettingsModal'
+import { Sidebar } from './components/Sidebar'
+import { useRailStore } from './store/useRailStore'
+
+const FONT_STEPS: FontSizePreference[] = ['sm', 'md', 'lg']
+
+export function App(): React.ReactElement {
+  const {
+    snapshot,
+    activeNav,
+    selectedProjectId,
+    selectedIssueItemId,
+    activeTab,
+    viewLayout,
+    showRightPanel,
+    searchQuery,
+    statusFilter,
+    priorityFilter,
+    showCompleted,
+    init,
+    setSnapshot,
+    syncAll,
+    setActiveTab,
+    setViewLayout,
+    selectIssue,
+    openCreateIssueModal,
+    setCommandPaletteOpen,
+    setFontSize
+  } = useRailStore()
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [windowWidth, setWindowWidth] = useState(window.innerWidth)
+
+  useEffect(() => {
+    void init()
+    const unsubscribe = window.rail.onSyncUpdated((nextSnap) => {
+      setSnapshot(nextSnap)
+    })
+    return () => {
+      unsubscribe()
+    }
+  }, [init, setSnapshot])
+
+  // Apply resolved Light/Dark theme & font size to <html>
+  const resolvedTheme = snapshot?.settings.resolvedTheme ?? 'dark'
+  const fontSize = snapshot?.settings.fontSize ?? 'md'
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', resolvedTheme === 'dark')
+  }, [resolvedTheme])
+
+  useEffect(() => {
+    document.documentElement.dataset.fontSize = fontSize
+  }, [fontSize])
+
+  useEffect(() => {
+    const onResize = (): void => {
+      const w = window.innerWidth
+      setWindowWidth(w)
+      if (w < 680) {
+        setSidebarCollapsed(true)
+      }
+    }
+    window.addEventListener('resize', onResize)
+    onResize()
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  // Linear-style global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const target = e.target as HTMLElement | null
+      const isInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCommandPaletteOpen(true)
+        return
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
+        e.preventDefault()
+        void syncAll()
+        return
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault()
+        setSidebarCollapsed((c) => !c)
+        return
+      }
+
+      if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+')) {
+        e.preventDefault()
+        const idx = FONT_STEPS.indexOf(fontSize)
+        if (idx < FONT_STEPS.length - 1) void setFontSize(FONT_STEPS[idx + 1])
+        return
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key === '-') {
+        e.preventDefault()
+        const idx = FONT_STEPS.indexOf(fontSize)
+        if (idx > 0) void setFontSize(FONT_STEPS[idx - 1])
+        return
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key === '0') {
+        e.preventDefault()
+        void setFontSize('md')
+        return
+      }
+
+      if (e.key === 'Escape') {
+        if (selectedIssueItemId) selectIssue(null)
+        return
+      }
+
+      if (isInput) return
+
+      if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault()
+        openCreateIssueModal()
+      } else if (e.key.toLowerCase() === 'v' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault()
+        setViewLayout(viewLayout === 'board' ? 'list' : 'board')
+        if (activeTab === 'overview' || activeTab === 'activity') setActiveTab('issues')
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    activeTab,
+    fontSize,
+    openCreateIssueModal,
+    selectIssue,
+    selectedIssueItemId,
+    setActiveTab,
+    setCommandPaletteOpen,
+    setFontSize,
+    setViewLayout,
+    syncAll,
+    viewLayout
+  ])
+
+  const project = useMemo(
+    () =>
+      activeNav === 'project'
+        ? snapshot?.projects.find((p) => p.id === selectedProjectId) ?? null
+        : null,
+    [snapshot, selectedProjectId, activeNav]
+  )
+
+  const projectFields = useMemo(
+    () => snapshot?.fields.filter((f) => f.projectId === project?.id) ?? [],
+    [snapshot, project?.id]
+  )
+
+  const statusOptions = useMemo(() => {
+    const field = projectFields.find((f) => f.id === project?.statusFieldId)
+    if (field && field.options.length > 0) return field.options
+    return [
+      { id: 'in_progress', name: 'In Progress' },
+      { id: 'in_review', name: 'In Review' },
+      { id: 'todo', name: 'Todo' },
+      { id: 'backlog', name: 'Backlog' },
+      { id: 'done', name: 'Done' },
+      { id: 'canceled', name: 'Canceled' }
+    ]
+  }, [projectFields, project?.statusFieldId])
+
+  const priorityOptions = useMemo(() => {
+    const field = projectFields.find((f) => f.id === project?.priorityFieldId)
+    return field?.options ?? []
+  }, [projectFields, project?.priorityFieldId])
+
+  const baseIssues = useMemo(() => {
+    const all = snapshot?.issues ?? []
+    if (activeNav === 'all_active') {
+      return all.filter((i) => i.state === 'OPEN' && !isCompletedStatus(i.statusName))
+    }
+    if (activeNav === 'in_progress') {
+      return all.filter((i) => {
+        const k = normalizeStatusKey(i.statusName)
+        return k === 'in_progress' || k === 'in_review'
+      })
+    }
+    return project ? all.filter((i) => i.projectId === project.id) : []
+  }, [snapshot?.issues, activeNav, project])
+
+  const filteredIssues = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return baseIssues.filter((i) => {
+      if (
+        activeNav === 'project' &&
+        !showCompleted &&
+        (i.state === 'CLOSED' || isCompletedStatus(i.statusName))
+      ) {
+        return false
+      }
+      if (statusFilter && i.statusName !== statusFilter) return false
+      if (priorityFilter && i.priorityName !== priorityFilter) return false
+      if (!q) return true
+      return (
+        i.title.toLowerCase().includes(q) ||
+        `#${i.number}`.includes(q) ||
+        i.repoNameWithOwner.toLowerCase().includes(q)
+      )
+    })
+  }, [baseIssues, activeNav, searchQuery, showCompleted, statusFilter, priorityFilter])
+
+  const selectedIssue = useMemo(
+    () => (snapshot?.issues ?? []).find((i) => i.projectItemId === selectedIssueItemId) ?? null,
+    [snapshot?.issues, selectedIssueItemId]
+  )
+
+  const selectedIssueProject = useMemo(
+    () =>
+      selectedIssue
+        ? snapshot?.projects.find((p) => p.id === selectedIssue.projectId) ?? project
+        : project,
+    [selectedIssue, snapshot?.projects, project]
+  )
+
+  const compact = windowWidth < 680
+  const showPropertiesInspector =
+    activeNav === 'project' &&
+    Boolean(project) &&
+    showRightPanel &&
+    !selectedIssue &&
+    windowWidth >= 1020
+
+  const activeAccount = useMemo(() => {
+    const accounts = snapshot?.accounts ?? []
+    if (project) {
+      return accounts.find((a) => a.login === project.accountLogin) ?? null
+    }
+    return accounts.find((a) => a.enabled) ?? accounts[0] ?? null
+  }, [snapshot?.accounts, project])
+
+  const syncing = snapshot?.syncStatus.syncing ?? false
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[var(--bg-shell)] text-[var(--text-primary)] overflow-hidden">
+      {/* 1:1 Linear top window chrome + aligned account bar */}
+      <div className="h-[40px] shrink-0 flex items-center drag-region select-none">
+        <div
+          className={`flex items-center pl-[78px] pr-2 shrink-0 no-drag ${
+            sidebarCollapsed ? '' : 'w-[250px]'
+          }`}
+        >
+          <button
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            className="p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title="收起/展开侧边栏 (⌘\\)"
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex-1 min-w-0 flex items-center justify-between pr-3">
+          <div className="flex items-center min-w-0 no-drag">
+            {activeAccount && (
+              <div className="inline-flex items-center gap-2 h-[26px] px-1 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-primary)] max-w-[240px]">
+                {activeAccount.avatarUrl ? (
+                  <img
+                    src={activeAccount.avatarUrl}
+                    alt={activeAccount.login}
+                    className="w-[18px] h-[18px] rounded-[4px] bg-[var(--bg-elevated)] ring-1 ring-[var(--border-subtle)] shrink-0"
+                  />
+                ) : (
+                  <span className="w-[18px] h-[18px] rounded-[4px] bg-[var(--accent-soft)] ring-1 ring-[var(--border-subtle)] shrink-0" />
+                )}
+                <span className="truncate">{activeAccount.login}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 no-drag">
+            <button
+              onClick={() => void syncAll()}
+              className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+              title="立即同步 GitHub (⌘R)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--accent)]' : ''}`} />
+              {!compact && <span>{syncing ? '同步中' : '同步'}</span>}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main workspace body */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <Sidebar collapsed={sidebarCollapsed} />
+
+        {/* Inset rounded Linear canvas */}
+        <main
+          className={`flex-1 min-w-0 flex flex-col bg-[var(--bg-canvas)] relative overflow-hidden ${
+            compact && sidebarCollapsed
+              ? 'border-t border-[var(--border-subtle)]'
+              : 'mr-2.5 mb-2.5 rounded-[10px] shadow-[var(--shadow-canvas)]'
+          }`}
+        >
+          {selectedIssue && selectedIssueProject ? (
+            <IssueDetailDrawer
+              issue={selectedIssue}
+              project={selectedIssueProject}
+              allProjectIssues={baseIssues}
+              allViewIssues={filteredIssues}
+              statusOptions={statusOptions}
+              priorityOptions={priorityOptions}
+              compact={compact}
+            />
+          ) : (
+            <>
+              <ProjectHeader project={project} activeNav={activeNav} compact={compact} />
+
+              <div className="flex-1 min-h-0 flex overflow-hidden relative">
+                <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+                  {activeNav === 'project' && !project ? (
+                    <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6">
+                      <p className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
+                        正在加载 GitHub Projects...
+                      </p>
+                      <p className="text-[var(--fs-sm)]">
+                        你可以在左侧选择已有项目，或点击「新建」反向创建 GitHub Project
+                      </p>
+                    </div>
+                  ) : activeNav === 'project' && project && activeTab === 'overview' ? (
+                    <ProjectOverview project={project} issues={baseIssues} />
+                  ) : activeNav === 'project' && project && activeTab === 'activity' ? (
+                    <ProjectActivity project={project} issues={baseIssues} />
+                  ) : viewLayout === 'board' ? (
+                    <IssueBoardView
+                      project={project}
+                      issues={filteredIssues}
+                      allProjectIssues={baseIssues}
+                      statusOptions={statusOptions}
+                      priorityOptions={priorityOptions}
+                    />
+                  ) : (
+                    <IssueListView
+                      project={project}
+                      issues={filteredIssues}
+                      fields={snapshot?.fields ?? []}
+                      statusOptions={statusOptions}
+                      priorityOptions={priorityOptions}
+                    />
+                  )}
+                </div>
+
+                {showPropertiesInspector && project && (
+                  <ProjectPropertiesPanel
+                    project={project}
+                    issues={baseIssues}
+                    statusOptions={statusOptions}
+                    repos={snapshot?.repos ?? []}
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </main>
+      </div>
+
+      <CreateIssueModal />
+      <CreateProjectModal />
+      <CommandPalette />
+      <SettingsModal />
+    </div>
+  )
+}
+
+export default App

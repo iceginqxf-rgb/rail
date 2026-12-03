@@ -76,7 +76,7 @@ export function CreateIssueModal(): React.ReactElement | null {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[var(--shadow-popover)] overflow-hidden"
+        className="w-full max-w-lg rounded-xl bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden"
       >
         <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
           <div className="flex items-center gap-2">

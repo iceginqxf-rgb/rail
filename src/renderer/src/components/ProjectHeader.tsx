@@ -271,7 +271,7 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
                 </button>
 
             {displayOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-[312px] rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] p-3 z-50 text-[12px]">
+              <div className="absolute right-0 top-full mt-1.5 w-[312px] rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-3 z-50 text-[12px]">
                 {/* List | Board 2-column switcher */}
                 <div className="grid grid-cols-2 gap-1.5 mb-3">
                   <button

@@ -1060,7 +1060,7 @@ export function IssueDetailDrawer({
                                 </button>
 
                                 {menuOpen && (
-                                  <div className="absolute right-0 top-[30px] w-[236px] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] p-1 z-30">
+                                  <div className="absolute right-0 top-[30px] w-[236px] rounded-[9px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-1 z-30">
                                     {(
                                       [
                                         {

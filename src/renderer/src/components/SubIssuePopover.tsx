@@ -93,7 +93,7 @@ export function SubIssuePopover({
       ref={containerRef}
       onClick={(e) => e.stopPropagation()}
       style={{ left, top, width: popoverWidth }}
-      className="fixed rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] py-1.5 z-50 select-none overflow-hidden"
+      className="fixed rounded-[11px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] py-1.5 z-50 select-none overflow-hidden"
     >
       {/* Top search input row (1:1 Linear "Open sub-issue...") */}
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--border-subtle)]">

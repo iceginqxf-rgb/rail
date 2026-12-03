@@ -33,7 +33,7 @@ export function StatusHoverTooltip({
   return (
     <div
       style={{ left, top, width }}
-      className="pointer-events-none fixed z-50 rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] select-none overflow-hidden"
+      className="pointer-events-none fixed z-50 rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] select-none overflow-hidden"
     >
       <div className="px-3 py-2.5 space-y-2">
         <div className="text-[var(--fs-meta)] font-medium text-[var(--text-primary)]">
@@ -191,7 +191,7 @@ export function StatusPicker({
       ref={containerRef}
       onClick={(e) => e.stopPropagation()}
       style={{ left, top, width: popoverWidth }}
-      className="fixed rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] py-1.5 z-50 select-none"
+      className="fixed rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] py-1.5 z-50 select-none"
     >
       <div className="flex items-center gap-2 px-3 py-1.5 border-b border-[var(--border-subtle)]">
         <input

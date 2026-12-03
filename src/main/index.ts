@@ -4,6 +4,9 @@ import { join } from 'node:path'
 import type {
   CreateIssueInput,
   CreateProjectInput,
+  DockAttachInput,
+  DockOptionsInput,
+  DockState,
   FontSizePreference,
   MergePullRequestInput,
   ThemePreference,
@@ -14,10 +17,12 @@ import type {
 } from '../shared/types'
 import { RailDatabase } from './db'
 import { RailSyncEngine } from './sync-engine'
+import { MacWindowDockManager } from './window-dock'
 
 let mainWindow: BrowserWindow | null = null
 let db: RailDatabase
 let syncEngine: RailSyncEngine
+let dockManager: MacWindowDockManager | null = null
 
 const getResolvedTheme = (): 'light' | 'dark' =>
   nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
@@ -66,6 +71,13 @@ function createWindow(): void {
   } else {
     void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
+
+  dockManager?.dispose()
+  dockManager = new MacWindowDockManager(mainWindow, db, (dockState: DockState) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('rail:dock-updated', dockState)
+    }
+  })
 }
 
 function registerIpc(): void {
@@ -203,10 +215,31 @@ function registerIpc(): void {
     if (!mainWindow) return syncEngine.getSnapshot()
     const currentCompact = db.getAppSettings(getResolvedTheme()).compactMode
     const nextCompact = !currentCompact
+    if (!nextCompact && dockManager?.isDocked()) {
+      dockManager.detach()
+    }
     db.setSetting('compactMode', nextCompact ? 'true' : 'false')
     const [, height] = mainWindow.getSize()
     mainWindow.setSize(nextCompact ? 430 : 1240, height, true)
     return syncEngine.getSnapshot()
+  })
+
+  ipcMain.handle('rail:dock-get-state', () => dockManager?.getState() ?? null)
+  ipcMain.handle('rail:dock-list-apps', async () => {
+    if (!dockManager) return { axTrusted: false, apps: [] }
+    return await dockManager.listRunningApps()
+  })
+  ipcMain.handle('rail:dock-attach', (_e, input: DockAttachInput) => {
+    return dockManager?.attach(input) ?? null
+  })
+  ipcMain.handle('rail:dock-detach', () => {
+    return dockManager?.detach() ?? null
+  })
+  ipcMain.handle('rail:dock-update-options', (_e, opts: DockOptionsInput) => {
+    return dockManager?.updateOptions(opts) ?? null
+  })
+  ipcMain.handle('rail:dock-request-ax', () => {
+    return dockManager?.requestAccessibility() ?? null
   })
 }
 
@@ -246,11 +279,14 @@ void app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow()
+    } else {
+      dockManager?.handleAppActivate()
     }
   })
 })
 
 app.on('before-quit', () => {
+  dockManager?.dispose()
   syncEngine?.stopBackgroundSync()
   db?.close()
 })

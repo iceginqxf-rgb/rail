@@ -5,6 +5,7 @@ import type { FontSizePreference } from '../../shared/types'
 import { CommandPalette } from './components/CommandPalette'
 import { CreateIssueModal } from './components/CreateIssueModal'
 import { CreateProjectModal } from './components/CreateProjectModal'
+import { DockPopover } from './components/DockPopover'
 import { IssueBoardView } from './components/IssueBoardView'
 import { IssueDetailDrawer } from './components/IssueDetailDrawer'
 import { IssueListView } from './components/IssueListView'
@@ -33,6 +34,8 @@ export function App(): React.ReactElement {
     showCompleted,
     init,
     setSnapshot,
+    initDock,
+    setDockState,
     syncAll,
     setActiveTab,
     setViewLayout,
@@ -47,13 +50,18 @@ export function App(): React.ReactElement {
 
   useEffect(() => {
     void init()
-    const unsubscribe = window.rail.onSyncUpdated((nextSnap) => {
+    void initDock()
+    const unsubscribeSync = window.rail.onSyncUpdated((nextSnap) => {
       setSnapshot(nextSnap)
     })
+    const unsubscribeDock = window.rail.onDockUpdated((nextDock) => {
+      setDockState(nextDock)
+    })
     return () => {
-      unsubscribe()
+      unsubscribeSync()
+      unsubscribeDock()
     }
-  }, [init, setSnapshot])
+  }, [init, initDock, setSnapshot, setDockState])
 
   // Apply resolved Light/Dark theme & font size to <html>
   const resolvedTheme = snapshot?.settings.resolvedTheme ?? 'dark'
@@ -295,6 +303,7 @@ export function App(): React.ReactElement {
           </div>
 
           <div className="flex items-center gap-1.5 no-drag">
+            <DockPopover compact={compact} />
             <button
               onClick={() => void syncAll()}
               className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"

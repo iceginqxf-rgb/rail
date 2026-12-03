@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -20,6 +21,36 @@ const iconPngPath = join(resourcesDir, 'icon.png')
 const iconIcnsPath = join(resourcesDir, 'icon.icns')
 const appBundleDir = join(distDir, 'Rail.app')
 const shouldInstall = process.argv.includes('--install')
+
+function resolveSigningIdentity() {
+  const override = process.env.RAIL_SIGN_IDENTITY?.trim()
+  if (override) {
+    return { identity: override, label: 'RAIL_SIGN_IDENTITY' }
+  }
+
+  try {
+    const out = execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], {
+      encoding: 'utf8'
+    })
+    const candidates = []
+    const regex = /^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"/gm
+    for (const match of out.matchAll(regex)) {
+      candidates.push({ hash: match[1], name: match[2] })
+    }
+    const devId = candidates.find((c) => c.name.startsWith('Developer ID Application:'))
+    if (devId) {
+      return { identity: devId.hash, label: devId.name }
+    }
+    const appleDev = candidates.find((c) => c.name.startsWith('Apple Development:'))
+    if (appleDev) {
+      return { identity: appleDev.hash, label: appleDev.name }
+    }
+  } catch {
+    // Fall back to ad-hoc signing when keychain identities are unavailable
+  }
+
+  return { identity: '-', label: 'ad-hoc (-)' }
+}
 
 function run(cmd, args, opts = {}) {
   execFileSync(cmd, args, { stdio: 'inherit', ...opts })
@@ -99,6 +130,14 @@ function assembleAppBundle() {
   mkdirSync(join(appDir, 'resources'), { recursive: true })
   cpSync(iconPngPath, join(appDir, 'resources/icon.png'))
 
+  const nativeDockBin = join(resourcesDir, 'bin/rail-window-dock')
+  const bundledNativeDockBin = join(appDir, 'resources/bin/rail-window-dock')
+  if (existsSync(nativeDockBin)) {
+    mkdirSync(dirname(bundledNativeDockBin), { recursive: true })
+    cpSync(nativeDockBin, bundledNativeDockBin)
+    chmodSync(bundledNativeDockBin, 0o755)
+  }
+
   // Copy only runtime sql.js assets (resolve realpath to dereference pnpm symlinks)
   const sqlJsSrc = realpathSync(join(rootDir, 'node_modules/sql.js'))
   const sqlJsDest = join(appDir, 'node_modules/sql.js')
@@ -125,8 +164,14 @@ function assembleAppBundle() {
     run('/usr/libexec/PlistBuddy', ['-c', cmd, plistPath])
   }
 
-  // Ad-hoc sign & verify
-  run('codesign', ['--force', '--deep', '--sign', '-', appBundleDir])
+  // Sign with stable local Apple certificate when available (preserves TCC grants across rebuilds)
+  const { identity, label } = resolveSigningIdentity()
+  const tsArgs = identity === '-' ? [] : ['--timestamp=none']
+  console.log(`Signing Rail.app using: ${label}`)
+  if (existsSync(bundledNativeDockBin)) {
+    run('codesign', ['--force', ...tsArgs, '--sign', identity, bundledNativeDockBin])
+  }
+  run('codesign', ['--force', '--deep', ...tsArgs, '--sign', identity, appBundleDir])
   run('codesign', ['--verify', '--deep', '--strict', appBundleDir])
 }
 

@@ -2,12 +2,16 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   CreateIssueInput,
   CreateProjectInput,
+  DockAttachInput,
+  DockOptionsInput,
+  DockState,
   FontSizePreference,
   IssueActivityPayload,
   MergePullRequestInput,
   RailComment,
   RailIssue,
   RailSnapshot,
+  RunningAppsResponse,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -56,6 +60,13 @@ export interface RailApi {
   setAlwaysOnTop: (flag: boolean) => Promise<RailSnapshot>
   toggleCompactWidth: () => Promise<RailSnapshot>
   onSyncUpdated: (cb: (snapshot: RailSnapshot) => void) => () => void
+  getDockState: () => Promise<DockState | null>
+  listRunningApps: () => Promise<RunningAppsResponse>
+  attachDock: (input: DockAttachInput) => Promise<DockState | null>
+  detachDock: () => Promise<DockState | null>
+  updateDockOptions: (opts: DockOptionsInput) => Promise<DockState | null>
+  requestDockAccessibility: () => Promise<DockState | null>
+  onDockUpdated: (cb: (state: DockState) => void) => () => void
 }
 
 const api: RailApi = {
@@ -97,6 +108,21 @@ const api: RailApi = {
     ipcRenderer.on('rail:sync-updated', listener)
     return () => {
       ipcRenderer.removeListener('rail:sync-updated', listener)
+    }
+  },
+  getDockState: () => ipcRenderer.invoke('rail:dock-get-state'),
+  listRunningApps: () => ipcRenderer.invoke('rail:dock-list-apps'),
+  attachDock: (input) => ipcRenderer.invoke('rail:dock-attach', input),
+  detachDock: () => ipcRenderer.invoke('rail:dock-detach'),
+  updateDockOptions: (opts) => ipcRenderer.invoke('rail:dock-update-options', opts),
+  requestDockAccessibility: () => ipcRenderer.invoke('rail:dock-request-ax'),
+  onDockUpdated: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: DockState): void => {
+      cb(state)
+    }
+    ipcRenderer.on('rail:dock-updated', listener)
+    return () => {
+      ipcRenderer.removeListener('rail:dock-updated', listener)
     }
   }
 }

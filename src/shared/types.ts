@@ -217,6 +217,50 @@ export interface UpdateIssueAssigneesInput {
 export type ThemePreference = 'system' | 'light' | 'dark'
 export type FontSizePreference = 'sm' | 'md' | 'lg'
 
+export type DockSide = 'left' | 'right'
+export type DockTargetStatus = 'detached' | 'docked' | 'waiting_target' | 'target_hidden'
+
+export interface RunningAppInfo {
+  bundleId: string
+  name: string
+  pid: number
+  hasVisibleWindow: boolean
+  isActive: boolean
+  iconDataUrl: string
+}
+
+export interface RunningAppsResponse {
+  axTrusted: boolean
+  apps: RunningAppInfo[]
+}
+
+export interface DockState {
+  supported: boolean
+  enabled: boolean
+  axTrusted: boolean
+  targetBundleId: string | null
+  targetAppName: string | null
+  side: DockSide
+  autoFitTarget: boolean
+  autoHideWithTarget: boolean
+  dockWidth: number
+  status: DockTargetStatus
+}
+
+export interface DockAttachInput {
+  bundleId: string
+  appName: string
+  side?: DockSide
+  autoFitTarget?: boolean
+  autoHideWithTarget?: boolean
+}
+
+export interface DockOptionsInput {
+  side?: DockSide
+  autoFitTarget?: boolean
+  autoHideWithTarget?: boolean
+}
+
 export interface SyncStatus {
   syncing: boolean
   lastSyncAt: string | null

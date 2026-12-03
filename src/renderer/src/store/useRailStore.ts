@@ -2,12 +2,16 @@ import { create } from 'zustand'
 import type {
   CreateIssueInput,
   CreateProjectInput,
+  DockAttachInput,
+  DockOptionsInput,
+  DockState,
   FontSizePreference,
   MergePullRequestInput,
   RailComment,
   RailLinkedPR,
   RailSnapshot,
   RailTimelineEvent,
+  RunningAppInfo,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -181,6 +185,9 @@ interface RailState {
   loadingCommentsFor: string | null
   projectUpdates: Record<string, ProjectUpdateItem[]>
   projectNotes: Record<string, string>
+  dockState: DockState | null
+  runningApps: RunningAppInfo[]
+  loadingRunningApps: boolean
 
   // Modals
   createIssueOpen: boolean
@@ -250,6 +257,14 @@ interface RailState {
   toggleAlwaysOnTop: () => Promise<void>
   toggleCompactWidth: () => Promise<void>
 
+  initDock: () => Promise<void>
+  setDockState: (state: DockState) => void
+  refreshRunningApps: () => Promise<void>
+  attachToApp: (input: DockAttachInput) => Promise<void>
+  detachFromApp: () => Promise<void>
+  updateDockOptions: (opts: DockOptionsInput) => Promise<void>
+  requestDockAccessibility: () => Promise<void>
+
   openCreateIssueModal: (opts?: { defaultStatus?: string | null; parentId?: string | null }) => void
   closeCreateIssueModal: () => void
   setCreateProjectOpen: (open: boolean) => void
@@ -281,6 +296,9 @@ export const useRailStore = create<RailState>((set, get) => ({
   loadingCommentsFor: null,
   projectUpdates: initialActivityData.projectUpdates,
   projectNotes: initialActivityData.projectNotes,
+  dockState: null,
+  runningApps: [],
+  loadingRunningApps: false,
 
   createIssueOpen: false,
   createIssueDefaultStatus: null,
@@ -550,6 +568,56 @@ export const useRailStore = create<RailState>((set, get) => ({
   toggleCompactWidth: async () => {
     const snap = await window.rail.toggleCompactWidth()
     get().setSnapshot(snap)
+  },
+
+  initDock: async () => {
+    const dockState = await window.rail.getDockState()
+    if (dockState) {
+      set({ dockState })
+    }
+  },
+
+  setDockState: (dockState) => set({ dockState }),
+
+  refreshRunningApps: async () => {
+    set({ loadingRunningApps: true })
+    try {
+      const resp = await window.rail.listRunningApps()
+      set((state) => ({
+        runningApps: resp.apps,
+        dockState: state.dockState ? { ...state.dockState, axTrusted: resp.axTrusted } : state.dockState
+      }))
+    } finally {
+      set({ loadingRunningApps: false })
+    }
+  },
+
+  attachToApp: async (input) => {
+    const dockState = await window.rail.attachDock(input)
+    if (dockState) {
+      set({ dockState })
+    }
+  },
+
+  detachFromApp: async () => {
+    const dockState = await window.rail.detachDock()
+    if (dockState) {
+      set({ dockState })
+    }
+  },
+
+  updateDockOptions: async (opts) => {
+    const dockState = await window.rail.updateDockOptions(opts)
+    if (dockState) {
+      set({ dockState })
+    }
+  },
+
+  requestDockAccessibility: async () => {
+    const dockState = await window.rail.requestDockAccessibility()
+    if (dockState) {
+      set({ dockState })
+    }
   },
 
   openCreateIssueModal: (opts) =>

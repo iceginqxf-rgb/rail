@@ -79,6 +79,8 @@
 
 - **Local-First 本地 SQLite + 乐观 Outbox 队列**
   - 基于 `sql.js`（WASM SQLite）本地持久化；状态流转、优先级、负责人指派、正文编辑与评论先瞬时生效，再通过 Outbox 队列静默双向同步回 GitHub GraphQL。
+- **原生 macOS 指定 App 窗口贴附（伴随模式）**
+  - 基于零外部依赖的原生 Swift `AXObserver` + `CGWindowList` 监听守护进程，可将 Rail 一键贴附到任意运行中的应用（如 Amp、终端或 IDE）左侧或右侧；支持自动收缩目标窗口腾出空间防遮挡、随目标 App 自动显隐、兼容台前调度（Stage Manager）与多屏，以及手动拖离自动解除。
 - **关联 PR 展示与一键合并**
   - 自动发现引用当前 Issue 的 Pull Request，直接呈现 CI 检查状态、来源/目标分支与代码变更统计；支持直接点击 `Ready for review` 解除 Draft，并通过 `Merge` / `Squash and merge` / `Rebase and merge` 一键合并 PR。
 - **多账号零配置发现（`gh` CLI + PAT）**
@@ -90,7 +92,7 @@
   - **归属切换（`A`）**：点击任意头像或按 `A` 弹出 `Assign to...` 面板（`0` 清除、`1`–`9` 快选或输入 `@username` 实时指派）。
   - **优先级调整**：支持列表行、子任务行及详情页快速切换 `No priority / Urgent / High / Medium / Low`。
   - **子任务鱼骨树 & 进度胶囊导航**：列表内 SVG 鱼骨连线，点击进度胶囊（如 `2/12`）弹出 `Open sub-issue...` 搜索导航窗。
-  - **全局命令面板（`⌘K`）**：跨项目搜索、切换视图、触发同步一气呵成。
+  - **全局命令面板（`⌘K`）**：支持顶部范围胶囊切换（`全部 / Issues / Projects / 指令`，按 `Tab` 轮切）、`#编号` 精确直达 Issue、实体按键徽标指令搜索与完整 `↑ / ↓ / ↵ / Esc` 键盘操作。
 - **沉浸式 Issue 二级详情页**
   - 顶部完整父级路径面包屑（`Project › #父级 › #当前编号`）、有子任务时**Sub-issues 置顶并支持行内改状态/优先级/归属**、GitHub 真实 **Activity Timeline** 时间线日志 + 评论卡片、`<details><summary>` 折叠块、防溢出可横向滚动 Markdown 表格，以及关联 Amp 会话线程直达。
 - **反向创建 Project 与私有仓库**
@@ -99,6 +101,10 @@
 ---
 
 ## 快速开始
+
+### 下载安装
+
+可直接前往 [GitHub Releases](https://github.com/iceginqxf-rgb/rail/releases/latest) 下载预构建的 macOS（Apple Silicon）`.dmg` 或 `.zip` 安装包。
 
 ### 环境要求
 
@@ -124,7 +130,7 @@ pnpm dev
 pnpm install:mac
 ```
 
-该命令会自动完成构建、根据 `resources/icon.png` 生成多分辨率 `.icns` 图标、Ad-hoc 签名并安装至 `/Applications/Rail.app`（如果仅需打包到 `dist/Rail.app` 不安装，可运行 `pnpm package:mac`）。
+该命令会自动编译原生 Swift 窗口贴附辅助程序、构建 Electron 应用、根据 `resources/icon.png` 生成多分辨率 `.icns` 图标，自动使用本机可用的 Apple 签名证书签名（以保证重装后 macOS 辅助功能权限持久生效；无本地证书时自动回退 Ad-hoc 签名），并安装至 `/Applications/Rail.app`（仅需打包到 `dist/Rail.app` 不安装可运行 `pnpm package:mac`）。
 
 ---
 
@@ -152,8 +158,9 @@ pnpm install:mac
 │   ├── preload/       # 类型安全的 contextBridge IPC 接口 (window.rail)
 │   ├── renderer/      # React 19 + Tailwind v4 + Zustand 前端工作区
 │   └── shared/        # 前后端共享类型与纯函数（父子树构建、状态归一化等）
+├── native/            # macOS 原生 Swift 窗口贴附监听程序 (mac-window-dock.swift)
 ├── docs/screenshots/  # macOS 真实工作区截图
-├── scripts/           # macOS .app 打包与安装脚本 (package-mac.mjs)
+├── scripts/           # 原生辅助程序编译与 macOS .app 打包脚本 (package-mac.mjs)
 ├── resources/         # 应用图标资源 (icon.svg, icon.png)
 └── tests/             # Vitest 单元测试（SQLite 持久化、Outbox 队列与解析逻辑）
 ```

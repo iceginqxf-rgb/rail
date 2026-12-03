@@ -1,7 +1,7 @@
 {
   "name": "rail",
   "productName": "Rail",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The bridge between humans and AI agents — a local-first, Linear-inspired macOS workspace backed by GitHub Projects v2 to keep long-horizon agentic development in flow.",
   "license": "MIT",
   "homepage": "https://github.com/iceginqxf-rgb/rail",
@@ -24,8 +24,9 @@
   "private": true,
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "build:native": "node scripts/build-native-mac.mjs",
+    "dev": "pnpm build:native && electron-vite dev",
+    "build": "pnpm build:native && electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",

@@ -79,6 +79,8 @@ What's missing for long-running multi-day projects is a **high-speed, distractio
 
 - **Local-First SQLite + Optimistic Outbox Sync**
   - Instant UI updates backed by `sql.js` (WASM SQLite) and an offline-tolerant outbox queue that syncs status, priority, assignees, content, comments, and new issues back to GitHub GraphQL.
+- **Native macOS Attach-to-App Companion Docking**
+  - Dock Rail flush beside any running macOS app (e.g., Amp, terminal, or IDE) powered by a zero-dependency native Swift `AXObserver` + `CGWindowList` helper. Supports `Left / Right` dock side, automatic target window resizing to prevent overlap, auto-hide/show with the target app, Stage-Manager-safe floating layering, persistent custom width, and drag-to-detach.
 - **Linked Pull Requests & One-Click Merge**
   - Automatically discovers pull requests referencing each issue, surfaces CI check status, head/base branches, and diff stats, supports `Merge` / `Squash and merge` / `Rebase and merge` directly from the issue drawer, and promotes Draft PRs via `Ready for review`.
 - **Multi-Account GitHub (`gh` CLI + PAT)**
@@ -90,7 +92,7 @@ What's missing for long-running multi-day projects is a **high-speed, distractio
   - **Assignee Picker (`A`)**: Click any avatar or press `A` to assign/unassign owners (`0`–`9` or `@username`).
   - **Priority Picker**: Switch `No priority / Urgent / High / Medium / Low` from list rows, sub-issues, or the detail rail.
   - **Sub-issue Tree & Quick Jump**: Fishbone SVG parent–child tree in List view plus `Open sub-issue...` searchable popover on progress pills (`done/total`).
-  - **Command Palette (`⌘K`)**: Jump across projects, issues, themes, and sync actions without leaving the keyboard.
+  - **Command Palette (`⌘K`)**: Spotlight-style palette with scope capsule switching (`All / Issues / Projects / Commands`, `Tab` to cycle), `#number` exact issue jumps, searchable commands with macOS keycaps, and full keyboard navigation.
 - **Deep Issue Detail View**
   - Full ancestor breadcrumb trail (`Project › #Parent › #Child`), top-mounted interactive **Sub-issues** section, real GitHub **Activity Timeline** events interleaved with comment cards, collapsible `<details><summary>` accordions, horizontally scrollable Markdown tables, and one-click links to referenced Amp threads.
 - **Reverse Project & Repo Bootstrapping**
@@ -99,6 +101,10 @@ What's missing for long-running multi-day projects is a **high-speed, distractio
 ---
 
 ## Quick Start
+
+### Download
+
+Prebuilt macOS (Apple Silicon) `.dmg` and `.zip` packages are available on [GitHub Releases](https://github.com/iceginqxf-rgb/rail/releases/latest).
 
 ### Prerequisites
 
@@ -124,7 +130,7 @@ pnpm dev
 pnpm install:mac
 ```
 
-This builds the Electron bundle, generates the multi-resolution `.icns` icon from `resources/icon.png`, ad-hoc signs `dist/Rail.app`, and installs `/Applications/Rail.app`. (Use `pnpm package:mac` if you only want `dist/Rail.app` without installing.)
+This compiles the native Swift window-dock helper, builds the Electron bundle, generates the multi-resolution `.icns` icon from `resources/icon.png`, signs `dist/Rail.app` using an available local Apple code-signing certificate (preserving macOS Accessibility permissions across rebuilds, falling back to ad-hoc `-` when none exists), and installs `/Applications/Rail.app`. (Use `pnpm package:mac` if you only want `dist/Rail.app` without installing.)
 
 ---
 
@@ -152,8 +158,9 @@ This builds the Electron bundle, generates the multi-resolution `.icns` icon fro
 │   ├── preload/       # Typed contextBridge IPC API (window.rail)
 │   ├── renderer/      # React 19 + Tailwind v4 + Zustand UI workspace
 │   └── shared/        # Shared TypeScript models & pure tree/status helpers
+├── native/            # Native macOS Swift window-dock helper (mac-window-dock.swift)
 ├── docs/screenshots/  # Real macOS workspace screenshots
-├── scripts/           # macOS .app packager & installer (package-mac.mjs)
+├── scripts/           # Native helper builder & macOS .app packager (package-mac.mjs)
 ├── resources/         # App icon assets (icon.svg, icon.png)
 └── tests/             # Vitest unit tests for SQLite persistence, outbox & helpers
 ```

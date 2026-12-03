@@ -12,6 +12,10 @@
   <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./LICENSE">MIT License</a>
 </p>
 
+<p align="center">
+  <img src="./docs/screenshots/list-view.png" alt="Rail — List view with sub-issue fishbone tree and Project inspector" width="100%" />
+</p>
+
 ---
 
 ## Why Rail?
@@ -25,10 +29,58 @@ What's missing for long-running multi-day projects is a **high-speed, distractio
 
 ---
 
+## Screenshots
+
+### Linked Pull Requests & One-Click Merge
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/issue-merge-pr.png" alt="Linked PR Merge split button, CI checks & Activity timeline" width="100%" />
+      <br />
+      <sub>Merge / Squash / Rebase split button, CI checks &amp; Activity timeline</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/issue-draft-pr.png" alt="Draft PR Ready for review action & rich Markdown comments" width="100%" />
+      <br />
+      <sub>Draft PR &quot;Ready for review&quot; action &amp; rich Markdown comments</sub>
+    </td>
+  </tr>
+</table>
+
+### Kanban Board & Project Inspector
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/board-view.png" alt="3-column Board view grouped by workflow status" width="100%" />
+      <br />
+      <sub>3-column Board view grouped by workflow status</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/board-inspector.png" alt="Board view with Properties, Milestones & Progress burn-up chart" width="100%" />
+      <br />
+      <sub>Board view with Properties, Milestones &amp; Progress burn-up chart</sub>
+    </td>
+  </tr>
+</table>
+
+### 430px Compact Companion Mode
+
+<p align="center">
+  <img src="./docs/screenshots/compact-mode.png" alt="430px Always-on-Top compact companion strip" width="360" />
+  <br />
+  <sub>Narrow <code>430px</code> Always-on-Top strip designed to dock cleanly beside your coding agent or terminal</sub>
+</p>
+
+---
+
 ## Features
 
 - **Local-First SQLite + Optimistic Outbox Sync**
   - Instant UI updates backed by `sql.js` (WASM SQLite) and an offline-tolerant outbox queue that syncs status, priority, assignees, content, comments, and new issues back to GitHub GraphQL.
+- **Linked Pull Requests & One-Click Merge**
+  - Automatically discovers pull requests referencing each issue, surfaces CI check status, head/base branches, and diff stats, supports `Merge` / `Squash and merge` / `Rebase and merge` directly from the issue drawer, and promotes Draft PRs via `Ready for review`.
 - **Multi-Account GitHub (`gh` CLI + PAT)**
   - Automatically discovers all logged-in accounts from local `gh auth status` (including multiple personal/work accounts side by side) and supports manual Personal Access Tokens.
 - **Linear-Crafted macOS Workspace**
@@ -100,6 +152,7 @@ This builds the Electron bundle, generates the multi-resolution `.icns` icon fro
 │   ├── preload/       # Typed contextBridge IPC API (window.rail)
 │   ├── renderer/      # React 19 + Tailwind v4 + Zustand UI workspace
 │   └── shared/        # Shared TypeScript models & pure tree/status helpers
+├── docs/screenshots/  # Real macOS workspace screenshots
 ├── scripts/           # macOS .app packager & installer (package-mac.mjs)
 ├── resources/         # App icon assets (icon.svg, icon.png)
 └── tests/             # Vitest unit tests for SQLite persistence, outbox & helpers
@@ -111,7 +164,8 @@ This builds the Electron bundle, generates the multi-resolution `.icns` icon fro
 
 Rail is actively evolving around one goal: **keeping long-horizon human + agent projects in flow**. Planned additions include:
 
-- [ ] **Agent Activity & PR/CI Signals** — Surface active agent runs, linked PR checks, and review readiness inline on issues.
+- [x] **Linked PR Checks & One-Click Merge** — Inline linked PR cards with CI status, Draft promotion (`Ready for review`), and `Merge / Squash / Rebase` directly in the issue detail drawer.
+- [ ] **Live Agent Run Signals** — Surface active agent runs, heartbeats, and execution status inline on issues.
 - [ ] **Multi-Agent Thread Adapters** — Detect and deep-link sessions across Claude Code, Codex, Amp, and Cursor beyond thread URLs.
 - [ ] **Background Delta Sync & Notifications** — Lightweight webhook/polling delta updates with unobtrusive macOS notifications when an agent finishes or blocks.
 - [ ] **Custom Templates & Acceptance Checklists** — One-click sub-issue decomposition templates tailored for agent execution handoffs.

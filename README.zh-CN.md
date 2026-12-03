@@ -12,6 +12,10 @@
   <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./LICENSE">MIT License</a>
 </p>
 
+<p align="center">
+  <img src="./docs/screenshots/list-view.png" alt="Rail — 列表视图、鱼骨子任务树与项目右侧概览栏" width="100%" />
+</p>
+
 ---
 
 ## 为什么做 Rail？
@@ -25,10 +29,58 @@
 
 ---
 
+## 界面预览
+
+### 关联 PR 审查与一键合并
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/issue-merge-pr.png" alt="关联 PR 一键合并（Merge / Squash / Rebase）、CI 状态与 Activity 时间线" width="100%" />
+      <br />
+      <sub>Issue 详情页直出关联 PR：<code>Merge / Squash / Rebase</code> 下拉合并、CI 检查状态与 Activity 时间线</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/issue-draft-pr.png" alt="Draft PR 一键 Ready for review 与 Markdown 评论卡片" width="100%" />
+      <br />
+      <sub>Draft PR 一键点击 <code>Ready for review</code>，支持丰富 Markdown 验收清单与评论卡片</sub>
+    </td>
+  </tr>
+</table>
+
+### 看板视图与右侧项目概览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/board-view.png" alt="按状态分列的 Board 看板视图" width="100%" />
+      <br />
+      <sub>按工作流状态分列的三栏 Board 看板视图</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/board-inspector.png" alt="Board 看板搭配右侧 Properties、Milestones 与 Progress 燃尽图" width="100%" />
+      <br />
+      <sub>搭配右侧项目 Properties、Milestones 与 Progress 进度趋势曲线</sub>
+    </td>
+  </tr>
+</table>
+
+### `430px` 窄栏伴随模式
+
+<p align="center">
+  <img src="./docs/screenshots/compact-mode.png" alt="430px 窄栏置顶伴随模式" width="360" />
+  <br />
+  <sub><code>430px</code> 窄栏置顶（Always-on-Top）伴随窗口，专为紧贴 Coding Agent 或终端侧边协作打造</sub>
+</p>
+
+---
+
 ## 核心特性
 
 - **Local-First 本地 SQLite + 乐观 Outbox 队列**
   - 基于 `sql.js`（WASM SQLite）本地持久化；状态流转、优先级、负责人指派、正文编辑与评论先瞬时生效，再通过 Outbox 队列静默双向同步回 GitHub GraphQL。
+- **关联 PR 展示与一键合并**
+  - 自动发现引用当前 Issue 的 Pull Request，直接呈现 CI 检查状态、来源/目标分支与代码变更统计；支持直接点击 `Ready for review` 解除 Draft，并通过 `Merge` / `Squash and merge` / `Rebase and merge` 一键合并 PR。
 - **多账号零配置发现（`gh` CLI + PAT）**
   - 自动探测本机 `gh auth status` 中的多个 GitHub 账号（个人/工作账号并行展示），也支持手动添加 PAT 令牌。
 - **Linear 级 macOS 原生质感**
@@ -100,6 +152,7 @@ pnpm install:mac
 │   ├── preload/       # 类型安全的 contextBridge IPC 接口 (window.rail)
 │   ├── renderer/      # React 19 + Tailwind v4 + Zustand 前端工作区
 │   └── shared/        # 前后端共享类型与纯函数（父子树构建、状态归一化等）
+├── docs/screenshots/  # macOS 真实工作区截图
 ├── scripts/           # macOS .app 打包与安装脚本 (package-mac.mjs)
 ├── resources/         # 应用图标资源 (icon.svg, icon.png)
 └── tests/             # Vitest 单元测试（SQLite 持久化、Outbox 队列与解析逻辑）
@@ -111,7 +164,8 @@ pnpm install:mac
 
 围绕「衔接人 + Agent、让长程项目进入开发心流」，后续会继续补齐的实用能力包括：
 
-- [ ] **Agent 执行状态 / PR / CI 信号聚合**：直接在 Issue 行内呈现关联 PR、CI 检查状态与 Agent 运行进展。
+- [x] **关联 PR 与 CI 状态直出 / 一键合并**：在 Issue 详情页内直接展示关联 PR、CI 检查通过状态、Draft 一键 `Ready for review` 以及 `Merge / Squash / Rebase` 合并。
+- [ ] **Agent 运行心跳与实时进度**：直接在 Issue 行内感知正在运行中的 Agent 会话与执行状态。
 - [ ] **更多 Agent 会话适配器**：除 Amp 线程外，自动识别并直达 Claude Code、Codex、Cursor 等长程会话上下文。
 - [ ] **增量同步与轻量通知**：当后台 Agent 完成关键子任务或进入阻塞待验收时提供克制的桌面提醒。
 - [ ] **面向 Agent 交付的拆单模板**：一键按验收标准生成结构化父子 Issue 清单。

@@ -1,8 +1,10 @@
 import type {
   ProjectField,
   ProjectFieldOption,
+  PullRequestMergeMethod,
   RailComment,
   RailIssue,
+  RailLinkedPR,
   RailTimelineEvent,
   RepoSummary
 } from '../shared/types'
@@ -413,9 +415,31 @@ interface RawTimelineNode {
   stateReason?: string | null
   source?: {
     __typename?: string
+    id?: string
     number?: number
     title?: string
     url?: string
+    state?: 'OPEN' | 'CLOSED' | 'MERGED'
+    isDraft?: boolean
+    mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+    mergeStateStatus?: string | null
+    headRefName?: string
+    baseRefName?: string
+    additions?: number
+    deletions?: number
+    changedFiles?: number
+    reviewDecision?: string | null
+    mergedAt?: string | null
+    author?: { login: string; avatarUrl: string } | null
+    commits?: {
+      nodes: Array<{
+        commit?: {
+          statusCheckRollup?: {
+            state?: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' | null
+          } | null
+        } | null
+      } | null>
+    } | null
   } | null
   commit?: {
     oid?: string
@@ -550,6 +574,7 @@ export async function fetchIssueDetails(
   body: string
   comments: RailComment[]
   events: RailTimelineEvent[]
+  linkedPrs: RailLinkedPR[]
 }> {
   interface IssueDetailsResponse {
     node: {
@@ -664,7 +689,33 @@ export async function fetchIssueDetails(
                   source {
                     __typename
                     ... on Issue { number title url }
-                    ... on PullRequest { number title url }
+                    ... on PullRequest {
+                      id
+                      number
+                      title
+                      url
+                      state
+                      isDraft
+                      mergeable
+                      mergeStateStatus
+                      headRefName
+                      baseRefName
+                      additions
+                      deletions
+                      changedFiles
+                      reviewDecision
+                      mergedAt
+                      author { login avatarUrl }
+                      commits(last: 1) {
+                        nodes {
+                          commit {
+                            statusCheckRollup {
+                              state
+                            }
+                          }
+                        }
+                      }
+                    }
                   }
                 }
                 ... on ReferencedEvent {
@@ -744,16 +795,54 @@ export async function fetchIssueDetails(
     })
   }
 
+  const prMap = new Map<string, RailLinkedPR>()
   for (const rawNode of data.node?.timelineItems?.nodes ?? []) {
     if (!rawNode) continue
     const mapped = mapTimelineNode(rawNode)
     if (mapped) events.push(mapped)
+
+    if (rawNode.__typename === 'CrossReferencedEvent') {
+      const src = rawNode.source
+      if (src?.__typename === 'PullRequest' && src.id) {
+        const prId = src.id
+        const rollupState = src.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null
+        prMap.set(prId, {
+          id: prId,
+          number: src.number ?? 0,
+          title: src.title ?? '',
+          url: src.url ?? '',
+          state: src.state ?? 'OPEN',
+          isDraft: Boolean(src.isDraft),
+          mergeable: src.mergeable ?? 'UNKNOWN',
+          mergeStateStatus: src.mergeStateStatus ?? null,
+          headRefName: src.headRefName ?? '',
+          baseRefName: src.baseRefName ?? '',
+          additions: src.additions ?? 0,
+          deletions: src.deletions ?? 0,
+          changedFiles: src.changedFiles ?? 0,
+          reviewDecision: src.reviewDecision ?? null,
+          checksState: rollupState,
+          authorLogin: src.author?.login ?? 'unknown',
+          authorAvatarUrl: src.author?.avatarUrl ?? '',
+          mergedAt: src.mergedAt ?? null
+        })
+      }
+    }
   }
+
+  const stateRank = (s: RailLinkedPR['state']): number =>
+    s === 'OPEN' ? 0 : s === 'MERGED' ? 1 : 2
+
+  const linkedPrs = Array.from(prMap.values()).sort((a, b) => {
+    const rDiff = stateRank(a.state) - stateRank(b.state)
+    return rDiff !== 0 ? rDiff : b.number - a.number
+  })
 
   return {
     body: data.node?.body ?? '',
     comments,
-    events
+    events,
+    linkedPrs
   }
 }
 
@@ -1233,4 +1322,46 @@ export async function addIssueComment(
     createdAt: node.createdAt,
     updatedAt: node.updatedAt
   }
+}
+
+export async function mergePullRequest(
+  token: string,
+  pullRequestId: string,
+  mergeMethod: PullRequestMergeMethod
+): Promise<{ state: string; mergedAt: string | null }> {
+  const data = await graphqlRequest<{
+    mergePullRequest: {
+      pullRequest: {
+        state: string
+        mergedAt: string | null
+      }
+    }
+  }>(
+    token,
+    `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+      mergePullRequest(input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }) {
+        pullRequest {
+          state
+          mergedAt
+        }
+      }
+    }`,
+    { pullRequestId, mergeMethod }
+  )
+  return data.mergePullRequest.pullRequest
+}
+
+export async function markPullRequestReady(token: string, pullRequestId: string): Promise<void> {
+  await graphqlRequest(
+    token,
+    `mutation($pullRequestId: ID!) {
+      markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) {
+        pullRequest {
+          id
+          isDraft
+        }
+      }
+    }`,
+    { pullRequestId }
+  )
 }

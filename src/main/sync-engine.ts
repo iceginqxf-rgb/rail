@@ -3,6 +3,7 @@ import type {
   CreateIssueInput,
   CreateProjectInput,
   IssueActivityPayload,
+  MergePullRequestInput,
   RailComment,
   RailIssue,
   RailSnapshot,
@@ -27,6 +28,8 @@ import {
   fetchViewerProjects,
   fetchViewerRepos,
   GitHubGraphQLError,
+  markPullRequestReady,
+  mergePullRequest,
   setIssueState,
   updateIssueAssignees,
   updateIssueContent,
@@ -268,7 +271,7 @@ export class RailSyncEngine {
 
   async loadIssueComments(accountLogin: string, issueId: string): Promise<IssueActivityPayload> {
     if (issueId.startsWith('temp-')) {
-      return { comments: this.db.listIssueComments(issueId), events: [] }
+      return { comments: this.db.listIssueComments(issueId), events: [], linkedPrs: [] }
     }
     try {
       const details = await this.withToken(accountLogin, (token) =>
@@ -276,10 +279,28 @@ export class RailSyncEngine {
       )
       this.db.replaceIssueComments(issueId, details.comments)
       this.emitSnapshot()
-      return { comments: details.comments, events: details.events }
+      return { comments: details.comments, events: details.events, linkedPrs: details.linkedPrs }
     } catch {
-      return { comments: this.db.listIssueComments(issueId), events: [] }
+      return { comments: this.db.listIssueComments(issueId), events: [], linkedPrs: [] }
     }
+  }
+
+  async mergePullRequest(input: MergePullRequestInput): Promise<IssueActivityPayload> {
+    await this.withToken(input.accountLogin, (token) =>
+      mergePullRequest(token, input.pullRequestId, input.mergeMethod)
+    )
+    const refreshed = await this.loadIssueComments(input.accountLogin, input.issueId)
+    void this.syncProject(input.projectId)
+    return refreshed
+  }
+
+  async markPullRequestReady(
+    accountLogin: string,
+    issueId: string,
+    pullRequestId: string
+  ): Promise<IssueActivityPayload> {
+    await this.withToken(accountLogin, (token) => markPullRequestReady(token, pullRequestId))
+    return await this.loadIssueComments(accountLogin, issueId)
   }
 
   // ---- Optimistic Mutations + Outbox ----

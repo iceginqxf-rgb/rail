@@ -3,7 +3,9 @@ import type {
   CreateIssueInput,
   CreateProjectInput,
   FontSizePreference,
+  MergePullRequestInput,
   RailComment,
+  RailLinkedPR,
   RailSnapshot,
   RailTimelineEvent,
   ThemePreference,
@@ -175,6 +177,7 @@ interface RailState {
   showCompleted: boolean
   commentsByIssueId: Record<string, RailComment[]>
   timelineByIssueId: Record<string, RailTimelineEvent[]>
+  linkedPrsByIssueId: Record<string, RailLinkedPR[]>
   loadingCommentsFor: string | null
   projectUpdates: Record<string, ProjectUpdateItem[]>
   projectNotes: Record<string, string>
@@ -221,6 +224,12 @@ interface RailState {
   updatePriority: (input: UpdateIssuePriorityInput) => Promise<void>
   updateAssignees: (input: UpdateIssueAssigneesInput) => Promise<void>
   updateIssueContent: (input: UpdateIssueContentInput) => Promise<void>
+  mergePullRequest: (input: MergePullRequestInput) => Promise<void>
+  markPullRequestReady: (
+    accountLogin: string,
+    issueId: string,
+    pullRequestId: string
+  ) => Promise<void>
   createIssue: (input: CreateIssueInput) => Promise<void>
   addComment: (accountLogin: string, issueId: string, body: string) => Promise<void>
   createProject: (input: CreateProjectInput) => Promise<{ projectId: string; url: string }>
@@ -268,6 +277,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   showCompleted: true,
   commentsByIssueId: {},
   timelineByIssueId: {},
+  linkedPrsByIssueId: {},
   loadingCommentsFor: null,
   projectUpdates: initialActivityData.projectUpdates,
   projectNotes: initialActivityData.projectNotes,
@@ -415,6 +425,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       set((s) => ({
         commentsByIssueId: { ...s.commentsByIssueId, [issueId]: payload.comments },
         timelineByIssueId: { ...s.timelineByIssueId, [issueId]: payload.events },
+        linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: payload.linkedPrs },
         loadingCommentsFor: s.loadingCommentsFor === issueId ? null : s.loadingCommentsFor
       }))
     } catch {
@@ -422,6 +433,24 @@ export const useRailStore = create<RailState>((set, get) => ({
         loadingCommentsFor: s.loadingCommentsFor === issueId ? null : s.loadingCommentsFor
       }))
     }
+  },
+
+  mergePullRequest: async (input) => {
+    const payload = await window.rail.mergePullRequest(input)
+    set((s) => ({
+      commentsByIssueId: { ...s.commentsByIssueId, [input.issueId]: payload.comments },
+      timelineByIssueId: { ...s.timelineByIssueId, [input.issueId]: payload.events },
+      linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [input.issueId]: payload.linkedPrs }
+    }))
+  },
+
+  markPullRequestReady: async (accountLogin, issueId, pullRequestId) => {
+    const payload = await window.rail.markPullRequestReady(accountLogin, issueId, pullRequestId)
+    set((s) => ({
+      commentsByIssueId: { ...s.commentsByIssueId, [issueId]: payload.comments },
+      timelineByIssueId: { ...s.timelineByIssueId, [issueId]: payload.events },
+      linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: payload.linkedPrs }
+    }))
   },
 
   updateStatus: async (input) => {

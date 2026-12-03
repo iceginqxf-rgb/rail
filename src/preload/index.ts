@@ -4,6 +4,7 @@ import type {
   CreateProjectInput,
   FontSizePreference,
   IssueActivityPayload,
+  MergePullRequestInput,
   RailComment,
   RailIssue,
   RailSnapshot,
@@ -19,6 +20,12 @@ export interface RailApi {
   syncAll: () => Promise<RailSnapshot>
   syncProject: (projectId: string) => Promise<RailSnapshot>
   loadComments: (accountLogin: string, issueId: string) => Promise<IssueActivityPayload>
+  mergePullRequest: (input: MergePullRequestInput) => Promise<IssueActivityPayload>
+  markPullRequestReady: (
+    accountLogin: string,
+    issueId: string,
+    pullRequestId: string
+  ) => Promise<IssueActivityPayload>
   updateStatus: (input: UpdateIssueStatusInput) => Promise<RailSnapshot>
   updatePriority: (input: UpdateIssuePriorityInput) => Promise<RailSnapshot>
   updateAssignees: (input: UpdateIssueAssigneesInput) => Promise<RailSnapshot>
@@ -57,6 +64,9 @@ const api: RailApi = {
   syncProject: (projectId) => ipcRenderer.invoke('rail:sync-project', projectId),
   loadComments: (accountLogin, issueId) =>
     ipcRenderer.invoke('rail:load-comments', accountLogin, issueId),
+  mergePullRequest: (input) => ipcRenderer.invoke('rail:merge-pr', input),
+  markPullRequestReady: (accountLogin, issueId, pullRequestId) =>
+    ipcRenderer.invoke('rail:mark-pr-ready', accountLogin, issueId, pullRequestId),
   updateStatus: (input) => ipcRenderer.invoke('rail:update-status', input),
   updatePriority: (input) => ipcRenderer.invoke('rail:update-priority', input),
   updateAssignees: (input) => ipcRenderer.invoke('rail:update-assignees', input),

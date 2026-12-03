@@ -113,9 +113,41 @@ export interface RailTimelineEvent {
   createdAt: string
 }
 
+export type PullRequestMergeMethod = 'MERGE' | 'SQUASH' | 'REBASE'
+
+export interface RailLinkedPR {
+  id: string
+  number: number
+  title: string
+  url: string
+  state: 'OPEN' | 'CLOSED' | 'MERGED'
+  isDraft: boolean
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+  mergeStateStatus: string | null
+  headRefName: string
+  baseRefName: string
+  additions: number
+  deletions: number
+  changedFiles: number
+  reviewDecision: string | null
+  checksState: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' | null
+  authorLogin: string
+  authorAvatarUrl: string
+  mergedAt: string | null
+}
+
+export interface MergePullRequestInput {
+  accountLogin: string
+  projectId: string
+  issueId: string
+  pullRequestId: string
+  mergeMethod: PullRequestMergeMethod
+}
+
 export interface IssueActivityPayload {
   comments: RailComment[]
   events: RailTimelineEvent[]
+  linkedPrs: RailLinkedPR[]
 }
 
 export interface RepoSummary {

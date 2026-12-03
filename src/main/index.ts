@@ -5,6 +5,7 @@ import type {
   CreateIssueInput,
   CreateProjectInput,
   FontSizePreference,
+  MergePullRequestInput,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -83,6 +84,17 @@ function registerIpc(): void {
   ipcMain.handle('rail:load-comments', async (_e, accountLogin: string, issueId: string) => {
     return await syncEngine.loadIssueComments(accountLogin, issueId)
   })
+
+  ipcMain.handle('rail:merge-pr', async (_e, input: MergePullRequestInput) => {
+    return await syncEngine.mergePullRequest(input)
+  })
+
+  ipcMain.handle(
+    'rail:mark-pr-ready',
+    async (_e, accountLogin: string, issueId: string, pullRequestId: string) => {
+      return await syncEngine.markPullRequestReady(accountLogin, issueId, pullRequestId)
+    }
+  )
 
   ipcMain.handle('rail:update-status', (_e, input: UpdateIssueStatusInput) => {
     syncEngine.updateIssueStatus(input)

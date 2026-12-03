@@ -1,14 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowUp,
   Box,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ExternalLink,
   FolderGit2,
   GitCommitHorizontal,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
   Link2,
+  Loader2,
   Pencil,
   Plus,
   RotateCcw,
@@ -23,6 +29,7 @@ import type {
   IssueAssignee,
   IssueLabel,
   ProjectFieldOption,
+  PullRequestMergeMethod,
   RailComment,
   RailIssue,
   RailProject,
@@ -78,8 +85,11 @@ export function IssueDetailDrawer({
     updateIssueContent,
     createIssue,
     addComment,
+    mergePullRequest,
+    markPullRequestReady,
     commentsByIssueId,
     timelineByIssueId,
+    linkedPrsByIssueId,
     loadingCommentsFor
   } = useRailStore()
 
@@ -94,6 +104,10 @@ export function IssueDetailDrawer({
   const [subsCollapsed, setSubsCollapsed] = useState(false)
   const [hideCompletedSubs, setHideCompletedSubs] = useState(false)
   const [commentDraft, setCommentDraft] = useState('')
+  const [mergeMethodByPr, setMergeMethodByPr] = useState<Record<string, PullRequestMergeMethod>>({})
+  const [openMergeMenuPrId, setOpenMergeMenuPrId] = useState<string | null>(null)
+  const [prBusyId, setPrBusyId] = useState<string | null>(null)
+  const [prErrorById, setPrErrorById] = useState<Record<string, string>>({})
   const [priorityTarget, setPriorityTarget] = useState<{
     issue: RailIssue
     anchorRect: DOMRect
@@ -152,8 +166,18 @@ export function IssueDetailDrawer({
     setStatusTarget(null)
     setAssigneeTarget(null)
     setSubIssuePopoverAnchor(null)
+    setOpenMergeMenuPrId(null)
+    setPrBusyId(null)
+    setPrErrorById({})
     clearStatusHover()
   }, [issue.projectItemId, issue.title, issue.body])
+
+  useEffect(() => {
+    if (!openMergeMenuPrId) return
+    const onMouseDown = () => setOpenMergeMenuPrId(null)
+    window.addEventListener('mousedown', onMouseDown)
+    return () => window.removeEventListener('mousedown', onMouseDown)
+  }, [openMergeMenuPrId])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -243,7 +267,53 @@ export function IssueDetailDrawer({
 
   const comments = commentsByIssueId[issue.issueId] ?? []
   const timelineEvents = timelineByIssueId[issue.issueId] ?? []
+  const linkedPrs = linkedPrsByIssueId[issue.issueId] ?? []
   const isLoadingComments = loadingCommentsFor === issue.issueId
+
+  const handleMergePr = async (prId: string, method: PullRequestMergeMethod): Promise<void> => {
+    setOpenMergeMenuPrId(null)
+    setPrBusyId(prId)
+    setPrErrorById((prev) => {
+      const next = { ...prev }
+      delete next[prId]
+      return next
+    })
+    try {
+      await mergePullRequest({
+        accountLogin: issue.accountLogin,
+        projectId: project.id,
+        issueId: issue.issueId,
+        pullRequestId: prId,
+        mergeMethod: method
+      })
+    } catch (err) {
+      setPrErrorById((prev) => ({
+        ...prev,
+        [prId]: err instanceof Error ? err.message : String(err)
+      }))
+    } finally {
+      setPrBusyId((cur) => (cur === prId ? null : cur))
+    }
+  }
+
+  const handleMarkPrReady = async (prId: string): Promise<void> => {
+    setPrBusyId(prId)
+    setPrErrorById((prev) => {
+      const next = { ...prev }
+      delete next[prId]
+      return next
+    })
+    try {
+      await markPullRequestReady(issue.accountLogin, issue.issueId, prId)
+    } catch (err) {
+      setPrErrorById((prev) => ({
+        ...prev,
+        [prId]: err instanceof Error ? err.message : String(err)
+      }))
+    } finally {
+      setPrBusyId((cur) => (cur === prId ? null : cur))
+    }
+  }
 
   const activityFeed = useMemo(() => {
     type FeedItem =
@@ -874,6 +944,225 @@ export function IssueDetailDrawer({
               </section>
             )}
 
+            {/* Linked Pull Requests & One-click Merge section */}
+            {linkedPrs.length > 0 && (
+              <section className="pt-6 border-t border-[var(--border-subtle)] space-y-3 min-w-0 max-w-full">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
+                    Pull Requests
+                  </h2>
+                  <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
+                    {linkedPrs.length}
+                  </span>
+                </div>
+
+                <div className="space-y-2.5 min-w-0 max-w-full">
+                  {linkedPrs.map((pr) => {
+                    const selectedMethod = mergeMethodByPr[pr.id] ?? 'MERGE'
+                    const busy = prBusyId === pr.id
+                    const errMsg = prErrorById[pr.id]
+                    const menuOpen = openMergeMenuPrId === pr.id
+                    const methodLabel =
+                      selectedMethod === 'SQUASH'
+                        ? 'Squash'
+                        : selectedMethod === 'REBASE'
+                          ? 'Rebase'
+                          : 'Merge'
+                    const hasConflict = pr.mergeable === 'CONFLICTING'
+
+                    return (
+                      <div
+                        key={pr.id}
+                        className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] px-4 py-3 space-y-2 min-w-0 max-w-full"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() => pr.url && void window.rail.openExternal(pr.url)}
+                            className="flex items-center gap-2 min-w-0 text-left group/pr"
+                            title="在 GitHub 中打开 PR"
+                          >
+                            {pr.state === 'MERGED' ? (
+                              <GitMerge className="w-3.5 h-3.5 text-[#8957E5] shrink-0" />
+                            ) : pr.state === 'CLOSED' ? (
+                              <GitPullRequestClosed className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                            ) : pr.isDraft ? (
+                              <GitPullRequest className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                            ) : (
+                              <GitPullRequest className="w-3.5 h-3.5 text-[#3FB950] shrink-0" />
+                            )}
+                            <span className="text-[var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0">
+                              #{pr.number}
+                            </span>
+                            <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] group-hover/pr:underline truncate">
+                              {pr.title}
+                            </span>
+                          </button>
+
+                          <div className="shrink-0 relative flex items-center gap-1.5">
+                            {pr.state === 'MERGED' ? (
+                              <span className="inline-flex items-center gap-1 h-[24px] px-2 rounded-full bg-[#8957E5]/14 text-[#8957E5] text-[var(--fs-xs)] font-medium">
+                                <GitMerge className="w-3 h-3" />
+                                <span>Merged</span>
+                              </span>
+                            ) : pr.state === 'CLOSED' ? (
+                              <span className="inline-flex items-center h-[24px] px-2 rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] text-[var(--fs-xs)] font-medium">
+                                Closed
+                              </span>
+                            ) : pr.isDraft ? (
+                              <>
+                                <span className="inline-flex items-center h-[24px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[var(--fs-xs)] font-medium">
+                                  Draft
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleMarkPrReady(pr.id)}
+                                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-[var(--fs-meta)] font-semibold disabled:opacity-50 transition-colors"
+                                >
+                                  {busy && <Loader2 className="w-3 h-3 animate-spin" />}
+                                  <span>Ready for review</span>
+                                </button>
+                              </>
+                            ) : (
+                              <div
+                                className="relative inline-flex items-center"
+                                onMouseDown={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  disabled={busy || hasConflict}
+                                  onClick={() => void handleMergePr(pr.id, selectedMethod)}
+                                  className="inline-flex items-center gap-1.5 h-[26px] pl-2.5 pr-2 rounded-l-[6px] bg-[#2EA043] hover:bg-[#3FB950] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] text-white text-[var(--fs-meta)] font-semibold disabled:opacity-45 transition-colors"
+                                  title={
+                                    hasConflict
+                                      ? '存在合并冲突，请先在仓库中解决冲突'
+                                      : `使用 ${methodLabel} 合并 PR #${pr.number}`
+                                  }
+                                >
+                                  {busy ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <GitMerge className="w-3 h-3" />
+                                  )}
+                                  <span>{methodLabel}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setOpenMergeMenuPrId((cur) => (cur === pr.id ? null : pr.id))
+                                  }
+                                  className="inline-flex items-center justify-center w-[22px] h-[26px] rounded-r-[6px] bg-[#2EA043] hover:bg-[#3FB950] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] border-l border-white/25 text-white disabled:opacity-45 transition-colors"
+                                  title="切换合并方式"
+                                >
+                                  <ChevronDown className="w-3 h-3" />
+                                </button>
+
+                                {menuOpen && (
+                                  <div className="absolute right-0 top-[30px] w-[236px] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] p-1 z-30">
+                                    {(
+                                      [
+                                        {
+                                          method: 'MERGE' as PullRequestMergeMethod,
+                                          title: 'Merge commit',
+                                          desc: '保留分支完整提交历史（默认）'
+                                        },
+                                        {
+                                          method: 'SQUASH' as PullRequestMergeMethod,
+                                          title: 'Squash and merge',
+                                          desc: '压缩为 1 条干净提交记录'
+                                        },
+                                        {
+                                          method: 'REBASE' as PullRequestMergeMethod,
+                                          title: 'Rebase and merge',
+                                          desc: '线性重放各条提交，无 merge 节点'
+                                        }
+                                      ] as const
+                                    ).map((opt) => (
+                                      <button
+                                        key={opt.method}
+                                        type="button"
+                                        onClick={() => {
+                                          setMergeMethodByPr((prev) => ({
+                                            ...prev,
+                                            [pr.id]: opt.method
+                                          }))
+                                          setOpenMergeMenuPrId(null)
+                                        }}
+                                        className="w-full px-2.5 py-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] text-left flex items-start justify-between gap-2 transition-colors"
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)]">
+                                            {opt.title}
+                                          </div>
+                                          <div className="text-[var(--fs-xs)] text-[var(--text-muted)]">
+                                            {opt.desc}
+                                          </div>
+                                        </div>
+                                        {selectedMethod === opt.method && (
+                                          <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 mt-0.5" />
+                                        )}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fs-meta)] text-[var(--text-muted)]">
+                          {pr.headRefName && pr.baseRefName && (
+                            <span className="font-mono text-[var(--fs-xs)] text-[var(--text-secondary)] truncate max-w-[320px]">
+                              {pr.headRefName} → {pr.baseRefName}
+                            </span>
+                          )}
+                          <span className="tabular-nums">
+                            <span className="text-[#3FB950]">+{pr.additions}</span>{' '}
+                            <span className="text-rose-400">-{pr.deletions}</span> · {pr.changedFiles}{' '}
+                            files
+                          </span>
+
+                          {pr.checksState === 'SUCCESS' && (
+                            <span className="inline-flex items-center gap-1 text-[#3FB950]">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Checks passed</span>
+                            </span>
+                          )}
+                          {(pr.checksState === 'PENDING' || pr.checksState === 'EXPECTED') && (
+                            <span className="inline-flex items-center gap-1 text-[#E5A00D]">
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <span>Checks running</span>
+                            </span>
+                          )}
+                          {(pr.checksState === 'FAILURE' || pr.checksState === 'ERROR') && (
+                            <span className="inline-flex items-center gap-1 text-rose-400">
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>Checks failed</span>
+                            </span>
+                          )}
+
+                          {hasConflict && (
+                            <span className="inline-flex items-center gap-1 text-rose-400">
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>Merge conflicts</span>
+                            </span>
+                          )}
+                        </div>
+
+                        {errMsg && (
+                          <div className="text-[var(--fs-xs)] text-rose-400 pt-1 break-words">
+                            {errMsg}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Activity Timeline & Comment Cards section */}
             <section className="pt-6 border-t border-[var(--border-subtle)] space-y-4 min-w-0 max-w-full">
               <div className="flex items-center justify-between">
@@ -1249,6 +1538,47 @@ export function IssueDetailDrawer({
                 )}
               </div>
             </section>
+
+            {/* Linked Pull Requests summary */}
+            {linkedPrs.length > 0 && (
+              <section className="space-y-2">
+                <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
+                  Pull Requests
+                </div>
+                <div className="space-y-1">
+                  {linkedPrs.map((pr) => (
+                    <button
+                      key={`side-pr-${pr.id}`}
+                      type="button"
+                      onClick={() => pr.url && void window.rail.openExternal(pr.url)}
+                      className="w-full h-[28px] px-2 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
+                      title={pr.title}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        {pr.state === 'MERGED' ? (
+                          <GitMerge className="w-3.5 h-3.5 text-[#8957E5] shrink-0" />
+                        ) : pr.state === 'CLOSED' ? (
+                          <GitPullRequestClosed className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                        ) : (
+                          <GitPullRequest
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              pr.isDraft ? 'text-[var(--text-muted)]' : 'text-[#3FB950]'
+                            }`}
+                          />
+                        )}
+                        <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] tabular-nums shrink-0">
+                          #{pr.number}
+                        </span>
+                        <span className="text-[var(--fs-meta)] text-[var(--text-secondary)] truncate">
+                          {pr.title}
+                        </span>
+                      </span>
+                      <ExternalLink className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
           </aside>
         )}
       </div>

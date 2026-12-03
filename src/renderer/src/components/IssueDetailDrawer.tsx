@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUp,
   Box,
   Check,
@@ -420,15 +421,24 @@ export function IssueDetailDrawer({
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
       {/* Linear Secondary Page Top Breadcrumb Bar (full ancestor path) */}
-      <header className="h-[46px] shrink-0 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 bg-[var(--bg-canvas)] select-none">
-        <div className="flex items-center gap-2 min-w-0">
+      <header
+        className={`h-[46px] shrink-0 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-canvas)] select-none ${
+          compact ? 'px-3 gap-2' : 'px-5 gap-3'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             onClick={() => selectIssue(null)}
             className="inline-flex items-center gap-1.5 min-w-0 hover:opacity-85 transition-opacity shrink-0"
             title="返回列表 (Esc)"
           >
+            {compact && <ArrowLeft className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />}
             <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
-            <span className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate max-w-[160px]">
+            <span
+              className={`inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate ${
+                compact ? 'max-w-[100px]' : 'max-w-[160px]'
+              }`}
+            >
               {project.title}
             </span>
           </button>
@@ -452,9 +462,11 @@ export function IssueDetailDrawer({
             {issue.number > 0 ? `#${issue.number}` : '同步中'}
           </span>
 
-          <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
-            {issue.title}
-          </span>
+          {!compact && (
+            <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
+              {issue.title}
+            </span>
+          )}
 
           {issue.pendingSync && (
             <span className="text-[var(--fs-xs)] px-1.5 py-0.5 rounded-full bg-amber-500/12 text-[#E5A00D] font-medium shrink-0">
@@ -474,7 +486,7 @@ export function IssueDetailDrawer({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {currentIdx >= 0 && (
+          {!compact && currentIdx >= 0 && (
             <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums mr-1">
               {currentIdx + 1} / {navList.length}
             </span>
@@ -513,8 +525,8 @@ export function IssueDetailDrawer({
         {/* Left spacious document pane */}
         <div className="flex-1 min-w-0 overflow-y-auto bg-[var(--bg-canvas)]">
           <div
-            className={`max-w-[820px] mx-auto space-y-7 ${
-              compact ? 'px-5 py-6' : 'px-12 py-10'
+            className={`max-w-[820px] mx-auto ${
+              compact ? 'px-4 py-5 space-y-5' : 'px-12 py-10 space-y-7'
             }`}
           >
             {/* Title + subtle Sub-issue of breadcrumb */}
@@ -532,12 +544,16 @@ export function IssueDetailDrawer({
                       setEditingTitle(false)
                     }
                   }}
-                  className="w-full px-2.5 py-1.5 -mx-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[calc(var(--fs-title)+9px)] font-semibold tracking-[-0.02em] leading-[1.3] text-[var(--text-primary)] focus:outline-none"
+                  className={`w-full px-2.5 py-1.5 -mx-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-strong)] font-semibold tracking-[-0.02em] leading-[1.3] text-[var(--text-primary)] focus:outline-none ${
+                    compact ? 'text-[19px]' : 'text-[calc(var(--fs-title)+9px)]'
+                  }`}
                 />
               ) : (
                 <h1
                   onClick={() => setEditingTitle(true)}
-                  className="text-[calc(var(--fs-title)+9px)] font-semibold tracking-[-0.02em] leading-[1.3] text-[var(--text-primary)] cursor-text hover:bg-[var(--bg-hover)] rounded-[7px] px-2 -mx-2 py-1 transition-colors"
+                  className={`font-semibold tracking-[-0.02em] leading-[1.3] text-[var(--text-primary)] cursor-text hover:bg-[var(--bg-hover)] rounded-[7px] px-2 -mx-2 py-1 transition-colors ${
+                    compact ? 'text-[19px]' : 'text-[calc(var(--fs-title)+9px)]'
+                  }`}
                   title="点击编辑标题"
                 >
                   {issue.title}
@@ -545,17 +561,21 @@ export function IssueDetailDrawer({
               )}
 
               {parentIssue && (
-                <div className="inline-flex items-center gap-2 text-[var(--fs-ui)] text-[var(--text-muted)]">
+                <div className="flex flex-wrap items-center gap-2 text-[var(--fs-ui)] text-[var(--text-muted)] min-w-0">
                   <button
                     onClick={() => selectIssue(parentIssue.projectItemId)}
-                    className="inline-flex items-center gap-2 hover:text-[var(--text-primary)] transition-colors"
+                    className="inline-flex items-center gap-2 hover:text-[var(--text-primary)] transition-colors min-w-0 max-w-full"
                   >
-                    <span>Sub-issue of</span>
+                    <span className="shrink-0">Sub-issue of</span>
                     <StatusIcon statusName={parentIssue.statusName} size={13} />
-                    <span className="tabular-nums font-medium text-[var(--text-id)]">
+                    <span className="tabular-nums font-medium text-[var(--text-id)] shrink-0">
                       #{parentIssue.number}
                     </span>
-                    <span className="truncate max-w-[360px] text-[var(--text-secondary)]">
+                    <span
+                      className={`truncate text-[var(--text-secondary)] ${
+                        compact ? 'max-w-full' : 'max-w-[360px]'
+                      }`}
+                    >
                       {parentIssue.title}
                     </span>
                   </button>
@@ -580,9 +600,9 @@ export function IssueDetailDrawer({
                 </div>
               )}
 
-              {/* Compact-mode quick status & priority bar */}
+              {/* Compact-mode quick Status / Priority / Assignee / Labels bar */}
               {compact && (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   <button
                     type="button"
                     onClick={(e) => {
@@ -591,7 +611,7 @@ export function IssueDetailDrawer({
                       setAssigneeTarget(null)
                       setStatusTarget({ issue, anchorRect: e.currentTarget.getBoundingClientRect() })
                     }}
-                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)] transition-colors"
                   >
                     <StatusIcon statusName={issue.statusName} size={13} />
                     <span>{issue.statusName || 'Todo'}</span>
@@ -608,7 +628,7 @@ export function IssueDetailDrawer({
                         anchorRect: e.currentTarget.getBoundingClientRect()
                       })
                     }}
-                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)] transition-colors"
                   >
                     <PriorityBadge
                       priorityName={issue.priorityName}
@@ -617,6 +637,62 @@ export function IssueDetailDrawer({
                     />
                     <span>{issue.priorityName || 'No priority'}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      clearStatusHover()
+                      setStatusTarget(null)
+                      setPriorityTarget(null)
+                      setAssigneeTarget({
+                        issue,
+                        anchorRect: e.currentTarget.getBoundingClientRect()
+                      })
+                    }}
+                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)] max-w-[160px] transition-colors"
+                    title="点击指派负责人 (A)"
+                  >
+                    {assignees.length > 0 ? (
+                      <>
+                        {assignees[0].avatarUrl ? (
+                          <img
+                            src={assignees[0].avatarUrl}
+                            alt={assignees[0].login}
+                            className="w-3.5 h-3.5 rounded-full object-cover shrink-0"
+                          />
+                        ) : (
+                          <span className="w-3.5 h-3.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] text-[9px] font-semibold flex items-center justify-center uppercase shrink-0">
+                            {assignees[0].login.slice(0, 1)}
+                          </span>
+                        )}
+                        <span className="truncate">
+                          {assignees.map((a) => a.login).join(', ')}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <UnassignedAvatar size={14} />
+                        <span className="text-[var(--text-muted)]">Assign</span>
+                      </>
+                    )}
+                  </button>
+
+                  {labels.map((l) => (
+                    <span
+                      key={l.name}
+                      className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-xs)] font-medium text-[var(--text-secondary)]"
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: l.color
+                            ? `#${l.color.replace(/^#/, '')}`
+                            : 'var(--border-strong)'
+                        }}
+                      />
+                      <span>{l.name}</span>
+                    </span>
+                  ))}
                 </div>
               )}
             </div>
@@ -975,31 +1051,45 @@ export function IssueDetailDrawer({
                         key={pr.id}
                         className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] px-4 py-3 space-y-2 min-w-0 max-w-full"
                       >
-                        <div className="flex items-center justify-between gap-3">
+                        <div
+                          className={
+                            compact
+                              ? 'flex flex-col items-stretch gap-2'
+                              : 'flex items-center justify-between gap-3'
+                          }
+                        >
                           <button
                             type="button"
                             onClick={() => pr.url && void window.rail.openExternal(pr.url)}
-                            className="flex items-center gap-2 min-w-0 text-left group/pr"
+                            className="flex items-start gap-2 min-w-0 text-left group/pr"
                             title="在 GitHub 中打开 PR"
                           >
                             {pr.state === 'MERGED' ? (
-                              <GitMerge className="w-3.5 h-3.5 text-[#8957E5] shrink-0" />
+                              <GitMerge className="w-3.5 h-3.5 text-[#8957E5] shrink-0 mt-0.5" />
                             ) : pr.state === 'CLOSED' ? (
-                              <GitPullRequestClosed className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                              <GitPullRequestClosed className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
                             ) : pr.isDraft ? (
-                              <GitPullRequest className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                              <GitPullRequest className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
                             ) : (
-                              <GitPullRequest className="w-3.5 h-3.5 text-[#3FB950] shrink-0" />
+                              <GitPullRequest className="w-3.5 h-3.5 text-[#3FB950] shrink-0 mt-0.5" />
                             )}
-                            <span className="text-[var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0">
+                            <span className="text-[var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0 mt-[1px]">
                               #{pr.number}
                             </span>
-                            <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] group-hover/pr:underline truncate">
+                            <span
+                              className={`text-[var(--fs-ui)] font-medium text-[var(--text-primary)] group-hover/pr:underline ${
+                                compact ? 'line-clamp-2' : 'truncate'
+                              }`}
+                            >
                               {pr.title}
                             </span>
                           </button>
 
-                          <div className="shrink-0 relative flex items-center gap-1.5">
+                          <div
+                            className={`shrink-0 relative flex items-center gap-1.5 ${
+                              compact ? 'justify-end' : ''
+                            }`}
+                          >
                             {pr.state === 'MERGED' ? (
                               <span className="inline-flex items-center gap-1 h-[24px] px-2 rounded-full bg-[#8957E5]/14 text-[#8957E5] text-[var(--fs-xs)] font-medium">
                                 <GitMerge className="w-3 h-3" />
@@ -1114,7 +1204,7 @@ export function IssueDetailDrawer({
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fs-meta)] text-[var(--text-muted)]">
                           {pr.headRefName && pr.baseRefName && (
-                            <span className="font-mono text-[var(--fs-xs)] text-[var(--text-secondary)] truncate max-w-[320px]">
+                            <span className="font-mono text-[var(--fs-xs)] text-[var(--text-secondary)] truncate max-w-full sm:max-w-[320px]">
                               {pr.headRefName} → {pr.baseRefName}
                             </span>
                           )}

@@ -475,7 +475,7 @@ export function CommandPalette(): React.ReactElement | null {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/45 dark:bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
+      className="fixed inset-0 z-50 bg-black/45 dark:bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-[8vh] sm:pt-[12vh] px-2.5 sm:px-4"
       onClick={close}
     >
       <div
@@ -567,7 +567,7 @@ export function CommandPalette(): React.ReactElement | null {
                 >
                   <span>{section.title}</span>
                   {sectionIdx === 0 && (
-                    <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
+                    <span className="hidden sm:inline text-[10.5px] font-medium text-[var(--text-muted)]">
                       Tab 切换范围 · ↵ 确认
                     </span>
                   )}
@@ -672,7 +672,7 @@ export function CommandPalette(): React.ReactElement | null {
                           {issue.title}
                         </span>
                         {projectTitle && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] shrink-0 max-w-[140px]">
+                          <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] shrink-0 max-w-[140px]">
                             <Box className="w-3 h-3 shrink-0" />
                             <span className="truncate">{projectTitle}</span>
                           </span>

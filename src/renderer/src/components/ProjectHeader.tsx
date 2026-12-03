@@ -28,6 +28,7 @@ interface Props {
   project: RailProject | null
   activeNav: NavMode
   compact: boolean
+  canShowInspector?: boolean
 }
 
 const DISPLAY_PROPERTY_CHIPS: Array<{ key: keyof DisplayProperties; label: string }> = [
@@ -40,7 +41,7 @@ const DISPLAY_PROPERTY_CHIPS: Array<{ key: keyof DisplayProperties; label: strin
   { key: 'amp', label: 'Amp' }
 ]
 
-export function ProjectHeader({ project, activeNav, compact }: Props) {
+export function ProjectHeader({ project, activeNav, compact, canShowInspector = true }: Props) {
   const {
     snapshot,
     activeTab,
@@ -131,12 +132,22 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
   return (
     <header className="shrink-0 bg-[var(--bg-canvas)] select-none z-20">
       {/* Tier 1: Breadcrumb + primary actions */}
-      <div className="h-[46px] px-5 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)]">
+      <div
+        className={`h-[46px] flex items-center justify-between border-b border-[var(--border-subtle)] ${
+          compact ? 'px-3 gap-2' : 'px-5 gap-3'
+        }`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           {activeNav === 'project' && project ? (
             <>
-              <span className="text-[var(--fs-ui)] text-[var(--text-muted)] shrink-0">Projects</span>
-              <span className="text-[var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
+              {!compact && (
+                <>
+                  <span className="text-[var(--fs-ui)] text-[var(--text-muted)] shrink-0">
+                    Projects
+                  </span>
+                  <span className="text-[var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
+                </>
+              )}
               <span className="inline-flex items-center gap-1.5 min-w-0">
                 <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
                 <span
@@ -184,7 +195,9 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
 
           <button
             onClick={() => openCreateIssueModal()}
-            className="inline-flex items-center gap-1 h-[28px] px-3 rounded-full text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors"
+            className={`inline-flex items-center justify-center rounded-full text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors ${
+              compact ? 'w-[28px] h-[28px] px-0' : 'gap-1 h-[28px] px-3'
+            }`}
             title="新建任务 (C)"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -194,13 +207,19 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
       </div>
 
       {/* Tier 2: Overview | Activity | Issues pill tabs + Filter / Display / Inspector */}
-      <div className="h-[44px] px-5 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] relative">
-        <div className="flex items-center gap-1.5">
+      <div
+        className={`h-[44px] flex items-center justify-between border-b border-[var(--border-subtle)] relative ${
+          compact ? 'px-3 gap-1.5' : 'px-5 gap-2'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
           {activeNav === 'project' && project ? (
             <>
               <button
                 onClick={() => setActiveTab('overview')}
-                className={`h-[28px] px-3 rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                className={`h-[28px] rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                  compact ? 'px-2.5' : 'px-3'
+                } ${
                   activeTab === 'overview'
                     ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
                     : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -210,7 +229,9 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
               </button>
               <button
                 onClick={() => setActiveTab('activity')}
-                className={`h-[28px] px-3 rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                className={`h-[28px] rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                  compact ? 'px-2.5' : 'px-3'
+                } ${
                   activeTab === 'activity'
                     ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
                     : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -220,7 +241,9 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
               </button>
               <button
                 onClick={() => setActiveTab('issues')}
-                className={`h-[28px] px-3 rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                className={`h-[28px] rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                  compact ? 'px-2.5' : 'px-3'
+                } ${
                   activeTab === 'issues'
                     ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
                     : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -236,7 +259,7 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* Quick filter toggle & Display popover (only on Issues view) */}
           {(activeTab === 'issues' || activeNav !== 'project') && (
             <>
@@ -259,19 +282,21 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
               <div className="relative" ref={displayRef}>
                 <button
                   onClick={() => setDisplayOpen((o) => !o)}
-                  className={`inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                  className={`inline-flex items-center justify-center rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                    compact ? 'w-[28px] h-[28px] px-0' : 'gap-1.5 h-[28px] px-3'
+                  } ${
                     displayOpen
                       ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
                       : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                   }`}
-                  title="Display 设置 (V 切换 List / Board)"
+                  title={compact ? 'Display 视图与显示设置' : 'Display 设置 (V 切换 List / Board)'}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Display</span>
+                  {!compact && <span>Display</span>}
                 </button>
 
             {displayOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-[312px] rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-3 z-50 text-[12px]">
+              <div className="absolute right-0 top-full mt-1.5 w-[312px] max-w-[calc(100vw-24px)] rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-3 z-50 text-[12px]">
                 {/* List | Board 2-column switcher */}
                 <div className="grid grid-cols-2 gap-1.5 mb-3">
                   <button
@@ -463,7 +488,7 @@ export function ProjectHeader({ project, activeNav, compact }: Props) {
             </>
           )}
 
-          {activeNav === 'project' && project && (
+          {activeNav === 'project' && project && canShowInspector && (
             <button
               onClick={() => setShowRightPanel(!showRightPanel)}
               className={`inline-flex items-center justify-center w-[28px] h-[28px] rounded-full transition-colors ${

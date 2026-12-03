@@ -7,10 +7,12 @@ import { formatShortDate, PriorityBadge, ProgressRingPill, StatusIcon } from './
 
 export function ProjectOverview({
   project,
-  issues
+  issues,
+  compact = false
 }: {
   project: RailProject
   issues: RailIssue[]
+  compact?: boolean
 }): React.ReactElement {
   const {
     snapshot,
@@ -42,14 +44,22 @@ export function ProjectOverview({
 
   return (
     <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)]">
-      <div className="max-w-[720px] mx-auto px-8 py-10 space-y-6">
+      <div
+        className={`max-w-[720px] mx-auto ${
+          compact ? 'px-4 py-5 space-y-5' : 'px-8 py-10 space-y-6'
+        }`}
+      >
         {/* Yellow cube badge + project title + subtitle */}
         <div className="space-y-2.5">
           <div className="w-8 h-8 rounded-[8px] bg-[#E5A00D]/12 border border-[#E5A00D]/25 flex items-center justify-center">
             <Box className="w-4 h-4 text-[#E5A00D]" />
           </div>
 
-          <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <h1
+            className={`font-semibold tracking-tight text-[var(--text-primary)] ${
+              compact ? 'text-[19px]' : 'text-[22px]'
+            }`}
+          >
             {project.title}
           </h1>
 
@@ -85,9 +95,9 @@ export function ProjectOverview({
           </span>
 
           {project.defaultRepoNameWithOwner && (
-            <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-              <FolderGit2 className="w-3 h-3 text-[var(--text-muted)]" />
-              <span>{project.defaultRepoNameWithOwner}</span>
+            <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] max-w-full min-w-0">
+              <FolderGit2 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">{project.defaultRepoNameWithOwner}</span>
             </span>
           )}
 

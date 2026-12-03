@@ -20,6 +20,7 @@ interface Props {
   allProjectIssues?: RailIssue[]
   statusOptions: ProjectFieldOption[]
   priorityOptions?: ProjectFieldOption[]
+  compact?: boolean
 }
 
 interface BoardColumn {
@@ -56,7 +57,8 @@ export function IssueBoardView({
   issues,
   allProjectIssues,
   statusOptions,
-  priorityOptions = []
+  priorityOptions = [],
+  compact = false
 }: Props) {
   const {
     snapshot,
@@ -97,6 +99,7 @@ export function IssueBoardView({
     anchorRect: DOMRect
   } | null>(null)
   const hoverTimerRef = useRef<number | null>(null)
+  const columnRefs = useRef<Record<string, HTMLDivElement | null>>({})
 
   const clearHoverTooltip = () => {
     if (hoverTimerRef.current !== null) {
@@ -295,31 +298,72 @@ export function IssueBoardView({
   }
 
   return (
-    <div className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden p-3">
-      <div className="h-full flex items-stretch gap-3 min-w-max">
-        {visibleColumns.map((col) => {
-          const isDragOver = dragOverKey === col.key
-          const canDrop = (col.kind === 'status' || col.kind === 'priority') && Boolean(col.optionId)
-
-          return (
-            <div
-              key={col.key}
-              onDragOver={(e) => {
-                if (!canDrop) return
-                e.preventDefault()
-                if (dragOverKey !== col.key) setDragOverKey(col.key)
-              }}
-              onDragLeave={() => {
-                if (dragOverKey === col.key) setDragOverKey(null)
-              }}
-              onDrop={(e) => {
-                if (!canDrop) return
-                handleDropOnColumn(col, e)
-              }}
-              className={`w-[308px] shrink-0 rounded-[10px] bg-[var(--bg-board-col)] flex flex-col max-h-full transition-colors ${
-                isDragOver ? 'ring-1 ring-[var(--accent)]/60 bg-[var(--accent-soft)]/30' : ''
-              }`}
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      {compact && visibleColumns.length > 0 && (
+        <div className="px-2.5 pt-2 pb-1.5 flex items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] shrink-0">
+          {visibleColumns.map((col) => (
+            <button
+              key={`jump-${col.key}`}
+              type="button"
+              onClick={() =>
+                columnRefs.current[col.key]?.scrollIntoView({
+                  behavior: 'smooth',
+                  inline: 'start',
+                  block: 'nearest'
+                })
+              }
+              className="inline-flex items-center gap-1.5 h-[24px] px-2 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] shrink-0 transition-colors"
             >
+              {col.kind === 'status' ? (
+                <StatusIcon statusName={col.label} size={12} />
+              ) : col.kind === 'priority' ? (
+                <PriorityBadge priorityName={col.label} showLabel={false} subtleWhenEmpty />
+              ) : (
+                <FolderGit2 className="w-3 h-3 text-[var(--text-muted)]" />
+              )}
+              <span>{col.label}</span>
+              <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                {col.items.length}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div
+        className={`flex-1 min-h-0 overflow-x-auto overflow-y-hidden ${
+          compact ? 'snap-x snap-mandatory p-2.5' : 'p-3'
+        }`}
+      >
+        <div className={`h-full flex items-stretch min-w-max ${compact ? 'gap-2.5' : 'gap-3'}`}>
+          {visibleColumns.map((col) => {
+            const isDragOver = dragOverKey === col.key
+            const canDrop = (col.kind === 'status' || col.kind === 'priority') && Boolean(col.optionId)
+
+            return (
+              <div
+                key={col.key}
+                ref={(el) => {
+                  columnRefs.current[col.key] = el
+                }}
+                onDragOver={(e) => {
+                  if (!canDrop) return
+                  e.preventDefault()
+                  if (dragOverKey !== col.key) setDragOverKey(col.key)
+                }}
+                onDragLeave={() => {
+                  if (dragOverKey === col.key) setDragOverKey(null)
+                }}
+                onDrop={(e) => {
+                  if (!canDrop) return
+                  handleDropOnColumn(col, e)
+                }}
+                className={`shrink-0 rounded-[10px] bg-[var(--bg-board-col)] flex flex-col max-h-full transition-colors ${
+                  compact ? 'w-[calc(100vw-44px)] max-w-[360px] snap-start' : 'w-[308px]'
+                } ${
+                  isDragOver ? 'ring-1 ring-[var(--accent)]/60 bg-[var(--accent-soft)]/30' : ''
+                }`}
+              >
               {/* Column header */}
               <div className="h-[38px] px-3 flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
@@ -633,8 +677,9 @@ export function IssueBoardView({
           </div>
         )}
       </div>
+    </div>
 
-      {statusHoverTarget &&
+    {statusHoverTarget &&
         !statusPickerTarget &&
         !assigneePickerTarget &&
         !subIssuePopoverTarget && (

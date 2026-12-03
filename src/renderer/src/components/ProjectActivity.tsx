@@ -30,10 +30,12 @@ const HEALTH_ORDER: ProjectHealth[] = ['on_track', 'at_risk', 'off_track']
 
 export function ProjectActivity({
   project,
-  issues
+  issues,
+  compact = false
 }: {
   project: RailProject
   issues: RailIssue[]
+  compact?: boolean
 }): React.ReactElement {
   const { snapshot, projectUpdates, addProjectUpdate, selectIssue } = useRailStore()
   const [health, setHealth] = useState<ProjectHealth>('on_track')
@@ -81,7 +83,11 @@ export function ProjectActivity({
 
   return (
     <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)]">
-      <div className="max-w-[680px] mx-auto px-6 py-8 space-y-6">
+      <div
+        className={`max-w-[680px] mx-auto ${
+          compact ? 'px-4 py-5 space-y-5' : 'px-6 py-8 space-y-6'
+        }`}
+      >
         {/* Linear-style Project Update composer card */}
         <div className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-3.5">
           <div className="flex items-center gap-2">
@@ -109,23 +115,41 @@ export function ProjectActivity({
 
           {/* Left-bordered summary snapshot */}
           <div className="border-l-2 border-[var(--border-strong)] pl-3 py-0.5 space-y-1 text-[var(--fs-meta)]">
-            <div className="flex items-center gap-6">
-              <span className="w-[82px] text-[var(--text-muted)]">Lead</span>
-              <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+            <div className={`flex items-center ${compact ? 'gap-3' : 'gap-6'}`}>
+              <span
+                className={`text-[var(--text-muted)] shrink-0 ${
+                  compact ? 'w-[64px]' : 'w-[82px]'
+                }`}
+              >
+                Lead
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)] min-w-0">
                 {account?.avatarUrl && (
-                  <img src={account.avatarUrl} alt="" className="w-3.5 h-3.5 rounded-full" />
+                  <img src={account.avatarUrl} alt="" className="w-3.5 h-3.5 rounded-full shrink-0" />
                 )}
-                <span>{project.accountLogin}</span>
+                <span className="truncate">{project.accountLogin}</span>
               </span>
             </div>
-            <div className="flex items-center gap-6">
-              <span className="w-[82px] text-[var(--text-muted)]">Scope</span>
+            <div className={`flex items-center ${compact ? 'gap-3' : 'gap-6'}`}>
+              <span
+                className={`text-[var(--text-muted)] shrink-0 ${
+                  compact ? 'w-[64px]' : 'w-[82px]'
+                }`}
+              >
+                Scope
+              </span>
               <span className="text-[var(--text-primary)] tabular-nums">
                 {stats.scope} issues · {stats.started} started
               </span>
             </div>
-            <div className="flex items-center gap-6">
-              <span className="w-[82px] text-[var(--text-muted)]">Progress</span>
+            <div className={`flex items-center ${compact ? 'gap-3' : 'gap-6'}`}>
+              <span
+                className={`text-[var(--text-muted)] shrink-0 ${
+                  compact ? 'w-[64px]' : 'w-[82px]'
+                }`}
+              >
+                Progress
+              </span>
               <span className="text-[var(--text-primary)] tabular-nums">
                 {stats.pct}% ({stats.completed}/{stats.scope})
               </span>

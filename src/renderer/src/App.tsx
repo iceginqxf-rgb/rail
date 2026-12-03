@@ -47,6 +47,7 @@ export function App(): React.ReactElement {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [windowWidth, setWindowWidth] = useState(window.innerWidth)
+  const compact = windowWidth < 680
 
   useEffect(() => {
     void init()
@@ -137,6 +138,10 @@ export function App(): React.ReactElement {
       }
 
       if (e.key === 'Escape') {
+        if (compact && !sidebarCollapsed) {
+          setSidebarCollapsed(true)
+          return
+        }
         if (selectedIssueItemId) selectIssue(null)
         return
       }
@@ -157,6 +162,7 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
     activeTab,
+    compact,
     fontSize,
     openCreateIssueModal,
     selectIssue,
@@ -165,6 +171,7 @@ export function App(): React.ReactElement {
     setCommandPaletteOpen,
     setFontSize,
     setViewLayout,
+    sidebarCollapsed,
     syncAll,
     viewLayout
   ])
@@ -248,7 +255,6 @@ export function App(): React.ReactElement {
     [selectedIssue, snapshot?.projects, project]
   )
 
-  const compact = windowWidth < 680
   const showPropertiesInspector =
     activeNav === 'project' &&
     Boolean(project) &&
@@ -271,8 +277,8 @@ export function App(): React.ReactElement {
       {/* 1:1 Linear top window chrome + aligned account bar */}
       <div className="h-[40px] shrink-0 flex items-center drag-region select-none">
         <div
-          className={`flex items-center pl-[78px] pr-2 shrink-0 no-drag ${
-            sidebarCollapsed ? '' : 'w-[250px]'
+          className={`flex items-center shrink-0 no-drag ${
+            compact || sidebarCollapsed ? 'pl-[76px] pr-1.5' : 'w-[250px] pl-[78px] pr-2'
           }`}
         >
           <button
@@ -284,10 +290,18 @@ export function App(): React.ReactElement {
           </button>
         </div>
 
-        <div className="flex-1 min-w-0 flex items-center justify-between pr-3">
-          <div className="flex items-center min-w-0 no-drag">
+        <div
+          className={`flex-1 min-w-0 flex items-center justify-between gap-1.5 ${
+            compact ? 'pr-2.5' : 'pr-3'
+          }`}
+        >
+          <div className="flex items-center min-w-0 flex-1 overflow-hidden no-drag">
             {activeAccount && (
-              <div className="inline-flex items-center gap-2 h-[26px] px-1 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-primary)] max-w-[240px]">
+              <div
+                className={`inline-flex items-center gap-2 h-[26px] px-1 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-primary)] min-w-0 ${
+                  compact ? 'max-w-full' : 'max-w-[240px]'
+                }`}
+              >
                 {activeAccount.avatarUrl ? (
                   <img
                     src={activeAccount.avatarUrl}
@@ -302,7 +316,7 @@ export function App(): React.ReactElement {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 no-drag">
+          <div className="flex items-center gap-1 shrink-0 no-drag">
             <DockPopover compact={compact} />
             <button
               onClick={() => void syncAll()}
@@ -317,13 +331,29 @@ export function App(): React.ReactElement {
       </div>
 
       {/* Main workspace body */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        <Sidebar collapsed={sidebarCollapsed} />
+      <div className="flex-1 min-h-0 flex overflow-hidden relative">
+        {compact ? (
+          !sidebarCollapsed && (
+            <>
+              <div
+                className="absolute inset-0 z-30 bg-black/25 dark:bg-black/45 backdrop-blur-[1px]"
+                onClick={() => setSidebarCollapsed(true)}
+              />
+              <Sidebar
+                collapsed={false}
+                overlay
+                onClose={() => setSidebarCollapsed(true)}
+              />
+            </>
+          )
+        ) : (
+          <Sidebar collapsed={sidebarCollapsed} />
+        )}
 
         {/* Inset rounded Linear canvas */}
         <main
           className={`flex-1 min-w-0 flex flex-col bg-[var(--bg-canvas)] relative overflow-hidden ${
-            compact && sidebarCollapsed
+            compact
               ? 'border-t border-[var(--border-subtle)]'
               : 'mr-2.5 mb-2.5 rounded-[10px] shadow-[var(--shadow-canvas)]'
           }`}
@@ -340,12 +370,17 @@ export function App(): React.ReactElement {
             />
           ) : (
             <>
-              <ProjectHeader project={project} activeNav={activeNav} compact={compact} />
+              <ProjectHeader
+                project={project}
+                activeNav={activeNav}
+                compact={compact}
+                canShowInspector={windowWidth >= 1020}
+              />
 
               <div className="flex-1 min-h-0 flex overflow-hidden relative">
                 <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                   {activeNav === 'project' && !project ? (
-                    <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6">
+                    <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6 text-center">
                       <p className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
                         正在加载 GitHub Projects...
                       </p>
@@ -354,9 +389,9 @@ export function App(): React.ReactElement {
                       </p>
                     </div>
                   ) : activeNav === 'project' && project && activeTab === 'overview' ? (
-                    <ProjectOverview project={project} issues={baseIssues} />
+                    <ProjectOverview project={project} issues={baseIssues} compact={compact} />
                   ) : activeNav === 'project' && project && activeTab === 'activity' ? (
-                    <ProjectActivity project={project} issues={baseIssues} />
+                    <ProjectActivity project={project} issues={baseIssues} compact={compact} />
                   ) : viewLayout === 'board' ? (
                     <IssueBoardView
                       project={project}
@@ -364,6 +399,7 @@ export function App(): React.ReactElement {
                       allProjectIssues={baseIssues}
                       statusOptions={statusOptions}
                       priorityOptions={priorityOptions}
+                      compact={compact}
                     />
                   ) : (
                     <IssueListView
@@ -393,7 +429,7 @@ export function App(): React.ReactElement {
       <CreateIssueModal />
       <CreateProjectModal />
       <CommandPalette />
-      <SettingsModal />
+      <SettingsModal compact={compact} />
     </div>
   )
 }

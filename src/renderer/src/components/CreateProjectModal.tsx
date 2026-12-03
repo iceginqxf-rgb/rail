@@ -66,26 +66,26 @@ export function CreateProjectModal(): React.ReactElement | null {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
       onClick={() => setCreateProjectOpen(false)}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-xl bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden"
+        className="w-full max-w-md max-h-[88vh] flex flex-col rounded-xl bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden"
       >
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
-          <h3 className="text-[var(--fs-base)] font-semibold text-[var(--text-primary)]">
+        <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+          <h3 className="text-[var(--fs-base)] font-semibold text-[var(--text-primary)] truncate">
             新建 Project（反向同步到 GitHub）
           </h3>
           <button
             onClick={() => setCreateProjectOpen(false)}
-            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-4 space-y-3.5">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-4 space-y-3.5 overflow-y-auto">
           <div>
             <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)] mb-1">
               归属 GitHub 账号

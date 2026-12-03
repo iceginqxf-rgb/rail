@@ -28,9 +28,13 @@ function projectBadgeColor(id: string): string {
 }
 
 export function Sidebar({
-  collapsed
+  collapsed,
+  overlay = false,
+  onClose
 }: {
   collapsed: boolean
+  overlay?: boolean
+  onClose?: () => void
 }): React.ReactElement | null {
   const {
     snapshot,
@@ -50,6 +54,10 @@ export function Sidebar({
 
   if (collapsed || !snapshot) return null
 
+  const closeIfOverlay = (): void => {
+    if (overlay) onClose?.()
+  }
+
   const { accounts, projects, issues, syncStatus, settings } = snapshot
   const enabledAccounts = accounts.filter((a) => a.enabled)
   const openProjects = projects.filter((p) => !p.closed)
@@ -64,7 +72,13 @@ export function Sidebar({
   }).length
 
   return (
-    <aside className="w-[250px] shrink-0 bg-[var(--bg-shell)] flex flex-col select-none px-2.5 pb-2.5 pt-1">
+    <aside
+      className={
+        overlay
+          ? 'absolute inset-y-0 left-0 z-40 w-[262px] max-w-[82vw] bg-[var(--bg-shell)] shadow-[var(--shadow-popover)] flex flex-col select-none px-2.5 pb-2.5 pt-1.5'
+          : 'w-[250px] shrink-0 bg-[var(--bg-shell)] flex flex-col select-none px-2.5 pb-2.5 pt-1'
+      }
+    >
       {/* Top workspace-style header row */}
       <div className="flex items-center justify-between px-1.5 py-1.5 mb-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -84,14 +98,20 @@ export function Sidebar({
 
         <div className="flex items-center gap-1">
           <button
-            onClick={() => setCommandPaletteOpen(true)}
+            onClick={() => {
+              closeIfOverlay()
+              setCommandPaletteOpen(true)
+            }}
             className="w-[28px] h-[28px] flex items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
             title="全局搜索与命令 (⌘K)"
           >
             <Search className="w-3.5 h-3.5" />
           </button>
           <button
-            onClick={() => openCreateIssueModal()}
+            onClick={() => {
+              closeIfOverlay()
+              openCreateIssueModal()
+            }}
             className="w-[28px] h-[28px] flex items-center justify-center rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
             title="新建 Issue (C)"
           >
@@ -105,7 +125,10 @@ export function Sidebar({
         {/* Global cross-project views */}
         <div className="space-y-0.5">
           <button
-            onClick={() => setActiveNav('all_active')}
+            onClick={() => {
+              setActiveNav('all_active')
+              closeIfOverlay()
+            }}
             className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[var(--fs-ui)] font-medium transition-colors ${
               activeNav === 'all_active'
                 ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
@@ -128,7 +151,10 @@ export function Sidebar({
           </button>
 
           <button
-            onClick={() => setActiveNav('in_progress')}
+            onClick={() => {
+              setActiveNav('in_progress')
+              closeIfOverlay()
+            }}
             className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[var(--fs-ui)] font-medium transition-colors ${
               activeNav === 'in_progress'
                 ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
@@ -163,7 +189,10 @@ export function Sidebar({
               return (
                 <button
                   key={`fav-${proj.id}`}
-                  onClick={() => selectProject(proj.id)}
+                  onClick={() => {
+                    selectProject(proj.id)
+                    closeIfOverlay()
+                  }}
                   className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[var(--fs-base)] font-medium transition-colors ${
                     active
                       ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
@@ -190,7 +219,10 @@ export function Sidebar({
               Projects
             </span>
             <button
-              onClick={() => setCreateProjectOpen(true)}
+              onClick={() => {
+                closeIfOverlay()
+                setCreateProjectOpen(true)
+              }}
               className="inline-flex items-center gap-0.5 text-[var(--fs-sm)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
               title="新建 Project 并反向同步到 GitHub"
             >
@@ -257,7 +289,10 @@ export function Sidebar({
                           return (
                             <button
                               key={proj.id}
-                              onClick={() => selectProject(proj.id)}
+                              onClick={() => {
+                                selectProject(proj.id)
+                                closeIfOverlay()
+                              }}
                               className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[var(--fs-base)] font-medium transition-colors ${
                                 active
                                   ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
@@ -296,7 +331,10 @@ export function Sidebar({
       {/* Single-row clean Linear-style footer */}
       <div className="h-[34px] pt-2 mt-1 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1">
         <button
-          onClick={() => setSettingsOpen(true)}
+          onClick={() => {
+            closeIfOverlay()
+            setSettingsOpen(true)
+          }}
           className="flex items-center gap-2 px-2 py-1 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
         >
           <Settings className="w-3.5 h-3.5" />
@@ -317,7 +355,10 @@ export function Sidebar({
           </button>
 
           <button
-            onClick={() => void toggleCompactWidth()}
+            onClick={() => {
+              closeIfOverlay()
+              void toggleCompactWidth()
+            }}
             className={`p-1.5 rounded-md transition-colors ${
               settings.compactMode
                 ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'

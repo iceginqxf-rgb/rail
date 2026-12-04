@@ -1,0 +1,200 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { RailDatabase } from '../src/main/db'
+import {
+  extractAgentSessions,
+  formatAgentSessionTitle,
+  normalizeAgentProvider,
+  parseCachedAgentSessions,
+  sanitizeAgentUrl
+} from '../src/shared/agent-sessions'
+import type { RailIssue } from '../src/shared/types'
+
+describe('agent-sessions', () => {
+  it('normalizes provider aliases and falls back to generic cleanly', () => {
+    expect(normalizeAgentProvider('amp')).toBe('amp')
+    expect(normalizeAgentProvider('claude-code')).toBe('claude')
+    expect(normalizeAgentProvider('Claude Code')).toBe('claude')
+    expect(normalizeAgentProvider('openai_codex')).toBe('codex')
+    expect(normalizeAgentProvider('github-copilot')).toBe('copilot')
+    expect(normalizeAgentProvider('agy')).toBe('antigravity')
+    expect(normalizeAgentProvider('unknown-bot')).toBe('generic')
+  })
+
+  it('sanitizes agent URLs against unsafe protocols', () => {
+    expect(sanitizeAgentUrl('https://ampcode.com/threads/T-123')).toBe(
+      'https://ampcode.com/threads/T-123'
+    )
+    expect(sanitizeAgentUrl('amp://threads/T-123')).toBe('amp://threads/T-123')
+    expect(sanitizeAgentUrl('cursor://agent/abc')).toBe('cursor://agent/abc')
+    expect(sanitizeAgentUrl('javascript:alert(1)')).toBeNull()
+    expect(sanitizeAgentUrl('data:text/html,hi')).toBeNull()
+  })
+
+  it('extracts structured metadata across mainstream agents and lets newer comments update status', () => {
+    const body = [
+      'Implement login flow',
+      '<!-- rail:agent {"provider":"amp","session":"T-100","url":"https://ampcode.com/threads/T-100","status":"running"} -->',
+      '<!-- rail:agent {"provider":"claude-code","session":"cc-1","url":"https://claude.ai/code/session_abc","status":"idle"} -->',
+      '<!-- rail:agent {"provider":"my-custom-bot","session":"cb-9","label":"CustomBot"} -->',
+      '<!-- rail:agent {not valid json} -->',
+      '<!-- rail:agent {"provider":"codex","url":"javascript:alert(1)"} -->'
+    ].join('\n')
+
+    const comments = [
+      'Updated progress:\n<!-- rail:agent {"provider":"amp","session":"T-100","url":"https://ampcode.com/threads/T-100","status":"done"} -->',
+      'Dispatching Codex:\n<!-- rail:agent {"provider":"codex","session":"cx-2","url":"https://chatgpt.com/codex/tasks/task_123","status":"running"} -->'
+    ]
+
+    const sessions = extractAgentSessions([body, ...comments])
+
+    // Running session appears first, followed by newer structured updates
+    expect(sessions[0]).toMatchObject({
+      provider: 'codex',
+      label: 'Codex',
+      sessionId: 'cx-2',
+      status: 'running',
+      source: 'structured'
+    })
+
+    const amp = sessions.find((s) => s.provider === 'amp')
+    expect(amp).toMatchObject({
+      provider: 'amp',
+      label: 'Amp',
+      sessionId: 'T-100',
+      status: 'done',
+      source: 'structured'
+    })
+
+    const claude = sessions.find((s) => s.provider === 'claude')
+    expect(claude).toMatchObject({
+      provider: 'claude',
+      label: 'Claude Code',
+      url: 'https://claude.ai/code/session_abc',
+      status: 'idle'
+    })
+
+    const custom = sessions.find((s) => s.provider === 'generic')
+    expect(custom).toMatchObject({
+      provider: 'generic',
+      label: 'CustomBot',
+      sessionId: 'cb-9',
+      url: null
+    })
+
+    const badCodex = sessions.find((s) => s.provider === 'codex' && s.url === null)
+    expect(badCodex).toBeUndefined()
+  })
+
+  it('falls back to zero-config URL matching and deduplicates against structured metadata', () => {
+    const body = [
+      '<!-- rail:agent {"provider":"amp","url":"https://ampcode.com/threads/T-200","status":"running"} -->',
+      'Thread: https://ampcode.com/threads/T-200',
+      'Ref Cursor: https://cursor.com/agents/bc-1234',
+      'Ref Devin: https://app.devin.ai/sessions/dev-999'
+    ].join('\n')
+
+    const sessions = extractAgentSessions(body)
+    expect(sessions).toHaveLength(3)
+    expect(sessions.map((s) => s.provider)).toEqual(['amp', 'cursor', 'devin'])
+    expect(sessions[0].source).toBe('structured')
+    expect(sessions[1].source).toBe('url')
+    expect(formatAgentSessionTitle(sessions[1])).toBe('Cursor · bc-1234')
+  })
+
+  it('parses cached JSON when present or falls back to body parsing', () => {
+    const withCache: Pick<RailIssue, 'body' | 'agentSessionsJson'> = {
+      body: '',
+      agentSessionsJson: JSON.stringify([
+        {
+          provider: 'copilot',
+          label: 'Copilot',
+          url: 'https://github.com/org/repo/tasks/t-1',
+          status: 'review',
+          source: 'structured'
+        }
+      ])
+    }
+    expect(parseCachedAgentSessions(withCache)).toHaveLength(1)
+    expect(parseCachedAgentSessions(withCache)[0].provider).toBe('copilot')
+
+    const withoutCache: Pick<RailIssue, 'body' | 'agentSessionsJson'> = {
+      body: 'https://ampcode.com/threads/T-333'
+    }
+    expect(parseCachedAgentSessions(withoutCache)[0].provider).toBe('amp')
+  })
+})
+
+describe('RailDatabase comment-aware agent session caching', () => {
+  let tmpDir: string
+  let db: RailDatabase
+
+  beforeEach(async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'rail-agent-db-'))
+    db = new RailDatabase(join(tmpDir, 'rail.db'))
+    await db.init()
+  })
+
+  afterEach(() => {
+    db.close()
+    rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('updates cached agentSessionsJson when comments are replaced or updated', () => {
+    const issue: RailIssue = {
+      projectItemId: 'PVTI_1',
+      issueId: 'I_1',
+      projectId: 'PVT_1',
+      accountLogin: 'alice',
+      repoId: 'R_1',
+      repoNameWithOwner: 'alice/demo',
+      number: 1,
+      title: 'Test issue',
+      body: 'No link in body yet',
+      url: 'https://github.com/alice/demo/issues/1',
+      state: 'OPEN',
+      stateReason: null,
+      statusOptionId: null,
+      statusName: 'In Progress',
+      priorityOptionId: null,
+      priorityName: null,
+      parentIssueId: null,
+      subIssuesTotal: 0,
+      subIssuesCompleted: 0,
+      commentsCount: 0,
+      labelsJson: '[]',
+      assigneesJson: '[]',
+      agentSessionsJson: '[]',
+      updatedAt: '2026-12-04T00:00:00Z',
+      pendingSync: false
+    }
+
+    db.replaceProjectIssues('PVT_1', [issue])
+    expect(parseCachedAgentSessions(db.listIssues()[0])).toHaveLength(0)
+
+    db.replaceIssueComments('I_1', [
+      {
+        id: 'C_1',
+        issueId: 'I_1',
+        authorLogin: 'alice',
+        authorAvatarUrl: '',
+        body: '<!-- rail:agent {"provider":"antigravity","session":"agy-7","status":"running"} -->',
+        url: 'https://github.com/alice/demo/issues/1#issuecomment-1',
+        createdAt: '2026-12-04T01:00:00Z',
+        updatedAt: '2026-12-04T01:00:00Z'
+      }
+    ])
+
+    const updated = db.listIssues()[0]
+    const parsed = parseCachedAgentSessions(updated)
+    expect(parsed).toHaveLength(1)
+    expect(parsed[0]).toMatchObject({
+      provider: 'antigravity',
+      label: 'Antigravity',
+      sessionId: 'agy-7',
+      status: 'running'
+    })
+  })
+})

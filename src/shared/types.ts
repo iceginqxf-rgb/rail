@@ -52,6 +52,37 @@ export interface IssueAssignee {
   avatarUrl: string
 }
 
+export type AgentProviderId =
+  | 'amp'
+  | 'claude'
+  | 'codex'
+  | 'cursor'
+  | 'devin'
+  | 'copilot'
+  | 'antigravity'
+  | 'gemini'
+  | 'opencode'
+  | 'windsurf'
+  | 'cline'
+  | 'roocode'
+  | 'kiro'
+  | 'trae'
+  | 'goose'
+  | 'manus'
+  | 'generic'
+
+export type AgentSessionStatus = 'running' | 'idle' | 'review' | 'done'
+
+export interface AgentSession {
+  provider: AgentProviderId
+  label: string
+  url: string | null
+  sessionId?: string | null
+  space?: string | null
+  status?: AgentSessionStatus | null
+  source: 'structured' | 'url'
+}
+
 export interface RailIssue {
   projectItemId: string
   issueId: string
@@ -75,6 +106,7 @@ export interface RailIssue {
   commentsCount: number
   labelsJson: string
   assigneesJson: string
+  agentSessionsJson?: string
   updatedAt: string
   pendingSync: boolean
 }

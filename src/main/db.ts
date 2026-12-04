@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
+import { extractAgentSessions } from '../shared/agent-sessions'
 import type {
   FontSizePreference,
   GitHubAccount,
@@ -48,7 +49,29 @@ export class RailDatabase {
     }
 
     this.createSchema()
+    this.ensureMigrations()
     this.flush()
+  }
+
+  private ensureMigrations(): void {
+    const columns = this.queryAll<{ name: string }>('PRAGMA table_info(issues)')
+    const hasAgentSessions = columns.some((c) => c.name === 'agent_sessions_json')
+    if (!hasAgentSessions) {
+      this.db.run("ALTER TABLE issues ADD COLUMN agent_sessions_json TEXT NOT NULL DEFAULT '[]'")
+      const existing = this.queryAll<{ issue_id: string; body: string }>(
+        'SELECT DISTINCT issue_id, body FROM issues'
+      )
+      for (const row of existing) {
+        const commentBodies = this.listIssueComments(row.issue_id).map((c) => c.body)
+        const sessions = extractAgentSessions([row.body ?? '', ...commentBodies])
+        if (sessions.length > 0) {
+          this.db.run('UPDATE issues SET agent_sessions_json = ? WHERE issue_id = ?', [
+            JSON.stringify(sessions),
+            row.issue_id
+          ])
+        }
+      }
+    }
   }
 
   private createSchema(): void {
@@ -111,6 +134,7 @@ export class RailDatabase {
         comments_count INTEGER NOT NULL DEFAULT 0,
         labels_json TEXT NOT NULL DEFAULT '[]',
         assignees_json TEXT NOT NULL DEFAULT '[]',
+        agent_sessions_json TEXT NOT NULL DEFAULT '[]',
         updated_at TEXT NOT NULL DEFAULT '',
         pending_sync INTEGER NOT NULL DEFAULT 0
       );
@@ -532,14 +556,16 @@ export class RailDatabase {
     this.db.run('DELETE FROM issues WHERE project_id = ? AND pending_sync = 0', [projectId])
 
     for (const issue of issues) {
+      const sessionsJson =
+        issue.agentSessionsJson ?? JSON.stringify(extractAgentSessions(issue.body ?? ''))
       this.db.run(
         `INSERT INTO issues(
           project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
           number, title, body, url, state, state_reason,
           status_option_id, status_name, priority_option_id, priority_name,
           parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-          labels_json, assignees_json, updated_at, pending_sync
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          labels_json, assignees_json, agent_sessions_json, updated_at, pending_sync
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(project_item_id) DO UPDATE SET
           issue_id = excluded.issue_id,
           repo_id = excluded.repo_id,
@@ -560,6 +586,7 @@ export class RailDatabase {
           comments_count = excluded.comments_count,
           labels_json = excluded.labels_json,
           assignees_json = excluded.assignees_json,
+          agent_sessions_json = excluded.agent_sessions_json,
           updated_at = excluded.updated_at,
           pending_sync = 0
         WHERE issues.pending_sync = 0`,
@@ -586,6 +613,7 @@ export class RailDatabase {
           issue.commentsCount,
           issue.labelsJson,
           issue.assigneesJson,
+          sessionsJson,
           issue.updatedAt,
           0
         ]
@@ -635,6 +663,7 @@ export class RailDatabase {
       comments_count: number
       labels_json: string
       assignees_json: string
+      agent_sessions_json: string
       updated_at: string
       pending_sync: number
     }>('SELECT * FROM issues ORDER BY updated_at DESC, number DESC')
@@ -662,6 +691,7 @@ export class RailDatabase {
       commentsCount: Number(r.comments_count) || 0,
       labelsJson: r.labels_json,
       assigneesJson: r.assignees_json,
+      agentSessionsJson: r.agent_sessions_json ?? '[]',
       updatedAt: r.updated_at,
       pendingSync: r.pending_sync === 1
     }))
@@ -728,18 +758,36 @@ export class RailDatabase {
         issueId
       ])
     }
+    if (body !== undefined) {
+      this.refreshIssueAgentSessions(issueId)
+    }
     this.schedulePersist()
   }
 
+  private refreshIssueAgentSessions(issueId: string): void {
+    const row = this.queryOne<{ body: string }>('SELECT body FROM issues WHERE issue_id = ? LIMIT 1', [
+      issueId
+    ])
+    if (!row) return
+    const commentBodies = this.listIssueComments(issueId).map((c) => c.body)
+    const sessions = extractAgentSessions([row.body ?? '', ...commentBodies])
+    this.db.run('UPDATE issues SET agent_sessions_json = ? WHERE issue_id = ?', [
+      JSON.stringify(sessions),
+      issueId
+    ])
+  }
+
   optimisticInsertIssue(issue: RailIssue): void {
+    const sessionsJson =
+      issue.agentSessionsJson ?? JSON.stringify(extractAgentSessions(issue.body ?? ''))
     this.db.run(
       `INSERT INTO issues(
         project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
         number, title, body, url, state, state_reason,
         status_option_id, status_name, priority_option_id, priority_name,
         parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-        labels_json, assignees_json, updated_at, pending_sync
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        labels_json, assignees_json, agent_sessions_json, updated_at, pending_sync
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       [
         issue.projectItemId,
         issue.issueId,
@@ -763,6 +811,7 @@ export class RailDatabase {
         issue.commentsCount,
         issue.labelsJson,
         issue.assigneesJson,
+        sessionsJson,
         issue.updatedAt
       ]
     )
@@ -776,6 +825,8 @@ export class RailDatabase {
   }
 
   finalizeCreatedIssue(tempProjectItemId: string, realIssue: RailIssue): void {
+    const sessionsJson =
+      realIssue.agentSessionsJson ?? JSON.stringify(extractAgentSessions(realIssue.body ?? ''))
     this.db.run('DELETE FROM issues WHERE project_item_id = ?', [tempProjectItemId])
     this.db.run(
       `INSERT INTO issues(
@@ -783,12 +834,13 @@ export class RailDatabase {
         number, title, body, url, state, state_reason,
         status_option_id, status_name, priority_option_id, priority_name,
         parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-        labels_json, assignees_json, updated_at, pending_sync
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        labels_json, assignees_json, agent_sessions_json, updated_at, pending_sync
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(project_item_id) DO UPDATE SET
         issue_id = excluded.issue_id,
         number = excluded.number,
         url = excluded.url,
+        agent_sessions_json = excluded.agent_sessions_json,
         pending_sync = 0`,
       [
         realIssue.projectItemId,
@@ -813,6 +865,7 @@ export class RailDatabase {
         realIssue.commentsCount,
         realIssue.labelsJson,
         realIssue.assigneesJson,
+        sessionsJson,
         realIssue.updatedAt
       ]
     )
@@ -840,6 +893,7 @@ export class RailDatabase {
       )
     }
     this.db.run('UPDATE issues SET comments_count = ? WHERE issue_id = ?', [comments.length, issueId])
+    this.refreshIssueAgentSessions(issueId)
     this.schedulePersist()
   }
 
@@ -861,6 +915,7 @@ export class RailDatabase {
     this.db.run('UPDATE issues SET comments_count = comments_count + 1 WHERE issue_id = ?', [
       comment.issueId
     ])
+    this.refreshIssueAgentSessions(comment.issueId)
     this.schedulePersist()
   }
 
@@ -880,6 +935,7 @@ export class RailDatabase {
         real.updatedAt
       ]
     )
+    this.refreshIssueAgentSessions(real.issueId)
     this.schedulePersist()
   }
 

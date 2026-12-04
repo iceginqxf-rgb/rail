@@ -108,7 +108,7 @@ function loadDisplayPrefs(): StoredDisplayPrefs {
         grouping: 'status',
         ordering: 'priority',
         showSubIssues: true,
-        nestedSubIssues: 'all',
+        nestedSubIssues: 'matching',
         showEmptyGroups: false,
         displayProperties: DEFAULT_DISPLAY_PROPERTIES
       }
@@ -121,7 +121,7 @@ function loadDisplayPrefs(): StoredDisplayPrefs {
       ordering:
         parsed.ordering === 'updated' || parsed.ordering === 'number' ? parsed.ordering : 'priority',
       showSubIssues: parsed.showSubIssues ?? true,
-      nestedSubIssues: parsed.nestedSubIssues === 'matching' ? 'matching' : 'all',
+      nestedSubIssues: parsed.nestedSubIssues === 'all' ? 'all' : 'matching',
       showEmptyGroups: parsed.showEmptyGroups ?? false,
       displayProperties: {
         ...DEFAULT_DISPLAY_PROPERTIES,
@@ -134,7 +134,7 @@ function loadDisplayPrefs(): StoredDisplayPrefs {
       grouping: 'status',
       ordering: 'priority',
       showSubIssues: true,
-      nestedSubIssues: 'all',
+      nestedSubIssues: 'matching',
       showEmptyGroups: false,
       displayProperties: DEFAULT_DISPLAY_PROPERTIES
     }

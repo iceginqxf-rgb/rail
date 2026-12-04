@@ -1,0 +1,204 @@
+import { Bot, ExternalLink } from 'lucide-react'
+import ampColorUrl from '../assets/agent-icons/amp.svg'
+import antigravityColorUrl from '@lobehub/icons-static-svg/icons/antigravity-color.svg'
+import claudeColorUrl from '@lobehub/icons-static-svg/icons/claudecode-color.svg'
+import clineMonoUrl from '@lobehub/icons-static-svg/icons/cline.svg'
+import codexColorUrl from '@lobehub/icons-static-svg/icons/codex-color.svg'
+import copilotMonoUrl from '@lobehub/icons-static-svg/icons/githubcopilot.svg'
+import cursorMonoUrl from '@lobehub/icons-static-svg/icons/cursor.svg'
+import devinMonoUrl from '../assets/agent-icons/devin.svg'
+import geminiColorUrl from '@lobehub/icons-static-svg/icons/geminicli-color.svg'
+import gooseMonoUrl from '@lobehub/icons-static-svg/icons/goose.svg'
+import kiroColorUrl from '@lobehub/icons-static-svg/icons/kiro-color.svg'
+import manusMonoUrl from '@lobehub/icons-static-svg/icons/manus.svg'
+import opencodeMonoUrl from '@lobehub/icons-static-svg/icons/opencode.svg'
+import roocodeMonoUrl from '@lobehub/icons-static-svg/icons/roocode.svg'
+import traeColorUrl from '@lobehub/icons-static-svg/icons/trae-color.svg'
+import windsurfMonoUrl from '@lobehub/icons-static-svg/icons/windsurf.svg'
+import { formatAgentSessionTitle } from '../../../shared/agent-sessions'
+import type { AgentProviderId, AgentSession, AgentSessionStatus } from '../../../shared/types'
+
+interface IconSpec {
+  url: string
+  mode: 'color' | 'mono'
+  rounded?: boolean
+}
+
+const PROVIDER_ICONS: Partial<Record<AgentProviderId, IconSpec>> = {
+  amp: { url: ampColorUrl, mode: 'color', rounded: true },
+  antigravity: { url: antigravityColorUrl, mode: 'color' },
+  claude: { url: claudeColorUrl, mode: 'color' },
+  codex: { url: codexColorUrl, mode: 'color', rounded: true },
+  devin: { url: devinMonoUrl, mode: 'mono' },
+  gemini: { url: geminiColorUrl, mode: 'color' },
+  kiro: { url: kiroColorUrl, mode: 'color' },
+  trae: { url: traeColorUrl, mode: 'color' },
+  cursor: { url: cursorMonoUrl, mode: 'mono' },
+  copilot: { url: copilotMonoUrl, mode: 'mono' },
+  opencode: { url: opencodeMonoUrl, mode: 'mono' },
+  windsurf: { url: windsurfMonoUrl, mode: 'mono' },
+  cline: { url: clineMonoUrl, mode: 'mono' },
+  roocode: { url: roocodeMonoUrl, mode: 'mono' },
+  goose: { url: gooseMonoUrl, mode: 'mono' },
+  manus: { url: manusMonoUrl, mode: 'mono' }
+}
+
+export function AgentProviderIcon({
+  provider,
+  size = 12,
+  className = ''
+}: {
+  provider: AgentProviderId
+  size?: number
+  className?: string
+}) {
+  const spec = PROVIDER_ICONS[provider]
+  if (!spec) {
+    return (
+      <Bot
+        style={{ width: size, height: size }}
+        className={`shrink-0 text-[var(--text-secondary)] ${className}`}
+      />
+    )
+  }
+
+  if (spec.mode === 'mono') {
+    return (
+      <span
+        aria-hidden="true"
+        style={{
+          width: size,
+          height: size,
+          WebkitMaskImage: `url("${spec.url}")`,
+          maskImage: `url("${spec.url}")`,
+          WebkitMaskRepeat: 'no-repeat',
+          maskRepeat: 'no-repeat',
+          WebkitMaskPosition: 'center',
+          maskPosition: 'center',
+          WebkitMaskSize: 'contain',
+          maskSize: 'contain',
+          backgroundColor: 'currentColor'
+        }}
+        className={`inline-block shrink-0 ${className}`}
+      />
+    )
+  }
+
+  return (
+    <img
+      src={spec.url}
+      alt=""
+      draggable={false}
+      style={{ width: size, height: size }}
+      className={`shrink-0 object-contain select-none ${spec.rounded ? 'rounded-[3px]' : ''} ${className}`}
+    />
+  )
+}
+
+function StatusDot({ status }: { status?: AgentSessionStatus | null }) {
+  if (status === 'running') {
+    return (
+      <span className="relative flex h-1.5 w-1.5 shrink-0" title="运行中">
+        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#22C55E] opacity-75" />
+        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#22C55E]" />
+      </span>
+    )
+  }
+  if (status === 'review') {
+    return (
+      <span
+        className="inline-block h-1.5 w-1.5 rounded-full bg-[#E5A00D] shrink-0"
+        title="待验收"
+      />
+    )
+  }
+  return null
+}
+
+function statusTooltipSuffix(status?: AgentSessionStatus | null): string {
+  if (status === 'running') return '（运行中）'
+  if (status === 'review') return '（待验收）'
+  if (status === 'idle') return '（等待中）'
+  if (status === 'done') return '（已完成）'
+  return ''
+}
+
+interface PillProps {
+  session: AgentSession
+  extraCount?: number
+  variant: 'list' | 'board' | 'drawer'
+  onOpen?: (url: string) => void
+}
+
+export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: PillProps) {
+  const canOpen = Boolean(session.url && onOpen)
+  const titleText = canOpen
+    ? `打开 ${session.label}${statusTooltipSuffix(session.status)}`
+    : `${session.label}${statusTooltipSuffix(session.status)}`
+
+  if (variant === 'drawer') {
+    const labelText = formatAgentSessionTitle(session)
+    const drawerClass =
+      'inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-[var(--fs-meta)] font-medium transition-colors'
+
+    if (canOpen && session.url) {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpen?.(session.url!)}
+          className={`${drawerClass} hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]`}
+          title={titleText}
+        >
+          <AgentProviderIcon provider={session.provider} size={14} />
+          <StatusDot status={session.status} />
+          <span className="truncate max-w-[320px]">{labelText}</span>
+          <ExternalLink className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />
+        </button>
+      )
+    }
+
+    return (
+      <span className={drawerClass} title={titleText}>
+        <AgentProviderIcon provider={session.provider} size={14} />
+        <StatusDot status={session.status} />
+        <span className="truncate max-w-[320px]">{labelText}</span>
+      </span>
+    )
+  }
+
+  const compactClass =
+    'shrink-0 inline-flex items-center gap-1 px-1.5 py-[2px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[10.5px] font-medium leading-none'
+
+  const content = (
+    <>
+      <AgentProviderIcon provider={session.provider} size={12} />
+      <StatusDot status={session.status} />
+      <span>{session.label}</span>
+      {extraCount > 0 && (
+        <span className="text-[9.5px] text-[var(--text-muted)] tabular-nums">+{extraCount}</span>
+      )}
+    </>
+  )
+
+  if (canOpen && session.url) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation()
+          onOpen?.(session.url!)
+        }}
+        className={`${compactClass} hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors`}
+        title={titleText}
+      >
+        {content}
+      </button>
+    )
+  }
+
+  return (
+    <span className={compactClass} title={titleText}>
+      {content}
+    </span>
+  )
+}

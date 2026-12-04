@@ -38,7 +38,7 @@ const DISPLAY_PROPERTY_CHIPS: Array<{ key: keyof DisplayProperties; label: strin
   { key: 'repo', label: 'Repo' },
   { key: 'comments', label: 'Comments' },
   { key: 'updated', label: 'Updated' },
-  { key: 'amp', label: 'Amp' }
+  { key: 'amp', label: 'Agent' }
 ]
 
 export function ProjectHeader({ project, activeNav, compact, canShowInspector = true }: Props) {

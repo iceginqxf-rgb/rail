@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, EyeOff, FolderGit2, MessageSquare, Plus, Sparkles } from 'lucide-react'
+import { ChevronDown, EyeOff, FolderGit2, MessageSquare, Plus } from 'lucide-react'
 import type { IssueAssignee, ProjectFieldOption, RailIssue, RailProject } from '../../../shared/types'
-import { extractAmpLinks, statusSortRank } from '../../../shared/helpers'
+import { parseCachedAgentSessions, statusSortRank } from '../../../shared/helpers'
 import { useRailStore, type OrderingMode } from '../store/useRailStore'
+import { AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import {
   formatShortDate,
@@ -413,7 +414,7 @@ export function IssueBoardView({
                   const childList = childrenByParentId.get(issue.issueId) ?? []
                   const totalSub = childProgress?.total ?? issue.subIssuesTotal
                   const completedSub = childProgress?.completed ?? issue.subIssuesCompleted
-                  const ampLinks = extractAmpLinks(issue.body)
+                  const agentSessions = parseCachedAgentSessions(issue)
                   const repoShort = issue.repoNameWithOwner.split('/').pop() || issue.repoNameWithOwner
                   let cardAssignee: IssueAssignee | null = null
                   try {
@@ -484,7 +485,7 @@ export function IssueBoardView({
                       {(displayProperties.priority ||
                         displayProperties.id ||
                         totalSub > 0 ||
-                        (displayProperties.amp && ampLinks.length > 0) ||
+                        (displayProperties.amp && agentSessions.length > 0) ||
                         displayProperties.repo) && (
                         <div className="mt-2 flex items-center flex-wrap gap-1.5">
                           {displayProperties.priority && (
@@ -524,11 +525,13 @@ export function IssueBoardView({
                             />
                           )}
 
-                          {displayProperties.amp && ampLinks.length > 0 && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] text-[10.5px] font-medium">
-                              <Sparkles className="w-2.5 h-2.5" />
-                              <span>Amp</span>
-                            </span>
+                          {displayProperties.amp && agentSessions.length > 0 && (
+                            <AgentSessionPill
+                              session={agentSessions[0]}
+                              extraCount={agentSessions.length - 1}
+                              variant="board"
+                              onOpen={(url) => void window.rail.openExternal(url)}
+                            />
                           )}
 
                           {displayProperties.repo && (

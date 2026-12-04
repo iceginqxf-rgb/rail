@@ -1,3 +1,4 @@
+import { extractAgentSessions } from '../shared/agent-sessions'
 import { isCompletedStatus, normalizeStatusKey } from '../shared/helpers'
 import type {
   CreateIssueInput,
@@ -439,6 +440,7 @@ export class RailSyncEngine {
       commentsCount: 0,
       labelsJson: '[]',
       assigneesJson: '[]',
+      agentSessionsJson: JSON.stringify(extractAgentSessions(input.body ?? '')),
       updatedAt: now,
       pendingSync: true
     }
@@ -681,6 +683,7 @@ export class RailSyncEngine {
               commentsCount: 0,
               labelsJson: '[]',
               assigneesJson: '[]',
+              agentSessionsJson: JSON.stringify(extractAgentSessions((payload.body as string) ?? '')),
               updatedAt: now,
               pendingSync: false
             })

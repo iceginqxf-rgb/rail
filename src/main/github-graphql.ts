@@ -1,3 +1,4 @@
+import { extractAgentSessions } from '../shared/agent-sessions'
 import type {
   ProjectField,
   ProjectFieldOption,
@@ -256,7 +257,10 @@ export async function fetchProjectItems(
               repository?: { id: string; nameWithOwner: string }
               parent?: { id: string } | null
               subIssuesSummary?: { total: number; completed: number } | null
-              comments?: { totalCount: number }
+              comments?: {
+                totalCount: number
+                nodes?: Array<{ body?: string | null } | null>
+              }
               labels?: { nodes: Array<{ name: string; color: string } | null> }
               assignees?: { nodes: Array<{ login: string; avatarUrl: string } | null> }
             } | null
@@ -312,8 +316,11 @@ export async function fetchProjectItems(
                       total
                       completed
                     }
-                    comments {
+                    comments(last: 5) {
                       totalCount
+                      nodes {
+                        body
+                      }
                     }
                     labels(first: 10) {
                       nodes {
@@ -369,6 +376,10 @@ export async function fetchProjectItems(
       const assignees = (c.assignees?.nodes ?? []).filter(
         (a): a is { login: string; avatarUrl: string } => Boolean(a)
       )
+      const recentCommentBodies = (c.comments?.nodes ?? [])
+        .map((n) => n?.body ?? '')
+        .filter(Boolean)
+      const agentSessions = extractAgentSessions([c.body ?? '', ...recentCommentBodies])
 
       issues.push({
         projectItemId: item.id,
@@ -393,6 +404,7 @@ export async function fetchProjectItems(
         commentsCount: c.comments?.totalCount ?? 0,
         labelsJson: JSON.stringify(labels),
         assigneesJson: JSON.stringify(assignees),
+        agentSessionsJson: JSON.stringify(agentSessions),
         updatedAt: c.updatedAt ?? item.updatedAt,
         pendingSync: false
       })

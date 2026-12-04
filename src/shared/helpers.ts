@@ -1,5 +1,14 @@
 import type { RailIssue } from './types'
 
+export {
+  AGENT_PROVIDER_META,
+  extractAgentSessions,
+  formatAgentSessionTitle,
+  normalizeAgentProvider,
+  parseCachedAgentSessions,
+  sanitizeAgentUrl
+} from './agent-sessions'
+
 export const CANONICAL_STATUS_ORDER = [
   'In Progress',
   'In Review',

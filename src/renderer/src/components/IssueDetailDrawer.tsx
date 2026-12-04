@@ -22,10 +22,13 @@ import {
   SlidersHorizontal,
   Tag,
   UserPlus,
-  X,
-  Zap
+  X
 } from 'lucide-react'
-import { extractAmpLinks, isCompletedStatus } from '../../../shared/helpers'
+import {
+  extractAgentSessions,
+  isCompletedStatus,
+  parseCachedAgentSessions
+} from '../../../shared/helpers'
 import type {
   IssueAssignee,
   IssueLabel,
@@ -37,6 +40,7 @@ import type {
   RailTimelineEvent
 } from '../../../shared/types'
 import { useRailStore } from '../store/useRailStore'
+import { AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { MarkdownContent } from './MarkdownContent'
 import { PriorityPicker } from './PriorityPicker'
@@ -348,10 +352,12 @@ export function IssueDetailDrawer({
     return items
   }, [timelineEvents, comments, issue.issueId, issue.accountLogin, issue.updatedAt])
 
-  const allAmpLinks = useMemo(() => {
-    const combined = [issue.body, ...comments.map((c) => c.body)].join('\n')
-    return extractAmpLinks(combined)
-  }, [issue.body, comments])
+  const agentSessions = useMemo(() => {
+    if (comments.length > 0) {
+      return extractAgentSessions([issue.body, ...comments.map((c) => c.body)])
+    }
+    return parseCachedAgentSessions(issue)
+  }, [issue.body, issue.agentSessionsJson, comments])
 
   const assignees = useMemo(() => parseJsonArray<IssueAssignee>(issue.assigneesJson), [issue.assigneesJson])
   const labels = useMemo(() => parseJsonArray<IssueLabel>(issue.labelsJson), [issue.labelsJson])
@@ -960,21 +966,16 @@ export function IssueDetailDrawer({
               )}
             </section>
 
-            {/* Amp Threads */}
-            {allAmpLinks.length > 0 && (
+            {/* Coding Agent Sessions */}
+            {agentSessions.length > 0 && (
               <div className="flex flex-wrap gap-2">
-                {allAmpLinks.map((link) => (
-                  <button
-                    key={link}
-                    onClick={() => void window.rail.openExternal(link)}
-                    className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] text-[var(--fs-meta)] font-medium hover:opacity-85 transition-opacity"
-                  >
-                    <Zap className="w-3 h-3 shrink-0" />
-                    <span className="truncate max-w-[340px]">
-                      {link.replace('https://ampcode.com/threads/', 'Amp · ')}
-                    </span>
-                    <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
-                  </button>
+                {agentSessions.map((session, idx) => (
+                  <AgentSessionPill
+                    key={`${session.provider}-${session.url ?? session.sessionId ?? idx}`}
+                    session={session}
+                    variant="drawer"
+                    onOpen={(url) => void window.rail.openExternal(url)}
+                  />
                 ))}
               </div>
             )}

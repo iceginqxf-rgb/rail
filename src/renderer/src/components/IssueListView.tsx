@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, FolderGit2, MessageSquare, Plus, Sparkles } from 'lucide-react'
+import { ChevronDown, FolderGit2, MessageSquare, Plus } from 'lucide-react'
 import type {
   IssueAssignee,
   ProjectField,
@@ -9,11 +9,12 @@ import type {
 } from '../../../shared/types'
 import {
   buildIssueTreeForProject,
-  extractAmpLinks,
+  parseCachedAgentSessions,
   statusSortRank,
   type IssueTreeNode
 } from '../../../shared/helpers'
 import { useRailStore, type OrderingMode } from '../store/useRailStore'
+import { AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { PriorityPicker } from './PriorityPicker'
 import { StatusHoverTooltip, StatusPicker } from './StatusPicker'
@@ -491,7 +492,7 @@ export function IssueListView({
     }
   ) => {
     const selected = selectedIssueItemId === issue.projectItemId
-    const ampLinks = extractAmpLinks(issue.body)
+    const agentSessions = parseCachedAgentSessions(issue)
     const repoShort = issue.repoNameWithOwner.split('/').pop() || issue.repoNameWithOwner
     const showProgress =
       !opts.isChild && typeof opts.progressTotal === 'number' && opts.progressTotal > 0
@@ -603,18 +604,13 @@ export function IssueListView({
             {issue.title}
           </span>
 
-          {displayProperties.amp && ampLinks.length > 0 && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                window.rail.openExternal(ampLinks[0])
-              }}
-              className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] text-[10.5px] font-medium hover:opacity-85"
-              title="打开关联 Amp 线程"
-            >
-              <Sparkles className="w-2.5 h-2.5" />
-              <span>Amp</span>
-            </button>
+          {displayProperties.amp && agentSessions.length > 0 && (
+            <AgentSessionPill
+              session={agentSessions[0]}
+              extraCount={agentSessions.length - 1}
+              variant="list"
+              onOpen={(url) => void window.rail.openExternal(url)}
+            />
           )}
 
           {issue.pendingSync && (

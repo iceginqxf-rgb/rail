@@ -1,0 +1,120 @@
+---
+name: rail-kanban
+description: "Set up and operate a Rail-ready GitHub Projects v2 kanban workflow for any repository using GitHub CLI (gh). Use when asked to bootstrap a project board for Rail, install the Rail GitHub Actions sync workflow, decompose user requirements into numbered parent and sub-issues (Fishbone Tree), bind live coding-agent session badges, or keep issue statuses, PRs, and verification evidence aligned."
+---
+
+# Rail Kanban & Workflow Automation
+
+Keep human–agent collaboration fast and structured by making **GitHub Issues + GitHub Projects v2** the shared source of truth so **Rail** stays automatically synchronized on desktop.
+
+## Prerequisites & Multi-Account Safety
+
+1. **Resolve Target `OWNER` and `REPO`**:
+   Infer from `git remote get-url origin` unless the user specifies another owner/repo.
+2. **Scope `GH_TOKEN` Per Command (Never Mutate Global `gh auth switch`)**:
+   Multiple agents or threads may share the machine across different GitHub accounts. Always resolve and export a scoped token inside the command invocation:
+   ```bash
+   export GH_TOKEN="$(gh auth token -u "$OWNER" 2>/dev/null || gh auth token)"
+   ```
+   Verify scopes include both `repo` and `project` (`gh auth status`). If missing, ask the user to run `gh auth refresh -s project,repo`.
+3. **Public-Repo Privacy Guardrail**:
+   Before creating internal roadmap/kanban issues, inspect repository visibility:
+   ```bash
+   gh repo view "$OWNER/$REPO" --json isPrivate,hasIssuesEnabled
+   ```
+   A **private** GitHub Project v2 does **not** hide issues inside a **public** repository. If the code repo is public and the user wants internal planning kept private, ask once before creating a private tracking repo (e.g. `<repo>-board`) or using Rail's built-in reverse project creator.
+
+---
+
+## Step 1 — Bootstrap the GitHub Project v2
+
+Run the bundled script to create or reuse the repository's GitHub Project v2, link it to `$OWNER/$REPO`, ensure canonical Rail `Status` options (`Backlog`, `Todo`, `In Progress`, `In Review`, `Done`, `Canceled`) and `Priority` field (`Urgent`, `High`, `Medium`, `Low`), and print JSON containing every ID you need:
+
+```bash
+bash skills/rail-kanban/scripts/bootstrap-project.sh \
+  --owner "$OWNER" \
+  --repo "$REPO" \
+  --title "<Project Name>"
+```
+
+- Pass `--project-number <N>` to attach and normalize an existing Project v2 without recreating it.
+- Existing `Status` options and items are preserved cleanly; missing canonical columns are added automatically.
+
+---
+
+## Step 2 — Install GitHub Actions Sync Workflow (Recommended)
+
+Offer or install the bundled workflow so Issue lifecycle and PR state changes sync Project v2 statuses automatically even outside agent turns:
+
+1. Copy `skills/rail-kanban/references/rail-project-sync.yml` to `.github/workflows/rail-project-sync.yml`.
+2. Configure repository variables:
+   ```bash
+   gh variable set RAIL_PROJECT_NUMBER --repo "$OWNER/$REPO" --body "<PROJECT_NUMBER>"
+   gh variable set RAIL_PROJECT_OWNER --repo "$OWNER/$REPO" --body "$OWNER"
+   ```
+3. Ask the user to add one repository secret **`PROJECT_TOKEN`** (a Personal Access Token with `repo` and `project` scopes, because GitHub's default `GITHUB_TOKEN` cannot mutate user-owned Projects v2):
+   ```bash
+   gh secret set PROJECT_TOKEN --repo "$OWNER/$REPO"
+   ```
+   *(If `PROJECT_TOKEN` is not configured yet, the workflow skips cleanly with exit code `0` and never breaks CI.)*
+
+---
+
+## Step 3 — Decompose Requirements into Fishbone Parent & Sub-Issues
+
+Turn the user's requirements into a concise, verifiable issue tree:
+
+1. **Create Parent Epic + Atomic Sub-Issues**:
+   - Each issue needs a crisp title, clear acceptance criteria, and any relevant file/doc pointers.
+   - Capture output URLs from `gh issue create`:
+     ```bash
+     ISSUE_URL=$(gh issue create -R "$OWNER/$REPO" --title "<title>" --body "<body>")
+     ITEM_ID=$(gh project item-add "<PROJECT_NUMBER>" --owner "$OWNER" --url "$ISSUE_URL" --format json --jq '.id')
+     ```
+2. **Link Sub-Issues Natively (Fishbone Tree in Rail)**:
+   Fetch each issue's GraphQL `id` via `gh issue view <num> -R "$OWNER/$REPO" --json id --jq '.id'`, then link child → parent:
+   ```bash
+   gh api graphql -H "GraphQL-Features: sub_issues" -f query='
+     mutation($parentId: ID!, $subId: ID!) {
+       addSubIssue(input: { parentId: $parentId, subIssueId: $subId }) {
+         issue { number }
+         subIssue { number }
+       }
+     }' -f parentId="$PARENT_NODE_ID" -f subId="$SUB_NODE_ID"
+   ```
+3. **Set `Status` & `Priority`**:
+   Use the IDs returned by `bootstrap-project.sh`:
+   ```bash
+   gh project item-edit --project-id "$PROJECT_ID" --id "$ITEM_ID" \
+     --field-id "$STATUS_FIELD_ID" --single-select-option-id "$OPTION_ID"
+   ```
+
+---
+
+## Step 4 — Bind Live Multi-Agent Session Badges
+
+Rail renders crisp full-color / adaptive brand badges and live status dots directly inside issue rows, board cards, and the detail drawer by parsing an **invisible HTML comment** in the issue body or latest comments (completely hidden in GitHub's UI):
+
+```html
+<!-- rail:agent {"provider":"claude","session":"sess_123","url":"https://claude.ai/code/sess_123","status":"running"} -->
+```
+
+- **Supported `provider` IDs** (each gets its dedicated brand icon in Rail):
+  `amp`, `claude`, `codex`, `cursor`, `devin`, `copilot`, `antigravity`, `gemini`, `opencode`, `windsurf`, `cline`, `roocode`, `kiro`, `trae`, `goose`, `manus` (or any custom `provider` + `label`).
+- **Session `status` values**:
+  - `"running"` → pulsing green dot
+  - `"review"` → amber dot
+  - `"idle"` / `"done"` → quiet state
+- **Updating Status Without Editing Issue Body**:
+  Append a new comment containing `<!-- rail:agent ... -->` with the same `url` or `provider` + `session`; Rail lets newer comments supersede older statuses for that session.
+- **Zero-Config URL Fallback**:
+  Even without the HTML comment, plain URLs matching `ampcode.com/threads/...`, `claude.ai/code/...`, `chatgpt.com/codex/tasks/...`, `cursor.com/agents/...`, `app.devin.ai/sessions/...`, or GitHub Copilot task URLs are auto-detected.
+
+---
+
+## Step 5 — Linked Pull Requests & Human Acceptance Gate
+
+- **Link PRs for One-Click Merge in Rail**: Include `Closes #<num>` or `Refs #<num>` in every PR body so Rail displays the Linked PR card, CI check badge, `Ready for review`, and `Merge / Squash / Rebase` buttons inside the issue drawer.
+- **Never Skip Human Review**:
+  - When an agent finishes implementation and local checks pass, set Project v2 `Status` to **`In Review`**, post a verification comment (tests/build run + summary + `<!-- rail:agent {..., "status":"review"} -->`), and wait for the human to inspect or click Merge in Rail.
+  - Only move to `Done` and run `gh issue close <num> --reason completed` after human acceptance or PR merge.

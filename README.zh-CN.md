@@ -94,9 +94,29 @@
   - **子任务鱼骨树 & 进度胶囊导航**：列表内 SVG 鱼骨连线，点击进度胶囊（如 `2/12`）弹出 `Open sub-issue...` 搜索导航窗。
   - **全局命令面板（`⌘K`）**：支持顶部范围胶囊切换（`全部 / Issues / Projects / 指令`，按 `Tab` 轮切）、`#编号` 精确直达 Issue、实体按键徽标指令搜索与完整 `↑ / ↓ / ↵ / Esc` 键盘操作。
 - **沉浸式 Issue 二级详情页**
-  - 顶部完整父级路径面包屑（`Project › #父级 › #当前编号`）、有子任务时**Sub-issues 置顶并支持行内改状态/优先级/归属**、GitHub 真实 **Activity Timeline** 时间线日志 + 评论卡片、`<details><summary>` 折叠块、防溢出可横向滚动 Markdown 表格，以及关联 Amp 会话线程直达。
+  - 顶部完整父级路径面包屑（`Project › #父级 › #当前编号`）、有子任务时**Sub-issues 置顶并支持行内改状态/优先级/归属**、GitHub 真实 **Activity Timeline** 时间线日志 + 评论卡片、`<details><summary>` 折叠块、防溢出可横向滚动 Markdown 表格，以及多 Agent 会话线程直达胶囊。
+- **多 Coding Agent 品牌图标与运行状态感知**
+  - 支持隐形 HTML 注释协议 `<!-- rail:agent {...} -->`（及常见 URL 自动兜底）与评论区自动缓存，内置 Amp、Claude Code、Codex、Cursor、Devin、Antigravity、Gemini CLI、GitHub Copilot、OpenCode、Windsurf、Cline、Roo Code、Kiro、Trae、Goose、Manus 等 16 款主流 Agent 品牌图标及实时状态指示点（运行中 / 待验收）。
+- **开箱即用通用 Agent Skill 与自动同步 Workflow（`skills/rail-kanban/`）**
+  - 直接把本仓库丢给任意 Agent，即可自动创建并对齐 GitHub Project v2、把需求拆成父子鱼骨树 Issue、绑定多 Agent 实时徽章，并配置 GitHub Actions 自动同步工作流。
 - **反向创建 Project 与私有仓库**
   - 支持在客户端内直接新建 GitHub Project v2（可选从模板 Project 克隆字段结构）并自动绑定或创建私有承载仓库。
+
+---
+
+## 丢给任意 Coding Agent 一键玩起来
+
+仓库内置了标准 Agent Skill（[`skills/rail-kanban/SKILL.md`](./skills/rail-kanban/SKILL.md)），自带一键初始化 Project v2 的脚本与零依赖 GitHub Actions 同步工作流，通用于 **Claude Code、Codex、Amp、Cursor、Antigravity、OpenCode、Devin、Windsurf、Cline、GitHub Copilot** 等工具。
+
+全局安装该 Skill：
+
+```bash
+npx skills add iceginqxf-rgb/rail
+```
+
+或者直接把仓库链接 / 目录丢给你的 Agent，并发送：
+
+> 请读取 `https://github.com/iceginqxf-rgb/rail/blob/main/skills/rail-kanban/SKILL.md`（或本地 `skills/rail-kanban/SKILL.md`），为当前仓库初始化并配置兼容 Rail 的 GitHub Project v2 与 `.github/workflows/rail-project-sync.yml`，按需求拆解出父子 Issue 鱼骨树，并打上 `<!-- rail:agent ... -->` 会话徽章配合 Rail 使用。
 
 ---
 
@@ -157,11 +177,14 @@ pnpm install:mac
 │   ├── main/          # Electron 主进程、SQLite (sql.js)、gh 鉴权、GitHub GraphQL 与 Outbox 同步引擎
 │   ├── preload/       # 类型安全的 contextBridge IPC 接口 (window.rail)
 │   ├── renderer/      # React 19 + Tailwind v4 + Zustand 前端工作区
-│   └── shared/        # 前后端共享类型与纯函数（父子树构建、状态归一化等）
+│   └── shared/        # 前后端共享类型与纯函数（父子树构建、状态归一化、多 Agent 解析等）
+├── skills/
+│   └── rail-kanban/   # 通用 Agent Skill、Project v2 一键初始化脚本与 GitHub Actions 同步工作流模板
 ├── native/            # macOS 原生 Swift 窗口贴附监听程序 (mac-window-dock.swift)
 ├── docs/screenshots/  # macOS 真实工作区截图
 ├── scripts/           # 原生辅助程序编译与 macOS .app 打包脚本 (package-mac.mjs)
 ├── resources/         # 应用图标资源 (icon.svg, icon.png)
+├── AGENTS.md          # 给 Coding Agent 的仓库总入口说明
 └── tests/             # Vitest 单元测试（SQLite 持久化、Outbox 队列与解析逻辑）
 ```
 
@@ -172,10 +195,10 @@ pnpm install:mac
 围绕「衔接人 + Agent、让长程项目进入开发心流」，后续会继续补齐的实用能力包括：
 
 - [x] **关联 PR 与 CI 状态直出 / 一键合并**：在 Issue 详情页内直接展示关联 PR、CI 检查通过状态、Draft 一键 `Ready for review` 以及 `Merge / Squash / Rebase` 合并。
-- [ ] **Agent 运行心跳与实时进度**：直接在 Issue 行内感知正在运行中的 Agent 会话与执行状态。
-- [ ] **更多 Agent 会话适配器**：除 Amp 线程外，自动识别并直达 Claude Code、Codex、Cursor 等长程会话上下文。
+- [x] **Agent 运行心跳与实时进度**：通过 `<!-- rail:agent ... -->` 隐形协议直接在列表/看板与评论区感知运行中、待验收等实时状态。
+- [x] **更多 Agent 会话适配器与品牌图标**：全面覆盖 Amp、Claude Code、Codex、Cursor、Devin、Antigravity 等 16 款主流 Coding Agent，支持专属图标与直达。
+- [x] **通用 Agent 拆单 Skill 与 GitHub Actions 自动同步**：提供开箱即用的 [`skills/rail-kanban/`](./skills/rail-kanban/SKILL.md) 技能与工作流模板，丢给任意 Agent 即可建板开干。
 - [ ] **增量同步与轻量通知**：当后台 Agent 完成关键子任务或进入阻塞待验收时提供克制的桌面提醒。
-- [ ] **面向 Agent 交付的拆单模板**：一键按验收标准生成结构化父子 Issue 清单。
 - [ ] **GitHub Actions 自动构建分发**：提供带签名的 DMG 与跨平台安装包。
 
 ---

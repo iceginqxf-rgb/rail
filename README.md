@@ -94,9 +94,29 @@ What's missing for long-running multi-day projects is a **high-speed, distractio
   - **Sub-issue Tree & Quick Jump**: Fishbone SVG parent–child tree in List view plus `Open sub-issue...` searchable popover on progress pills (`done/total`).
   - **Command Palette (`⌘K`)**: Spotlight-style palette with scope capsule switching (`All / Issues / Projects / Commands`, `Tab` to cycle), `#number` exact issue jumps, searchable commands with macOS keycaps, and full keyboard navigation.
 - **Deep Issue Detail View**
-  - Full ancestor breadcrumb trail (`Project › #Parent › #Child`), top-mounted interactive **Sub-issues** section, real GitHub **Activity Timeline** events interleaved with comment cards, collapsible `<details><summary>` accordions, horizontally scrollable Markdown tables, and one-click links to referenced Amp threads.
+  - Full ancestor breadcrumb trail (`Project › #Parent › #Child`), top-mounted interactive **Sub-issues** section, real GitHub **Activity Timeline** events interleaved with comment cards, collapsible `<details><summary>` accordions, horizontally scrollable Markdown tables, and linked multi-agent session pills.
+- **Multi-Agent Session Badges & Live Signals**
+  - Zero-noise `<!-- rail:agent {...} -->` HTML metadata protocol (plus zero-config URL fallback) across 16 coding agents (Amp, Claude Code, Codex, Cursor, Devin, Antigravity, Gemini CLI, GitHub Copilot, OpenCode, Windsurf, Cline, Roo Code, Kiro, Trae, Goose, Manus) with brand icons, live status dots (`running` / `review`), and comment-aware caching.
+- **Universal Drop-In Agent Skill & Sync Workflow (`skills/rail-kanban/`)**
+  - Drop this repository into any coding agent to bootstrap a Rail-ready GitHub Project v2, decompose requirements into fishbone parent/sub-issues, attach live agent badges, and install an automatic GitHub Actions PR/Issue status sync workflow.
 - **Reverse Project & Repo Bootstrapping**
   - Create new GitHub Projects v2 (optionally cloned from a template project) and bind or create private backing repositories directly from Rail.
+
+---
+
+## Drop This Repo to Any Coding Agent
+
+This repository ships a standard Agent Skill at [`skills/rail-kanban/SKILL.md`](./skills/rail-kanban/SKILL.md) (plus a one-command Project v2 bootstrap script and a zero-dependency GitHub Actions sync workflow) compatible with **Claude Code, Codex, Amp, Cursor, Antigravity, OpenCode, Devin, Windsurf, Cline, and GitHub Copilot**.
+
+Install the skill globally:
+
+```bash
+npx skills add iceginqxf-rgb/rail
+```
+
+Or simply drop the repo URL / folder to your agent and paste:
+
+> Read `https://github.com/iceginqxf-rgb/rail/blob/main/skills/rail-kanban/SKILL.md` (or `skills/rail-kanban/SKILL.md`), bootstrap a GitHub Project v2 and `.github/workflows/rail-project-sync.yml` for my current repo, decompose my requirements into parent & sub-issues with live `<!-- rail:agent ... -->` badges, and keep everything synced with Rail.
 
 ---
 
@@ -157,11 +177,14 @@ This compiles the native Swift window-dock helper, builds the Electron bundle, g
 │   ├── main/          # Electron main process, SQLite (sql.js), gh auth, GitHub GraphQL & outbox sync
 │   ├── preload/       # Typed contextBridge IPC API (window.rail)
 │   ├── renderer/      # React 19 + Tailwind v4 + Zustand UI workspace
-│   └── shared/        # Shared TypeScript models & pure tree/status helpers
+│   └── shared/        # Shared TypeScript models, tree/status helpers & multi-agent session parser
+├── skills/
+│   └── rail-kanban/   # Universal drop-in Agent Skill, Project v2 bootstrap script & GitHub Actions workflow
 ├── native/            # Native macOS Swift window-dock helper (mac-window-dock.swift)
 ├── docs/screenshots/  # Real macOS workspace screenshots
 ├── scripts/           # Native helper builder & macOS .app packager (package-mac.mjs)
 ├── resources/         # App icon assets (icon.svg, icon.png)
+├── AGENTS.md          # Entry guide for coding agents working with or inside Rail
 └── tests/             # Vitest unit tests for SQLite persistence, outbox & helpers
 ```
 
@@ -172,10 +195,10 @@ This compiles the native Swift window-dock helper, builds the Electron bundle, g
 Rail is actively evolving around one goal: **keeping long-horizon human + agent projects in flow**. Planned additions include:
 
 - [x] **Linked PR Checks & One-Click Merge** — Inline linked PR cards with CI status, Draft promotion (`Ready for review`), and `Merge / Squash / Rebase` directly in the issue detail drawer.
-- [ ] **Live Agent Run Signals** — Surface active agent runs, heartbeats, and execution status inline on issues.
-- [ ] **Multi-Agent Thread Adapters** — Detect and deep-link sessions across Claude Code, Codex, Amp, and Cursor beyond thread URLs.
+- [x] **Live Agent Run Signals** — Structured `<!-- rail:agent ... -->` metadata protocol surfacing active `running` / `review` execution states inline on issues and comments.
+- [x] **Multi-Agent Thread Adapters & Brand Icons** — Dedicated brand badges and zero-config URL matching across 16 coding agents (Amp, Claude Code, Codex, Cursor, Devin, Antigravity, Gemini CLI, Copilot, OpenCode, Windsurf, Cline, etc.).
+- [x] **Universal Agent Onboarding Skill & Sync Workflow** — Drop-in [`skills/rail-kanban/`](./skills/rail-kanban/SKILL.md) skill, Project v2 bootstrapper, and GitHub Actions workflow template.
 - [ ] **Background Delta Sync & Notifications** — Lightweight webhook/polling delta updates with unobtrusive macOS notifications when an agent finishes or blocks.
-- [ ] **Custom Templates & Acceptance Checklists** — One-click sub-issue decomposition templates tailored for agent execution handoffs.
 - [ ] **Cross-Platform Packaging & Auto-Updater** — Signed releases and DMG/Linux/Windows packaging via GitHub Actions.
 
 ---

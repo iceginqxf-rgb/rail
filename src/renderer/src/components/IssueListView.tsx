@@ -74,7 +74,7 @@ export function IssueListView({
   priorityOptions,
   hiddenByFiltersCount = 0
 }: Props) {
-  const { t } = useI18n()
+  const { t, resolvedLanguage: lang } = useI18n()
   const {
     snapshot,
     selectedIssueItemId,
@@ -796,7 +796,7 @@ export function IssueListView({
               className="tabular-nums text-[var(--fs-meta)] text-[var(--text-muted)]"
               title={t('header.propTimeInStatus')}
             >
-              {formatTimeInStatus(issue.updatedAt)}
+              {formatTimeInStatus(issue.updatedAt, lang)}
             </span>
           )}
 
@@ -835,8 +835,8 @@ export function IssueListView({
           )}
 
           {displayProperties.updated && (
-            <span className="w-[44px] text-right tabular-nums whitespace-nowrap shrink-0">
-              {formatShortDate(issue.updatedAt)}
+            <span className="min-w-[44px] text-right tabular-nums whitespace-nowrap shrink-0">
+              {formatShortDate(issue.updatedAt, lang)}
             </span>
           )}
         </div>

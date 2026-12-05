@@ -58,7 +58,7 @@ export function IssueBoardView({
   compact = false,
   hiddenByFiltersCount = 0
 }: Props) {
-  const { t } = useI18n()
+  const { t, resolvedLanguage: lang } = useI18n()
   const {
     snapshot,
     selectedIssueItemId,
@@ -663,11 +663,11 @@ export function IssueBoardView({
                       <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                         <span className="flex items-center gap-2">
                           {displayProperties.updated && (
-                            <span>{formatShortDate(issue.updatedAt)}</span>
+                            <span>{formatShortDate(issue.updatedAt, lang)}</span>
                           )}
                           {displayProperties.timeInStatus && (
                             <span className="tabular-nums">
-                              {formatTimeInStatus(issue.updatedAt)}
+                              {formatTimeInStatus(issue.updatedAt, lang)}
                             </span>
                           )}
                         </span>

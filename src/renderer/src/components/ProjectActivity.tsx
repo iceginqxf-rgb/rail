@@ -38,7 +38,7 @@ export function ProjectActivity({
   issues: RailIssue[]
   compact?: boolean
 }): React.ReactElement {
-  const { t } = useI18n()
+  const { t, resolvedLanguage: lang } = useI18n()
   const { snapshot, projectUpdates, addProjectUpdate, selectIssue } = useRailStore()
   const [health, setHealth] = useState<ProjectHealth>('on_track')
   const [body, setBody] = useState('')
@@ -192,7 +192,7 @@ export function ProjectActivity({
                     </span>
                   </div>
                   <span className="text-[var(--text-muted)] tabular-nums">
-                    {formatShortDate(upd.createdAt) || t('common.today')}
+                    {formatShortDate(upd.createdAt, lang) || t('common.today')}
                   </span>
                 </div>
                 <p className="text-[13px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
@@ -224,7 +224,7 @@ export function ProjectActivity({
                       </span>
                     </span>
                     <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
-                      {formatShortDate(issue.updatedAt)}
+                      {formatShortDate(issue.updatedAt, lang)}
                     </span>
                   </button>
                 ))}
@@ -238,7 +238,7 @@ export function ProjectActivity({
             <span>
               {t('properties.createdProject', {
                 login: project.accountLogin,
-                date: formatShortDate(project.updatedAt) || t('common.today')
+                date: formatShortDate(project.updatedAt, lang) || t('common.today')
               })}
             </span>
           </div>

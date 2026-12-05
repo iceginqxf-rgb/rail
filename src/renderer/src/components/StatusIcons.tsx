@@ -294,29 +294,30 @@ export function UnassignedAvatar({ size = 16 }: { size?: number }): React.ReactE
   )
 }
 
-export function formatShortDate(iso: string): string {
+export function formatShortDate(iso: string, lang: ResolvedLanguage = 'en-US'): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  return d.toLocaleDateString(lang, { month: 'short', day: 'numeric' })
 }
 
-export function formatTimeInStatus(iso: string): string {
+export function formatTimeInStatus(iso: string, lang: ResolvedLanguage = 'en-US'): string {
   if (!iso) return '—'
   const ts = Date.parse(iso)
   if (Number.isNaN(ts)) return '—'
   const diffMs = Math.max(0, Date.now() - ts)
   const mins = Math.floor(diffMs / 60_000)
-  if (mins < 1) return '<1m'
-  if (mins < 60) return `${mins}m`
+  const zh = lang === 'zh-CN'
+  if (mins < 1) return zh ? '<1分钟' : '<1m'
+  if (mins < 60) return zh ? `${mins}分钟` : `${mins}m`
   const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}h`
+  if (hours < 24) return zh ? `${hours}小时` : `${hours}h`
   const days = Math.floor(hours / 24)
-  if (days < 14) return `${days}d`
+  if (days < 14) return zh ? `${days}天` : `${days}d`
   const weeks = Math.floor(days / 7)
-  if (weeks < 8) return `${weeks}w`
+  if (weeks < 8) return zh ? `${weeks}周` : `${weeks}w`
   const months = Math.max(1, Math.floor(days / 30))
-  return `${months}mo`
+  return zh ? `${months}个月` : `${months}mo`
 }
 
 export function formatRelativeTime(iso: string, lang: ResolvedLanguage = 'en-US'): string {
@@ -331,5 +332,5 @@ export function formatRelativeTime(iso: string, lang: ResolvedLanguage = 'en-US'
   if (hours < 24) return translate(lang, 'time.hoursAgo', { n: hours })
   const days = Math.floor(hours / 24)
   if (days < 14) return translate(lang, 'time.daysAgo', { n: days })
-  return formatShortDate(iso)
+  return formatShortDate(iso, lang)
 }

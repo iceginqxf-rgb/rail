@@ -89,7 +89,7 @@ export function ProjectHeader({
               {!compact && (
                 <>
                   <span className="text-[var(--fs-ui)] text-[var(--text-muted)] shrink-0">
-                    Projects
+                    {t('sidebar.projects')}
                   </span>
                   <span className="text-[var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
                 </>

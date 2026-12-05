@@ -77,13 +77,13 @@ export function CommandPalette(): React.ReactElement | null {
     detachFromApp
   } = useRailStore()
 
-  const { setLanguage, t } = useI18n()
+  const { setLanguage, t, resolvedLanguage: lang } = useI18n()
 
   const scopes = useMemo<{ id: PaletteScope; label: string; placeholder: string }[]>(
     () => [
       { id: 'all', label: t('cmd.scopeAll'), placeholder: t('cmd.scopeAllPlaceholder') },
-      { id: 'issues', label: 'Issues', placeholder: t('cmd.scopeIssuesPlaceholder') },
-      { id: 'projects', label: 'Projects', placeholder: t('cmd.scopeProjectsPlaceholder') },
+      { id: 'issues', label: t('header.issues'), placeholder: t('cmd.scopeIssuesPlaceholder') },
+      { id: 'projects', label: t('sidebar.projects'), placeholder: t('cmd.scopeProjectsPlaceholder') },
       {
         id: 'commands',
         label: t('cmd.scopeCommands'),
@@ -399,7 +399,7 @@ export function CommandPalette(): React.ReactElement | null {
     }
     if (scope === 'projects') {
       if (projectEntries.length > 0) {
-        list.push({ id: 'projects', title: 'Projects', items: projectEntries })
+        list.push({ id: 'projects', title: t('sidebar.projects'), items: projectEntries })
       }
       return list
     }
@@ -407,7 +407,7 @@ export function CommandPalette(): React.ReactElement | null {
       if (issueEntries.length > 0) {
         list.push({
           id: 'issues',
-          title: q ? 'Issues' : t('cmd.recentUpdates'),
+          title: q ? t('header.issues') : t('cmd.recentUpdates'),
           items: issueEntries
         })
       }
@@ -416,9 +416,11 @@ export function CommandPalette(): React.ReactElement | null {
 
     // scope === 'all'
     if (q) {
-      if (issueEntries.length > 0) list.push({ id: 'issues', title: 'Issues', items: issueEntries })
+      if (issueEntries.length > 0) {
+        list.push({ id: 'issues', title: t('header.issues'), items: issueEntries })
+      }
       if (projectEntries.length > 0) {
-        list.push({ id: 'projects', title: 'Projects', items: projectEntries })
+        list.push({ id: 'projects', title: t('sidebar.projects'), items: projectEntries })
       }
       if (cmdEntries.length > 0) {
         list.push({ id: 'commands', title: t('cmd.quickActions'), items: cmdEntries })
@@ -428,7 +430,7 @@ export function CommandPalette(): React.ReactElement | null {
         list.push({ id: 'commands', title: t('cmd.quickActions'), items: cmdEntries })
       }
       if (projectEntries.length > 0) {
-        list.push({ id: 'projects', title: 'Projects', items: projectEntries })
+        list.push({ id: 'projects', title: t('sidebar.projects'), items: projectEntries })
       }
       if (issueEntries.length > 0) {
         list.push({ id: 'issues', title: t('cmd.recentUpdates'), items: issueEntries })
@@ -733,7 +735,7 @@ export function CommandPalette(): React.ReactElement | null {
                       </span>
 
                       <span className="tabular-nums text-[11px] font-medium text-[var(--text-muted)] shrink-0">
-                        {formatTimeInStatus(issue.updatedAt)}
+                        {formatTimeInStatus(issue.updatedAt, lang)}
                       </span>
                     </button>
                   )

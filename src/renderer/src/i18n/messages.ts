@@ -19,9 +19,9 @@ export const MESSAGES = {
   // App shell
   'app.toggleSidebarTooltip': { zh: '收起/展开侧边栏 (⌘\\)', en: 'Toggle sidebar (⌘\\)' },
   'app.syncTooltip': { zh: '立即同步 GitHub (⌘R)', en: 'Sync with GitHub now (⌘R)' },
-  'app.loadingProjects': { zh: '正在加载 GitHub Projects...', en: 'Loading GitHub Projects...' },
+  'app.loadingProjects': { zh: '正在加载 GitHub 项目...', en: 'Loading GitHub Projects...' },
   'app.emptyProjectsHint': {
-    zh: '你可以在左侧选择已有项目，或点击「新建」反向创建 GitHub Project',
+    zh: '你可以在左侧选择已有项目，或点击「新建」同步创建 GitHub 项目',
     en: 'Select an existing project on the left, or click "New" to create a GitHub Project'
   },
 
@@ -36,20 +36,20 @@ export const MESSAGES = {
   'sidebar.allActive': { zh: '所有活跃任务', en: 'All active' },
   'sidebar.inProgressReview': { zh: '进行中 / 待验收', en: 'Active / Review' },
   'sidebar.favorites': { zh: '收藏', en: 'Favorites' },
-  'sidebar.projects': { zh: 'Projects', en: 'Projects' },
+  'sidebar.projects': { zh: '项目', en: 'Projects' },
   'sidebar.newProject': { zh: '新建', en: 'New' },
   'sidebar.newProjectTooltip': {
-    zh: '新建 Project 并反向同步到 GitHub',
+    zh: '新建项目并同步到 GitHub',
     en: 'Create a Project and sync to GitHub'
   },
   'sidebar.noEnabledAccountHint': {
     zh: '未检测到启用账号，请在左下角设置中检查 gh 登录或添加 PAT。',
     en: 'No active account found. Check gh CLI login or add a PAT in Settings.'
   },
-  'sidebar.noActiveProjects': { zh: '暂无活跃 Project', en: 'No active projects' },
+  'sidebar.noActiveProjects': { zh: '暂无活跃项目', en: 'No active projects' },
   'sidebar.settings': { zh: '设置', en: 'Settings' },
   'sidebar.searchTooltip': { zh: '全局搜索与命令 (⌘K)', en: 'Search & commands (⌘K)' },
-  'sidebar.newIssueTooltip': { zh: '新建 Issue (C)', en: 'New Issue (C)' },
+  'sidebar.newIssueTooltip': { zh: '新建任务 (C)', en: 'New Issue (C)' },
   'sidebar.pendingSyncTooltip': { zh: '待推送到 GitHub', en: 'Pending push to GitHub' },
   'sidebar.pinOnTop': { zh: '置顶悬浮在宿主窗口旁', en: 'Pin window above others' },
   'sidebar.unpinOnTop': { zh: '取消置顶悬浮', en: 'Unpin window' },
@@ -59,27 +59,27 @@ export const MESSAGES = {
   },
 
   // Project Header & Display
-  'header.overview': { zh: 'Overview', en: 'Overview' },
-  'header.activity': { zh: 'Activity', en: 'Activity' },
-  'header.issues': { zh: 'Issues', en: 'Issues' },
-  'header.openProjectInGithub': { zh: '在 GitHub 中打开 Project', en: 'Open Project in GitHub' },
-  'header.favorite': { zh: '收藏到 Favorites', en: 'Add to Favorites' },
+  'header.overview': { zh: '概览', en: 'Overview' },
+  'header.activity': { zh: '动态', en: 'Activity' },
+  'header.issues': { zh: '任务', en: 'Issues' },
+  'header.openProjectInGithub': { zh: '在 GitHub 中打开项目', en: 'Open Project in GitHub' },
+  'header.favorite': { zh: '加入收藏', en: 'Add to Favorites' },
   'header.unfavorite': { zh: '取消收藏', en: 'Remove from Favorites' },
-  'header.newIssueBtn': { zh: 'New issue', en: 'New issue' },
+  'header.newIssueBtn': { zh: '新建任务', en: 'New issue' },
   'header.newIssueTooltip': { zh: '新建任务 (C)', en: 'New issue (C)' },
   'header.filterIssues': { zh: '过滤任务', en: 'Filter issues' },
   'header.filterPlaceholder': {
     zh: '过滤任务标题、#编号或仓库名...',
     en: 'Filter by title, #number, or repo...'
   },
-  'header.display': { zh: 'Display', en: 'Display' },
+  'header.display': { zh: '视图', en: 'Display' },
   'header.displayTooltip': {
-    zh: 'Display 设置 (V 切换 List / Board)',
+    zh: '视图设置 (V 切换列表 / 看板)',
     en: 'Display options (V toggles List / Board)'
   },
-  'header.displayCompactTooltip': { zh: 'Display 视图与显示设置', en: 'Display & view options' },
-  'header.list': { zh: 'List', en: 'List' },
-  'header.board': { zh: 'Board', en: 'Board' },
+  'header.displayCompactTooltip': { zh: '视图与显示设置', en: 'Display & view options' },
+  'header.list': { zh: '列表', en: 'List' },
+  'header.board': { zh: '看板', en: 'Board' },
   'header.grouping': { zh: '分组方式', en: 'Grouping' },
   'header.ordering': { zh: '排序方式', en: 'Ordering' },
   'header.groupStatus': { zh: '状态', en: 'Status' },
@@ -101,8 +101,8 @@ export const MESSAGES = {
   'header.listOptions': { zh: '列表选项', en: 'List options' },
   'header.boardOptions': { zh: '看板选项', en: 'Board options' },
   'header.nestedSubIssues': { zh: '子任务层级模式', en: 'Nested sub-issues' },
-  'header.nestedMatching': { zh: 'Show matching', en: 'Show matching' },
-  'header.nestedAll': { zh: 'Show all', en: 'Show all' },
+  'header.nestedMatching': { zh: '仅显示匹配项', en: 'Show matching' },
+  'header.nestedAll': { zh: '显示全部', en: 'Show all' },
   'header.showEmptyGroups': { zh: '显示空状态分组', en: 'Show empty groups' },
   'header.showCompleted': { zh: '已完成任务', en: 'Completed issues' },
   'header.completedAll': { zh: '全部显示', en: 'All' },
@@ -112,14 +112,14 @@ export const MESSAGES = {
   'header.completedHidden': { zh: '隐藏已完成', en: 'Hidden' },
   'header.displayProperties': { zh: '显示字段', en: 'Display properties' },
   'header.propId': { zh: 'ID', en: 'ID' },
-  'header.propStatus': { zh: 'Status', en: 'Status' },
-  'header.propAssignee': { zh: 'Assignee', en: 'Assignee' },
-  'header.propPriority': { zh: 'Priority', en: 'Priority' },
-  'header.propLabels': { zh: 'Labels', en: 'Labels' },
-  'header.propTimeInStatus': { zh: 'Time in status', en: 'Time in status' },
-  'header.propRepo': { zh: 'Repo', en: 'Repo' },
-  'header.propComments': { zh: 'Comments', en: 'Comments' },
-  'header.propUpdated': { zh: 'Updated', en: 'Updated' },
+  'header.propStatus': { zh: '状态', en: 'Status' },
+  'header.propAssignee': { zh: '负责人', en: 'Assignee' },
+  'header.propPriority': { zh: '优先级', en: 'Priority' },
+  'header.propLabels': { zh: '标签', en: 'Labels' },
+  'header.propTimeInStatus': { zh: '停留时长', en: 'Time in status' },
+  'header.propRepo': { zh: '仓库', en: 'Repo' },
+  'header.propComments': { zh: '评论', en: 'Comments' },
+  'header.propUpdated': { zh: '更新时间', en: 'Updated' },
   'header.propAgent': { zh: 'Agent', en: 'Agent' },
   'filter.addFilter': { zh: '添加筛选条件...', en: 'Add Filter...' },
   'filter.fieldStatus': { zh: '状态', en: 'Status' },
@@ -132,8 +132,8 @@ export const MESSAGES = {
   'filter.fieldRepo': { zh: '仓库', en: 'Repository' },
   'filter.fieldUpdated': { zh: '更新时间', en: 'Updated' },
   'filter.fieldContent': { zh: '关键词内容', en: 'Content' },
-  'filter.typeParent': { zh: '父任务 (Top-level)', en: 'Parent issue' },
-  'filter.typeSubIssue': { zh: '子任务 (Sub-issue)', en: 'Sub-issue' },
+  'filter.typeParent': { zh: '父任务', en: 'Parent issue' },
+  'filter.typeSubIssue': { zh: '子任务', en: 'Sub-issue' },
   'filter.typeHasSubs': { zh: '包含子任务', en: 'Has sub-issues' },
   'filter.updated24h': { zh: '最近 24 小时', en: 'Past 24 hours' },
   'filter.updated7d': { zh: '最近 1 周', en: 'Past week' },
@@ -162,37 +162,37 @@ export const MESSAGES = {
   'header.fontSm': { zh: '小', en: 'S' },
   'header.fontMd': { zh: '中', en: 'M' },
   'header.fontLg': { zh: '大', en: 'L' },
-  'header.toggleRightPanel': { zh: '切换右侧 Properties 栏', en: 'Toggle right panel' },
+  'header.toggleRightPanel': { zh: '切换右侧属性栏', en: 'Toggle right panel' },
   'header.allStatuses': { zh: '所有状态', en: 'All statuses' },
   'header.allPriorities': { zh: '所有优先级', en: 'All priorities' },
 
   // Right-hand Project Properties Panel
-  'properties.title': { zh: 'Properties', en: 'Properties' },
-  'properties.status': { zh: 'Status', en: 'Status' },
+  'properties.title': { zh: '属性', en: 'Properties' },
+  'properties.status': { zh: '状态', en: 'Status' },
   'properties.completed': { zh: '已完成', en: 'Completed' },
-  'properties.inProgress': { zh: 'In Progress', en: 'In Progress' },
-  'properties.priority': { zh: 'Priority', en: 'Priority' },
-  'properties.lead': { zh: 'Lead', en: 'Lead' },
-  'properties.dates': { zh: 'Dates', en: 'Dates' },
-  'properties.repo': { zh: 'Repo', en: 'Repo' },
+  'properties.inProgress': { zh: '进行中', en: 'In Progress' },
+  'properties.priority': { zh: '优先级', en: 'Priority' },
+  'properties.lead': { zh: '负责人', en: 'Lead' },
+  'properties.dates': { zh: '日期', en: 'Dates' },
+  'properties.repo': { zh: '仓库', en: 'Repo' },
   'properties.unboundRepo': { zh: '未绑定默认仓库', en: 'No default repo' },
   'properties.repoTooltip': { zh: '默认承载仓库', en: 'Default target repository' },
   'properties.github': { zh: 'GitHub', en: 'GitHub' },
-  'properties.milestones': { zh: 'Milestones', en: 'Milestones' },
-  'properties.newMilestoneTooltip': { zh: '新建父级 Milestone', en: 'New parent milestone' },
+  'properties.milestones': { zh: '里程碑', en: 'Milestones' },
+  'properties.newMilestoneTooltip': { zh: '新建父级里程碑任务', en: 'New parent milestone' },
   'properties.milestonesEmpty': {
-    zh: '将带有子任务的父级 Issue 作为 Milestone，在这里集中追踪阶段进度。',
+    zh: '将带有子任务的父任务作为里程碑，在这里集中追踪阶段进度。',
     en: 'Add milestones to organize work within your project and track stage progress.'
   },
-  'properties.progress': { zh: 'Progress', en: 'Progress' },
-  'properties.scope': { zh: 'Scope', en: 'Scope' },
-  'properties.started': { zh: 'Started', en: 'Started' },
-  'properties.completedMetric': { zh: 'Completed', en: 'Completed' },
-  'properties.target': { zh: 'Target', en: 'Target' },
-  'properties.assignees': { zh: 'Assignees', en: 'Assignees' },
-  'properties.labels': { zh: 'Labels', en: 'Labels' },
+  'properties.progress': { zh: '进度', en: 'Progress' },
+  'properties.scope': { zh: '总数', en: 'Scope' },
+  'properties.started': { zh: '进行中', en: 'Started' },
+  'properties.completedMetric': { zh: '已完成', en: 'Completed' },
+  'properties.target': { zh: '目标', en: 'Target' },
+  'properties.assignees': { zh: '经办人', en: 'Assignees' },
+  'properties.labels': { zh: '标签', en: 'Labels' },
   'properties.pctOfTotal': { zh: '{pct}% · 共 {total}', en: '{pct}% of {total}' },
-  'properties.activity': { zh: 'Activity', en: 'Activity' },
+  'properties.activity': { zh: '动态', en: 'Activity' },
   'properties.seeAll': { zh: '全部', en: 'See all' },
   'properties.createdProject': {
     zh: '{login} 创建了项目 · {date}',
@@ -217,12 +217,13 @@ export const MESSAGES = {
     en: 'Click to add project description, workspace context, or notes...'
   },
   'overview.milestonesEmpty': {
-    zh: '暂无带子任务的父级 Milestone；在 Issues 中添加 sub-issues 后会自动汇总进度。',
+    zh: '暂无带子任务的父级里程碑；在「任务」中添加子任务后会自动汇总进度。',
     en: 'No parent milestones with sub-issues yet. Add sub-issues in Issues to track progress.'
   },
+  'overview.milestoneBadge': { zh: '里程碑', en: 'Milestone' },
 
   // Project Activity
-  'activity.update': { zh: 'Update', en: 'Update' },
+  'activity.update': { zh: '进展更新', en: 'Update' },
   'activity.healthTooltip': { zh: '点击切换项目状态健康度', en: 'Click to cycle project health' },
   'activity.onTrack': { zh: '进展顺利', en: 'On track' },
   'activity.atRisk': { zh: '存在风险', en: 'At risk' },
@@ -238,7 +239,7 @@ export const MESSAGES = {
   // Issue List View
   'list.emptyTitle': { zh: '当前视图下没有匹配的任务', en: 'No matching issues in this view' },
   'list.emptyHint': {
-    zh: '可以在顶部 Display 中开启 Completed issues，或点击右上角 New issue 创建任务',
+    zh: '可以在顶部「视图」中开启已完成任务，或点击右上角「新建任务」创建',
     en: 'Enable Completed issues in Display options, or click New issue to create one'
   },
   'list.priorityTooltip': {
@@ -293,13 +294,13 @@ export const MESSAGES = {
   },
   'drawer.noDesc': { zh: '暂无详细描述，点击编辑补充...', en: 'No description yet. Click Edit to add...' },
   'drawer.description': { zh: '描述', en: 'Description' },
-  'drawer.pullRequests': { zh: '关联 Pull Requests', en: 'Pull Requests' },
+  'drawer.pullRequests': { zh: '关联 PR', en: 'Pull Requests' },
   'drawer.openPrTooltip': { zh: '在 GitHub 中打开 PR', en: 'Open PR in GitHub' },
-  'drawer.checksPassed': { zh: 'Checks 通过', en: 'Checks passed' },
-  'drawer.checksFailed': { zh: 'Checks 失败', en: 'Checks failed' },
-  'drawer.checksPending': { zh: 'Checks 运行中', en: 'Checks pending' },
+  'drawer.checksPassed': { zh: 'CI 检查通过', en: 'Checks passed' },
+  'drawer.checksFailed': { zh: 'CI 检查失败', en: 'Checks failed' },
+  'drawer.checksPending': { zh: 'CI 检查运行中', en: 'Checks pending' },
   'drawer.draft': { zh: '草稿', en: 'Draft' },
-  'drawer.readyForReview': { zh: '标为 Ready for review', en: 'Ready for review' },
+  'drawer.readyForReview': { zh: '标为可审查', en: 'Ready for review' },
   'drawer.conflictDisabled': {
     zh: '存在合并冲突，请先在仓库中解决冲突',
     en: 'Merge conflicts detected; resolve conflicts in the repo first'
@@ -309,17 +310,17 @@ export const MESSAGES = {
     en: 'Merge PR #{number} using {method}'
   },
   'drawer.switchMergeMethod': { zh: '切换合并方式', en: 'Change merge method' },
-  'drawer.mergeMethodMerge': { zh: 'Create a merge commit', en: 'Create a merge commit' },
+  'drawer.mergeMethodMerge': { zh: '创建合并提交 (Merge)', en: 'Create a merge commit' },
   'drawer.mergeMethodMergeDesc': {
     zh: '保留分支完整提交历史（默认）',
     en: 'Keep full branch commit history (default)'
   },
-  'drawer.mergeMethodSquash': { zh: 'Squash and merge', en: 'Squash and merge' },
+  'drawer.mergeMethodSquash': { zh: '压缩并合并 (Squash)', en: 'Squash and merge' },
   'drawer.mergeMethodSquashDesc': {
     zh: '压缩为 1 条干净提交记录',
     en: 'Combine commits into one clean commit'
   },
-  'drawer.mergeMethodRebase': { zh: 'Rebase and merge', en: 'Rebase and merge' },
+  'drawer.mergeMethodRebase': { zh: '变基并合并 (Rebase)', en: 'Rebase and merge' },
   'drawer.mergeMethodRebaseDesc': {
     zh: '线性重放各条提交，无 merge 节点',
     en: 'Replay commits linearly without a merge commit'
@@ -336,13 +337,13 @@ export const MESSAGES = {
   'drawer.sendHint': { zh: '⌘ Enter 发送', en: '⌘ Enter to send' },
   'drawer.sendComment': { zh: '发送评论', en: 'Send comment' },
   'drawer.backToProject': { zh: '返回项目', en: 'Back to project' },
-  'drawer.openIssueInGithub': { zh: '在 GitHub 中打开 Issue', en: 'Open Issue in GitHub' },
+  'drawer.openIssueInGithub': { zh: '在 GitHub 中打开任务', en: 'Open Issue in GitHub' },
   'drawer.propertiesTitle': { zh: '属性', en: 'Properties' },
   'drawer.parentIssue': { zh: '父任务', en: 'Parent issue' },
   'drawer.emptyLabels': { zh: '暂无标签', en: 'No labels' },
 
   // Create Issue Modal
-  'createIssue.title': { zh: '新建 Issue', en: 'New Issue' },
+  'createIssue.title': { zh: '新建任务', en: 'New Issue' },
   'createIssue.titlePlaceholder': { zh: '任务标题...', en: 'Issue title...' },
   'createIssue.bodyPlaceholder': {
     zh: '补充描述、验收条件或 Agent 会话链接（支持 Markdown）...',
@@ -354,18 +355,18 @@ export const MESSAGES = {
   'createIssue.status': { zh: '状态', en: 'Status' },
   'createIssue.priority': { zh: '优先级', en: 'Priority' },
   'createIssue.noWritableRepo': {
-    zh: '当前账号暂无可写入仓库，请先在 Settings 绑定或新建一个仓库。',
+    zh: '当前账号暂无可写入仓库，请先在设置中绑定或新建一个仓库。',
     en: 'No writable repo found for this account. Link or create one in Settings.'
   },
-  'createIssue.submit': { zh: '创建 Issue', en: 'Create Issue' },
+  'createIssue.submit': { zh: '创建任务', en: 'Create Issue' },
 
   // Create Project Modal
   'createProject.title': {
-    zh: '新建 Project（反向同步到 GitHub）',
+    zh: '新建项目（同步到 GitHub）',
     en: 'New Project (Sync to GitHub)'
   },
   'createProject.account': { zh: '归属 GitHub 账号', en: 'GitHub account' },
-  'createProject.name': { zh: 'Project 名称', en: 'Project name' },
+  'createProject.name': { zh: '项目名称', en: 'Project name' },
   'createProject.namePlaceholder': {
     zh: '例如：Agent Flow 或 Core Roadmap',
     en: 'e.g., Agent Flow or Core Roadmap'
@@ -376,7 +377,7 @@ export const MESSAGES = {
     en: 'One-line project goal...'
   },
   'createProject.cloneTemplate': {
-    zh: '从 6 列模板克隆（copyProjectV2）',
+    zh: '从 6 列模板克隆',
     en: 'Clone 6-column template (copyProjectV2)'
   },
   'createProject.cloneTemplateYes': {
@@ -384,22 +385,22 @@ export const MESSAGES = {
     en: 'Inherits Backlog / Todo / In Progress / In Review / Done / Canceled columns and fields.'
   },
   'createProject.cloneTemplateNo': {
-    zh: '当前账号尚未在 Settings 中指定模板 Project，将先用标准 createProjectV2 创建。',
+    zh: '当前账号尚未在设置中指定模板项目，将先使用标准模式创建。',
     en: 'No template project configured for this account yet; creates via standard createProjectV2.'
   },
   'createProject.defaultRepo': {
-    zh: '默认承载 Issues 的仓库（GitHub Issue 必须挂在仓库下）',
+    zh: '默认承载任务的仓库（GitHub 任务需归属到仓库下）',
     en: 'Default repository for issues (GitHub issues belong to a repo)'
   },
   'createProject.repoExisting': { zh: '绑定已有仓库', en: 'Existing repo' },
   'createProject.repoCreatePrivate': { zh: '自动建私有库', en: 'Create private repo' },
   'createProject.repoNone': { zh: '暂不绑定', en: 'None for now' },
   'createProject.privateRepoPlaceholder': {
-    zh: '私有仓库名（留空则按 Project 名自动生成）',
+    zh: '私有仓库名（留空则按项目名自动生成）',
     en: 'Private repo name (leave blank to auto-generate)'
   },
   'createProject.submitting': { zh: '正在创建并同步...', en: 'Creating & syncing...' },
-  'createProject.submit': { zh: '创建 Project', en: 'Create Project' },
+  'createProject.submit': { zh: '创建项目', en: 'Create Project' },
 
   // Settings Modal
   'settings.title': { zh: '偏好设置', en: 'Settings' },
@@ -460,9 +461,9 @@ export const MESSAGES = {
     en: 'Add GitHub PAT Token (requires repo + project scopes)...'
   },
   'settings.addPatBtn': { zh: '添加', en: 'Add' },
-  'settings.reposTitle': { zh: '默认建 Issue 仓库', en: 'Default Issue Repositories' },
+  'settings.reposTitle': { zh: '默认任务仓库', en: 'Default Issue Repositories' },
   'settings.reposDesc': {
-    zh: '为每个 Project 指定新建任务时默认写入的 GitHub 仓库。',
+    zh: '为每个项目指定新建任务时默认写入的 GitHub 仓库。',
     en: 'Choose the default GitHub repository when creating issues per project.'
   },
   'settings.unboundRepo': { zh: '未绑定默认仓库', en: 'No default repository' },
@@ -470,14 +471,14 @@ export const MESSAGES = {
   // Command Palette
   'cmd.scopeAll': { zh: '全部', en: 'All' },
   'cmd.scopeAllPlaceholder': {
-    zh: '搜索 Issue、Project 或快捷指令...',
+    zh: '搜索任务、项目或快捷指令...',
     en: 'Search issues, projects, or commands...'
   },
   'cmd.scopeIssuesPlaceholder': {
-    zh: '按标题、#编号或仓库搜索 Issue...',
+    zh: '按标题、#编号或仓库搜索任务...',
     en: 'Search issues by title, #number, or repo...'
   },
-  'cmd.scopeProjectsPlaceholder': { zh: '搜索 GitHub Project...', en: 'Search GitHub Projects...' },
+  'cmd.scopeProjectsPlaceholder': { zh: '搜索项目...', en: 'Search GitHub Projects...' },
   'cmd.scopeCommands': { zh: '指令', en: 'Commands' },
   'cmd.scopeCommandsPlaceholder': {
     zh: '搜索视图、主题、语言、字号或窗口控制...',
@@ -489,18 +490,18 @@ export const MESSAGES = {
   'cmd.quickActions': { zh: '快捷操作', en: 'Commands' },
   'cmd.recentUpdates': { zh: '最近更新', en: 'Recent issues' },
   'cmd.footerHint': { zh: 'Tab 切换范围 · ↵ 确认', en: 'Tab switch scope · ↵ confirm' },
-  'cmd.newIssue': { zh: '新建 Issue', en: 'New Issue' },
+  'cmd.newIssue': { zh: '新建任务', en: 'New Issue' },
   'cmd.newProject': {
-    zh: '新建 Project（反向同步 GitHub）',
+    zh: '新建项目（同步到 GitHub）',
     en: 'New Project (Sync to GitHub)'
   },
-  'cmd.switchToList': { zh: '切换到 List 列表视图', en: 'Switch to List view' },
-  'cmd.switchToBoard': { zh: '切换到 Board 看板视图', en: 'Switch to Board view' },
+  'cmd.switchToList': { zh: '切换到列表视图', en: 'Switch to List view' },
+  'cmd.switchToBoard': { zh: '切换到看板视图', en: 'Switch to Board view' },
   'cmd.syncAll': { zh: '立即与 GitHub 双向同步', en: 'Sync with GitHub now' },
   'cmd.themeSystem': { zh: '主题：跟随 macOS 系统', en: 'Theme: Follow macOS system' },
-  'cmd.themeLight': { zh: '主题：浅色模式 (Light)', en: 'Theme: Light' },
-  'cmd.themeDark': { zh: '主题：深色模式 (Dark)', en: 'Theme: Dark' },
-  'cmd.langSystem': { zh: '语言：跟随系统 (System)', en: 'Language: Follow system' },
+  'cmd.themeLight': { zh: '主题：浅色模式', en: 'Theme: Light' },
+  'cmd.themeDark': { zh: '主题：深色模式', en: 'Theme: Dark' },
+  'cmd.langSystem': { zh: '语言：跟随系统', en: 'Language: Follow system' },
   'cmd.langZh': { zh: '语言：切换为简体中文', en: 'Language: Switch to Chinese (中文)' },
   'cmd.langEn': { zh: '语言：切换为 English', en: 'Language: Switch to English' },
   'cmd.cycleFont': {
@@ -538,6 +539,7 @@ export const MESSAGES = {
   'dock.axGrantBtn': { zh: '去授权', en: 'Grant' },
 
   // Pickers & Popovers
+  'picker.changeStatus': { zh: '更改状态', en: 'Change status' },
   'picker.statusPlaceholder': { zh: '更改状态...', en: 'Change status...' },
   'picker.noMatchingStatus': { zh: '未找到匹配状态', en: 'No matching status' },
   'picker.priorityPlaceholder': { zh: '更改优先级...', en: 'Change priority...' },

@@ -275,7 +275,7 @@ export function AssigneePicker({
         {customChoice && (
           <div className="pt-1.5 mt-1 border-t border-[var(--border-subtle)]">
             <div className="px-2 pb-1 text-[var(--fs-meta)] text-[var(--text-muted)]">
-              GitHub user
+              {t('picker.githubUser')}
             </div>
             <button
               type="button"

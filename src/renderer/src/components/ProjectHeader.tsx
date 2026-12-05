@@ -88,7 +88,7 @@ export function ProjectHeader({
             <>
               {!compact && (
                 <>
-                  <span className="text-[var(--fs-ui)] text-[var(--text-muted)] shrink-0">
+                  <span className="text-[var(--fs-ui)] font-medium text-[var(--text-muted)] shrink-0">
                     {t('sidebar.projects')}
                   </span>
                   <span className="text-[var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
@@ -171,7 +171,7 @@ export function ProjectHeader({
                     : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                Overview
+                {t('header.overview')}
               </button>
               <button
                 onClick={() => setActiveTab('activity')}
@@ -183,7 +183,7 @@ export function ProjectHeader({
                     : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                Activity
+                {t('header.activity')}
               </button>
               <button
                 onClick={() => setActiveTab('issues')}
@@ -195,12 +195,12 @@ export function ProjectHeader({
                     : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                Issues
+                {t('header.issues')}
               </button>
             </>
           ) : (
             <span className="inline-flex items-center h-[28px] px-3 rounded-full text-[var(--fs-ui)] bg-[var(--bg-active-nav)] text-[var(--text-primary)] font-medium">
-              Issues
+              {t('header.issues')}
             </span>
           )}
         </div>

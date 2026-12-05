@@ -339,6 +339,8 @@ export const MESSAGES = {
   'drawer.backToProject': { zh: '返回项目', en: 'Back to project' },
   'drawer.openIssueInGithub': { zh: '在 GitHub 中打开任务', en: 'Open Issue in GitHub' },
   'drawer.propertiesTitle': { zh: '属性', en: 'Properties' },
+  'drawer.project': { zh: '所属项目', en: 'Project' },
+  'drawer.repository': { zh: '所属仓库', en: 'Repository' },
   'drawer.parentIssue': { zh: '父任务', en: 'Parent issue' },
   'drawer.emptyLabels': { zh: '暂无标签', en: 'No labels' },
 
@@ -550,6 +552,8 @@ export const MESSAGES = {
   'picker.noMatchingSubIssue': { zh: '未找到匹配子任务', en: 'No matching sub-issues' },
   'picker.collapseInlineSubs': { zh: '在列表中折叠子任务', en: 'Collapse sub-issues inline' },
   'picker.expandInlineSubs': { zh: '在列表中展开子任务', en: 'Expand sub-issues inline' },
+  'picker.navigation': { zh: '快捷跳转', en: 'Navigation' },
+  'picker.githubUser': { zh: 'GitHub 用户', en: 'GitHub user' },
 
   // StatusIcons & AgentBadge
   'icon.priority': { zh: '优先级: {label}', en: 'Priority: {label}' },

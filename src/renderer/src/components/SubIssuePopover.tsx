@@ -121,7 +121,7 @@ export function SubIssuePopover({
       </div>
 
       <div className="px-3 pt-2 pb-1 text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
-        Navigation
+        {t('picker.navigation')}
       </div>
 
       <div className="px-1.5 pb-1 space-y-0.5 max-h-[320px] overflow-y-auto">

@@ -1,13 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, EyeOff, FolderGit2, MessageSquare, Plus } from 'lucide-react'
-import type { IssueAssignee, ProjectFieldOption, RailIssue, RailProject } from '../../../shared/types'
+import { ChevronDown, EyeOff, FolderGit2, Layers, MessageSquare, Plus, X } from 'lucide-react'
+import { AGENT_PROVIDER_META } from '../../../shared/agent-sessions'
+import type {
+  AgentProviderId,
+  IssueAssignee,
+  IssueLabel,
+  ProjectFieldOption,
+  RailIssue,
+  RailProject
+} from '../../../shared/types'
 import { parseCachedAgentSessions, statusSortRank } from '../../../shared/helpers'
+import {
+  compareIssuesWithDisplay,
+  parseIssueJsonArray
+} from '../../../shared/issue-filters'
 import { useI18n } from '../i18n'
-import { useRailStore, type OrderingMode } from '../store/useRailStore'
-import { AgentSessionPill } from './AgentBadge'
+import { useRailStore } from '../store/useRailStore'
+import { AgentProviderIcon, AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import {
   formatShortDate,
+  formatTimeInStatus,
   PriorityBadge,
   ProgressRingPill,
   StatusIcon,
@@ -23,35 +36,17 @@ interface Props {
   statusOptions: ProjectFieldOption[]
   priorityOptions?: ProjectFieldOption[]
   compact?: boolean
+  hiddenByFiltersCount?: number
 }
 
 interface BoardColumn {
   key: string
   optionId: string
   label: string
-  kind: 'status' | 'priority' | 'repo'
+  kind: 'status' | 'priority' | 'assignee' | 'agent' | 'repo' | 'none'
+  avatarUrl?: string
+  agentProvider?: AgentProviderId
   items: RailIssue[]
-}
-
-function priorityRank(name: string | null | undefined): number {
-  const n = (name || '').toLowerCase()
-  if (n.includes('urgent') || n.includes('p0')) return 0
-  if (n.includes('high') || n.includes('p1')) return 1
-  if (n.includes('medium') || n.includes('normal') || n.includes('p2')) return 2
-  if (n.includes('low') || n.includes('p3')) return 3
-  return 4
-}
-
-function compareBoardIssues(a: RailIssue, b: RailIssue, ordering: OrderingMode): number {
-  if (ordering === 'updated') {
-    return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
-  }
-  if (ordering === 'number') {
-    return b.number - a.number
-  }
-  const prDiff = priorityRank(a.priorityName) - priorityRank(b.priorityName)
-  if (prDiff !== 0) return prDiff
-  return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
 }
 
 export function IssueBoardView({
@@ -60,22 +55,27 @@ export function IssueBoardView({
   allProjectIssues,
   statusOptions,
   priorityOptions = [],
-  compact = false
+  compact = false,
+  hiddenByFiltersCount = 0
 }: Props) {
-  const { t } = useI18n()
+  const { t, resolvedLanguage: lang } = useI18n()
   const {
     snapshot,
     selectedIssueItemId,
     selectIssue,
     grouping,
+    groupingDirection,
     ordering,
+    orderingDirection,
+    orderCompletedByRecency,
     showSubIssues,
     showEmptyGroups,
     displayProperties,
     updateStatus,
     updatePriority,
     updateAssignees,
-    openCreateIssueModal
+    openCreateIssueModal,
+    clearFilters
   } = useRailStore()
 
   const assigneeCandidates = useMemo(() => collectAssigneeCandidates(snapshot), [snapshot])
@@ -165,10 +165,26 @@ export function IssueBoardView({
 
   const boardIssues = useMemo(() => {
     const base = showSubIssues ? issues : issues.filter((i) => !i.parentIssueId)
-    return [...base].sort((a, b) => compareBoardIssues(a, b, ordering))
-  }, [issues, showSubIssues, ordering])
+    return [...base].sort((a, b) =>
+      compareIssuesWithDisplay(a, b, ordering, orderingDirection, orderCompletedByRecency)
+    )
+  }, [issues, showSubIssues, ordering, orderingDirection, orderCompletedByRecency])
 
   const allColumns = useMemo<BoardColumn[]>(() => {
+    const applyDir = <T,>(arr: T[]): T[] => (groupingDirection === 'desc' ? [...arr].reverse() : arr)
+
+    if (grouping === 'none') {
+      return [
+        {
+          key: 'all',
+          optionId: '',
+          label: t('header.groupNone'),
+          kind: 'none',
+          items: boardIssues
+        }
+      ]
+    }
+
     if (grouping === 'priority') {
       const map = new Map<string, { optionId: string; items: RailIssue[] }>()
       const defaults = ['Urgent', 'High', 'Medium', 'Low', 'No priority']
@@ -182,13 +198,75 @@ export function IssueBoardView({
         bucket.items.push(issue)
         map.set(key, bucket)
       }
-      return Array.from(map.entries()).map(([label, bucket]) => ({
+      const cols: BoardColumn[] = Array.from(map.entries()).map(([label, bucket]) => ({
         key: label,
         optionId: bucket.optionId,
         label,
         kind: 'priority',
         items: bucket.items
       }))
+      return applyDir(cols)
+    }
+
+    if (grouping === 'assignee') {
+      const map = new Map<string, { label: string; avatarUrl?: string; items: RailIssue[] }>()
+      for (const issue of boardIssues) {
+        const first = parseIssueJsonArray<IssueAssignee>(issue.assigneesJson)[0]
+        const key = first ? first.login.toLowerCase() : '__unassigned__'
+        const bucket = map.get(key) ?? {
+          label: first ? first.login : t('common.unassigned'),
+          avatarUrl: first?.avatarUrl,
+          items: []
+        }
+        bucket.items.push(issue)
+        map.set(key, bucket)
+      }
+      const cols: BoardColumn[] = Array.from(map.entries())
+        .sort(([ak, a], [bk, b]) => {
+          if (ak === '__unassigned__') return 1
+          if (bk === '__unassigned__') return -1
+          return a.label.localeCompare(b.label)
+        })
+        .map(([key, bucket]) => ({
+          key,
+          optionId: '',
+          label: bucket.label,
+          kind: 'assignee',
+          avatarUrl: bucket.avatarUrl,
+          items: bucket.items
+        }))
+      return applyDir(cols)
+    }
+
+    if (grouping === 'agent') {
+      const map = new Map<
+        string,
+        { label: string; provider?: AgentProviderId; items: RailIssue[] }
+      >()
+      for (const issue of boardIssues) {
+        const firstSession = parseCachedAgentSessions(issue)[0]
+        const key = firstSession ? firstSession.provider : '__none__'
+        const provider = firstSession?.provider
+        const label = provider ? AGENT_PROVIDER_META[provider].label : t('filter.agentNone')
+        const bucket = map.get(key) ?? { label, provider, items: [] }
+        bucket.items.push(issue)
+        map.set(key, bucket)
+      }
+      const cols: BoardColumn[] = Array.from(map.entries())
+        .sort(([ak, a], [bk, b]) => {
+          if (ak === '__none__') return 1
+          if (bk === '__none__') return -1
+          return a.label.localeCompare(b.label)
+        })
+        .map(([key, bucket]) => ({
+          key,
+          optionId: '',
+          label: bucket.label,
+          kind: 'agent',
+          agentProvider: bucket.provider,
+          items: bucket.items
+        }))
+      return applyDir(cols)
     }
 
     if (grouping === 'repo') {
@@ -199,7 +277,7 @@ export function IssueBoardView({
         list.push(issue)
         map.set(repoShort, list)
       }
-      return Array.from(map.entries())
+      const cols: BoardColumn[] = Array.from(map.entries())
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([label, items]) => ({
           key: label,
@@ -208,6 +286,7 @@ export function IssueBoardView({
           kind: 'repo',
           items
         }))
+      return applyDir(cols)
     }
 
     // Default: grouping === 'status'
@@ -221,7 +300,7 @@ export function IssueBoardView({
       bucket.items.push(issue)
       map.set(key, bucket)
     }
-    return Array.from(map.entries())
+    const cols: BoardColumn[] = Array.from(map.entries())
       .sort(([a], [b]) => statusSortRank(a) - statusSortRank(b))
       .map(([label, bucket]) => ({
         key: label,
@@ -230,7 +309,8 @@ export function IssueBoardView({
         kind: 'status',
         items: bucket.items
       }))
-  }, [boardIssues, grouping, statusOptions, priorityOptions])
+    return applyDir(cols)
+  }, [boardIssues, grouping, groupingDirection, statusOptions, priorityOptions, t])
 
   const { visibleColumns, hiddenColumns } = useMemo(() => {
     const visible: BoardColumn[] = []
@@ -374,6 +454,24 @@ export function IssueBoardView({
                     <StatusIcon statusName={col.label} size={14} />
                   ) : col.kind === 'priority' ? (
                     <PriorityBadge priorityName={col.label} showLabel={false} subtleWhenEmpty />
+                  ) : col.kind === 'assignee' ? (
+                    col.avatarUrl ? (
+                      <img
+                        src={col.avatarUrl}
+                        alt={col.label}
+                        className="w-4 h-4 rounded-full object-cover shrink-0"
+                      />
+                    ) : (
+                      <UnassignedAvatar size={14} />
+                    )
+                  ) : col.kind === 'agent' ? (
+                    col.agentProvider ? (
+                      <AgentProviderIcon provider={col.agentProvider} size={14} />
+                    ) : (
+                      <Layers className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                    )
+                  ) : col.kind === 'none' ? (
+                    <Layers className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                   ) : (
                     <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                   )}
@@ -418,13 +516,11 @@ export function IssueBoardView({
                   const completedSub = childProgress?.completed ?? issue.subIssuesCompleted
                   const agentSessions = parseCachedAgentSessions(issue)
                   const repoShort = issue.repoNameWithOwner.split('/').pop() || issue.repoNameWithOwner
-                  let cardAssignee: IssueAssignee | null = null
-                  try {
-                    const parsed = JSON.parse(issue.assigneesJson) as IssueAssignee[]
-                    if (Array.isArray(parsed) && parsed.length > 0) cardAssignee = parsed[0]
-                  } catch {
-                    cardAssignee = null
-                  }
+                  const cardLabels = displayProperties.labels
+                    ? parseIssueJsonArray<IssueLabel>(issue.labelsJson)
+                    : []
+                  const cardAssignee =
+                    parseIssueJsonArray<IssueAssignee>(issue.assigneesJson)[0] ?? null
 
                   return (
                     <div
@@ -488,6 +584,7 @@ export function IssueBoardView({
                         displayProperties.id ||
                         totalSub > 0 ||
                         (displayProperties.amp && agentSessions.length > 0) ||
+                        (displayProperties.labels && cardLabels.length > 0) ||
                         displayProperties.repo) && (
                         <div className="mt-2 flex items-center flex-wrap gap-1.5">
                           {displayProperties.priority && (
@@ -536,6 +633,24 @@ export function IssueBoardView({
                             />
                           )}
 
+                          {displayProperties.labels &&
+                            cardLabels.slice(0, 2).map((lbl) => (
+                              <span
+                                key={lbl.name}
+                                className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--text-secondary)] px-1.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] max-w-[110px]"
+                              >
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: lbl.color
+                                      ? `#${lbl.color.replace(/^#/, '')}`
+                                      : 'var(--border-strong)'
+                                  }}
+                                />
+                                <span className="truncate">{lbl.name}</span>
+                              </span>
+                            ))}
+
                           {displayProperties.repo && (
                             <span className="text-[10.5px] text-[var(--text-muted)] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] truncate max-w-[120px]">
                               {repoShort}
@@ -544,12 +659,17 @@ export function IssueBoardView({
                         </div>
                       )}
 
-                      {/* Footer: Updated Date + comments + assignee */}
+                      {/* Footer: Updated Date + Time in status + comments + assignee */}
                       <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                        <span>
-                          {displayProperties.updated
-                            ? `Updated ${formatShortDate(issue.updatedAt)}`
-                            : ''}
+                        <span className="flex items-center gap-2">
+                          {displayProperties.updated && (
+                            <span>{formatShortDate(issue.updatedAt, lang)}</span>
+                          )}
+                          {displayProperties.timeInStatus && (
+                            <span className="tabular-nums">
+                              {formatTimeInStatus(issue.updatedAt, lang)}
+                            </span>
+                          )}
                         </span>
                         <div className="flex items-center gap-2">
                           {displayProperties.comments && issue.commentsCount > 0 && (
@@ -558,43 +678,45 @@ export function IssueBoardView({
                               <span>{issue.commentsCount}</span>
                             </span>
                           )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              clearHoverTooltip()
-                              setStatusPickerTarget(null)
-                              setSubIssuePopoverTarget(null)
-                              const rect = e.currentTarget.getBoundingClientRect()
-                              setAssigneePickerTarget((prev) =>
-                                prev?.issue.projectItemId === issue.projectItemId
-                                  ? null
-                                  : { issue, anchorRect: rect }
-                              )
-                            }}
-                            className="w-[20px] h-[20px] flex items-center justify-center rounded-full hover:bg-[var(--bg-hover)] transition-colors"
-                            title={
-                              cardAssignee
-                                ? t('board.assigneeTooltip', { login: cardAssignee.login })
-                                : t('board.unassignedTooltip')
-                            }
-                          >
-                            {cardAssignee ? (
-                              cardAssignee.avatarUrl ? (
-                                <img
-                                  src={cardAssignee.avatarUrl}
-                                  alt={cardAssignee.login}
-                                  className="w-4 h-4 rounded-full object-cover"
-                                />
+                          {displayProperties.assignee && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                clearHoverTooltip()
+                                setStatusPickerTarget(null)
+                                setSubIssuePopoverTarget(null)
+                                const rect = e.currentTarget.getBoundingClientRect()
+                                setAssigneePickerTarget((prev) =>
+                                  prev?.issue.projectItemId === issue.projectItemId
+                                    ? null
+                                    : { issue, anchorRect: rect }
+                                )
+                              }}
+                              className="w-[20px] h-[20px] flex items-center justify-center rounded-full hover:bg-[var(--bg-hover)] transition-colors"
+                              title={
+                                cardAssignee
+                                  ? t('board.assigneeTooltip', { login: cardAssignee.login })
+                                  : t('board.unassignedTooltip')
+                              }
+                            >
+                              {cardAssignee ? (
+                                cardAssignee.avatarUrl ? (
+                                  <img
+                                    src={cardAssignee.avatarUrl}
+                                    alt={cardAssignee.login}
+                                    className="w-4 h-4 rounded-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="w-4 h-4 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] text-[9px] font-semibold flex items-center justify-center uppercase">
+                                    {cardAssignee.login.slice(0, 1)}
+                                  </span>
+                                )
                               ) : (
-                                <span className="w-4 h-4 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] text-[9px] font-semibold flex items-center justify-center uppercase">
-                                  {cardAssignee.login.slice(0, 1)}
-                                </span>
-                              )
-                            ) : (
-                              <UnassignedAvatar size={14} />
-                            )}
-                          </button>
+                                <UnassignedAvatar size={14} />
+                              )}
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -685,8 +807,22 @@ export function IssueBoardView({
             )}
           </div>
         )}
+        </div>
       </div>
-    </div>
+
+      {hiddenByFiltersCount > 0 && (
+        <div className="shrink-0 h-[34px] px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center gap-3 text-[var(--fs-meta)] text-[var(--text-muted)]">
+          <span>{t('filter.hiddenCount', { count: hiddenByFiltersCount })}</span>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-2 py-0.5 rounded-full hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <span>{t('filter.clearFilters')}</span>
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
 
     {statusHoverTarget &&
         !statusPickerTarget &&

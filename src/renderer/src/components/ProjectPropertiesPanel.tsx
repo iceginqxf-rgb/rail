@@ -45,14 +45,14 @@ export function ProjectPropertiesPanel({
     projectUpdates,
     setProjectDefaultRepo,
     setActiveTab,
-    setSearchQuery,
+    addFilter,
     selectIssue,
     openCreateIssueModal
   } = useRailStore()
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
-  const { t } = useI18n()
+  const { t, resolvedLanguage: lang } = useI18n()
 
   const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
   const accRepos = repos.filter((r) => r.accountLogin === project.accountLogin)
@@ -244,7 +244,7 @@ export function ProjectPropertiesPanel({
               </span>
               <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)] tabular-nums">
                 <Calendar className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                <span>{formatShortDate(project.updatedAt) || t('common.today')}</span>
+                <span>{formatShortDate(project.updatedAt, lang) || t('common.today')}</span>
               </span>
             </div>
 
@@ -455,7 +455,7 @@ export function ProjectPropertiesPanel({
               </svg>
 
               <div className="flex items-center justify-between text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
-                <span>{formatShortDate(project.updatedAt) || t('common.today')}</span>
+                <span>{formatShortDate(project.updatedAt, lang) || t('common.today')}</span>
                 <span>{t('properties.target')}</span>
               </div>
             </div>
@@ -495,7 +495,13 @@ export function ProjectPropertiesPanel({
                           onClick={() => {
                             if (row.key !== '__unassigned__') {
                               setActiveTab('issues')
-                              setSearchQuery(row.label)
+                              addFilter({
+                                field: 'assignee',
+                                operator: 'is',
+                                value: row.label,
+                                label: row.label,
+                                avatarUrl: row.avatarUrl
+                              })
                             }
                           }}
                           className="w-full px-1 py-1 -mx-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
@@ -529,7 +535,13 @@ export function ProjectPropertiesPanel({
                           onClick={() => {
                             if (row.key !== '__nolabel__') {
                               setActiveTab('issues')
-                              setSearchQuery(row.label)
+                              addFilter({
+                                field: 'label',
+                                operator: 'is',
+                                value: row.label,
+                                label: row.label,
+                                color: row.color
+                              })
                             }
                           }}
                           className="w-full px-1 py-1 -mx-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
@@ -609,7 +621,7 @@ export function ProjectPropertiesPanel({
                   {project.accountLogin}
                 </span>{' '}
                 {t('properties.createdVerb', {
-                  date: formatShortDate(project.updatedAt) || t('common.today')
+                  date: formatShortDate(project.updatedAt, lang) || t('common.today')
                 })}
               </span>
             </div>

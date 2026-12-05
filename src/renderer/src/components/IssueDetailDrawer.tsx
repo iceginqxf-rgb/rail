@@ -1613,7 +1613,7 @@ export function IssueDetailDrawer({
             {/* Project */}
             <section className="space-y-2.5">
               <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
-                Project
+                {t('drawer.project')}
               </div>
               <button
                 onClick={() => selectIssue(null)}
@@ -1630,7 +1630,7 @@ export function IssueDetailDrawer({
             {/* Repository */}
             <section className="space-y-2">
               <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
-                Repository
+                {t('drawer.repository')}
               </div>
               <div className="flex items-center justify-between gap-2 text-[var(--fs-meta)] text-[var(--text-secondary)]">
                 <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -1653,7 +1653,7 @@ export function IssueDetailDrawer({
             {linkedPrs.length > 0 && (
               <section className="space-y-2">
                 <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
-                  Pull Requests
+                  {t('drawer.pullRequests')}
                 </div>
                 <div className="space-y-1">
                   {linkedPrs.map((pr) => (

@@ -1,5 +1,12 @@
 import { create } from 'zustand'
 import type {
+  CompletedIssuesWindow,
+  FilterField,
+  FilterOperator,
+  IssueFilterCondition,
+  SortDirection
+} from '../../../shared/issue-filters'
+import type {
   CreateIssueInput,
   CreateProjectInput,
   DockAttachInput,
@@ -27,7 +34,7 @@ import {
 export type NavMode = 'project' | 'all_active' | 'in_progress'
 export type ActiveTab = 'overview' | 'activity' | 'issues'
 export type ViewLayout = 'list' | 'board'
-export type GroupingMode = 'status' | 'priority' | 'repo'
+export type GroupingMode = 'status' | 'priority' | 'assignee' | 'agent' | 'repo' | 'none'
 export type OrderingMode = 'priority' | 'updated' | 'number'
 export type NestedSubIssuesMode = 'all' | 'matching'
 export type ProjectHealth = 'on_track' | 'at_risk' | 'off_track'
@@ -44,20 +51,28 @@ export interface ProjectUpdateItem {
 export interface DisplayProperties {
   id: boolean
   status: boolean
+  assignee: boolean
   priority: boolean
+  labels: boolean
+  timeInStatus: boolean
   repo: boolean
   comments: boolean
   updated: boolean
   amp: boolean
 }
 
-const DISPLAY_PREFS_KEY = 'rail.display.v2'
+const DISPLAY_PREFS_KEY = 'rail.display.v3'
+const LEGACY_DISPLAY_PREFS_KEY = 'rail.display.v2'
 const ACTIVITY_STORE_KEY = 'rail.activity.v1'
 
 interface StoredDisplayPrefs {
   viewLayout: ViewLayout
   grouping: GroupingMode
+  groupingDirection: SortDirection
   ordering: OrderingMode
+  orderingDirection: SortDirection
+  orderCompletedByRecency: boolean
+  completedWindow: CompletedIssuesWindow
   showSubIssues: boolean
   nestedSubIssues: NestedSubIssuesMode
   showEmptyGroups: boolean
@@ -67,7 +82,10 @@ interface StoredDisplayPrefs {
 const DEFAULT_DISPLAY_PROPERTIES: DisplayProperties = {
   id: true,
   status: true,
+  assignee: true,
   priority: true,
+  labels: false,
+  timeInStatus: false,
   repo: false,
   comments: false,
   updated: true,
@@ -104,27 +122,51 @@ function saveActivityData(data: StoredActivityData): void {
 
 const initialActivityData = loadActivityData()
 
+const DEFAULT_DISPLAY_PREFS: StoredDisplayPrefs = {
+  viewLayout: 'list',
+  grouping: 'status',
+  groupingDirection: 'asc',
+  ordering: 'priority',
+  orderingDirection: 'asc',
+  orderCompletedByRecency: false,
+  completedWindow: 'all',
+  showSubIssues: true,
+  nestedSubIssues: 'matching',
+  showEmptyGroups: false,
+  displayProperties: DEFAULT_DISPLAY_PROPERTIES
+}
+
+function isGroupingMode(v: unknown): v is GroupingMode {
+  return (
+    v === 'status' ||
+    v === 'priority' ||
+    v === 'assignee' ||
+    v === 'agent' ||
+    v === 'repo' ||
+    v === 'none'
+  )
+}
+
+function isCompletedWindow(v: unknown): v is CompletedIssuesWindow {
+  return v === 'all' || v === 'day' || v === 'week' || v === 'month' || v === 'hide'
+}
+
 function loadDisplayPrefs(): StoredDisplayPrefs {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DISPLAY_PREFS_KEY) : null
-    if (!raw) {
-      return {
-        viewLayout: 'list',
-        grouping: 'status',
-        ordering: 'priority',
-        showSubIssues: true,
-        nestedSubIssues: 'matching',
-        showEmptyGroups: false,
-        displayProperties: DEFAULT_DISPLAY_PROPERTIES
-      }
-    }
+    if (typeof localStorage === 'undefined') return DEFAULT_DISPLAY_PREFS
+    const raw =
+      localStorage.getItem(DISPLAY_PREFS_KEY) ?? localStorage.getItem(LEGACY_DISPLAY_PREFS_KEY)
+    if (!raw) return DEFAULT_DISPLAY_PREFS
     const parsed = JSON.parse(raw) as Partial<StoredDisplayPrefs>
     return {
       viewLayout: parsed.viewLayout === 'board' ? 'board' : 'list',
-      grouping:
-        parsed.grouping === 'priority' || parsed.grouping === 'repo' ? parsed.grouping : 'status',
+      grouping: isGroupingMode(parsed.grouping) ? parsed.grouping : 'status',
+      groupingDirection: parsed.groupingDirection === 'desc' ? 'desc' : 'asc',
       ordering:
         parsed.ordering === 'updated' || parsed.ordering === 'number' ? parsed.ordering : 'priority',
+      orderingDirection: parsed.orderingDirection === 'desc' ? 'desc' : 'asc',
+      orderCompletedByRecency: parsed.orderCompletedByRecency ?? false,
+      completedWindow: isCompletedWindow(parsed.completedWindow) ? parsed.completedWindow : 'all',
       showSubIssues: parsed.showSubIssues ?? true,
       nestedSubIssues: parsed.nestedSubIssues === 'all' ? 'all' : 'matching',
       showEmptyGroups: parsed.showEmptyGroups ?? false,
@@ -134,15 +176,7 @@ function loadDisplayPrefs(): StoredDisplayPrefs {
       }
     }
   } catch {
-    return {
-      viewLayout: 'list',
-      grouping: 'status',
-      ordering: 'priority',
-      showSubIssues: true,
-      nestedSubIssues: 'matching',
-      showEmptyGroups: false,
-      displayProperties: DEFAULT_DISPLAY_PROPERTIES
-    }
+    return DEFAULT_DISPLAY_PREFS
   }
 }
 
@@ -152,7 +186,11 @@ function saveDisplayPrefs(state: Pick<RailState, keyof StoredDisplayPrefs>): voi
     const payload: StoredDisplayPrefs = {
       viewLayout: state.viewLayout,
       grouping: state.grouping,
+      groupingDirection: state.groupingDirection,
       ordering: state.ordering,
+      orderingDirection: state.orderingDirection,
+      orderCompletedByRecency: state.orderCompletedByRecency,
+      completedWindow: state.completedWindow,
       showSubIssues: state.showSubIssues,
       nestedSubIssues: state.nestedSubIssues,
       showEmptyGroups: state.showEmptyGroups,
@@ -174,16 +212,18 @@ interface RailState {
   activeTab: ActiveTab
   viewLayout: ViewLayout
   grouping: GroupingMode
+  groupingDirection: SortDirection
   ordering: OrderingMode
+  orderingDirection: SortDirection
+  orderCompletedByRecency: boolean
+  completedWindow: CompletedIssuesWindow
   showSubIssues: boolean
   nestedSubIssues: NestedSubIssuesMode
   showEmptyGroups: boolean
   displayProperties: DisplayProperties
   showRightPanel: boolean
-  searchQuery: string
-  statusFilter: string | null
-  priorityFilter: string | null
-  showCompleted: boolean
+  filters: IssueFilterCondition[]
+  filterMenuOpen: boolean
   commentsByIssueId: Record<string, RailComment[]>
   timelineByIssueId: Record<string, RailTimelineEvent[]>
   linkedPrsByIssueId: Record<string, RailLinkedPR[]>
@@ -221,16 +261,28 @@ interface RailState {
   setProjectNote: (projectId: string, note: string) => void
   setViewLayout: (layout: ViewLayout) => void
   setGrouping: (grouping: GroupingMode) => void
+  toggleGroupingDirection: () => void
   setOrdering: (ordering: OrderingMode) => void
+  toggleOrderingDirection: () => void
+  setOrderCompletedByRecency: (val: boolean) => void
+  setCompletedWindow: (window: CompletedIssuesWindow) => void
   setShowSubIssues: (show: boolean) => void
   setNestedSubIssues: (mode: NestedSubIssuesMode) => void
   setShowEmptyGroups: (show: boolean) => void
   toggleDisplayProperty: (key: keyof DisplayProperties) => void
   setShowRightPanel: (show: boolean) => void
-  setSearchQuery: (q: string) => void
-  setStatusFilter: (status: string | null) => void
-  setPriorityFilter: (priority: string | null) => void
-  setShowCompleted: (show: boolean) => void
+  setFilterMenuOpen: (open: boolean) => void
+  addFilter: (filter: {
+    field: FilterField
+    operator?: FilterOperator
+    value: string
+    label?: string
+    color?: string
+    avatarUrl?: string
+  }) => void
+  removeFilter: (id: string) => void
+  toggleFilterOperator: (id: string) => void
+  clearFilters: () => void
   loadComments: (accountLogin: string, issueId: string) => Promise<void>
 
   updateStatus: (input: UpdateIssueStatusInput) => Promise<void>
@@ -287,16 +339,18 @@ export const useRailStore = create<RailState>((set, get) => ({
   activeTab: 'issues',
   viewLayout: initialDisplayPrefs.viewLayout,
   grouping: initialDisplayPrefs.grouping,
+  groupingDirection: initialDisplayPrefs.groupingDirection,
   ordering: initialDisplayPrefs.ordering,
+  orderingDirection: initialDisplayPrefs.orderingDirection,
+  orderCompletedByRecency: initialDisplayPrefs.orderCompletedByRecency,
+  completedWindow: initialDisplayPrefs.completedWindow,
   showSubIssues: initialDisplayPrefs.showSubIssues,
   nestedSubIssues: initialDisplayPrefs.nestedSubIssues,
   showEmptyGroups: initialDisplayPrefs.showEmptyGroups,
   displayProperties: initialDisplayPrefs.displayProperties,
   showRightPanel: true,
-  searchQuery: '',
-  statusFilter: null,
-  priorityFilter: null,
-  showCompleted: true,
+  filters: [],
+  filterMenuOpen: false,
   commentsByIssueId: {},
   timelineByIssueId: {},
   linkedPrsByIssueId: {},
@@ -344,7 +398,8 @@ export const useRailStore = create<RailState>((set, get) => ({
     set({
       activeNav,
       selectedIssueItemId: null,
-      statusFilter: null,
+      filters: [],
+      filterMenuOpen: false,
       activeTab: activeNav === 'project' ? get().activeTab : 'issues'
     }),
 
@@ -353,7 +408,8 @@ export const useRailStore = create<RailState>((set, get) => ({
       activeNav: 'project',
       selectedProjectId: projectId,
       selectedIssueItemId: null,
-      statusFilter: null
+      filters: [],
+      filterMenuOpen: false
     }),
 
   selectIssue: (projectItemId) => {
@@ -404,11 +460,33 @@ export const useRailStore = create<RailState>((set, get) => ({
       saveDisplayPrefs(next)
       return { grouping }
     }),
+  toggleGroupingDirection: () =>
+    set((s) => {
+      const groupingDirection: SortDirection = s.groupingDirection === 'asc' ? 'desc' : 'asc'
+      saveDisplayPrefs({ ...s, groupingDirection })
+      return { groupingDirection }
+    }),
   setOrdering: (ordering) =>
     set((s) => {
       const next = { ...s, ordering }
       saveDisplayPrefs(next)
       return { ordering }
+    }),
+  toggleOrderingDirection: () =>
+    set((s) => {
+      const orderingDirection: SortDirection = s.orderingDirection === 'asc' ? 'desc' : 'asc'
+      saveDisplayPrefs({ ...s, orderingDirection })
+      return { orderingDirection }
+    }),
+  setOrderCompletedByRecency: (orderCompletedByRecency) =>
+    set((s) => {
+      saveDisplayPrefs({ ...s, orderCompletedByRecency })
+      return { orderCompletedByRecency }
+    }),
+  setCompletedWindow: (completedWindow) =>
+    set((s) => {
+      saveDisplayPrefs({ ...s, completedWindow })
+      return { completedWindow }
     }),
   setShowSubIssues: (showSubIssues) =>
     set((s) => {
@@ -439,10 +517,40 @@ export const useRailStore = create<RailState>((set, get) => ({
       return { displayProperties }
     }),
   setShowRightPanel: (showRightPanel) => set({ showRightPanel }),
-  setSearchQuery: (searchQuery) => set({ searchQuery }),
-  setStatusFilter: (statusFilter) => set({ statusFilter }),
-  setPriorityFilter: (priorityFilter) => set({ priorityFilter }),
-  setShowCompleted: (showCompleted) => set({ showCompleted }),
+  setFilterMenuOpen: (filterMenuOpen) => set({ filterMenuOpen }),
+  addFilter: ({ field, operator = 'is', value, label, color, avatarUrl }) =>
+    set((s) => {
+      const normVal = value.trim().toLowerCase()
+      const dupIdx = s.filters.findIndex(
+        (f) => f.field === field && f.value.toLowerCase() === normVal
+      )
+      if (dupIdx >= 0) {
+        const updated = [...s.filters]
+        updated[dupIdx] = {
+          ...updated[dupIdx],
+          operator,
+          label: label ?? updated[dupIdx].label,
+          color: color ?? updated[dupIdx].color,
+          avatarUrl: avatarUrl ?? updated[dupIdx].avatarUrl
+        }
+        return { filters: updated }
+      }
+      const id = `flt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+      return {
+        filters: [...s.filters, { id, field, operator, value, label, color, avatarUrl }]
+      }
+    }),
+  removeFilter: (id) =>
+    set((s) => ({
+      filters: s.filters.filter((f) => f.id !== id)
+    })),
+  toggleFilterOperator: (id) =>
+    set((s) => ({
+      filters: s.filters.map((f) =>
+        f.id === id ? { ...f, operator: f.operator === 'is' ? 'is_not' : 'is' } : f
+      )
+    })),
+  clearFilters: () => set({ filters: [] }),
 
   loadComments: async (accountLogin, issueId) => {
     set({ loadingCommentsFor: issueId })

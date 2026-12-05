@@ -23,6 +23,7 @@ export function StatusHoverTooltip({
   updatedAt: string
   anchorRect: DOMRect
 }): React.ReactElement {
+  const { t, resolvedLanguage: lang } = useI18n()
   const width = 212
   const estimatedHeight = 98
   const left = Math.max(12, Math.min(anchorRect.left - 8, window.innerWidth - width - 12))
@@ -38,7 +39,7 @@ export function StatusHoverTooltip({
     >
       <div className="px-3 py-2.5 space-y-2">
         <div className="text-[var(--fs-meta)] font-medium text-[var(--text-primary)]">
-          Time in status
+          {t('header.propTimeInStatus')}
         </div>
         <div className="flex items-center justify-between gap-3">
           <span className="flex items-center gap-2 min-w-0 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]">
@@ -46,13 +47,13 @@ export function StatusHoverTooltip({
             <span className="truncate">{statusName || 'Todo'}</span>
           </span>
           <span className="text-[var(--fs-meta)] tabular-nums text-[var(--text-secondary)] shrink-0">
-            {formatTimeInStatus(updatedAt)}
+            {formatTimeInStatus(updatedAt, lang)}
           </span>
         </div>
       </div>
 
       <div className="border-t border-[var(--border-subtle)] px-3 py-2 flex items-center justify-between text-[var(--fs-meta)]">
-        <span className="text-[var(--text-secondary)]">Change status</span>
+        <span className="text-[var(--text-secondary)]">{t('picker.changeStatus')}</span>
         <kbd className="inline-flex items-center justify-center w-[18px] h-[18px] rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-muted)]">
           S
         </kbd>

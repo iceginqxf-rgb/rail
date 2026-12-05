@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Send } from 'lucide-react'
 import type { IssueAssignee, RailIssue, RailSnapshot } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { UnassignedAvatar } from './StatusIcons'
 
 export function collectAssigneeCandidates(snapshot: RailSnapshot | null): IssueAssignee[] {
@@ -68,6 +69,7 @@ export function AssigneePicker({
   onClose,
   onSelect
 }: Props): React.ReactElement {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [activeIdx, setActiveIdx] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -88,7 +90,7 @@ export function AssigneePicker({
 
     const list = Array.from(merged.values())
     const rows: AssigneeChoice[] = [
-      { key: '__none__', label: 'No assignee', assignee: null, shortcut: '0' }
+      { key: '__none__', label: t('common.unassigned'), assignee: null, shortcut: '0' }
     ]
     list.forEach((a, idx) => {
       rows.push({
@@ -99,7 +101,7 @@ export function AssigneePicker({
       })
     })
     return rows
-  }, [candidates, currentAssignees])
+  }, [candidates, currentAssignees, t])
 
   const { filtered, customChoice } = useMemo(() => {
     const q = query.trim()
@@ -210,7 +212,7 @@ export function AssigneePicker({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Assign to..."
+          placeholder={t('picker.assigneePlaceholder')}
           className="flex-1 min-w-0 bg-transparent text-[var(--fs-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
         />
         <kbd className="inline-flex items-center justify-center w-[18px] h-[18px] rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-muted)]">

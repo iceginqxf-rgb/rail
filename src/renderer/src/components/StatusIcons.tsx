@@ -1,5 +1,6 @@
 import React from 'react'
 import { normalizeStatusKey } from '../../../shared/helpers'
+import { translate, useI18n, type ResolvedLanguage } from '../i18n'
 
 export function StatusIcon({
   statusName,
@@ -116,6 +117,7 @@ export function PriorityBadge({
   showLabel?: boolean
   subtleWhenEmpty?: boolean
 }): React.ReactElement {
+  const { t } = useI18n()
   const tier = resolvePriorityTier(priorityName)
   const isEmpty = tier === 'none'
   const label = priorityName ?? ''
@@ -126,7 +128,7 @@ export function PriorityBadge({
       className={`inline-flex items-center gap-1.5 text-[var(--fs-meta)] font-medium text-[var(--text-secondary)] ${
         isEmpty && subtleWhenEmpty ? 'opacity-35 group-hover:opacity-85 transition-opacity' : ''
       }`}
-      title={priorityName ? `优先级: ${label}` : '设置优先级'}
+      title={priorityName ? t('icon.priority', { label }) : t('icon.setPriority')}
     >
       {isEmpty ? (
         <svg width="14" height="14" viewBox="0 0 14 14" fill="none" className="shrink-0">
@@ -182,6 +184,7 @@ export function ProgressRingPill({
   total: number
   onClick?: (e: React.MouseEvent) => void
 }): React.ReactElement {
+  const { t } = useI18n()
   const pct = total > 0 ? Math.min(1, Math.max(0, completed / total)) : 0
   const r = 4.5
   const c = 2 * Math.PI * r
@@ -192,7 +195,7 @@ export function ProgressRingPill({
       type="button"
       onClick={onClick}
       className="inline-flex items-center gap-1.5 h-[22px] px-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] hover:text-[var(--text-secondary)] shrink-0 transition-colors"
-      title={`子任务进度: ${completed}/${total}（点击展开/收起）`}
+      title={t('icon.subProgress', { completed, total })}
     >
       <svg width="12" height="12" viewBox="0 0 12 12" className="shrink-0 -rotate-90">
         <circle
@@ -316,17 +319,17 @@ export function formatTimeInStatus(iso: string): string {
   return `${months}mo`
 }
 
-export function formatRelativeTime(iso: string): string {
+export function formatRelativeTime(iso: string, lang: ResolvedLanguage = 'en-US'): string {
   if (!iso) return ''
   const ts = Date.parse(iso)
   if (Number.isNaN(ts)) return ''
   const diffMs = Math.max(0, Date.now() - ts)
   const mins = Math.floor(diffMs / 60_000)
-  if (mins < 1) return 'just now'
-  if (mins < 60) return `${mins}m ago`
+  if (mins < 1) return translate(lang, 'time.justNow')
+  if (mins < 60) return translate(lang, 'time.minutesAgo', { n: mins })
   const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}h ago`
+  if (hours < 24) return translate(lang, 'time.hoursAgo', { n: hours })
   const days = Math.floor(hours / 24)
-  if (days < 14) return `${days}d ago`
+  if (days < 14) return translate(lang, 'time.daysAgo', { n: days })
   return formatShortDate(iso)
 }

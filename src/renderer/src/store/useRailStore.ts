@@ -18,6 +18,11 @@ import type {
   UpdateIssuePriorityInput,
   UpdateIssueStatusInput
 } from '../../../shared/types'
+import {
+  loadLanguagePreference,
+  saveLanguagePreference,
+  type LanguagePreference
+} from '../i18n'
 
 export type NavMode = 'project' | 'all_active' | 'in_progress'
 export type ActiveTab = 'overview' | 'activity' | 'issues'
@@ -188,6 +193,7 @@ interface RailState {
   dockState: DockState | null
   runningApps: RunningAppInfo[]
   loadingRunningApps: boolean
+  language: LanguagePreference
 
   // Modals
   createIssueOpen: boolean
@@ -253,6 +259,7 @@ interface RailState {
   setSyncInterval: (sec: number) => Promise<void>
   setTheme: (theme: ThemePreference) => Promise<void>
   setFontSize: (fontSize: FontSizePreference) => Promise<void>
+  setLanguage: (language: LanguagePreference) => void
   toggleFavorite: (projectId: string) => Promise<void>
   toggleAlwaysOnTop: () => Promise<void>
   toggleCompactWidth: () => Promise<void>
@@ -299,6 +306,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   dockState: null,
   runningApps: [],
   loadingRunningApps: false,
+  language: loadLanguagePreference(),
 
   createIssueOpen: false,
   createIssueDefaultStatus: null,
@@ -552,6 +560,11 @@ export const useRailStore = create<RailState>((set, get) => ({
   setFontSize: async (fontSize) => {
     const snap = await window.rail.setFontSize(fontSize)
     get().setSnapshot(snap)
+  },
+
+  setLanguage: (language) => {
+    saveLanguagePreference(language)
+    set({ language })
   },
 
   toggleFavorite: async (projectId) => {

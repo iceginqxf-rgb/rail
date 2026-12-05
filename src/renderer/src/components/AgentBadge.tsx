@@ -17,6 +17,7 @@ import traeColorUrl from '@lobehub/icons-static-svg/icons/trae-color.svg'
 import windsurfMonoUrl from '@lobehub/icons-static-svg/icons/windsurf.svg'
 import { formatAgentSessionTitle } from '../../../shared/agent-sessions'
 import type { AgentProviderId, AgentSession, AgentSessionStatus } from '../../../shared/types'
+import { useI18n } from '../i18n'
 
 interface IconSpec {
   url: string
@@ -96,9 +97,10 @@ export function AgentProviderIcon({
 }
 
 function StatusDot({ status }: { status?: AgentSessionStatus | null }) {
+  const { t } = useI18n()
   if (status === 'running') {
     return (
-      <span className="relative flex h-1.5 w-1.5 shrink-0" title="运行中">
+      <span className="relative flex h-1.5 w-1.5 shrink-0" title={t('agent.running')}>
         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#22C55E] opacity-75" />
         <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#22C55E]" />
       </span>
@@ -108,19 +110,11 @@ function StatusDot({ status }: { status?: AgentSessionStatus | null }) {
     return (
       <span
         className="inline-block h-1.5 w-1.5 rounded-full bg-[#E5A00D] shrink-0"
-        title="待验收"
+        title={t('agent.review')}
       />
     )
   }
   return null
-}
-
-function statusTooltipSuffix(status?: AgentSessionStatus | null): string {
-  if (status === 'running') return '（运行中）'
-  if (status === 'review') return '（待验收）'
-  if (status === 'idle') return '（等待中）'
-  if (status === 'done') return '（已完成）'
-  return ''
 }
 
 interface PillProps {
@@ -131,10 +125,22 @@ interface PillProps {
 }
 
 export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: PillProps) {
+  const { t } = useI18n()
+  const statusText =
+    session.status === 'running'
+      ? t('agent.running')
+      : session.status === 'review'
+        ? t('agent.review')
+        : session.status === 'idle'
+          ? t('agent.idle')
+          : session.status === 'done'
+            ? t('agent.done')
+            : ''
+  const suffix = statusText ? t('agent.statusSuffix', { status: statusText }) : ''
   const canOpen = Boolean(session.url && onOpen)
   const titleText = canOpen
-    ? `打开 ${session.label}${statusTooltipSuffix(session.status)}`
-    : `${session.label}${statusTooltipSuffix(session.status)}`
+    ? t('agent.openSession', { label: session.label, suffix })
+    : `${session.label}${suffix}`
 
   if (variant === 'drawer') {
     const labelText = formatAgentSessionTitle(session)

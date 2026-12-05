@@ -15,6 +15,7 @@ import { ProjectOverview } from './components/ProjectOverview'
 import { ProjectPropertiesPanel } from './components/ProjectPropertiesPanel'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
+import { useI18n } from './i18n'
 import { useRailStore } from './store/useRailStore'
 
 const FONT_STEPS: FontSizePreference[] = ['sm', 'md', 'lg']
@@ -64,7 +65,8 @@ export function App(): React.ReactElement {
     }
   }, [init, initDock, setSnapshot, setDockState])
 
-  // Apply resolved Light/Dark theme & font size to <html>
+  // Apply resolved Light/Dark theme, font size, and language to <html>
+  const { resolvedLanguage, t } = useI18n()
   const resolvedTheme = snapshot?.settings.resolvedTheme ?? 'dark'
   const fontSize = snapshot?.settings.fontSize ?? 'md'
 
@@ -75,6 +77,10 @@ export function App(): React.ReactElement {
   useEffect(() => {
     document.documentElement.dataset.fontSize = fontSize
   }, [fontSize])
+
+  useEffect(() => {
+    document.documentElement.lang = resolvedLanguage
+  }, [resolvedLanguage])
 
   useEffect(() => {
     const onResize = (): void => {
@@ -284,7 +290,7 @@ export function App(): React.ReactElement {
           <button
             onClick={() => setSidebarCollapsed((c) => !c)}
             className="p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            title="收起/展开侧边栏 (⌘\\)"
+            title={t('app.toggleSidebarTooltip')}
           >
             <PanelLeft className="w-3.5 h-3.5" />
           </button>
@@ -321,10 +327,10 @@ export function App(): React.ReactElement {
             <button
               onClick={() => void syncAll()}
               className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-              title="立即同步 GitHub (⌘R)"
+              title={t('app.syncTooltip')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--accent)]' : ''}`} />
-              {!compact && <span>{syncing ? '同步中' : '同步'}</span>}
+              {!compact && <span>{syncing ? t('common.syncing') : t('common.sync')}</span>}
             </button>
           </div>
         </div>
@@ -382,10 +388,10 @@ export function App(): React.ReactElement {
                   {activeNav === 'project' && !project ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6 text-center">
                       <p className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
-                        正在加载 GitHub Projects...
+                        {t('app.loadingProjects')}
                       </p>
                       <p className="text-[var(--fs-sm)]">
-                        你可以在左侧选择已有项目，或点击「新建」反向创建 GitHub Project
+                        {t('app.emptyProjectsHint')}
                       </p>
                     </div>
                   ) : activeNav === 'project' && project && activeTab === 'overview' ? (

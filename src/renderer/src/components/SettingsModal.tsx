@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { FolderGit2, Palette, Plus, Trash2, Users, X } from 'lucide-react'
 import type { FontSizePreference, ThemePreference } from '../../../shared/types'
+import { useI18n, type LanguagePreference } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
 type SettingsTab = 'appearance' | 'accounts' | 'repos'
@@ -23,6 +24,8 @@ export function SettingsModal({
     setTheme,
     setFontSize
   } = useRailStore()
+
+  const { language, setLanguage, t } = useI18n()
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
   const [patInput, setPatInput] = useState('')
@@ -49,9 +52,9 @@ export function SettingsModal({
   }
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-    { id: 'appearance', label: '外观与同步', icon: <Palette className="w-3.5 h-3.5" /> },
-    { id: 'accounts', label: 'GitHub 账号', icon: <Users className="w-3.5 h-3.5" /> },
-    { id: 'repos', label: '默认仓库', icon: <FolderGit2 className="w-3.5 h-3.5" /> }
+    { id: 'appearance', label: t('settings.tabAppearance'), icon: <Palette className="w-3.5 h-3.5" /> },
+    { id: 'accounts', label: t('settings.tabAccounts'), icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'repos', label: t('settings.tabRepos'), icon: <FolderGit2 className="w-3.5 h-3.5" /> }
   ]
 
   return (
@@ -74,12 +77,12 @@ export function SettingsModal({
           <div className="shrink-0 bg-[var(--bg-shell)] border-b border-[var(--border-subtle)] px-3.5 pt-3 pb-2.5 space-y-2.5 select-none">
             <div className="flex items-center justify-between">
               <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                偏好设置
+                {t('settings.title')}
               </span>
               <button
                 onClick={() => setSettingsOpen(false)}
                 className="w-[26px] h-[26px] rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                title="关闭设置"
+                title={t('settings.closeTitle')}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -109,7 +112,7 @@ export function SettingsModal({
           /* Desktop Left Navigation Rail */
           <aside className="w-[176px] shrink-0 bg-[var(--bg-shell)] p-3 border-r border-[var(--border-subtle)] flex flex-col select-none">
             <div className="px-2.5 py-1.5 mb-2 text-[13px] font-semibold text-[var(--text-primary)]">
-              偏好设置
+              {t('settings.title')}
             </div>
             <nav className="space-y-1">
               {navItems.map((item) => {
@@ -144,7 +147,7 @@ export function SettingsModal({
               <button
                 onClick={() => setSettingsOpen(false)}
                 className="w-[28px] h-[28px] rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                title="关闭设置"
+                title={t('settings.closeTitle')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -159,14 +162,14 @@ export function SettingsModal({
                     compact ? 'text-[15.5px]' : 'text-[18px]'
                   }`}
                 >
-                  外观与同步
+                  {t('settings.appearanceTitle')}
                 </h2>
                 <p
                   className={`text-[12.5px] text-[var(--text-muted)] mt-1 ${
                     compact ? 'mb-3.5' : 'mb-5'
                   }`}
                 >
-                  调整界面主题、文字行距与后台同步频率。
+                  {t('settings.appearanceDesc')}
                 </p>
 
                 <div className="divide-y divide-[var(--border-subtle)]">
@@ -179,10 +182,10 @@ export function SettingsModal({
                   >
                     <div>
                       <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                        主题模式
+                        {t('settings.themeTitle')}
                       </div>
                       <div className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                        默认跟随 macOS 系统深浅外观
+                        {t('settings.themeDesc')}
                       </div>
                     </div>
                     <div
@@ -192,9 +195,9 @@ export function SettingsModal({
                     >
                       {(
                         [
-                          { id: 'system', label: '跟随系统' },
-                          { id: 'light', label: '浅色' },
-                          { id: 'dark', label: '深色' }
+                          { id: 'system', label: t('settings.themeSystem') },
+                          { id: 'light', label: t('settings.themeLight') },
+                          { id: 'dark', label: t('settings.themeDark') }
                         ] as Array<{ id: ThemePreference; label: string }>
                       ).map((opt) => (
                         <button
@@ -221,10 +224,10 @@ export function SettingsModal({
                   >
                     <div>
                       <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                        字体与行密度
+                        {t('settings.langTitle')}
                       </div>
                       <div className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                        支持随时使用 ⌘- / ⌘+ 快速调整
+                        {t('settings.langDesc')}
                       </div>
                     </div>
                     <div
@@ -234,9 +237,51 @@ export function SettingsModal({
                     >
                       {(
                         [
-                          { id: 'sm', label: '紧凑 小' },
-                          { id: 'md', label: '标准 中' },
-                          { id: 'lg', label: '舒适 大' }
+                          { id: 'system', label: t('settings.langSystem') },
+                          { id: 'zh-CN', label: '中文' },
+                          { id: 'en-US', label: 'English' }
+                        ] as Array<{ id: LanguagePreference; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          onClick={() => setLanguage(opt.id)}
+                          className={`py-1 rounded-[6px] text-[12px] font-medium transition-colors ${
+                            language === opt.id
+                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`py-3.5 flex ${
+                      compact
+                        ? 'flex-col items-stretch gap-2.5'
+                        : 'py-4 items-center justify-between gap-4'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                        {t('settings.densityTitle')}
+                      </div>
+                      <div className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                        {t('settings.densityDesc')}
+                      </div>
+                    </div>
+                    <div
+                      className={`grid grid-cols-3 gap-1 p-1 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] ${
+                        compact ? 'w-full' : 'w-[216px] shrink-0'
+                      }`}
+                    >
+                      {(
+                        [
+                          { id: 'sm', label: t('settings.densitySm') },
+                          { id: 'md', label: t('settings.densityMd') },
+                          { id: 'lg', label: t('settings.densityLg') }
                         ] as Array<{ id: FontSizePreference; label: string }>
                       ).map((opt) => (
                         <button
@@ -263,10 +308,10 @@ export function SettingsModal({
                   >
                     <div>
                       <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                        后台同步频率
+                        {t('settings.syncFreqTitle')}
                       </div>
                       <div className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                        所有操作即时更新界面，后台定时拉取远端变更
+                        {t('settings.syncFreqDesc')}
                       </div>
                     </div>
                     <select
@@ -276,10 +321,10 @@ export function SettingsModal({
                         compact ? 'w-full' : 'w-[140px]'
                       }`}
                     >
-                      <option value={15}>每 15 秒</option>
-                      <option value={25}>每 25 秒</option>
-                      <option value={45}>每 45 秒</option>
-                      <option value={60}>每 60 秒</option>
+                      <option value={15}>{t('settings.sync15s')}</option>
+                      <option value={25}>{t('settings.sync25s')}</option>
+                      <option value={45}>{t('settings.sync45s')}</option>
+                      <option value={60}>{t('settings.sync60s')}</option>
                     </select>
                   </div>
                 </div>
@@ -293,14 +338,14 @@ export function SettingsModal({
                     compact ? 'text-[15.5px]' : 'text-[18px]'
                   }`}
                 >
-                  GitHub 账号与看板模板
+                  {t('settings.accountsTitle')}
                 </h2>
                 <p
                   className={`text-[12.5px] text-[var(--text-muted)] mt-1 ${
                     compact ? 'mb-3.5' : 'mb-5'
                   }`}
                 >
-                  管理已接入的 GitHub 账号，并指定新建项目时沿用的看板列模板。
+                  {t('settings.accountsDesc')}
                 </p>
 
                 <div className="divide-y divide-[var(--border-subtle)]">
@@ -335,7 +380,7 @@ export function SettingsModal({
                             <button
                               onClick={() => void removeAccount(acc.login)}
                               className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-red-500 hover:bg-[var(--bg-hover)] shrink-0"
-                              title="移除 PAT 账号"
+                              title={t('settings.removePatTooltip')}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -344,7 +389,7 @@ export function SettingsModal({
 
                         {acc.syncError && (
                           <div className="text-[12px] text-red-500 bg-red-500/8 px-2.5 py-1.5 rounded-[6px]">
-                            同步报错：{acc.syncError}
+                            {t('settings.syncErrorPrefix', { msg: acc.syncError })}
                           </div>
                         )}
 
@@ -356,7 +401,7 @@ export function SettingsModal({
                           }`}
                         >
                           <span className="text-[12px] text-[var(--text-muted)]">
-                            新建项目复用模板
+                            {t('settings.templateLabel')}
                           </span>
                           <select
                             value={acc.templateProjectId ?? ''}
@@ -367,7 +412,7 @@ export function SettingsModal({
                               compact ? 'w-full' : 'w-[240px]'
                             }`}
                           >
-                            <option value="">默认标准列（不复制模板）</option>
+                            <option value="">{t('settings.defaultColumns')}</option>
                             {accProjects.map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.title} (#{p.number})
@@ -388,7 +433,7 @@ export function SettingsModal({
                     type="password"
                     value={patInput}
                     onChange={(e) => setPatInput(e.target.value)}
-                    placeholder="添加 GitHub PAT Token（需 repo + project 权限）..."
+                    placeholder={t('settings.patPlaceholder')}
                     className="flex-1 min-w-0 h-[32px] px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                   <button
@@ -397,7 +442,7 @@ export function SettingsModal({
                     className="inline-flex items-center gap-1 h-[32px] px-3.5 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[12.5px] font-medium shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>添加</span>
+                    <span>{t('settings.addPatBtn')}</span>
                   </button>
                 </form>
                 {patError && <div className="text-[12px] text-red-500 mt-2">{patError}</div>}
@@ -411,14 +456,14 @@ export function SettingsModal({
                     compact ? 'text-[15.5px]' : 'text-[18px]'
                   }`}
                 >
-                  默认建 Issue 仓库
+                  {t('settings.reposTitle')}
                 </h2>
                 <p
                   className={`text-[12.5px] text-[var(--text-muted)] mt-1 ${
                     compact ? 'mb-3.5' : 'mb-5'
                   }`}
                 >
-                  为每个 Project 指定新建任务时默认写入的 GitHub 仓库。
+                  {t('settings.reposDesc')}
                 </p>
 
                 <div className="divide-y divide-[var(--border-subtle)]">
@@ -455,7 +500,7 @@ export function SettingsModal({
                             compact ? 'w-full' : 'w-[228px] shrink-0'
                           }`}
                         >
-                          <option value="">未绑定默认仓库</option>
+                          <option value="">{t('settings.unboundRepo')}</option>
                           {accRepos.map((r) => (
                             <option key={r.id} value={r.id}>
                               {r.nameWithOwner}

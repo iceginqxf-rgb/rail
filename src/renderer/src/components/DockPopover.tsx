@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Magnet, RefreshCw, Search, ShieldAlert, X } from 'lucide-react'
 import type { RunningAppInfo } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
 interface DockPopoverProps {
@@ -35,6 +36,7 @@ function renderSwitch(
 }
 
 export function DockPopover({ compact }: DockPopoverProps): React.ReactElement | null {
+  const { t } = useI18n()
   const {
     dockState,
     runningApps,
@@ -166,8 +168,8 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
         }`}
         title={
           isAttached
-            ? `已贴附到 ${dockState?.targetAppName ?? dockState?.targetBundleId}`
-            : '贴附到指定 App 窗口侧边'
+            ? t('dock.attachedTo', { app: dockState?.targetAppName ?? dockState?.targetBundleId ?? '' })
+            : t('dock.attachTooltip')
         }
       >
         <Magnet
@@ -181,7 +183,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
             <span className="truncate max-w-[84px]">{dockState?.targetAppName}</span>
           </>
         ) : (
-          !compact && <span>贴附</span>
+          !compact && <span>{t('dock.attachLabel')}</span>
         )}
       </button>
 
@@ -193,7 +195,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
           {/* Quiet Header */}
           <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between">
             <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
-              贴附到指定 App
+              {t('dock.header')}
             </span>
             {isAttached ? (
               <button
@@ -204,10 +206,12 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                 }}
                 className="text-[10.5px] font-medium text-[var(--text-muted)] hover:text-red-400 px-1.5 py-0.5 rounded-[5px] hover:bg-[var(--bg-hover)] transition-colors"
               >
-                取消贴附
+                {t('dock.detach')}
               </button>
             ) : (
-              <span className="text-[10.5px] font-medium text-[var(--text-muted)]">选择窗口</span>
+              <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
+                {t('dock.chooseWindow')}
+              </span>
             )}
           </div>
 
@@ -220,7 +224,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder="筛选运行中的应用..."
+                placeholder={t('dock.filterPlaceholder')}
                 className="flex-1 min-w-0 bg-transparent text-[11.5px] font-medium text-[var(--text-primary)] placeholder:text-[11px] placeholder:font-medium placeholder:text-[var(--text-muted)] outline-none"
               />
               {query && (
@@ -231,7 +235,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                     inputRef.current?.focus()
                   }}
                   className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                  title="清空筛选"
+                  title={t('dock.clearFilter')}
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -240,7 +244,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                 type="button"
                 onClick={() => void refreshRunningApps()}
                 className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                title="刷新应用列表"
+                title={t('dock.refreshTooltip')}
               >
                 <RefreshCw className={`w-3 h-3 ${loadingRunningApps ? 'animate-spin' : ''}`} />
               </button>
@@ -251,11 +255,11 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
           <div className="pl-1.5 pr-2.5 pb-1.5 max-h-[240px] overflow-y-auto space-y-0.5">
             {loadingRunningApps && filteredApps.length === 0 ? (
               <div className="px-2.5 py-4 text-center text-[11px] font-medium text-[var(--text-muted)]">
-                正在读取运行中的应用...
+                {t('dock.loadingApps')}
               </div>
             ) : filteredApps.length === 0 ? (
               <div className="px-2.5 py-4 text-center text-[11px] font-medium text-[var(--text-muted)]">
-                未找到匹配应用
+                {t('dock.noMatchingApps')}
               </div>
             ) : (
               filteredApps.map((appItem, idx) => {
@@ -296,7 +300,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                     <span className="flex items-center gap-1.5 shrink-0">
                       {appItem.hasVisibleWindow && (
                         <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
-                          可见
+                          {t('dock.visible')}
                         </span>
                       )}
                       {selected && (
@@ -313,7 +317,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
           <div className="px-3 py-2.5 border-t border-[var(--border-subtle)] space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                贴附方向
+                {t('dock.side')}
               </span>
               <div className="grid grid-cols-2 gap-0.5 bg-[var(--bg-surface)] p-0.5 rounded-[6px] border border-[var(--border-subtle)] w-[96px]">
                 {(['left', 'right'] as const).map((dir) => (
@@ -327,7 +331,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {dir === 'left' ? '左侧' : '右侧'}
+                    {dir === 'left' ? t('dock.sideLeft') : t('dock.sideRight')}
                   </button>
                 ))}
               </div>
@@ -335,23 +339,23 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
 
             <div className="flex items-center justify-between h-[22px]">
               <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                自动腾出空间
+                {t('dock.autoFit')}
               </span>
               {renderSwitch(
                 autoFitTarget,
                 (next) => void updateDockOptions({ autoFitTarget: next }),
-                '自动腾出空间'
+                t('dock.autoFit')
               )}
             </div>
 
             <div className="flex items-center justify-between h-[22px]">
               <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                随目标 App 显隐
+                {t('dock.autoHide')}
               </span>
               {renderSwitch(
                 autoHideWithTarget,
                 (next) => void updateDockOptions({ autoHideWithTarget: next }),
-                '随目标 App 显隐'
+                t('dock.autoHide')
               )}
             </div>
 
@@ -359,25 +363,25 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
               (dockState.axTrusted ? (
                 <div className="flex items-center justify-between h-[22px]">
                   <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    辅助功能权限
+                    {t('dock.axTitle')}
                   </span>
                   <span className="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    <span>已授权</span>
+                    <span>{t('dock.axGranted')}</span>
                   </span>
                 </div>
               ) : (
                 <div className="mt-1 flex items-center justify-between gap-2 px-2 py-1.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10.5px] font-medium text-[var(--text-secondary)]">
                   <span className="flex items-center gap-1.5 min-w-0">
                     <ShieldAlert className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                    <span className="truncate">授权辅助功能可实时跟随</span>
+                    <span className="truncate">{t('dock.axHint')}</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => void requestDockAccessibility()}
                     className="shrink-0 px-1.5 py-0.5 rounded-[4px] bg-[var(--bg-active-nav)] hover:bg-[var(--bg-hover)] text-[10.5px] font-semibold text-[var(--text-primary)] transition-colors"
                   >
-                    去授权
+                    {t('dock.axGrantBtn')}
                   </button>
                 </div>
               ))}

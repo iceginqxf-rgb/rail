@@ -9,6 +9,7 @@ import type {
   RailProject,
   RepoSummary
 } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import {
   formatShortDate,
@@ -51,6 +52,7 @@ export function ProjectPropertiesPanel({
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
+  const { t } = useI18n()
 
   const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
   const accRepos = repos.filter((r) => r.accountLogin === project.accountLogin)
@@ -95,7 +97,7 @@ export function ProjectPropertiesPanel({
       if (assignees.length === 0) {
         const cur = map.get('__unassigned__') ?? {
           key: '__unassigned__',
-          label: 'No assignee',
+          label: t('common.unassigned'),
           total: 0,
           completed: 0
         }
@@ -121,7 +123,7 @@ export function ProjectPropertiesPanel({
     return Array.from(map.values())
       .sort((a, b) => b.total - a.total)
       .slice(0, 5)
-  }, [issues])
+  }, [issues, t])
 
   const labelRows = useMemo(() => {
     const map = new Map<
@@ -135,7 +137,7 @@ export function ProjectPropertiesPanel({
       if (labels.length === 0) {
         const cur = map.get('__nolabel__') ?? {
           key: '__nolabel__',
-          label: 'No labels',
+          label: t('common.noLabel'),
           total: 0,
           completed: 0
         }
@@ -161,7 +163,7 @@ export function ProjectPropertiesPanel({
     return Array.from(map.values())
       .sort((a, b) => b.total - a.total)
       .slice(0, 5)
-  }, [issues])
+  }, [issues, t])
 
   const latestIssue = useMemo(
     () =>
@@ -179,15 +181,15 @@ export function ProjectPropertiesPanel({
   )
 
   return (
-    <aside className="w-[352px] shrink-0 bg-[var(--bg-trough)] overflow-y-auto p-3 space-y-3 select-none">
+    <aside className="w-[352px] shrink-0 bg-[var(--bg-trough)] overflow-y-auto p-3 space-y-2.5 select-none">
       {/* Card 1: Properties */}
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-5 space-y-3.5">
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-3">
         <div className="flex items-center justify-between">
           <button
             onClick={() => toggleSection('properties')}
-            className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]"
+            className="inline-flex items-center gap-1.5 text-[var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]"
           >
-            <span>Properties</span>
+            <span>{t('properties.title')}</span>
             <span className="text-[9px] text-[var(--text-muted)]">
               {collapsedSections.properties ? '▸' : '▾'}
             </span>
@@ -196,7 +198,7 @@ export function ProjectPropertiesPanel({
           <button
             onClick={() => openCreateIssueModal()}
             className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            title="新建任务 (C)"
+            title={t('header.newIssueTooltip')}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -205,24 +207,30 @@ export function ProjectPropertiesPanel({
         {!collapsedSections.properties && (
           <div className="space-y-2.5 text-[var(--fs-ui)]">
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[var(--fs-meta)]">Status</span>
-              <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+              <span className="text-[var(--text-muted)] text-[var(--fs-sm)]">
+                {t('properties.status')}
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
                 <StatusIcon statusName={project.closed ? 'Done' : 'In Progress'} size={13} />
-                <span>{project.closed ? 'Completed' : 'In Progress'}</span>
+                <span>{project.closed ? t('properties.completed') : t('properties.inProgress')}</span>
               </span>
             </div>
 
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[var(--fs-meta)]">Priority</span>
-              <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span className="text-[var(--text-muted)] text-[var(--fs-sm)]">
+                {t('properties.priority')}
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
                 <PriorityBadge priorityName={null} showLabel={false} subtleWhenEmpty={false} />
-                <span>No priority</span>
+                <span>{t('common.noPriority')}</span>
               </span>
             </div>
 
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[var(--fs-meta)]">Lead</span>
-              <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)] min-w-0">
+              <span className="text-[var(--text-muted)] text-[var(--fs-sm)]">
+                {t('properties.lead')}
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)] min-w-0">
                 {account?.avatarUrl && (
                   <img src={account.avatarUrl} alt="" className="w-4 h-4 rounded-full shrink-0" />
                 )}
@@ -231,25 +239,29 @@ export function ProjectPropertiesPanel({
             </div>
 
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[var(--fs-meta)]">Dates</span>
-              <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] tabular-nums">
+              <span className="text-[var(--text-muted)] text-[var(--fs-sm)]">
+                {t('properties.dates')}
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)] tabular-nums">
                 <Calendar className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                <span>{formatShortDate(project.updatedAt) || 'Today'}</span>
+                <span>{formatShortDate(project.updatedAt) || t('common.today')}</span>
               </span>
             </div>
 
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[var(--fs-meta)]">Repo</span>
+              <span className="text-[var(--text-muted)] text-[var(--fs-sm)]">
+                {t('properties.repo')}
+              </span>
               <select
                 value={project.defaultRepoId ?? ''}
                 onChange={(e) => {
                   const r = accRepos.find((item) => item.id === e.target.value)
                   void setProjectDefaultRepo(project.id, r?.id ?? null, r?.nameWithOwner ?? null)
                 }}
-                className="w-full h-[26px] -ml-1.5 px-1.5 rounded-md bg-transparent hover:bg-[var(--bg-hover)] border border-transparent hover:border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[var(--fs-ui)] text-[var(--text-primary)] focus:outline-none truncate transition-colors"
-                title="默认承载仓库"
+                className="w-full h-[26px] -ml-1.5 px-1.5 rounded-md bg-transparent hover:bg-[var(--bg-hover)] border border-transparent hover:border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] focus:outline-none truncate transition-colors"
+                title={t('properties.repoTooltip')}
               >
-                <option value="">未绑定默认仓库</option>
+                <option value="">{t('properties.unboundRepo')}</option>
                 {accRepos.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.nameWithOwner}
@@ -259,10 +271,12 @@ export function ProjectPropertiesPanel({
             </div>
 
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[var(--fs-meta)]">GitHub</span>
+              <span className="text-[var(--text-muted)] text-[var(--fs-sm)]">
+                {t('properties.github')}
+              </span>
               <button
                 onClick={() => void window.rail.openExternal(project.url)}
-                className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums w-fit"
+                className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums w-fit"
               >
                 <span>#{project.number}</span>
                 <ExternalLink className="w-3 h-3" />
@@ -273,13 +287,13 @@ export function ProjectPropertiesPanel({
       </section>
 
       {/* Card 2: Milestones */}
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-5 space-y-3">
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <button
             onClick={() => toggleSection('milestones')}
-            className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]"
+            className="inline-flex items-center gap-1.5 text-[var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]"
           >
-            <span>Milestones</span>
+            <span>{t('properties.milestones')}</span>
             <span className="text-[9px] text-[var(--text-muted)]">
               {collapsedSections.milestones ? '▸' : '▾'}
             </span>
@@ -288,7 +302,7 @@ export function ProjectPropertiesPanel({
           <button
             onClick={() => openCreateIssueModal()}
             className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            title="新建父级 Milestone"
+            title={t('properties.newMilestoneTooltip')}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -297,7 +311,7 @@ export function ProjectPropertiesPanel({
         {!collapsedSections.milestones && (
           milestones.length === 0 ? (
             <p className="text-[var(--fs-meta)] leading-relaxed text-[var(--text-muted)]">
-              Add milestones to organize work within your project and break it into more granular stages.
+              {t('properties.milestonesEmpty')}
             </p>
           ) : (
             <div className="space-y-1">
@@ -312,11 +326,11 @@ export function ProjectPropertiesPanel({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <MiniProgressRing pct={pct} size={13} />
-                      <span className="text-[var(--fs-meta)] text-[var(--text-primary)] truncate">
+                      <span className="text-[var(--fs-ui)] font-medium tracking-[-0.006em] text-[var(--text-primary)] truncate">
                         {node.issue.title}
                       </span>
                     </span>
-                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                    <span className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
                       {node.progressCompleted}/{node.progressTotal}
                     </span>
                   </button>
@@ -328,12 +342,12 @@ export function ProjectPropertiesPanel({
       </section>
 
       {/* Card 3: Progress + Burn-up SVG + Assignees/Labels breakdown */}
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-5 space-y-4">
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-3.5">
         <button
           onClick={() => toggleSection('progress')}
-          className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]"
+          className="inline-flex items-center gap-1.5 text-[var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]"
         >
-          <span>Progress</span>
+          <span>{t('properties.progress')}</span>
           <span className="text-[9px] text-[var(--text-muted)]">
             {collapsedSections.progress ? '▸' : '▾'}
           </span>
@@ -343,31 +357,31 @@ export function ProjectPropertiesPanel({
           <>
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <div className="flex items-center gap-1.5 text-[var(--fs-meta)] text-[var(--text-muted)]">
+                <div className="flex items-center gap-1.5 text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
                   <span className="w-1.5 h-1.5 rounded-xs bg-[var(--text-muted)]" />
-                  <span>Scope</span>
+                  <span>{t('properties.scope')}</span>
                 </div>
-                <div className="text-[16px] font-semibold tabular-nums text-[var(--text-primary)] mt-1 pl-3">
+                <div className="text-[var(--fs-title)] font-semibold tracking-[-0.02em] tabular-nums text-[var(--text-primary)] mt-0.5 pl-3">
                   {stats.scope}
                 </div>
               </div>
 
               <div>
-                <div className="flex items-center gap-1.5 text-[var(--fs-meta)] text-[var(--text-muted)]">
+                <div className="flex items-center gap-1.5 text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
                   <span className="w-1.5 h-1.5 rounded-xs bg-[#E5A00D]" />
-                  <span>Started</span>
+                  <span>{t('properties.started')}</span>
                 </div>
-                <div className="text-[16px] font-semibold tabular-nums text-[var(--text-primary)] mt-1 pl-3">
+                <div className="text-[var(--fs-title)] font-semibold tracking-[-0.02em] tabular-nums text-[var(--text-primary)] mt-0.5 pl-3">
                   {stats.started}
                 </div>
               </div>
 
               <div>
-                <div className="flex items-center gap-1.5 text-[var(--fs-meta)] text-[var(--text-muted)]">
+                <div className="flex items-center gap-1.5 text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
                   <span className="w-1.5 h-1.5 rounded-xs bg-[#5E6AD2]" />
-                  <span>Completed</span>
+                  <span>{t('properties.completedMetric')}</span>
                 </div>
-                <div className="text-[16px] font-semibold tabular-nums text-[var(--text-primary)] mt-1 pl-3">
+                <div className="text-[var(--fs-title)] font-semibold tracking-[-0.02em] tabular-nums text-[var(--text-primary)] mt-0.5 pl-3">
                   {stats.completed}
                 </div>
               </div>
@@ -440,9 +454,9 @@ export function ProjectPropertiesPanel({
                 <circle cx="34" cy={activeEndY} r="2.6" fill="#5E6AD2" />
               </svg>
 
-              <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
-                <span>{formatShortDate(project.updatedAt) || 'Today'}</span>
-                <span>Target</span>
+              <div className="flex items-center justify-between text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
+                <span>{formatShortDate(project.updatedAt) || t('common.today')}</span>
+                <span>{t('properties.target')}</span>
               </div>
             </div>
 
@@ -451,23 +465,23 @@ export function ProjectPropertiesPanel({
               <div className="grid grid-cols-2 p-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
                 <button
                   onClick={() => setBreakdownTab('assignees')}
-                  className={`h-[30px] rounded-full text-[var(--fs-meta)] font-medium transition-colors ${
+                  className={`h-[28px] rounded-full text-[var(--fs-sm)] font-medium transition-colors ${
                     breakdownTab === 'assignees'
                       ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs border border-[var(--border-subtle)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  Assignees
+                  {t('properties.assignees')}
                 </button>
                 <button
                   onClick={() => setBreakdownTab('labels')}
-                  className={`h-[30px] rounded-full text-[var(--fs-meta)] font-medium transition-colors ${
+                  className={`h-[28px] rounded-full text-[var(--fs-sm)] font-medium transition-colors ${
                     breakdownTab === 'labels'
                       ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs border border-[var(--border-subtle)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  Labels
+                  {t('properties.labels')}
                 </button>
               </div>
 
@@ -496,15 +510,13 @@ export function ProjectPropertiesPanel({
                             ) : (
                               <UnassignedAvatar size={15} />
                             )}
-                            <span className="text-[var(--fs-meta)] text-[var(--text-primary)] truncate">
+                            <span className="text-[var(--fs-sm)] font-medium text-[var(--text-primary)] truncate">
                               {row.label}
                             </span>
                           </span>
-                          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                          <span className="inline-flex items-center gap-1.5 text-[var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
                             <MiniProgressRing pct={pct / 100} size={13} />
-                            <span>
-                              {pct}% of {row.total}
-                            </span>
+                            <span>{t('properties.pctOfTotal', { pct, total: row.total })}</span>
                           </span>
                         </button>
                       )
@@ -531,15 +543,13 @@ export function ProjectPropertiesPanel({
                                   : 'var(--border-strong)'
                               }}
                             />
-                            <span className="text-[var(--fs-meta)] text-[var(--text-primary)] truncate">
+                            <span className="text-[var(--fs-sm)] font-medium text-[var(--text-primary)] truncate">
                               {row.label}
                             </span>
                           </span>
-                          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                          <span className="inline-flex items-center gap-1.5 text-[var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
                             <MiniProgressRing pct={pct / 100} size={13} />
-                            <span>
-                              {pct}% of {row.total}
-                            </span>
+                            <span>{t('properties.pctOfTotal', { pct, total: row.total })}</span>
                           </span>
                         </button>
                       )
@@ -551,13 +561,13 @@ export function ProjectPropertiesPanel({
       </section>
 
       {/* Card 4: Activity */}
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-5 space-y-3">
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <button
             onClick={() => toggleSection('activity')}
-            className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]"
+            className="inline-flex items-center gap-1.5 text-[var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]"
           >
-            <span>Activity</span>
+            <span>{t('properties.activity')}</span>
             <span className="text-[9px] text-[var(--text-muted)]">
               {collapsedSections.activity ? '▸' : '▾'}
             </span>
@@ -565,9 +575,9 @@ export function ProjectPropertiesPanel({
 
           <button
             onClick={() => setActiveTab('activity')}
-            className="text-[var(--fs-meta)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           >
-            See all
+            {t('properties.seeAll')}
           </button>
         </div>
 
@@ -576,14 +586,14 @@ export function ProjectPropertiesPanel({
             {updates[0] ? (
               <button
                 onClick={() => setActiveTab('activity')}
-                className="w-full text-left text-[var(--fs-meta)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] line-clamp-2"
+                className="w-full text-left text-[var(--fs-sm)] font-medium text-[var(--text-primary)] hover:text-[var(--accent-text)] line-clamp-2 transition-colors"
               >
                 {updates[0].body}
               </button>
             ) : latestIssue ? (
               <button
                 onClick={() => selectIssue(latestIssue.projectItemId)}
-                className="w-full flex items-center gap-2 text-left text-[var(--fs-meta)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                className="w-full flex items-center gap-2 text-left text-[var(--fs-sm)] font-medium text-[var(--text-primary)] hover:text-[var(--accent-text)] transition-colors"
               >
                 <StatusIcon statusName={latestIssue.statusName} size={12} />
                 <span className="truncate">
@@ -592,11 +602,15 @@ export function ProjectPropertiesPanel({
               </button>
             ) : null}
 
-            <div className="flex items-center gap-2 text-[var(--fs-meta)] text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2 text-[var(--fs-sm)] text-[var(--text-secondary)]">
               <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
               <span className="truncate">
-                {project.accountLogin} created the project ·{' '}
-                {formatShortDate(project.updatedAt) || 'Dec 3'}
+                <span className="font-medium text-[var(--text-primary)]">
+                  {project.accountLogin}
+                </span>{' '}
+                {t('properties.createdVerb', {
+                  date: formatShortDate(project.updatedAt) || t('common.today')
+                })}
               </span>
             </div>
           </div>

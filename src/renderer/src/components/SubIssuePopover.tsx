@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import type { RailIssue } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { PriorityBadge, StatusIcon } from './StatusIcons'
 
 interface Props {
@@ -20,6 +21,7 @@ export function SubIssuePopover({
   isInlineExpanded,
   onToggleInlineExpand
 }: Props): React.ReactElement {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [activeIdx, setActiveIdx] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -162,7 +164,7 @@ export function SubIssuePopover({
 
         {filtered.length === 0 && (
           <div className="px-2.5 py-2 text-[var(--fs-meta)] text-[var(--text-muted)]">
-            未找到匹配子任务
+            {t('picker.noMatchingSubIssue')}
           </div>
         )}
       </div>
@@ -182,7 +184,9 @@ export function SubIssuePopover({
             ) : (
               <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
             )}
-            <span>{isInlineExpanded ? '在列表中折叠子任务' : '在列表中展开子任务'}</span>
+            <span>
+              {isInlineExpanded ? t('picker.collapseInlineSubs') : t('picker.expandInlineSubs')}
+            </span>
           </button>
         </div>
       )}

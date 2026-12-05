@@ -14,6 +14,7 @@ import {
   Zap
 } from 'lucide-react'
 import { isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { RailLogo } from './RailLogo'
 
@@ -51,6 +52,7 @@ export function Sidebar({
   } = useRailStore()
 
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({})
+  const { t } = useI18n()
 
   if (collapsed || !snapshot) return null
 
@@ -89,7 +91,7 @@ export function Sidebar({
           {syncStatus.pendingOutbox > 0 && (
             <span
               className="text-[var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 font-medium tabular-nums"
-              title="待推送到 GitHub"
+              title={t('sidebar.pendingSyncTooltip')}
             >
               {syncStatus.pendingOutbox}
             </span>
@@ -103,7 +105,7 @@ export function Sidebar({
               setCommandPaletteOpen(true)
             }}
             className="w-[28px] h-[28px] flex items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-            title="全局搜索与命令 (⌘K)"
+            title={t('sidebar.searchTooltip')}
           >
             <Search className="w-3.5 h-3.5" />
           </button>
@@ -113,7 +115,7 @@ export function Sidebar({
               openCreateIssueModal()
             }}
             className="w-[28px] h-[28px] flex items-center justify-center rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-            title="新建 Issue (C)"
+            title={t('sidebar.newIssueTooltip')}
           >
             <SquarePen className="w-3.5 h-3.5" />
           </button>
@@ -143,7 +145,7 @@ export function Sidebar({
                     : 'text-[var(--text-secondary)]'
                 }`}
               />
-              <span className="truncate">所有活跃任务</span>
+              <span className="truncate">{t('sidebar.allActive')}</span>
             </span>
             <span className="text-[var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
               {allActiveCount}
@@ -169,7 +171,7 @@ export function Sidebar({
                     : 'text-[var(--text-secondary)]'
                 }`}
               />
-              <span className="truncate">进行中 / 待验收</span>
+              <span className="truncate">{t('sidebar.inProgressReview')}</span>
             </span>
             <span className="text-[var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
               {inProgressCount}
@@ -181,7 +183,7 @@ export function Sidebar({
         {favoriteProjects.length > 0 && (
           <div className="space-y-0.5">
             <div className="px-2 py-0.5 text-[var(--fs-meta)] font-medium text-[var(--text-muted)] flex items-center gap-1">
-              <span>Favorites</span>
+              <span>{t('sidebar.favorites')}</span>
             </div>
             {favoriteProjects.map((proj) => {
               const active = activeNav === 'project' && proj.id === selectedProjectId
@@ -216,7 +218,7 @@ export function Sidebar({
         <div className="space-y-4">
           <div className="flex items-center justify-between px-2">
             <span className="text-[var(--fs-sm)] font-medium text-[var(--text-muted)]">
-              Projects
+              {t('sidebar.projects')}
             </span>
             <button
               onClick={() => {
@@ -224,16 +226,16 @@ export function Sidebar({
                 setCreateProjectOpen(true)
               }}
               className="inline-flex items-center gap-0.5 text-[var(--fs-sm)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
-              title="新建 Project 并反向同步到 GitHub"
+              title={t('sidebar.newProjectTooltip')}
             >
               <Plus className="w-3 h-3" />
-              <span>新建</span>
+              <span>{t('sidebar.newProject')}</span>
             </button>
           </div>
 
           {enabledAccounts.length === 0 && (
             <div className="px-2 py-2 text-[var(--fs-meta)] text-[var(--text-muted)] leading-relaxed">
-              未检测到启用账号，请在左下角设置中检查 gh 登录或添加 PAT。
+              {t('sidebar.noEnabledAccountHint')}
             </div>
           )}
 
@@ -280,7 +282,7 @@ export function Sidebar({
                     <div className="mt-1.5 space-y-1 pl-4">
                       {accProjects.length === 0 ? (
                         <div className="px-2 py-1 text-[var(--fs-meta)] text-[var(--text-muted)]">
-                          暂无活跃 Project
+                          {t('sidebar.noActiveProjects')}
                         </div>
                       ) : (
                         accProjects.map((proj) => {
@@ -338,7 +340,7 @@ export function Sidebar({
           className="flex items-center gap-2 px-2 py-1 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
         >
           <Settings className="w-3.5 h-3.5" />
-          <span>设置</span>
+          <span>{t('sidebar.settings')}</span>
         </button>
 
         <div className="flex items-center gap-1">
@@ -349,7 +351,7 @@ export function Sidebar({
                 ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
-            title={settings.alwaysOnTop ? '取消置顶悬浮' : '置顶悬浮在 Amp 旁边'}
+            title={settings.alwaysOnTop ? t('sidebar.unpinOnTop') : t('sidebar.pinOnTop')}
           >
             <Pin className="w-3.5 h-3.5" />
           </button>
@@ -364,7 +366,7 @@ export function Sidebar({
                 ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="切换窄栏伴随宽度 (430px / 1240px)"
+            title={t('sidebar.toggleCompact')}
           >
             <Columns2 className="w-3.5 h-3.5" />
           </button>

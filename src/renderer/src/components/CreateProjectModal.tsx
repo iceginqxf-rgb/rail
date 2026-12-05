@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
 export function CreateProjectModal(): React.ReactElement | null {
+  const { t } = useI18n()
   const { snapshot, createProjectOpen, setCreateProjectOpen, createProject } = useRailStore()
 
   const enabledAccounts = snapshot?.accounts.filter((a) => a.enabled) ?? []
@@ -75,7 +77,7 @@ export function CreateProjectModal(): React.ReactElement | null {
       >
         <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
           <h3 className="text-[var(--fs-base)] font-semibold text-[var(--text-primary)] truncate">
-            新建 Project（反向同步到 GitHub）
+            {t('createProject.title')}
           </h3>
           <button
             onClick={() => setCreateProjectOpen(false)}
@@ -88,7 +90,7 @@ export function CreateProjectModal(): React.ReactElement | null {
         <form onSubmit={(e) => void handleSubmit(e)} className="p-4 space-y-3.5 overflow-y-auto">
           <div>
             <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)] mb-1">
-              归属 GitHub 账号
+              {t('createProject.account')}
             </label>
             <select
               value={currentAccount?.login ?? ''}
@@ -111,26 +113,26 @@ export function CreateProjectModal(): React.ReactElement | null {
 
           <div>
             <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)] mb-1">
-              Project 名称
+              {t('createProject.name')}
             </label>
             <input
               autoFocus
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：Agent Flow 或 Core Roadmap"
+              placeholder={t('createProject.namePlaceholder')}
               className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
 
           <div>
             <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)] mb-1">
-              简短说明（可选）
+              {t('createProject.shortDesc')}
             </label>
             <input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="一句话介绍项目目标..."
+              placeholder={t('createProject.shortDescPlaceholder')}
               className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
@@ -144,24 +146,22 @@ export function CreateProjectModal(): React.ReactElement | null {
                 onChange={(e) => setUseTemplate(e.target.checked)}
                 className="accent-[#5E6AD2]"
               />
-              <span>从 6 列模板克隆（copyProjectV2）</span>
+              <span>{t('createProject.cloneTemplate')}</span>
             </label>
             <p className="text-[11px] text-[var(--text-muted)] pl-5">
-              {hasTemplate
-                ? '将完整继承模板的 Backlog / Todo / In Progress / In Review / Done / Canceled 状态列与字段。'
-                : '当前账号尚未在 Settings 中指定模板 Project，将先用标准 createProjectV2 创建。'}
+              {hasTemplate ? t('createProject.cloneTemplateYes') : t('createProject.cloneTemplateNo')}
             </p>
           </div>
 
           <div className="space-y-2">
             <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)]">
-              默认承载 Issues 的仓库（GitHub Issue 必须挂在仓库下）
+              {t('createProject.defaultRepo')}
             </label>
             <div className="grid grid-cols-3 gap-1.5">
               {[
-                { key: 'existing', label: '绑定已有仓库' },
-                { key: 'create_private', label: '自动建私有库' },
-                { key: 'none', label: '暂不绑定' }
+                { key: 'existing', label: t('createProject.repoExisting') },
+                { key: 'create_private', label: t('createProject.repoCreatePrivate') },
+                { key: 'none', label: t('createProject.repoNone') }
               ].map((opt) => (
                 <button
                   type="button"
@@ -198,7 +198,7 @@ export function CreateProjectModal(): React.ReactElement | null {
               <input
                 value={newRepoName}
                 onChange={(e) => setNewRepoName(e.target.value)}
-                placeholder="私有仓库名（留空则按 Project 名自动生成）"
+                placeholder={t('createProject.privateRepoPlaceholder')}
                 className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               />
             )}
@@ -216,14 +216,14 @@ export function CreateProjectModal(): React.ReactElement | null {
               onClick={() => setCreateProjectOpen(false)}
               className="px-3 py-1.5 rounded-md text-[var(--fs-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
-              取消
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               disabled={submitting || !title.trim()}
               className="px-3.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[var(--fs-sm)] font-medium"
             >
-              {submitting ? '正在创建并同步...' : '创建 Project'}
+              {submitting ? t('createProject.submitting') : t('createProject.submit')}
             </button>
           </div>
         </form>

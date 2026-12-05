@@ -13,6 +13,7 @@ import {
   statusSortRank,
   type IssueTreeNode
 } from '../../../shared/helpers'
+import { useI18n } from '../i18n'
 import { useRailStore, type OrderingMode } from '../store/useRailStore'
 import { AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
@@ -87,6 +88,7 @@ export function IssueListView({
   statusOptions,
   priorityOptions
 }: Props) {
+  const { t } = useI18n()
   const {
     snapshot,
     selectedIssueItemId,
@@ -468,10 +470,10 @@ export function IssueListView({
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] p-8 gap-2">
         <p className="text-[var(--fs-base)] font-medium text-[var(--text-secondary)]">
-          当前视图下没有匹配的任务
+          {t('list.emptyTitle')}
         </p>
         <p className="text-[var(--fs-sm)]">
-          可以在顶部 Display 中开启 Completed issues，或点击右上角 New issue 创建任务
+          {t('list.emptyHint')}
         </p>
       </div>
     )
@@ -551,7 +553,9 @@ export function IssueListView({
           <button
             onClick={(e) => openPriorityPicker(issue, e)}
             className="w-[16px] h-[22px] shrink-0 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] mr-1.5"
-            title={`优先级：${issue.priorityName || 'No priority'}（点击选择）`}
+            title={t('list.priorityTooltip', {
+              label: issue.priorityName || t('common.noPriority')
+            })}
           >
             <PriorityBadge
               priorityName={issue.priorityName}
@@ -616,7 +620,7 @@ export function IssueListView({
           {issue.pendingSync && (
             <span
               className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#E5A00D]"
-              title="待同步至 GitHub"
+              title={t('common.pendingSync')}
             />
           )}
         </div>
@@ -670,7 +674,11 @@ export function IssueListView({
             type="button"
             onClick={(e) => openAssigneePicker(issue, e)}
             className="w-[22px] h-[22px] flex items-center justify-center rounded-full hover:bg-[var(--bg-hover)] shrink-0 transition-colors"
-            title={assignee ? `负责人: ${assignee.login}（点击切换 / A）` : '点击指派负责人 (A)'}
+            title={
+              assignee
+                ? t('list.assigneeTooltip', { login: assignee.login })
+                : t('list.unassignedTooltip')
+            }
           >
             {assignee ? (
               assignee.avatarUrl ? (
@@ -756,7 +764,7 @@ export function IssueListView({
                     openCreateIssueModal({ defaultStatus: group.label })
                   }}
                   className="p-1 rounded text-[var(--text-muted)] opacity-0 group-hover/hdr:opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-opacity"
-                  title={`在 ${group.label} 下新建任务`}
+                  title={t('list.newInGroupTooltip', { group: group.label })}
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>

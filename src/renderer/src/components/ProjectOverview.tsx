@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { Box, Calendar, ExternalLink, FolderGit2, PenSquare, Plus } from 'lucide-react'
 import { buildIssueTreeForProject } from '../../../shared/helpers'
 import type { RailIssue, RailProject } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { formatShortDate, PriorityBadge, ProgressRingPill, StatusIcon } from './StatusIcons'
 
@@ -14,6 +15,7 @@ export function ProjectOverview({
   issues: RailIssue[]
   compact?: boolean
 }): React.ReactElement {
+  const { t } = useI18n()
   const {
     snapshot,
     projectNotes,
@@ -74,12 +76,12 @@ export function ProjectOverview({
         <div className="flex flex-wrap items-center gap-2 text-[var(--fs-meta)]">
           <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
             <StatusIcon statusName={project.closed ? 'Done' : 'In Progress'} size={13} />
-            <span>{project.closed ? 'Completed' : 'In Progress'}</span>
+            <span>{project.closed ? t('properties.completed') : t('properties.inProgress')}</span>
           </span>
 
           <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
             <PriorityBadge priorityName={null} showLabel={false} subtleWhenEmpty={false} />
-            <span>No priority</span>
+            <span>{t('common.noPriority')}</span>
           </span>
 
           <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
@@ -91,7 +93,11 @@ export function ProjectOverview({
 
           <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] tabular-nums">
             <Calendar className="w-3 h-3 text-[var(--text-muted)]" />
-            <span>Updated {formatShortDate(project.updatedAt) || 'Today'}</span>
+            <span>
+              {t('overview.updatedAt', {
+                date: formatShortDate(project.updatedAt) || t('common.today')
+              })}
+            </span>
           </span>
 
           {project.defaultRepoNameWithOwner && (
@@ -104,10 +110,10 @@ export function ProjectOverview({
           <button
             onClick={() => void window.rail.openExternal(project.url)}
             className="inline-flex items-center gap-1 h-[26px] px-2 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-            title="在 GitHub 打开 Project"
+            title={t('header.openProjectInGithub')}
           >
             <ExternalLink className="w-3 h-3" />
-            <span>GitHub</span>
+            <span>{t('properties.github')}</span>
           </button>
         </div>
 
@@ -117,14 +123,14 @@ export function ProjectOverview({
           className="w-full h-[46px] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] flex items-center justify-center gap-2 text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
         >
           <PenSquare className="w-3.5 h-3.5" />
-          <span>Write project update</span>
+          <span>{t('overview.writeUpdate')}</span>
         </button>
 
         {/* Editable Description section */}
         <section className="space-y-2 pt-2">
           <div className="flex items-center justify-between">
             <h2 className="text-[var(--fs-ui)] font-medium text-[var(--text-secondary)]">
-              Description
+              {t('overview.description')}
             </h2>
             {!editingDesc && (
               <button
@@ -134,7 +140,7 @@ export function ProjectOverview({
                 }}
                 className="text-[var(--fs-meta)] text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
               >
-                编辑
+                {t('common.edit')}
               </button>
             )}
           </div>
@@ -145,7 +151,7 @@ export function ProjectOverview({
                 value={draftDesc}
                 onChange={(e) => setDraftDesc(e.target.value)}
                 rows={4}
-                placeholder="输入项目目标、对应本机目录或维护说明..."
+                placeholder={t('overview.descPlaceholder')}
                 className="w-full p-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fs-base)] text-[var(--text-primary)] outline-none resize-y"
               />
               <div className="flex items-center justify-end gap-2">
@@ -153,13 +159,13 @@ export function ProjectOverview({
                   onClick={() => setEditingDesc(false)}
                   className="px-2.5 py-1 rounded-md text-[var(--fs-meta)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   onClick={saveDescription}
                   className="px-3 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-meta)] font-medium"
                 >
-                  保存说明
+                  {t('overview.saveDesc')}
                 </button>
               </div>
             </div>
@@ -173,7 +179,7 @@ export function ProjectOverview({
             >
               {currentDescription || (
                 <span className="text-[var(--text-muted)]">
-                  点击添加项目描述、上下文路径或验收说明...
+                  {t('overview.descEmpty')}
                 </span>
               )}
             </div>
@@ -184,7 +190,7 @@ export function ProjectOverview({
         <section className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
           <div className="flex items-center justify-between">
             <h2 className="text-[var(--fs-ui)] font-medium text-[var(--text-secondary)]">
-              Milestones
+              {t('properties.milestones')}
             </h2>
             <button
               onClick={() => openCreateIssueModal()}
@@ -197,7 +203,7 @@ export function ProjectOverview({
 
           {milestones.length === 0 ? (
             <p className="text-[var(--fs-sm)] text-[var(--text-muted)] py-1">
-              暂无带子任务的父级 Milestone；在 Issues 中添加 sub-issues 后会自动汇总进度。
+              {t('overview.milestonesEmpty')}
             </p>
           ) : (
             <div className="divide-y divide-[var(--border-subtle)] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden">

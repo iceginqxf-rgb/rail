@@ -6,6 +6,7 @@ import {
   Columns2,
   FolderKanban,
   Kanban,
+  Languages,
   List,
   Magnet,
   Monitor,
@@ -18,17 +19,11 @@ import {
   X
 } from 'lucide-react'
 import type { RailIssue, RailProject } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { formatTimeInStatus, StatusIcon } from './StatusIcons'
 
 type PaletteScope = 'all' | 'issues' | 'projects' | 'commands'
-
-const SCOPES: { id: PaletteScope; label: string; placeholder: string }[] = [
-  { id: 'all', label: '全部', placeholder: '搜索 Issue、Project 或快捷指令...' },
-  { id: 'issues', label: 'Issues', placeholder: '按标题、#编号或仓库搜索 Issue...' },
-  { id: 'projects', label: 'Projects', placeholder: '搜索 GitHub Project...' },
-  { id: 'commands', label: '指令', placeholder: '搜索视图、主题、字号或窗口控制...' }
-]
 
 const PROJECT_COLORS = ['#E5A00D', '#5E6AD2', '#22A06B', '#E5484D', '#3E63DD', '#F76B15']
 
@@ -82,6 +77,22 @@ export function CommandPalette(): React.ReactElement | null {
     detachFromApp
   } = useRailStore()
 
+  const { setLanguage, t } = useI18n()
+
+  const scopes = useMemo<{ id: PaletteScope; label: string; placeholder: string }[]>(
+    () => [
+      { id: 'all', label: t('cmd.scopeAll'), placeholder: t('cmd.scopeAllPlaceholder') },
+      { id: 'issues', label: 'Issues', placeholder: t('cmd.scopeIssuesPlaceholder') },
+      { id: 'projects', label: 'Projects', placeholder: t('cmd.scopeProjectsPlaceholder') },
+      {
+        id: 'commands',
+        label: t('cmd.scopeCommands'),
+        placeholder: t('cmd.scopeCommandsPlaceholder')
+      }
+    ],
+    [t]
+  )
+
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<PaletteScope>('all')
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false)
@@ -126,7 +137,7 @@ export function CommandPalette(): React.ReactElement | null {
     const items: CommandItem[] = [
       {
         id: 'create-issue',
-        label: '新建 Issue',
+        label: t('cmd.newIssue'),
         keywords: 'create new issue xinjian renwu 创建任务',
         icon: <Plus className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         shortcuts: ['C'],
@@ -137,7 +148,7 @@ export function CommandPalette(): React.ReactElement | null {
       },
       {
         id: 'create-project',
-        label: '新建 Project（反向同步 GitHub）',
+        label: t('cmd.newProject'),
         keywords: 'create new project github xinjian xiangmu 创建项目',
         icon: <FolderKanban className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         run: () => {
@@ -147,7 +158,7 @@ export function CommandPalette(): React.ReactElement | null {
       },
       {
         id: 'toggle-view',
-        label: `切换到 ${viewLayout === 'board' ? 'List 列表' : 'Board 看板'}视图`,
+        label: viewLayout === 'board' ? t('cmd.switchToList') : t('cmd.switchToBoard'),
         keywords: 'toggle list board view layout qiehuan liebiao kanban 视图',
         icon:
           viewLayout === 'board' ? (
@@ -164,7 +175,7 @@ export function CommandPalette(): React.ReactElement | null {
       },
       {
         id: 'sync-all',
-        label: '立即与 GitHub 双向同步',
+        label: t('cmd.syncAll'),
         keywords: 'sync refresh github tongbu shuaxin 同步',
         icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         shortcuts: ['⌘R'],
@@ -175,7 +186,7 @@ export function CommandPalette(): React.ReactElement | null {
       },
       {
         id: 'theme-system',
-        label: '主题：跟随 macOS 系统',
+        label: t('cmd.themeSystem'),
         keywords: 'theme system auto macos zhuti gensui xitong 主题',
         icon: <Monitor className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         run: () => {
@@ -185,7 +196,7 @@ export function CommandPalette(): React.ReactElement | null {
       },
       {
         id: 'theme-light',
-        label: '主题：浅色模式 (Light)',
+        label: t('cmd.themeLight'),
         keywords: 'theme light qianse zhuti baitian 浅色 主题',
         icon: <Sun className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         run: () => {
@@ -195,7 +206,7 @@ export function CommandPalette(): React.ReactElement | null {
       },
       {
         id: 'theme-dark',
-        label: '主题：深色模式 (Dark)',
+        label: t('cmd.themeDark'),
         keywords: 'theme dark shense zhuti heiye 深色 主题',
         icon: <Moon className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         run: () => {
@@ -204,8 +215,38 @@ export function CommandPalette(): React.ReactElement | null {
         }
       },
       {
+        id: 'lang-zh',
+        label: t('cmd.langZh'),
+        keywords: 'language chinese zh zhongwen yuyan 中文 简体 语言',
+        icon: <Languages className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
+        run: () => {
+          setLanguage('zh-CN')
+          close()
+        }
+      },
+      {
+        id: 'lang-en',
+        label: t('cmd.langEn'),
+        keywords: 'language english en yingwen yuyan 英文 语言',
+        icon: <Languages className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
+        run: () => {
+          setLanguage('en-US')
+          close()
+        }
+      },
+      {
+        id: 'lang-system',
+        label: t('cmd.langSystem'),
+        keywords: 'language system auto locale yuyan gensui 系统 语言',
+        icon: <Languages className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
+        run: () => {
+          setLanguage('system')
+          close()
+        }
+      },
+      {
         id: 'cycle-font-size',
-        label: `循环切换字体大小（当前：${snapshot.settings.fontSize}）`,
+        label: t('cmd.cycleFont', { size: snapshot.settings.fontSize }),
         keywords: 'font size zoom zihao ziti 字号 字体',
         icon: <Type className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         shortcuts: ['⌘+', '⌘-'],
@@ -218,7 +259,7 @@ export function CommandPalette(): React.ReactElement | null {
       },
       {
         id: 'toggle-pin',
-        label: '切换窗口置顶悬浮',
+        label: t('cmd.togglePin'),
         keywords: 'pin always on top zhiding xuanfu 置顶',
         icon: <Pin className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         run: () => {
@@ -231,7 +272,7 @@ export function CommandPalette(): React.ReactElement | null {
     if (dockState?.enabled) {
       items.push({
         id: 'detach-dock',
-        label: `取消贴附 (${dockState.targetAppName ?? dockState.targetBundleId})`,
+        label: t('cmd.detach', { app: dockState.targetAppName ?? dockState.targetBundleId ?? '' }),
         keywords: 'detach undock tiepu xifu 取消贴附 吸附',
         icon: <Magnet className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         run: () => {
@@ -243,7 +284,7 @@ export function CommandPalette(): React.ReactElement | null {
 
     items.push({
       id: 'toggle-compact',
-      label: '切换窄栏伴随模式 (430px / 1240px)',
+      label: t('cmd.toggleCompact'),
       keywords: 'compact width narrow bansui zhaikuan 窄栏 伴随',
       icon: <Columns2 className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
       run: () => {
@@ -265,10 +306,12 @@ export function CommandPalette(): React.ReactElement | null {
     setActiveTab,
     syncAll,
     setTheme,
+    setLanguage,
     setFontSize,
     toggleAlwaysOnTop,
     detachFromApp,
-    toggleCompactWidth
+    toggleCompactWidth,
+    t
   ])
 
   const matchingCommands = useMemo(() => {
@@ -349,7 +392,9 @@ export function CommandPalette(): React.ReactElement | null {
 
     const list: PaletteSection[] = []
     if (scope === 'commands') {
-      if (cmdEntries.length > 0) list.push({ id: 'commands', title: '快捷操作', items: cmdEntries })
+      if (cmdEntries.length > 0) {
+        list.push({ id: 'commands', title: t('cmd.quickActions'), items: cmdEntries })
+      }
       return list
     }
     if (scope === 'projects') {
@@ -360,7 +405,11 @@ export function CommandPalette(): React.ReactElement | null {
     }
     if (scope === 'issues') {
       if (issueEntries.length > 0) {
-        list.push({ id: 'issues', title: q ? 'Issues' : '最近更新', items: issueEntries })
+        list.push({
+          id: 'issues',
+          title: q ? 'Issues' : t('cmd.recentUpdates'),
+          items: issueEntries
+        })
       }
       return list
     }
@@ -371,18 +420,22 @@ export function CommandPalette(): React.ReactElement | null {
       if (projectEntries.length > 0) {
         list.push({ id: 'projects', title: 'Projects', items: projectEntries })
       }
-      if (cmdEntries.length > 0) list.push({ id: 'commands', title: '快捷操作', items: cmdEntries })
+      if (cmdEntries.length > 0) {
+        list.push({ id: 'commands', title: t('cmd.quickActions'), items: cmdEntries })
+      }
     } else {
-      if (cmdEntries.length > 0) list.push({ id: 'commands', title: '快捷操作', items: cmdEntries })
+      if (cmdEntries.length > 0) {
+        list.push({ id: 'commands', title: t('cmd.quickActions'), items: cmdEntries })
+      }
       if (projectEntries.length > 0) {
         list.push({ id: 'projects', title: 'Projects', items: projectEntries })
       }
       if (issueEntries.length > 0) {
-        list.push({ id: 'issues', title: '最近更新', items: issueEntries })
+        list.push({ id: 'issues', title: t('cmd.recentUpdates'), items: issueEntries })
       }
     }
     return list
-  }, [scope, q, matchingCommands, matchingProjects, matchingIssues, projectsById])
+  }, [scope, q, matchingCommands, matchingProjects, matchingIssues, projectsById, t])
 
   const flatItems = useMemo(() => sections.flatMap((s) => s.items), [sections])
 
@@ -432,8 +485,8 @@ export function CommandPalette(): React.ReactElement | null {
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
     if (e.key === 'Tab') {
       e.preventDefault()
-      const idx = SCOPES.findIndex((s) => s.id === scope)
-      setScope(SCOPES[(idx + 1) % SCOPES.length].id)
+      const idx = scopes.findIndex((s) => s.id === scope)
+      setScope(scopes[(idx + 1) % scopes.length].id)
       setScopeMenuOpen(false)
       return
     }
@@ -471,7 +524,7 @@ export function CommandPalette(): React.ReactElement | null {
 
   if (!commandPaletteOpen || !snapshot) return null
 
-  const activeScopeMeta = SCOPES.find((s) => s.id === scope) ?? SCOPES[0]
+  const activeScopeMeta = scopes.find((s) => s.id === scope) ?? scopes[0]
 
   return (
     <div
@@ -489,7 +542,7 @@ export function CommandPalette(): React.ReactElement | null {
               type="button"
               onClick={() => setScopeMenuOpen((v) => !v)}
               className="h-[26px] px-2.5 rounded-full bg-[var(--bg-active-nav)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] inline-flex items-center gap-1 text-[12px] font-medium text-[var(--text-primary)] transition-colors"
-              title="切换搜索范围 (Tab)"
+              title={t('cmd.scopeBtnTooltip')}
             >
               <span>{activeScopeMeta.label}</span>
               <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
@@ -497,7 +550,7 @@ export function CommandPalette(): React.ReactElement | null {
 
             {scopeMenuOpen && (
               <div className="absolute left-0 top-[32px] z-20 w-[132px] rounded-[8px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-1 space-y-0.5">
-                {SCOPES.map((opt) => (
+                {scopes.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
@@ -540,7 +593,7 @@ export function CommandPalette(): React.ReactElement | null {
                 inputRef.current?.focus()
               }}
               className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-              title="清空搜索"
+              title={t('cmd.clearSearch')}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -555,7 +608,7 @@ export function CommandPalette(): React.ReactElement | null {
         <div className="max-h-[420px] overflow-y-auto p-1.5 space-y-1.5">
           {flatItems.length === 0 ? (
             <div className="py-10 text-center text-[12px] font-medium text-[var(--text-muted)]">
-              未找到匹配结果
+              {t('cmd.noResults')}
             </div>
           ) : (
             sections.map((section, sectionIdx) => (
@@ -568,7 +621,7 @@ export function CommandPalette(): React.ReactElement | null {
                   <span>{section.title}</span>
                   {sectionIdx === 0 && (
                     <span className="hidden sm:inline text-[10.5px] font-medium text-[var(--text-muted)]">
-                      Tab 切换范围 · ↵ 确认
+                      {t('cmd.footerHint')}
                     </span>
                   )}
                 </div>

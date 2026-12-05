@@ -39,6 +39,7 @@ import type {
   RailProject,
   RailTimelineEvent
 } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
@@ -81,6 +82,7 @@ export function IssueDetailDrawer({
   priorityOptions: ProjectFieldOption[]
   compact: boolean
 }): React.ReactElement {
+  const { resolvedLanguage, t } = useI18n()
   const {
     snapshot,
     selectIssue,
@@ -436,7 +438,7 @@ export function IssueDetailDrawer({
           <button
             onClick={() => selectIssue(null)}
             className="inline-flex items-center gap-1.5 min-w-0 hover:opacity-85 transition-opacity shrink-0"
-            title="返回列表 (Esc)"
+            title={t('drawer.backToList')}
           >
             {compact && <ArrowLeft className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />}
             <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
@@ -465,7 +467,7 @@ export function IssueDetailDrawer({
           <span className="text-[var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
 
           <span className="text-[var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0">
-            {issue.number > 0 ? `#${issue.number}` : '同步中'}
+            {issue.number > 0 ? `#${issue.number}` : t('common.syncing')}
           </span>
 
           {!compact && (
@@ -476,7 +478,7 @@ export function IssueDetailDrawer({
 
           {issue.pendingSync && (
             <span className="text-[var(--fs-xs)] px-1.5 py-0.5 rounded-full bg-amber-500/12 text-[#E5A00D] font-medium shrink-0">
-              待同步
+              {t('common.pendingSync')}
             </span>
           )}
 
@@ -484,7 +486,7 @@ export function IssueDetailDrawer({
             <button
               onClick={() => void window.rail.openExternal(issue.url)}
               className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
-              title="在 GitHub 中打开"
+              title={t('common.openInGithub')}
             >
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
@@ -502,7 +504,7 @@ export function IssueDetailDrawer({
             disabled={!prevIssue}
             onClick={() => prevIssue && selectIssue(prevIssue.projectItemId)}
             className="w-[26px] h-[26px] rounded-full border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-colors"
-            title="上一条"
+            title={t('drawer.prevIssue')}
           >
             <ChevronUp className="w-3.5 h-3.5" />
           </button>
@@ -511,7 +513,7 @@ export function IssueDetailDrawer({
             disabled={!nextIssue}
             onClick={() => nextIssue && selectIssue(nextIssue.projectItemId)}
             className="w-[26px] h-[26px] rounded-full border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-colors"
-            title="下一条"
+            title={t('drawer.nextIssue')}
           >
             <ChevronDown className="w-3.5 h-3.5" />
           </button>
@@ -519,7 +521,7 @@ export function IssueDetailDrawer({
           <button
             onClick={() => selectIssue(null)}
             className="w-[26px] h-[26px] rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ml-1 transition-colors"
-            title="返回列表 (Esc)"
+            title={t('drawer.backToList')}
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -560,7 +562,7 @@ export function IssueDetailDrawer({
                   className={`font-semibold tracking-[-0.02em] leading-[1.3] text-[var(--text-primary)] cursor-text hover:bg-[var(--bg-hover)] rounded-[7px] px-2 -mx-2 py-1 transition-colors ${
                     compact ? 'text-[19px]' : 'text-[calc(var(--fs-title)+9px)]'
                   }`}
-                  title="点击编辑标题"
+                  title={t('drawer.editTitleTooltip')}
                 >
                   {issue.title}
                 </h1>
@@ -572,7 +574,7 @@ export function IssueDetailDrawer({
                     onClick={() => selectIssue(parentIssue.projectItemId)}
                     className="inline-flex items-center gap-2 hover:text-[var(--text-primary)] transition-colors min-w-0 max-w-full"
                   >
-                    <span className="shrink-0">Sub-issue of</span>
+                    <span className="shrink-0">{t('drawer.subIssueOf')}</span>
                     <StatusIcon statusName={parentIssue.statusName} size={13} />
                     <span className="tabular-nums font-medium text-[var(--text-id)] shrink-0">
                       #{parentIssue.number}
@@ -641,7 +643,7 @@ export function IssueDetailDrawer({
                       showLabel={false}
                       subtleWhenEmpty={false}
                     />
-                    <span>{issue.priorityName || 'No priority'}</span>
+                    <span>{issue.priorityName || t('common.noPriority')}</span>
                   </button>
 
                   <button
@@ -656,7 +658,7 @@ export function IssueDetailDrawer({
                       })
                     }}
                     className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)] max-w-[160px] transition-colors"
-                    title="点击指派负责人 (A)"
+                    title={t('drawer.assignTooltip')}
                   >
                     {assignees.length > 0 ? (
                       <>
@@ -678,7 +680,7 @@ export function IssueDetailDrawer({
                     ) : (
                       <>
                         <UnassignedAvatar size={14} />
-                        <span className="text-[var(--text-muted)]">Assign</span>
+                        <span className="text-[var(--text-muted)]">{t('drawer.assignLabel')}</span>
                       </>
                     )}
                   </button>
@@ -724,7 +726,7 @@ export function IssueDetailDrawer({
                           subsCollapsed ? '-rotate-90' : ''
                         }`}
                       />
-                      <span>Sub-issues</span>
+                      <span>{t('drawer.subIssues')}</span>
                       <MiniProgressRing pct={doneSubs / Math.max(1, totalSubs)} size={14} />
                       <span className="text-[var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums">
                         {doneSubs}/{totalSubs}
@@ -740,7 +742,11 @@ export function IssueDetailDrawer({
                             ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                             : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                         }`}
-                        title={hideCompletedSubs ? '显示全部子任务' : '隐藏已完成子任务'}
+                        title={
+                          hideCompletedSubs
+                            ? t('drawer.showAllSubs')
+                            : t('drawer.hideCompletedSubs')
+                        }
                       >
                         <SlidersHorizontal className="w-3.5 h-3.5" />
                       </button>
@@ -751,7 +757,7 @@ export function IssueDetailDrawer({
                           setAddingSub((v) => !v)
                         }}
                         className="w-[28px] h-[28px] rounded-[6px] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                        title="新增子任务"
+                        title={t('drawer.addSubIssue')}
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -818,7 +824,9 @@ export function IssueDetailDrawer({
                                   )
                                 }}
                                 className="w-[22px] h-[22px] rounded flex items-center justify-center hover:bg-[var(--bg-hover)] opacity-75 group-hover/sub:opacity-100 transition-opacity"
-                                title={`优先级：${sub.priorityName || 'No priority'}`}
+                                title={t('icon.priority', {
+                                  label: sub.priorityName || t('common.noPriority')
+                                })}
                               >
                                 <PriorityBadge
                                   priorityName={sub.priorityName}
@@ -844,8 +852,8 @@ export function IssueDetailDrawer({
                                 className="w-[22px] h-[22px] rounded-full flex items-center justify-center hover:bg-[var(--bg-hover)] transition-colors"
                                 title={
                                   subAssignee
-                                    ? `负责人: ${subAssignee.login}`
-                                    : '点击指派负责人'
+                                    ? t('board.assigneeTooltip', { login: subAssignee.login })
+                                    : t('board.unassignedTooltip')
                                 }
                               >
                                 {subAssignee ? (
@@ -871,7 +879,7 @@ export function IssueDetailDrawer({
 
                       {visibleSubIssues.length === 0 && (
                         <div className="px-2 py-2 text-[var(--fs-meta)] text-[var(--text-muted)]">
-                          所有子任务已完成（点击右上角筛选图标可全部显示）
+                          {t('drawer.allSubsDoneHint')}
                         </div>
                       )}
 
@@ -881,14 +889,14 @@ export function IssueDetailDrawer({
                             autoFocus
                             value={newSubTitle}
                             onChange={(e) => setNewSubTitle(e.target.value)}
-                            placeholder="输入子任务标题，回车创建..."
+                            placeholder={t('drawer.subIssuePlaceholder')}
                             className="flex-1 h-[32px] px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fs-ui)] text-[var(--text-primary)] outline-none"
                           />
                           <button
                             type="submit"
                             className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-meta)] font-medium"
                           >
-                            创建
+                            {t('common.create')}
                           </button>
                           <button
                             type="button"
@@ -898,7 +906,7 @@ export function IssueDetailDrawer({
                             }}
                             className="h-[32px] px-2.5 rounded-[7px] text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                           >
-                            取消
+                            {t('common.cancel')}
                           </button>
                         </form>
                       )}
@@ -915,7 +923,7 @@ export function IssueDetailDrawer({
                   onClick={() => setEditingBody(true)}
                   className="float-right text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/desc:opacity-100 px-2 py-0.5 rounded hover:bg-[var(--bg-hover)] transition-opacity"
                 >
-                  编辑
+                  {t('common.edit')}
                 </button>
               )}
 
@@ -926,7 +934,7 @@ export function IssueDetailDrawer({
                     rows={10}
                     value={bodyDraft}
                     onChange={(e) => setBodyDraft(e.target.value)}
-                    placeholder="支持 Markdown 与 GFM 复选框..."
+                    placeholder={t('drawer.descPlaceholder')}
                     className="w-full p-3.5 rounded-[10px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[calc(var(--fs-base)+1px)] leading-relaxed text-[var(--text-primary)] focus:outline-none resize-y"
                   />
                   <div className="flex justify-end gap-2">
@@ -937,13 +945,13 @@ export function IssueDetailDrawer({
                       }}
                       className="h-[28px] px-3 rounded-[6px] text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                     >
-                      取消
+                      {t('common.cancel')}
                     </button>
                     <button
                       onClick={handleSaveBody}
                       className="h-[28px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-ui)] font-medium"
                     >
-                      保存
+                      {t('common.save')}
                     </button>
                   </div>
                 </div>
@@ -959,7 +967,7 @@ export function IssueDetailDrawer({
                       onClick={() => setEditingBody(true)}
                       className="text-[calc(var(--fs-base)+1px)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
                     >
-                      Add description...
+                      {t('drawer.noDesc')}
                     </button>
                   )}
                 </div>
@@ -989,14 +997,14 @@ export function IssueDetailDrawer({
                       autoFocus
                       value={newSubTitle}
                       onChange={(e) => setNewSubTitle(e.target.value)}
-                      placeholder="输入子任务标题，回车创建..."
+                      placeholder={t('drawer.subIssuePlaceholder')}
                       className="flex-1 h-[32px] px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fs-ui)] text-[var(--text-primary)] outline-none"
                     />
                     <button
                       type="submit"
                       className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-meta)] font-medium"
                     >
-                      创建
+                      {t('common.create')}
                     </button>
                     <button
                       type="button"
@@ -1006,7 +1014,7 @@ export function IssueDetailDrawer({
                       }}
                       className="h-[32px] px-2.5 rounded-[7px] text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                     >
-                      取消
+                      {t('common.cancel')}
                     </button>
                   </form>
                 ) : (
@@ -1015,7 +1023,7 @@ export function IssueDetailDrawer({
                     className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] px-2 py-1 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Add sub-issues</span>
+                    <span>{t('drawer.addSubIssues')}</span>
                   </button>
                 )}
               </section>
@@ -1026,7 +1034,7 @@ export function IssueDetailDrawer({
               <section className="pt-6 border-t border-[var(--border-subtle)] space-y-3 min-w-0 max-w-full">
                 <div className="flex items-center gap-2">
                   <h2 className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
-                    Pull Requests
+                    {t('drawer.pullRequests')}
                   </h2>
                   <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
                     {linkedPrs.length}
@@ -1063,7 +1071,7 @@ export function IssueDetailDrawer({
                             type="button"
                             onClick={() => pr.url && void window.rail.openExternal(pr.url)}
                             className="flex items-start gap-2 min-w-0 text-left group/pr"
-                            title="在 GitHub 中打开 PR"
+                            title={t('drawer.openPrTooltip')}
                           >
                             {pr.state === 'MERGED' ? (
                               <GitMerge className="w-3.5 h-3.5 text-[#8957E5] shrink-0 mt-0.5" />
@@ -1094,16 +1102,16 @@ export function IssueDetailDrawer({
                             {pr.state === 'MERGED' ? (
                               <span className="inline-flex items-center gap-1 h-[24px] px-2 rounded-full bg-[#8957E5]/14 text-[#8957E5] text-[var(--fs-xs)] font-medium">
                                 <GitMerge className="w-3 h-3" />
-                                <span>Merged</span>
+                                <span>{t('drawer.merged')}</span>
                               </span>
                             ) : pr.state === 'CLOSED' ? (
                               <span className="inline-flex items-center h-[24px] px-2 rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] text-[var(--fs-xs)] font-medium">
-                                Closed
+                                {t('drawer.closed')}
                               </span>
                             ) : pr.isDraft ? (
                               <>
                                 <span className="inline-flex items-center h-[24px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[var(--fs-xs)] font-medium">
-                                  Draft
+                                  {t('drawer.draft')}
                                 </span>
                                 <button
                                   type="button"
@@ -1112,7 +1120,7 @@ export function IssueDetailDrawer({
                                   className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-[var(--fs-meta)] font-semibold disabled:opacity-50 transition-colors"
                                 >
                                   {busy && <Loader2 className="w-3 h-3 animate-spin" />}
-                                  <span>Ready for review</span>
+                                  <span>{t('drawer.readyForReview')}</span>
                                 </button>
                               </>
                             ) : (
@@ -1127,8 +1135,11 @@ export function IssueDetailDrawer({
                                   className="inline-flex items-center gap-1.5 h-[26px] pl-2.5 pr-2 rounded-l-[6px] bg-[#2EA043] hover:bg-[#3FB950] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] text-white text-[var(--fs-meta)] font-semibold disabled:opacity-45 transition-colors"
                                   title={
                                     hasConflict
-                                      ? '存在合并冲突，请先在仓库中解决冲突'
-                                      : `使用 ${methodLabel} 合并 PR #${pr.number}`
+                                      ? t('drawer.conflictDisabled')
+                                      : t('drawer.mergeWithMethod', {
+                                          method: methodLabel,
+                                          number: pr.number
+                                        })
                                   }
                                 >
                                   {busy ? (
@@ -1145,7 +1156,7 @@ export function IssueDetailDrawer({
                                     setOpenMergeMenuPrId((cur) => (cur === pr.id ? null : pr.id))
                                   }
                                   className="inline-flex items-center justify-center w-[22px] h-[26px] rounded-r-[6px] bg-[#2EA043] hover:bg-[#3FB950] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] border-l border-white/25 text-white disabled:opacity-45 transition-colors"
-                                  title="切换合并方式"
+                                  title={t('drawer.switchMergeMethod')}
                                 >
                                   <ChevronDown className="w-3 h-3" />
                                 </button>
@@ -1156,18 +1167,18 @@ export function IssueDetailDrawer({
                                       [
                                         {
                                           method: 'MERGE' as PullRequestMergeMethod,
-                                          title: 'Merge commit',
-                                          desc: '保留分支完整提交历史（默认）'
+                                          title: t('drawer.mergeMethodMerge'),
+                                          desc: t('drawer.mergeMethodMergeDesc')
                                         },
                                         {
                                           method: 'SQUASH' as PullRequestMergeMethod,
-                                          title: 'Squash and merge',
-                                          desc: '压缩为 1 条干净提交记录'
+                                          title: t('drawer.mergeMethodSquash'),
+                                          desc: t('drawer.mergeMethodSquashDesc')
                                         },
                                         {
                                           method: 'REBASE' as PullRequestMergeMethod,
-                                          title: 'Rebase and merge',
-                                          desc: '线性重放各条提交，无 merge 节点'
+                                          title: t('drawer.mergeMethodRebase'),
+                                          desc: t('drawer.mergeMethodRebaseDesc')
                                         }
                                       ] as const
                                     ).map((opt) => (
@@ -1218,26 +1229,26 @@ export function IssueDetailDrawer({
                           {pr.checksState === 'SUCCESS' && (
                             <span className="inline-flex items-center gap-1 text-[#3FB950]">
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>Checks passed</span>
+                              <span>{t('drawer.checksPassed')}</span>
                             </span>
                           )}
                           {(pr.checksState === 'PENDING' || pr.checksState === 'EXPECTED') && (
                             <span className="inline-flex items-center gap-1 text-[#E5A00D]">
                               <Loader2 className="w-3 h-3 animate-spin" />
-                              <span>Checks running</span>
+                              <span>{t('drawer.checksPending')}</span>
                             </span>
                           )}
                           {(pr.checksState === 'FAILURE' || pr.checksState === 'ERROR') && (
                             <span className="inline-flex items-center gap-1 text-rose-400">
                               <AlertTriangle className="w-3 h-3" />
-                              <span>Checks failed</span>
+                              <span>{t('drawer.checksFailed')}</span>
                             </span>
                           )}
 
                           {hasConflict && (
                             <span className="inline-flex items-center gap-1 text-rose-400">
                               <AlertTriangle className="w-3 h-3" />
-                              <span>Merge conflicts</span>
+                              <span>{t('drawer.mergeConflicts')}</span>
                             </span>
                           )}
                         </div>
@@ -1258,11 +1269,11 @@ export function IssueDetailDrawer({
             <section className="pt-6 border-t border-[var(--border-subtle)] space-y-4 min-w-0 max-w-full">
               <div className="flex items-center justify-between">
                 <h2 className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
-                  Activity
+                  {t('drawer.activitySection')}
                 </h2>
                 {isLoadingComments && (
                   <span className="text-[var(--fs-meta)] text-[var(--text-muted)]">
-                    加载讨论中...
+                    {t('drawer.loadingActivity')}
                   </span>
                 )}
               </div>
@@ -1368,7 +1379,9 @@ export function IssueDetailDrawer({
                           {ev.createdAt && (
                             <>
                               <span className="opacity-50">·</span>
-                              <span className="tabular-nums">{formatRelativeTime(ev.createdAt)}</span>
+                              <span className="tabular-nums">
+                                {formatRelativeTime(ev.createdAt, resolvedLanguage)}
+                              </span>
                             </>
                           )}
                         </div>
@@ -1399,7 +1412,7 @@ export function IssueDetailDrawer({
                             {c.authorLogin}
                           </span>
                           <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
-                            {formatRelativeTime(c.createdAt)}
+                            {formatRelativeTime(c.createdAt, resolvedLanguage)}
                           </span>
                         </div>
 
@@ -1408,7 +1421,7 @@ export function IssueDetailDrawer({
                             type="button"
                             onClick={() => void window.rail.openExternal(c.url)}
                             className="p-1 rounded text-[var(--text-muted)] opacity-0 group-hover/cmt:opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-opacity shrink-0"
-                            title="在 GitHub 中查看评论"
+                            title={t('drawer.viewCommentOnGithub')}
                           >
                             <ExternalLink className="w-3 h-3" />
                           </button>
@@ -1438,16 +1451,18 @@ export function IssueDetailDrawer({
                       handlePostComment(e)
                     }
                   }}
-                  placeholder="Leave a comment..."
+                  placeholder={t('drawer.commentPlaceholder')}
                   className="w-full bg-transparent text-[calc(var(--fs-base)+1px)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none leading-relaxed"
                 />
                 <div className="flex items-center justify-between pt-1">
-                  <span className="text-[var(--fs-xs)] text-[var(--text-muted)]">⌘ Enter 发送</span>
+                  <span className="text-[var(--fs-xs)] text-[var(--text-muted)]">
+                    {t('drawer.sendHint')}
+                  </span>
                   <button
                     type="submit"
                     disabled={!commentDraft.trim()}
                     className="w-[26px] h-[26px] rounded-full bg-[var(--bg-active-nav)] hover:bg-[var(--accent)] hover:text-white disabled:opacity-35 flex items-center justify-center text-[var(--text-primary)] transition-colors"
-                    title="发送评论"
+                    title={t('drawer.sendComment')}
                   >
                     <ArrowUp className="w-3.5 h-3.5" />
                   </button>
@@ -1463,7 +1478,7 @@ export function IssueDetailDrawer({
             {/* Properties */}
             <section className="space-y-3">
               <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
-                Properties
+                {t('drawer.propertiesTitle')}
               </div>
 
               <div className="space-y-2 text-[var(--fs-ui)]">
@@ -1514,7 +1529,7 @@ export function IssueDetailDrawer({
                     subtleWhenEmpty={false}
                   />
                   <span className="font-medium text-[var(--text-primary)] truncate">
-                    {issue.priorityName || 'No priority'}
+                    {issue.priorityName || t('common.noPriority')}
                   </span>
                 </button>
 
@@ -1533,7 +1548,7 @@ export function IssueDetailDrawer({
                     )
                   }}
                   className="w-full h-[30px] px-2 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center gap-2.5 text-left transition-colors"
-                  title="点击指派负责人 (A)"
+                  title={t('drawer.assignTooltip')}
                 >
                   {assignees.length > 0 ? (
                     <>
@@ -1555,7 +1570,9 @@ export function IssueDetailDrawer({
                   ) : (
                     <>
                       <UnassignedAvatar size={15} />
-                      <span className="font-medium text-[var(--text-muted)]">Assign</span>
+                      <span className="font-medium text-[var(--text-muted)]">
+                        {t('drawer.assignLabel')}
+                      </span>
                     </>
                   )}
                 </button>
@@ -1565,7 +1582,7 @@ export function IssueDetailDrawer({
             {/* Labels */}
             <section className="space-y-2.5">
               <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
-                Labels
+                {t('properties.labels')}
               </div>
               {labels.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
@@ -1587,7 +1604,9 @@ export function IssueDetailDrawer({
                   ))}
                 </div>
               ) : (
-                <div className="text-[var(--fs-meta)] text-[var(--text-muted)]">No labels</div>
+                <div className="text-[var(--fs-meta)] text-[var(--text-muted)]">
+                  {t('drawer.emptyLabels')}
+                </div>
               )}
             </section>
 
@@ -1599,7 +1618,7 @@ export function IssueDetailDrawer({
               <button
                 onClick={() => selectIssue(null)}
                 className="inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity"
-                title="返回项目"
+                title={t('drawer.backToProject')}
               >
                 <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
                 <span className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate max-w-[200px]">
@@ -1622,7 +1641,7 @@ export function IssueDetailDrawer({
                   <button
                     onClick={() => void window.rail.openExternal(issue.url)}
                     className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
-                    title="在 GitHub 中打开 Issue"
+                    title={t('drawer.openIssueInGithub')}
                   >
                     <ExternalLink className="w-3 h-3" />
                   </button>

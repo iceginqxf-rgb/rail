@@ -15,6 +15,7 @@ import {
   Zap
 } from 'lucide-react'
 import type { FontSizePreference, RailProject, ThemePreference } from '../../../shared/types'
+import { useI18n, type MessageKey } from '../i18n'
 import {
   useRailStore,
   type DisplayProperties,
@@ -31,17 +32,18 @@ interface Props {
   canShowInspector?: boolean
 }
 
-const DISPLAY_PROPERTY_CHIPS: Array<{ key: keyof DisplayProperties; label: string }> = [
-  { key: 'id', label: 'ID' },
-  { key: 'status', label: 'Status' },
-  { key: 'priority', label: 'Priority' },
-  { key: 'repo', label: 'Repo' },
-  { key: 'comments', label: 'Comments' },
-  { key: 'updated', label: 'Updated' },
-  { key: 'amp', label: 'Agent' }
+const DISPLAY_PROPERTY_CHIPS: Array<{ key: keyof DisplayProperties; labelKey: MessageKey }> = [
+  { key: 'id', labelKey: 'header.propId' },
+  { key: 'status', labelKey: 'header.propStatus' },
+  { key: 'priority', labelKey: 'header.propPriority' },
+  { key: 'repo', labelKey: 'header.propRepo' },
+  { key: 'comments', labelKey: 'header.propComments' },
+  { key: 'updated', labelKey: 'header.propUpdated' },
+  { key: 'amp', labelKey: 'header.propAgent' }
 ]
 
 export function ProjectHeader({ project, activeNav, compact, canShowInspector = true }: Props) {
+  const { t } = useI18n()
   const {
     snapshot,
     activeTab,
@@ -164,7 +166,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                     ? 'text-[#E5A00D]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
-                title={isFavorited ? '取消收藏' : '收藏到 Favorites'}
+                title={isFavorited ? t('header.unfavorite') : t('header.favorite')}
               >
                 <Star className={`w-3.5 h-3.5 ${isFavorited ? 'fill-[#E5A00D]' : ''}`} />
               </button>
@@ -172,12 +174,12 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
           ) : activeNav === 'all_active' ? (
             <span className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]">
               <Layers className="w-3.5 h-3.5 text-[var(--text-primary)]" />
-              <span>所有活跃任务</span>
+              <span>{t('sidebar.allActive')}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]">
               <Zap className="w-3.5 h-3.5 text-[var(--text-primary)]" />
-              <span>进行中 / 待验收</span>
+              <span>{t('sidebar.inProgressReview')}</span>
             </span>
           )}
         </div>
@@ -187,7 +189,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
             <button
               onClick={() => window.rail.openExternal(project.url)}
               className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-              title="在 GitHub 中打开 Project"
+              title={t('header.openProjectInGithub')}
             >
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
@@ -198,10 +200,10 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
             className={`inline-flex items-center justify-center rounded-full text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors ${
               compact ? 'w-[28px] h-[28px] px-0' : 'gap-1 h-[28px] px-3'
             }`}
-            title="新建任务 (C)"
+            title={t('header.newIssueTooltip')}
           >
             <Plus className="w-3.5 h-3.5" />
-            {!compact && <span>New issue</span>}
+            {!compact && <span>{t('header.newIssueBtn')}</span>}
           </button>
         </div>
       </div>
@@ -270,7 +272,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                     ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
                     : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
-                title="过滤任务"
+                title={t('header.filterIssues')}
               >
                 <ListFilter className="w-3.5 h-3.5" />
                 {hasActiveFilter && (
@@ -289,10 +291,10 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                       ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
                       : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                   }`}
-                  title={compact ? 'Display 视图与显示设置' : 'Display 设置 (V 切换 List / Board)'}
+                  title={compact ? t('header.displayCompactTooltip') : t('header.displayTooltip')}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  {!compact && <span>Display</span>}
+                  {!compact && <span>{t('header.display')}</span>}
                 </button>
 
             {displayOpen && (
@@ -313,7 +315,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                     }`}
                   >
                     <LayoutList className="w-3.5 h-3.5" />
-                    <span>List</span>
+                    <span>{t('header.list')}</span>
                   </button>
                   <button
                     onClick={() => {
@@ -327,35 +329,35 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                     }`}
                   >
                     <Kanban className="w-3.5 h-3.5" />
-                    <span>Board</span>
+                    <span>{t('header.board')}</span>
                   </button>
                 </div>
 
                 {/* Grouping & Ordering */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-[var(--text-secondary)]">Grouping</span>
+                    <span className="text-[var(--text-secondary)]">{t('header.grouping')}</span>
                     <select
                       value={grouping}
                       onChange={(e) => setGrouping(e.target.value as GroupingMode)}
                       className="w-[138px] h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
                     >
-                      <option value="status">Status</option>
-                      <option value="priority">Priority</option>
-                      <option value="repo">Repository</option>
+                      <option value="status">{t('header.groupStatus')}</option>
+                      <option value="priority">{t('header.groupPriority')}</option>
+                      <option value="repo">{t('header.groupRepo')}</option>
                     </select>
                   </div>
 
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-[var(--text-secondary)]">Ordering</span>
+                    <span className="text-[var(--text-secondary)]">{t('header.ordering')}</span>
                     <select
                       value={ordering}
                       onChange={(e) => setOrdering(e.target.value as OrderingMode)}
                       className="w-[138px] h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
                     >
-                      <option value="priority">Priority</option>
-                      <option value="updated">Updated</option>
-                      <option value="number">Number</option>
+                      <option value="priority">{t('header.orderPriority')}</option>
+                      <option value="updated">{t('header.orderUpdated')}</option>
+                      <option value="number">{t('header.orderNumber')}</option>
                     </select>
                   </div>
                 </div>
@@ -365,38 +367,38 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                 {/* Toggles */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[var(--text-secondary)]">Completed issues</span>
+                    <span className="text-[var(--text-secondary)]">{t('header.showCompleted')}</span>
                     <select
                       value={showCompleted ? 'all' : 'hide'}
                       onChange={(e) => setShowCompleted(e.target.value === 'all')}
                       className="w-[138px] h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
                     >
-                      <option value="all">All</option>
-                      <option value="hide">Hidden</option>
+                      <option value="all">{t('header.completedAll')}</option>
+                      <option value="hide">{t('header.completedHidden')}</option>
                     </select>
                   </div>
 
                   <div className="flex items-center justify-between h-[24px]">
-                    <span className="text-[var(--text-secondary)]">Show sub-issues</span>
+                    <span className="text-[var(--text-secondary)]">{t('header.showSubIssues')}</span>
                     {renderToggle(showSubIssues, setShowSubIssues)}
                   </div>
 
                   {showSubIssues && (
                     <div className="flex items-center justify-between">
-                      <span className="text-[var(--text-secondary)]">Nested sub-issues</span>
+                      <span className="text-[var(--text-secondary)]">{t('header.nestedSubIssues')}</span>
                       <select
                         value={nestedSubIssues}
                         onChange={(e) => setNestedSubIssues(e.target.value as NestedSubIssuesMode)}
                         className="w-[138px] h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
                       >
-                        <option value="all">Show all</option>
-                        <option value="matching">Show matching</option>
+                        <option value="all">{t('header.nestedAll')}</option>
+                        <option value="matching">{t('header.nestedMatching')}</option>
                       </select>
                     </div>
                   )}
 
                   <div className="flex items-center justify-between h-[24px]">
-                    <span className="text-[var(--text-secondary)]">Show empty groups</span>
+                    <span className="text-[var(--text-secondary)]">{t('header.showEmptyGroups')}</span>
                     {renderToggle(showEmptyGroups, setShowEmptyGroups)}
                   </div>
                 </div>
@@ -406,7 +408,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                 {/* Display properties chips */}
                 <div>
                   <div className="text-[11px] font-medium text-[var(--text-muted)] mb-2">
-                    Display properties
+                    {t('header.displayProperties')}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {DISPLAY_PROPERTY_CHIPS.map((chip) => {
@@ -421,7 +423,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                               : 'bg-transparent border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                           }`}
                         >
-                          {chip.label}
+                          {t(chip.labelKey)}
                         </button>
                       )
                     })}
@@ -433,13 +435,13 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                 {/* Compact Appearance section */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[var(--text-secondary)]">Theme</span>
+                    <span className="text-[var(--text-secondary)]">{t('header.themeLabel')}</span>
                     <div className="grid grid-cols-3 gap-1 bg-[var(--bg-surface)] p-0.5 rounded-md border border-[var(--border-subtle)] w-[166px]">
                       {(
                         [
-                          { id: 'system', label: '自动' },
-                          { id: 'light', label: '浅色' },
-                          { id: 'dark', label: '深色' }
+                          { id: 'system', label: t('header.themeAuto') },
+                          { id: 'light', label: t('header.themeLight') },
+                          { id: 'dark', label: t('header.themeDark') }
                         ] as { id: ThemePreference; label: string }[]
                       ).map((opt) => (
                         <button
@@ -458,13 +460,13 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-[var(--text-secondary)]">Size (⌘-/+)</span>
+                    <span className="text-[var(--text-secondary)]">{t('header.fontLabel')} (⌘-/+)</span>
                     <div className="grid grid-cols-3 gap-1 bg-[var(--bg-surface)] p-0.5 rounded-md border border-[var(--border-subtle)] w-[166px]">
                       {(
                         [
-                          { id: 'sm', label: '小' },
-                          { id: 'md', label: '中' },
-                          { id: 'lg', label: '大' }
+                          { id: 'sm', label: t('header.fontSm') },
+                          { id: 'md', label: t('header.fontMd') },
+                          { id: 'lg', label: t('header.fontLg') }
                         ] as { id: FontSizePreference; label: string }[]
                       ).map((opt) => (
                         <button
@@ -496,7 +498,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
                   ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
                   : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
-              title="切换右侧 Properties 栏"
+              title={t('header.toggleRightPanel')}
             >
               <PanelRight className="w-3.5 h-3.5" />
             </button>
@@ -512,7 +514,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
             ref={filterInputRef}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="过滤任务标题、#编号或仓库名..."
+            placeholder={t('header.filterPlaceholder')}
             className="flex-1 min-w-0 bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
           {statusFilter && (
@@ -542,7 +544,7 @@ export function ProjectHeader({ project, activeNav, compact, canShowInspector = 
               }}
               className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
             >
-              清除
+              {t('common.clear')}
             </button>
           )}
           {filterOpen && !hasActiveFilter && (

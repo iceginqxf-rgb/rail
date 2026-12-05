@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, EyeOff, FolderGit2, MessageSquare, Plus } from 'lucide-react'
 import type { IssueAssignee, ProjectFieldOption, RailIssue, RailProject } from '../../../shared/types'
 import { parseCachedAgentSessions, statusSortRank } from '../../../shared/helpers'
+import { useI18n } from '../i18n'
 import { useRailStore, type OrderingMode } from '../store/useRailStore'
 import { AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
@@ -61,6 +62,7 @@ export function IssueBoardView({
   priorityOptions = [],
   compact = false
 }: Props) {
+  const { t } = useI18n()
   const {
     snapshot,
     selectedIssueItemId,
@@ -387,7 +389,7 @@ export function IssueBoardView({
                   <button
                     onClick={() => hideColumn(col.key)}
                     className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                    title="折叠到 Hidden columns"
+                    title={t('board.collapseTooltip')}
                   >
                     <EyeOff className="w-3 h-3" />
                   </button>
@@ -395,7 +397,7 @@ export function IssueBoardView({
                     <button
                       onClick={() => openCreateIssueModal({ defaultStatus: col.label })}
                       className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      title={`在 ${col.label} 新建任务`}
+                      title={t('board.newInColTooltip', { col: col.label })}
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -571,7 +573,11 @@ export function IssueBoardView({
                               )
                             }}
                             className="w-[20px] h-[20px] flex items-center justify-center rounded-full hover:bg-[var(--bg-hover)] transition-colors"
-                            title={cardAssignee ? `负责人: ${cardAssignee.login}` : '点击指派负责人'}
+                            title={
+                              cardAssignee
+                                ? t('board.assigneeTooltip', { login: cardAssignee.login })
+                                : t('board.unassignedTooltip')
+                            }
                           >
                             {cardAssignee ? (
                               cardAssignee.avatarUrl ? (
@@ -599,7 +605,7 @@ export function IssueBoardView({
                   <button
                     onClick={() => openCreateIssueModal({ defaultStatus: col.label })}
                     className="w-full h-[30px] rounded-[7px] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                    title={`在 ${col.label} 新建任务`}
+                    title={t('board.newInColTooltip', { col: col.label })}
                   >
                     <Plus className="w-3.5 h-3.5" />
                   </button>
@@ -619,7 +625,7 @@ export function IssueBoardView({
               <ChevronDown
                 className={`w-3 h-3 transition-transform ${hiddenSectionCollapsed ? '-rotate-90' : ''}`}
               />
-              <span>Hidden columns</span>
+              <span>{t('board.hiddenColumns')}</span>
             </button>
 
             {!hiddenSectionCollapsed && (
@@ -651,7 +657,7 @@ export function IssueBoardView({
                           ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)] text-[var(--text-primary)]'
                           : 'bg-[var(--bg-board-col)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
                       }`}
-                      title="点击展开此列，或将卡片拖入此状态"
+                      title={t('board.expandColTooltip')}
                     >
                       <span className="flex items-center gap-2 min-w-0">
                         {col.kind === 'status' ? (

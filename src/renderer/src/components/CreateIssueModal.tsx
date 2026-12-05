@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
 export function CreateIssueModal(): React.ReactElement | null {
+  const { t } = useI18n()
   const {
     snapshot,
     selectedProjectId,
@@ -81,7 +83,7 @@ export function CreateIssueModal(): React.ReactElement | null {
         <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[var(--fs-base)] font-semibold text-[var(--text-primary)] shrink-0">
-              新建 Issue
+              {t('createIssue.title')}
             </span>
             <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] truncate max-w-[160px]">
               {project.title}
@@ -101,7 +103,7 @@ export function CreateIssueModal(): React.ReactElement | null {
             required
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="任务标题..."
+            placeholder={t('createIssue.titlePlaceholder')}
             className="w-full px-3 py-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-base)] font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
           />
 
@@ -109,13 +111,15 @@ export function CreateIssueModal(): React.ReactElement | null {
             rows={4}
             value={body}
             onChange={(e) => setBody(e.target.value)}
-            placeholder="补充描述、验收条件或 Amp Thread 链接（支持 Markdown）..."
+            placeholder={t('createIssue.bodyPlaceholder')}
             className="w-full px-3 py-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">目标仓库</label>
+              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                {t('createIssue.targetRepo')}
+              </label>
               <select
                 value={repoId}
                 onChange={(e) => setRepoId(e.target.value)}
@@ -131,14 +135,14 @@ export function CreateIssueModal(): React.ReactElement | null {
 
             <div>
               <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                父任务（可选）
+                {t('createIssue.parentIssue')}
               </label>
               <select
                 value={parentIssueId}
                 onChange={(e) => setParentIssueId(e.target.value)}
                 className="w-full px-2 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)]"
               >
-                <option value="">无（顶级任务）</option>
+                <option value="">{t('createIssue.noParent')}</option>
                 {projectIssues
                   .filter((i) => !i.parentIssueId)
                   .map((i) => (
@@ -150,7 +154,9 @@ export function CreateIssueModal(): React.ReactElement | null {
             </div>
 
             <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">状态</label>
+              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                {t('createIssue.status')}
+              </label>
               <select
                 value={statusOptionId}
                 onChange={(e) => setStatusOptionId(e.target.value)}
@@ -165,13 +171,15 @@ export function CreateIssueModal(): React.ReactElement | null {
             </div>
 
             <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">优先级</label>
+              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                {t('createIssue.priority')}
+              </label>
               <select
                 value={priorityOptionId}
                 onChange={(e) => setPriorityOptionId(e.target.value)}
                 className="w-full px-2 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)]"
               >
-                <option value="">无优先级</option>
+                <option value="">{t('common.noPriority')}</option>
                 {(priorityField?.options ?? []).map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.name}
@@ -183,7 +191,7 @@ export function CreateIssueModal(): React.ReactElement | null {
 
           {accountRepos.length === 0 && (
             <div className="text-[11.5px] text-amber-500">
-              当前账号暂无可写入仓库，请先在 Settings 绑定或新建一个仓库。
+              {t('createIssue.noWritableRepo')}
             </div>
           )}
 
@@ -193,14 +201,14 @@ export function CreateIssueModal(): React.ReactElement | null {
               onClick={closeCreateIssueModal}
               className="px-3 py-1.5 rounded-md text-[var(--fs-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
-              取消
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               disabled={!title.trim() || accountRepos.length === 0}
               className="px-3.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[var(--fs-sm)] font-medium"
             >
-              创建 Issue
+              {t('createIssue.submit')}
             </button>
           </div>
         </form>

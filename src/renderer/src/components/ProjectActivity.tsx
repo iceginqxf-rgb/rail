@@ -2,25 +2,26 @@ import React, { useMemo, useState } from 'react'
 import { Box } from 'lucide-react'
 import { isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
 import type { RailIssue, RailProject } from '../../../shared/types'
+import { useI18n, type MessageKey } from '../i18n'
 import { useRailStore, type ProjectHealth } from '../store/useRailStore'
 import { formatShortDate, StatusIcon } from './StatusIcons'
 
 const HEALTH_META: Record<
   ProjectHealth,
-  { label: string; dotClass: string; badgeClass: string }
+  { labelKey: MessageKey; dotClass: string; badgeClass: string }
 > = {
   on_track: {
-    label: 'On track',
+    labelKey: 'activity.onTrack',
     dotClass: 'bg-[#22A06B]',
     badgeClass: 'text-[#22A06B] bg-[#22A06B]/10 border-[#22A06B]/25'
   },
   at_risk: {
-    label: 'At risk',
+    labelKey: 'activity.atRisk',
     dotClass: 'bg-[#E5A00D]',
     badgeClass: 'text-[#E5A00D] bg-[#E5A00D]/10 border-[#E5A00D]/25'
   },
   off_track: {
-    label: 'Off track',
+    labelKey: 'activity.offTrack',
     dotClass: 'bg-[#E5484D]',
     badgeClass: 'text-[#E5484D] bg-[#E5484D]/10 border-[#E5484D]/25'
   }
@@ -37,6 +38,7 @@ export function ProjectActivity({
   issues: RailIssue[]
   compact?: boolean
 }): React.ReactElement {
+  const { t } = useI18n()
   const { snapshot, projectUpdates, addProjectUpdate, selectIssue } = useRailStore()
   const [health, setHealth] = useState<ProjectHealth>('on_track')
   const [body, setBody] = useState('')
@@ -92,16 +94,16 @@ export function ProjectActivity({
         <div className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-3.5">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center px-2 py-0.5 rounded-[5px] bg-[var(--bg-active-nav)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)]">
-              Update
+              {t('activity.update')}
             </span>
             <button
               type="button"
               onClick={cycleHealth}
               className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[var(--fs-meta)] font-medium transition-opacity hover:opacity-85 ${healthInfo.badgeClass}`}
-              title="点击切换项目状态健康度"
+              title={t('activity.healthTooltip')}
             >
               <span className={`w-1.5 h-1.5 rounded-full ${healthInfo.dotClass}`} />
-              <span>{healthInfo.label}</span>
+              <span>{t(healthInfo.labelKey)}</span>
             </button>
           </div>
 
@@ -109,7 +111,7 @@ export function ProjectActivity({
             value={body}
             onChange={(e) => setBody(e.target.value)}
             rows={3}
-            placeholder="Write a project update..."
+            placeholder={t('activity.placeholder')}
             className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none leading-relaxed"
           />
 
@@ -121,7 +123,7 @@ export function ProjectActivity({
                   compact ? 'w-[64px]' : 'w-[82px]'
                 }`}
               >
-                Lead
+                {t('properties.lead')}
               </span>
               <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)] min-w-0">
                 {account?.avatarUrl && (
@@ -136,10 +138,10 @@ export function ProjectActivity({
                   compact ? 'w-[64px]' : 'w-[82px]'
                 }`}
               >
-                Scope
+                {t('properties.scope')}
               </span>
               <span className="text-[var(--text-primary)] tabular-nums">
-                {stats.scope} issues · {stats.started} started
+                {t('activity.scopeValue', { scope: stats.scope, started: stats.started })}
               </span>
             </div>
             <div className={`flex items-center ${compact ? 'gap-3' : 'gap-6'}`}>
@@ -148,7 +150,7 @@ export function ProjectActivity({
                   compact ? 'w-[64px]' : 'w-[82px]'
                 }`}
               >
-                Progress
+                {t('properties.progress')}
               </span>
               <span className="text-[var(--text-primary)] tabular-nums">
                 {stats.pct}% ({stats.completed}/{stats.scope})
@@ -163,7 +165,7 @@ export function ProjectActivity({
               disabled={!body.trim()}
               className="h-[28px] px-3 rounded-[6px] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] disabled:opacity-45 border border-[var(--border-subtle)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] transition-colors"
             >
-              Post update
+              {t('activity.postUpdate')}
             </button>
           </div>
         </div>
@@ -183,14 +185,14 @@ export function ProjectActivity({
                       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-medium ${info.badgeClass}`}
                     >
                       <span className={`w-1.5 h-1.5 rounded-full ${info.dotClass}`} />
-                      <span>{info.label}</span>
+                      <span>{t(info.labelKey)}</span>
                     </span>
                     <span className="text-[var(--text-secondary)] font-medium">
                       {upd.authorLogin}
                     </span>
                   </div>
                   <span className="text-[var(--text-muted)] tabular-nums">
-                    {formatShortDate(upd.createdAt) || 'Today'}
+                    {formatShortDate(upd.createdAt) || t('common.today')}
                   </span>
                 </div>
                 <p className="text-[13px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
@@ -203,7 +205,7 @@ export function ProjectActivity({
           {recentIssues.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)] px-1">
-                Recent issue activity
+                {t('activity.recentIssues')}
               </div>
               <div className="space-y-0.5">
                 {recentIssues.map((issue) => (
@@ -234,8 +236,10 @@ export function ProjectActivity({
           <div className="flex items-center gap-2.5 px-2 py-2 text-[var(--fs-meta)] text-[var(--text-muted)]">
             <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
             <span>
-              {project.accountLogin} created the project ·{' '}
-              {formatShortDate(project.updatedAt) || 'Dec 3'}
+              {t('properties.createdProject', {
+                login: project.accountLogin,
+                date: formatShortDate(project.updatedAt) || t('common.today')
+              })}
             </span>
           </div>
         </div>

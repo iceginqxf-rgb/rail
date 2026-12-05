@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { PanelLeft, RefreshCw } from 'lucide-react'
 import { isCompletedStatus, normalizeStatusKey } from '../../shared/helpers'
+import { applyIssueFilters } from '../../shared/issue-filters'
 import type { FontSizePreference } from '../../shared/types'
 import { CommandPalette } from './components/CommandPalette'
 import { CreateIssueModal } from './components/CreateIssueModal'
@@ -29,10 +30,13 @@ export function App(): React.ReactElement {
     activeTab,
     viewLayout,
     showRightPanel,
-    searchQuery,
-    statusFilter,
-    priorityFilter,
-    showCompleted,
+    filters,
+    completedWindow,
+    filterMenuOpen,
+    createIssueOpen,
+    createProjectOpen,
+    settingsOpen,
+    commandPaletteOpen,
     init,
     setSnapshot,
     initDock,
@@ -40,6 +44,7 @@ export function App(): React.ReactElement {
     syncAll,
     setActiveTab,
     setViewLayout,
+    setFilterMenuOpen,
     selectIssue,
     openCreateIssueModal,
     setCommandPaletteOpen,
@@ -161,22 +166,43 @@ export function App(): React.ReactElement {
         e.preventDefault()
         setViewLayout(viewLayout === 'board' ? 'list' : 'board')
         if (activeTab === 'overview' || activeTab === 'activity') setActiveTab('issues')
+      } else if (
+        e.key.toLowerCase() === 'f' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !selectedIssueItemId &&
+        !createIssueOpen &&
+        !createProjectOpen &&
+        !settingsOpen &&
+        !commandPaletteOpen &&
+        (activeTab === 'issues' || activeNav !== 'project')
+      ) {
+        e.preventDefault()
+        setFilterMenuOpen(!filterMenuOpen)
       }
     }
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
+    activeNav,
     activeTab,
+    commandPaletteOpen,
     compact,
+    createIssueOpen,
+    createProjectOpen,
+    filterMenuOpen,
     fontSize,
     openCreateIssueModal,
     selectIssue,
     selectedIssueItemId,
     setActiveTab,
     setCommandPaletteOpen,
+    setFilterMenuOpen,
     setFontSize,
     setViewLayout,
+    settingsOpen,
     sidebarCollapsed,
     syncAll,
     viewLayout
@@ -227,26 +253,10 @@ export function App(): React.ReactElement {
     return project ? all.filter((i) => i.projectId === project.id) : []
   }, [snapshot?.issues, activeNav, project])
 
-  const filteredIssues = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    return baseIssues.filter((i) => {
-      if (
-        activeNav === 'project' &&
-        !showCompleted &&
-        (i.state === 'CLOSED' || isCompletedStatus(i.statusName))
-      ) {
-        return false
-      }
-      if (statusFilter && i.statusName !== statusFilter) return false
-      if (priorityFilter && i.priorityName !== priorityFilter) return false
-      if (!q) return true
-      return (
-        i.title.toLowerCase().includes(q) ||
-        `#${i.number}`.includes(q) ||
-        i.repoNameWithOwner.toLowerCase().includes(q)
-      )
-    })
-  }, [baseIssues, activeNav, searchQuery, showCompleted, statusFilter, priorityFilter])
+  const { matched: filteredIssues, hiddenByFiltersCount } = useMemo(
+    () => applyIssueFilters(baseIssues, filters, completedWindow, activeNav === 'project'),
+    [baseIssues, filters, completedWindow, activeNav]
+  )
 
   const selectedIssue = useMemo(
     () => (snapshot?.issues ?? []).find((i) => i.projectItemId === selectedIssueItemId) ?? null,
@@ -381,6 +391,9 @@ export function App(): React.ReactElement {
                 activeNav={activeNav}
                 compact={compact}
                 canShowInspector={windowWidth >= 1020}
+                issues={baseIssues}
+                statusOptions={statusOptions}
+                priorityOptions={priorityOptions}
               />
 
               <div className="flex-1 min-h-0 flex overflow-hidden relative">
@@ -406,6 +419,7 @@ export function App(): React.ReactElement {
                       statusOptions={statusOptions}
                       priorityOptions={priorityOptions}
                       compact={compact}
+                      hiddenByFiltersCount={hiddenByFiltersCount}
                     />
                   ) : (
                     <IssueListView
@@ -414,6 +428,7 @@ export function App(): React.ReactElement {
                       fields={snapshot?.fields ?? []}
                       statusOptions={statusOptions}
                       priorityOptions={priorityOptions}
+                      hiddenByFiltersCount={hiddenByFiltersCount}
                     />
                   )}
                 </div>

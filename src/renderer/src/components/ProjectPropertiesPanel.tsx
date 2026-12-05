@@ -45,7 +45,7 @@ export function ProjectPropertiesPanel({
     projectUpdates,
     setProjectDefaultRepo,
     setActiveTab,
-    setSearchQuery,
+    addFilter,
     selectIssue,
     openCreateIssueModal
   } = useRailStore()
@@ -495,7 +495,13 @@ export function ProjectPropertiesPanel({
                           onClick={() => {
                             if (row.key !== '__unassigned__') {
                               setActiveTab('issues')
-                              setSearchQuery(row.label)
+                              addFilter({
+                                field: 'assignee',
+                                operator: 'is',
+                                value: row.label,
+                                label: row.label,
+                                avatarUrl: row.avatarUrl
+                              })
                             }
                           }}
                           className="w-full px-1 py-1 -mx-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
@@ -529,7 +535,13 @@ export function ProjectPropertiesPanel({
                           onClick={() => {
                             if (row.key !== '__nolabel__') {
                               setActiveTab('issues')
-                              setSearchQuery(row.label)
+                              addFilter({
+                                field: 'label',
+                                operator: 'is',
+                                value: row.label,
+                                label: row.label,
+                                color: row.color
+                              })
                             }
                           }}
                           className="w-full px-1 py-1 -mx-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"

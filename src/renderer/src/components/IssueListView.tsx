@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, FolderGit2, MessageSquare, Plus } from 'lucide-react'
+import { ChevronDown, FolderGit2, Layers, MessageSquare, Plus, X } from 'lucide-react'
+import { AGENT_PROVIDER_META } from '../../../shared/agent-sessions'
 import type {
+  AgentProviderId,
   IssueAssignee,
+  IssueLabel,
   ProjectField,
   ProjectFieldOption,
   RailIssue,
@@ -13,18 +16,22 @@ import {
   statusSortRank,
   type IssueTreeNode
 } from '../../../shared/helpers'
+import {
+  compareIssuesWithDisplay,
+  parseIssueJsonArray
+} from '../../../shared/issue-filters'
 import { useI18n } from '../i18n'
-import { useRailStore, type OrderingMode } from '../store/useRailStore'
-import { AgentSessionPill } from './AgentBadge'
+import { useRailStore } from '../store/useRailStore'
+import { AgentProviderIcon, AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { PriorityPicker } from './PriorityPicker'
 import { StatusHoverTooltip, StatusPicker } from './StatusPicker'
 import { SubIssuePopover } from './SubIssuePopover'
 import {
   formatShortDate,
+  formatTimeInStatus,
   PriorityBadge,
   ProgressRingPill,
-  resolvePriorityTier,
   StatusIcon,
   UnassignedAvatar
 } from './StatusIcons'
@@ -35,6 +42,7 @@ interface Props {
   fields: ProjectField[]
   statusOptions: ProjectFieldOption[]
   priorityOptions: ProjectFieldOption[]
+  hiddenByFiltersCount?: number
 }
 
 interface GroupNodeEntry {
@@ -46,39 +54,16 @@ interface GroupNodeEntry {
 interface IssueGroup {
   key: string
   label: string
-  kind: 'status' | 'priority' | 'repo'
+  kind: 'status' | 'priority' | 'assignee' | 'agent' | 'repo' | 'none'
+  avatarUrl?: string
+  agentProvider?: AgentProviderId
   entries: GroupNodeEntry[]
   matchingCount: number
 }
 
-function priorityRank(name: string | null | undefined): number {
-  const tier = resolvePriorityTier(name)
-  if (tier === 'urgent') return 0
-  if (tier === 'high') return 1
-  if (tier === 'medium') return 2
-  if (tier === 'low') return 3
-  return 4
-}
-
-function compareIssues(a: RailIssue, b: RailIssue, ordering: OrderingMode): number {
-  if (ordering === 'updated') {
-    return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
-  }
-  if (ordering === 'number') {
-    return b.number - a.number
-  }
-  const prDiff = priorityRank(a.priorityName) - priorityRank(b.priorityName)
-  if (prDiff !== 0) return prDiff
-  return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
-}
-
 function parseFirstAssignee(assigneesJson: string): IssueAssignee | null {
-  try {
-    const arr = JSON.parse(assigneesJson) as IssueAssignee[]
-    return Array.isArray(arr) && arr.length > 0 ? arr[0] : null
-  } catch {
-    return null
-  }
+  const arr = parseIssueJsonArray<IssueAssignee>(assigneesJson)
+  return arr.length > 0 ? arr[0] : null
 }
 
 export function IssueListView({
@@ -86,7 +71,8 @@ export function IssueListView({
   issues,
   fields,
   statusOptions,
-  priorityOptions
+  priorityOptions,
+  hiddenByFiltersCount = 0
 }: Props) {
   const { t } = useI18n()
   const {
@@ -94,7 +80,10 @@ export function IssueListView({
     selectedIssueItemId,
     selectIssue,
     grouping,
+    groupingDirection,
     ordering,
+    orderingDirection,
+    orderCompletedByRecency,
     showSubIssues,
     nestedSubIssues,
     showEmptyGroups,
@@ -102,7 +91,8 @@ export function IssueListView({
     updateStatus,
     updatePriority,
     updateAssignees,
-    openCreateIssueModal
+    openCreateIssueModal,
+    clearFilters
   } = useRailStore()
 
   const assigneeCandidates = useMemo(() => collectAssigneeCandidates(snapshot), [snapshot])
@@ -187,8 +177,44 @@ export function IssueListView({
 
   const groups = useMemo<IssueGroup[]>(() => {
     const sortedTopLevel = [...topLevel].sort((a, b) =>
-      compareIssues(a.issue, b.issue, ordering)
+      compareIssuesWithDisplay(
+        a.issue,
+        b.issue,
+        ordering,
+        orderingDirection,
+        orderCompletedByRecency
+      )
     )
+
+    const buildFlatEntries = (nodes: IssueTreeNode[]): GroupNodeEntry[] => {
+      if (showSubIssues) {
+        return nodes.map((node) => ({
+          node,
+          visibleChildren: node.children,
+          dimmed: false
+        }))
+      }
+      const flat: GroupNodeEntry[] = []
+      for (const node of nodes) {
+        flat.push({ node, visibleChildren: [], dimmed: false })
+        for (const child of node.children) {
+          flat.push({
+            node: { issue: child, children: [], progressCompleted: 0, progressTotal: 0 },
+            visibleChildren: [],
+            dimmed: false
+          })
+        }
+      }
+      return flat
+    }
+
+    const applyDir = <T,>(arr: T[]): T[] => (groupingDirection === 'desc' ? [...arr].reverse() : arr)
+
+    if (grouping === 'none') {
+      const entries = buildFlatEntries(sortedTopLevel)
+      const matchingCount = entries.reduce((sum, e) => sum + 1 + e.visibleChildren.length, 0)
+      return [{ key: 'all', label: t('header.groupNone'), kind: 'none', entries, matchingCount }]
+    }
 
     if (grouping === 'priority') {
       const map = new Map<string, IssueTreeNode[]>()
@@ -203,20 +229,83 @@ export function IssueListView({
         list.push(node)
         map.set(key, list)
       }
-      return Array.from(map.entries())
+      const res: IssueGroup[] = Array.from(map.entries())
         .filter(([, nodes]) => showEmptyGroups || nodes.length > 0)
         .map(([label, nodes]) => {
-          const entries = nodes.map((node) => ({
-            node,
-            visibleChildren: showSubIssues ? node.children : [],
-            dimmed: false
-          }))
-          const matchingCount = entries.reduce(
-            (sum, e) => sum + 1 + e.visibleChildren.length,
-            0
-          )
+          const entries = buildFlatEntries(nodes)
+          const matchingCount = entries.reduce((sum, e) => sum + 1 + e.visibleChildren.length, 0)
           return { key: label, label, kind: 'priority', entries, matchingCount }
         })
+      return applyDir(res)
+    }
+
+    if (grouping === 'assignee') {
+      const map = new Map<string, { label: string; avatarUrl?: string; nodes: IssueTreeNode[] }>()
+      for (const node of sortedTopLevel) {
+        const first = parseFirstAssignee(node.issue.assigneesJson)
+        const key = first ? first.login.toLowerCase() : '__unassigned__'
+        const bucket = map.get(key) ?? {
+          label: first ? first.login : t('common.unassigned'),
+          avatarUrl: first?.avatarUrl,
+          nodes: []
+        }
+        bucket.nodes.push(node)
+        map.set(key, bucket)
+      }
+      const res: IssueGroup[] = Array.from(map.entries())
+        .sort(([ak, a], [bk, b]) => {
+          if (ak === '__unassigned__') return 1
+          if (bk === '__unassigned__') return -1
+          return a.label.localeCompare(b.label)
+        })
+        .map(([key, bucket]) => {
+          const entries = buildFlatEntries(bucket.nodes)
+          const matchingCount = entries.reduce((sum, e) => sum + 1 + e.visibleChildren.length, 0)
+          return {
+            key,
+            label: bucket.label,
+            kind: 'assignee',
+            avatarUrl: bucket.avatarUrl,
+            entries,
+            matchingCount
+          }
+        })
+      return applyDir(res)
+    }
+
+    if (grouping === 'agent') {
+      const map = new Map<
+        string,
+        { label: string; provider?: AgentProviderId; nodes: IssueTreeNode[] }
+      >()
+      for (const node of sortedTopLevel) {
+        const firstSession = parseCachedAgentSessions(node.issue)[0]
+        const key = firstSession ? firstSession.provider : '__none__'
+        const provider = firstSession?.provider
+        const label = provider ? AGENT_PROVIDER_META[provider].label : t('filter.agentNone')
+        const bucket = map.get(key) ?? { label, provider, nodes: [] }
+        bucket.nodes.push(node)
+        map.set(key, bucket)
+      }
+      const res: IssueGroup[] = Array.from(map.entries())
+        .sort(([ak, a], [bk, b]) => {
+          if (ak === '__none__') return 1
+          if (bk === '__none__') return -1
+          return a.label.localeCompare(b.label)
+        })
+        .map(([key, bucket]) => {
+          const entries = buildFlatEntries(bucket.nodes)
+          const matchingCount = entries.reduce((sum, e) => sum + 1 + e.visibleChildren.length, 0)
+          return {
+            key,
+            label: bucket.label,
+            kind: 'agent',
+            agentProvider: bucket.provider,
+            entries,
+            matchingCount
+          }
+        })
+      return applyDir(res)
     }
 
     if (grouping === 'repo') {
@@ -227,23 +316,17 @@ export function IssueListView({
         list.push(node)
         map.set(repoShort, list)
       }
-      return Array.from(map.entries())
+      const res: IssueGroup[] = Array.from(map.entries())
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([label, nodes]) => {
-          const entries = nodes.map((node) => ({
-            node,
-            visibleChildren: showSubIssues ? node.children : [],
-            dimmed: false
-          }))
-          const matchingCount = entries.reduce(
-            (sum, e) => sum + 1 + e.visibleChildren.length,
-            0
-          )
+          const entries = buildFlatEntries(nodes)
+          const matchingCount = entries.reduce((sum, e) => sum + 1 + e.visibleChildren.length, 0)
           return { key: label, label, kind: 'repo', entries, matchingCount }
         })
+      return applyDir(res)
     }
 
-    // Default: grouping === 'status' (with matching-status sub-issue grouping & dimmed context parents)
+    // Default: grouping === 'status'
     const buckets = new Map<string, { entries: GroupNodeEntry[]; matchingCount: number }>()
     const ensureBucket = (statusLabel: string) => {
       let bucket = buckets.get(statusLabel)
@@ -325,7 +408,7 @@ export function IssueListView({
       }
     }
 
-    return Array.from(buckets.entries())
+    const res: IssueGroup[] = Array.from(buckets.entries())
       .filter(([, b]) => showEmptyGroups || b.entries.length > 0)
       .sort(([a], [b]) => statusSortRank(a) - statusSortRank(b))
       .map(([label, b]) => ({
@@ -335,15 +418,20 @@ export function IssueListView({
         entries: b.entries,
         matchingCount: b.matchingCount
       }))
+    return applyDir(res)
   }, [
     topLevel,
     grouping,
+    groupingDirection,
     ordering,
+    orderingDirection,
+    orderCompletedByRecency,
     statusOptions,
     priorityOptions,
     showSubIssues,
     nestedSubIssues,
-    showEmptyGroups
+    showEmptyGroups,
+    t
   ])
 
   const openStatusPicker = (issue: RailIssue, rect: DOMRect) => {
@@ -468,13 +556,29 @@ export function IssueListView({
 
   if (issues.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] p-8 gap-2">
-        <p className="text-[var(--fs-base)] font-medium text-[var(--text-secondary)]">
-          {t('list.emptyTitle')}
-        </p>
-        <p className="text-[var(--fs-sm)]">
-          {t('list.emptyHint')}
-        </p>
+      <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] p-8 gap-2.5 text-center">
+        {hiddenByFiltersCount > 0 ? (
+          <>
+            <p className="text-[var(--fs-base)] font-medium text-[var(--text-secondary)]">
+              {t('filter.hiddenCount', { count: hiddenByFiltersCount })}
+            </p>
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-sm)] font-medium text-[var(--text-primary)] transition-colors"
+            >
+              <span>{t('filter.clearFilters')}</span>
+              <X className="w-3 h-3 text-[var(--text-muted)]" />
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="text-[var(--fs-base)] font-medium text-[var(--text-secondary)]">
+              {t('list.emptyTitle')}
+            </p>
+            <p className="text-[var(--fs-sm)]">{t('list.emptyHint')}</p>
+          </>
+        )}
       </div>
     )
   }
@@ -499,6 +603,7 @@ export function IssueListView({
     const showProgress =
       !opts.isChild && typeof opts.progressTotal === 'number' && opts.progressTotal > 0
     const assignee = parseFirstAssignee(issue.assigneesJson)
+    const labels = displayProperties.labels ? parseIssueJsonArray<IssueLabel>(issue.labelsJson) : []
 
     return (
       <div
@@ -626,7 +731,28 @@ export function IssueListView({
         </div>
 
         {/* Minimalist Linear right metadata column */}
-        <div className="shrink-0 flex items-center gap-4 text-[var(--fs-meta)] text-[var(--text-muted)] whitespace-nowrap">
+        <div className="shrink-0 flex items-center gap-3.5 text-[var(--fs-meta)] text-[var(--text-muted)] whitespace-nowrap">
+          {displayProperties.labels && labels.length > 0 && (
+            <div className="hidden sm:flex items-center gap-1">
+              {labels.slice(0, 2).map((lbl) => (
+                <span
+                  key={lbl.name}
+                  className="inline-flex items-center gap-1 h-[20px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-secondary)] max-w-[110px]"
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: lbl.color
+                        ? `#${lbl.color.replace(/^#/, '')}`
+                        : 'var(--border-strong)'
+                    }}
+                  />
+                  <span className="truncate">{lbl.name}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
           {showProgress && (
             <ProgressRingPill
               completed={opts.progressCompleted ?? 0}
@@ -665,37 +791,48 @@ export function IssueListView({
             </span>
           )}
 
+          {displayProperties.timeInStatus && (
+            <span
+              className="tabular-nums text-[var(--fs-meta)] text-[var(--text-muted)]"
+              title={t('header.propTimeInStatus')}
+            >
+              {formatTimeInStatus(issue.updatedAt)}
+            </span>
+          )}
+
           {/* Clickable Assignee avatar slot -> Assign to... [A] */}
-          <button
-            ref={(el) => {
-              if (el) assigneeBtnRefs.current.set(issue.projectItemId, el)
-              else assigneeBtnRefs.current.delete(issue.projectItemId)
-            }}
-            type="button"
-            onClick={(e) => openAssigneePicker(issue, e)}
-            className="w-[22px] h-[22px] flex items-center justify-center rounded-full hover:bg-[var(--bg-hover)] shrink-0 transition-colors"
-            title={
-              assignee
-                ? t('list.assigneeTooltip', { login: assignee.login })
-                : t('list.unassignedTooltip')
-            }
-          >
-            {assignee ? (
-              assignee.avatarUrl ? (
-                <img
-                  src={assignee.avatarUrl}
-                  alt={assignee.login}
-                  className="w-4 h-4 rounded-full object-cover"
-                />
+          {displayProperties.assignee && (
+            <button
+              ref={(el) => {
+                if (el) assigneeBtnRefs.current.set(issue.projectItemId, el)
+                else assigneeBtnRefs.current.delete(issue.projectItemId)
+              }}
+              type="button"
+              onClick={(e) => openAssigneePicker(issue, e)}
+              className="w-[22px] h-[22px] flex items-center justify-center rounded-full hover:bg-[var(--bg-hover)] shrink-0 transition-colors"
+              title={
+                assignee
+                  ? t('list.assigneeTooltip', { login: assignee.login })
+                  : t('list.unassignedTooltip')
+              }
+            >
+              {assignee ? (
+                assignee.avatarUrl ? (
+                  <img
+                    src={assignee.avatarUrl}
+                    alt={assignee.login}
+                    className="w-4 h-4 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="w-4 h-4 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] text-[9.5px] font-semibold flex items-center justify-center uppercase">
+                    {assignee.login.slice(0, 1)}
+                  </span>
+                )
               ) : (
-                <span className="w-4 h-4 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] text-[9.5px] font-semibold flex items-center justify-center uppercase">
-                  {assignee.login.slice(0, 1)}
-                </span>
-              )
-            ) : (
-              <UnassignedAvatar size={15} />
-            )}
-          </button>
+                <UnassignedAvatar size={15} />
+              )}
+            </button>
+          )}
 
           {displayProperties.updated && (
             <span className="w-[44px] text-right tabular-nums whitespace-nowrap shrink-0">
@@ -745,6 +882,24 @@ export function IssueListView({
                   <StatusIcon statusName={group.label} size={14} />
                 ) : group.kind === 'priority' ? (
                   <PriorityBadge priorityName={group.label} showLabel={false} subtleWhenEmpty />
+                ) : group.kind === 'assignee' ? (
+                  group.avatarUrl ? (
+                    <img
+                      src={group.avatarUrl}
+                      alt={group.label}
+                      className="w-4 h-4 rounded-full object-cover shrink-0"
+                    />
+                  ) : (
+                    <UnassignedAvatar size={14} />
+                  )
+                ) : group.kind === 'agent' ? (
+                  group.agentProvider ? (
+                    <AgentProviderIcon provider={group.agentProvider} size={14} />
+                  ) : (
+                    <Layers className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  )
+                ) : group.kind === 'none' ? (
+                  <Layers className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                 ) : (
                   <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                 )}
@@ -778,7 +933,15 @@ export function IssueListView({
                   const parentKey = `${group.key}:${entry.node.issue.issueId}`
                   const isExpanded = hasChildren && !collapsedParents[parentKey]
                   const sortedChildren = isExpanded
-                    ? [...entry.visibleChildren].sort((a, b) => compareIssues(a, b, ordering))
+                    ? [...entry.visibleChildren].sort((a, b) =>
+                        compareIssuesWithDisplay(
+                          a,
+                          b,
+                          ordering,
+                          orderingDirection,
+                          orderCompletedByRecency
+                        )
+                      )
                     : []
 
                   return (
@@ -808,6 +971,20 @@ export function IssueListView({
           </section>
         )
       })}
+
+      {hiddenByFiltersCount > 0 && (
+        <div className="flex items-center justify-center gap-3 py-5 text-[var(--fs-sm)] text-[var(--text-muted)]">
+          <span>{t('filter.hiddenCount', { count: hiddenByFiltersCount })}</span>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-2 py-0.5 rounded-full hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <span>{t('filter.clearFilters')}</span>
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
 
       {priorityPickerTarget && (
         <PriorityPicker
@@ -880,7 +1057,13 @@ export function IssueListView({
       {subIssuePopoverTarget && (
         <SubIssuePopover
           subIssues={[...subIssuePopoverTarget.subIssues].sort((a, b) =>
-            compareIssues(a, b, ordering)
+            compareIssuesWithDisplay(
+              a,
+              b,
+              ordering,
+              orderingDirection,
+              orderCompletedByRecency
+            )
           )}
           anchorRect={subIssuePopoverTarget.anchorRect}
           isInlineExpanded={!collapsedParents[`${subIssuePopoverTarget.groupKey}:${subIssuePopoverTarget.parentIssue.issueId}`]}

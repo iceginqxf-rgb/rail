@@ -2,8 +2,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
-import { extractAgentSessions } from '../shared/agent-sessions'
+import {
+  extractAgentSessions,
+  extractAgentSessionsFromSignals,
+  mergeAgentSessions
+} from '../shared/agent-sessions'
 import type {
+  AgentSession,
   FontSizePreference,
   GitHubAccount,
   OutboxRecord,
@@ -552,12 +557,43 @@ export class RailDatabase {
 
   // ---- Issues ----
   replaceProjectIssues(projectId: string, issues: RailIssue[]): void {
+    const existingByItemId = new Map<string, { updatedAt: string; sessions: AgentSession[] }>()
+    for (const row of this.queryAll<{
+      project_item_id: string
+      updated_at: string
+      agent_sessions_json: string | null
+    }>(
+      'SELECT project_item_id, updated_at, agent_sessions_json FROM issues WHERE project_id = ? AND pending_sync = 0',
+      [projectId]
+    )) {
+      let sessions: AgentSession[] = []
+      try {
+        const parsed: unknown = row.agent_sessions_json ? JSON.parse(row.agent_sessions_json) : []
+        if (Array.isArray(parsed)) sessions = parsed as AgentSession[]
+      } catch {
+        sessions = []
+      }
+      existingByItemId.set(row.project_item_id, { updatedAt: row.updated_at, sessions })
+    }
+
     // Preserve optimistic local items that haven't synced yet
     this.db.run('DELETE FROM issues WHERE project_id = ? AND pending_sync = 0', [projectId])
 
     for (const issue of issues) {
-      const sessionsJson =
-        issue.agentSessionsJson ?? JSON.stringify(extractAgentSessions(issue.body ?? ''))
+      let incomingSessions: AgentSession[]
+      try {
+        incomingSessions = issue.agentSessionsJson
+          ? (JSON.parse(issue.agentSessionsJson) as AgentSession[])
+          : extractAgentSessions(issue.body ?? '')
+      } catch {
+        incomingSessions = extractAgentSessions(issue.body ?? '')
+      }
+      const prev = existingByItemId.get(issue.projectItemId)
+      const finalSessions =
+        prev && prev.updatedAt === issue.updatedAt
+          ? mergeAgentSessions(incomingSessions, prev.sessions)
+          : incomingSessions
+      const sessionsJson = JSON.stringify(finalSessions)
       this.db.run(
         `INSERT INTO issues(
           project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
@@ -764,13 +800,22 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
-  private refreshIssueAgentSessions(issueId: string): void {
+  private refreshIssueAgentSessions(issueId: string, extraSessions?: AgentSession[]): void {
     const row = this.queryOne<{ body: string }>('SELECT body FROM issues WHERE issue_id = ? LIMIT 1', [
       issueId
     ])
     if (!row) return
-    const commentBodies = this.listIssueComments(issueId).map((c) => c.body)
-    const sessions = extractAgentSessions([row.body ?? '', ...commentBodies])
+    const comments = this.listIssueComments(issueId)
+    const commentBodies = comments.map((c) => c.body)
+    const commentAuthors = comments.map((c) => c.authorLogin)
+    const baseSessions = extractAgentSessionsFromSignals({
+      chunks: [row.body ?? '', ...commentBodies],
+      botLogins: commentAuthors
+    })
+    const sessions =
+      extraSessions && extraSessions.length > 0
+        ? mergeAgentSessions(baseSessions, extraSessions)
+        : baseSessions
     this.db.run('UPDATE issues SET agent_sessions_json = ? WHERE issue_id = ?', [
       JSON.stringify(sessions),
       issueId
@@ -883,7 +928,11 @@ export class RailDatabase {
   }
 
   // ---- Comments ----
-  replaceIssueComments(issueId: string, comments: RailComment[]): void {
+  replaceIssueComments(
+    issueId: string,
+    comments: RailComment[],
+    extraSessions?: AgentSession[]
+  ): void {
     this.db.run('DELETE FROM comments WHERE issue_id = ?', [issueId])
     for (const c of comments) {
       this.db.run(
@@ -893,7 +942,7 @@ export class RailDatabase {
       )
     }
     this.db.run('UPDATE issues SET comments_count = ? WHERE issue_id = ?', [comments.length, issueId])
-    this.refreshIssueAgentSessions(issueId)
+    this.refreshIssueAgentSessions(issueId, extraSessions)
     this.schedulePersist()
   }
 

@@ -4,8 +4,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import {
+  detectAgentFromBotLogin,
   extractAgentSessions,
+  extractAgentSessionsFromSignals,
   formatAgentSessionTitle,
+  mergeAgentSessions,
   normalizeAgentProvider,
   parseCachedAgentSessions,
   sanitizeAgentUrl,
@@ -172,6 +175,72 @@ describe('agent-sessions', () => {
       body: 'https://ampcode.com/threads/T-333'
     }
     expect(parseCachedAgentSessions(withoutCache)[0].provider).toBe('amp')
+  })
+
+  it('detects GitHub Bot logins accurately without matching human usernames', () => {
+    expect(detectAgentFromBotLogin('factory-droid[bot]')).toBe('factory')
+    expect(detectAgentFromBotLogin('copilot-swe-agent[bot]')).toBe('copilot')
+    expect(detectAgentFromBotLogin('devin-ai-integration[bot]')).toBe('devin')
+    expect(detectAgentFromBotLogin('claude[bot]')).toBe('claude')
+    expect(detectAgentFromBotLogin('hermes-agent[bot]')).toBe('hermes')
+    expect(detectAgentFromBotLogin('claude-dev')).toBeNull()
+    expect(detectAgentFromBotLogin('alice')).toBeNull()
+  })
+
+  it('extracts passive agent signals from trailers, footers, and bot authors without overriding structured sessions', () => {
+    const sessions = extractAgentSessionsFromSignals({
+      chunks: [
+        '<!-- rail:agent {"provider":"hermes","status":"idle"} -->\nFix sync',
+        'Summary\n\nCo-authored-by: factory-droid[bot] <factory-droid[bot]@users.noreply.github.com>',
+        'Patch\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nGenerated with [Claude Code]'
+      ],
+      botLogins: ['copilot-swe-agent[bot]', 'hermes-agent[bot]'],
+      commits: [
+        {
+          message: 'feat: polish sync\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>',
+          authorEmail: 'dev@example.com',
+          authorName: 'Alice',
+          authorLogin: 'alice'
+        }
+      ]
+    })
+
+    expect(sessions.find((s) => s.provider === 'hermes')).toMatchObject({
+      provider: 'hermes',
+      source: 'structured',
+      status: 'idle'
+    })
+    expect(sessions.find((s) => s.provider === 'factory')).toMatchObject({
+      provider: 'factory',
+      source: 'trailer'
+    })
+    expect(sessions.find((s) => s.provider === 'claude')).toMatchObject({
+      provider: 'claude',
+      source: 'trailer'
+    })
+    expect(sessions.find((s) => s.provider === 'copilot')).toMatchObject({
+      provider: 'copilot',
+      source: 'bot'
+    })
+    expect(sessions.find((s) => s.provider === 'cursor')).toMatchObject({
+      provider: 'cursor',
+      source: 'trailer'
+    })
+    expect(sessions.filter((s) => s.provider === 'claude')).toHaveLength(1)
+    expect(sessions.filter((s) => s.provider === 'hermes')).toHaveLength(1)
+  })
+
+  it('merges primary and secondary agent sessions without duplicates', () => {
+    const merged = mergeAgentSessions(
+      [{ provider: 'hermes', label: 'Hermes', url: null, status: 'running', source: 'structured' }],
+      [
+        { provider: 'hermes', label: 'Hermes', url: null, status: null, source: 'bot' },
+        { provider: 'factory', label: 'Factory', url: null, status: null, source: 'trailer' }
+      ]
+    )
+    expect(merged).toHaveLength(2)
+    expect(merged[0]).toMatchObject({ provider: 'hermes', source: 'structured', status: 'running' })
+    expect(merged[1]).toMatchObject({ provider: 'factory', source: 'trailer' })
   })
 })
 

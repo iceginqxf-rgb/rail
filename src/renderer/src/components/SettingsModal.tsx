@@ -1,6 +1,6 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { FolderGit2, Palette, Plus, Trash2, Users, X } from 'lucide-react'
-import type { FontSizePreference, ThemePreference } from '../../../shared/types'
+import type { FontSizePreference, GhShimStatus, ThemePreference } from '../../../shared/types'
 import { useI18n, type LanguagePreference } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
@@ -31,8 +31,46 @@ export function SettingsModal({
   const [patInput, setPatInput] = useState('')
   const [patError, setPatError] = useState<string | null>(null)
   const [addingPat, setAddingPat] = useState(false)
+  const [ghShimStatus, setGhShimStatus] = useState<GhShimStatus | null>(null)
+  const [ghShimBusy, setGhShimBusy] = useState(false)
+
+  useEffect(() => {
+    if (!settingsOpen) return
+    let cancelled = false
+    void window.rail
+      .getGhShimStatus()
+      .then((st) => {
+        if (!cancelled) setGhShimStatus(st)
+      })
+      .catch(() => {
+        // ignore if unsupported
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [settingsOpen])
 
   if (!settingsOpen || !snapshot) return null
+
+  const handleInstallGhShim = async (): Promise<void> => {
+    setGhShimBusy(true)
+    try {
+      const next = await window.rail.installGhShim()
+      setGhShimStatus(next)
+    } finally {
+      setGhShimBusy(false)
+    }
+  }
+
+  const handleUninstallGhShim = async (): Promise<void> => {
+    setGhShimBusy(true)
+    try {
+      const next = await window.rail.uninstallGhShim()
+      setGhShimStatus(next)
+    } finally {
+      setGhShimBusy(false)
+    }
+  }
 
   const { accounts, projects, repos, settings } = snapshot
 
@@ -327,6 +365,85 @@ export function SettingsModal({
                       <option value={60}>{t('settings.sync60s')}</option>
                     </select>
                   </div>
+
+                  {ghShimStatus?.supported && (
+                    <div
+                      className={`py-3.5 flex ${
+                        compact
+                          ? 'flex-col items-stretch gap-2.5'
+                          : 'py-4 items-center justify-between gap-4'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                          {t('settings.ghShimTitle')}
+                        </div>
+                        <div className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                          {t('settings.ghShimDesc')}
+                        </div>
+                        {ghShimStatus.installed && (
+                          <div className="text-[11px] text-[var(--text-secondary)] mt-1 font-mono truncate">
+                            {t('settings.ghShimHint', { path: ghShimStatus.shimPath })}
+                          </div>
+                        )}
+                        {ghShimStatus.error && (
+                          <div className="text-[11px] text-red-500 mt-1">{ghShimStatus.error}</div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!ghShimStatus.realGhPath ? (
+                          <span className="px-2.5 py-1 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)]">
+                            {t('settings.ghShimNoGh')}
+                          </span>
+                        ) : ghShimStatus.installed &&
+                          ghShimStatus.upToDate &&
+                          ghShimStatus.shellConfigured ? (
+                          <>
+                            <span className="px-2 py-1 rounded-[6px] bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[11.5px] font-medium">
+                              {t('settings.ghShimActive')}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={ghShimBusy}
+                              onClick={() => void handleUninstallGhShim()}
+                              className="h-[30px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] disabled:opacity-50 transition-colors"
+                            >
+                              {t('settings.ghShimDisable')}
+                            </button>
+                          </>
+                        ) : ghShimStatus.installed ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={ghShimBusy}
+                              onClick={() => void handleInstallGhShim()}
+                              className="h-[30px] px-3 rounded-[7px] bg-[#5E6AD2] hover:bg-[#525EC4] text-white text-[12px] font-medium disabled:opacity-50 transition-colors"
+                            >
+                              {t('settings.ghShimUpdate')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={ghShimBusy}
+                              onClick={() => void handleUninstallGhShim()}
+                              className="h-[30px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] disabled:opacity-50 transition-colors"
+                            >
+                              {t('settings.ghShimDisable')}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={ghShimBusy}
+                            onClick={() => void handleInstallGhShim()}
+                            className="h-[30px] px-3 rounded-[7px] bg-[#5E6AD2] hover:bg-[#525EC4] text-white text-[12px] font-medium disabled:opacity-50 transition-colors"
+                          >
+                            {t('settings.ghShimEnable')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

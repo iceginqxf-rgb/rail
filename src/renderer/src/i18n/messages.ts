@@ -474,6 +474,23 @@ export const MESSAGES = {
   'settings.sync25s': { zh: '每 25 秒', en: 'Every 25s' },
   'settings.sync45s': { zh: '每 45 秒', en: 'Every 45s' },
   'settings.sync60s': { zh: '每 60 秒', en: 'Every 60s' },
+  'settings.ghShimTitle': {
+    zh: '自动追踪 Agent 来源 (gh 透明打标)',
+    en: 'Auto Agent Attribution (gh shim)'
+  },
+  'settings.ghShimDesc': {
+    zh: '在 ~/.rail/bin/gh 注入轻量包装层，识别本地编码 Agent 并自动补全来源标记（人类终端调用零改动）。',
+    en: 'Installs a transparent ~/.rail/bin/gh wrapper that auto-tags local coding agents without touching human CLI calls.'
+  },
+  'settings.ghShimHint': {
+    zh: '已接入：{path}（新开的 Agent 会话会自动生效）',
+    en: 'Shim path: {path} (new agent sessions pick it up automatically)'
+  },
+  'settings.ghShimActive': { zh: '已启用', en: 'Enabled' },
+  'settings.ghShimEnable': { zh: '一键启用', en: 'Enable' },
+  'settings.ghShimUpdate': { zh: '修复 / 更新', en: 'Repair / Update' },
+  'settings.ghShimDisable': { zh: '停用', en: 'Disable' },
+  'settings.ghShimNoGh': { zh: '未检测到 gh CLI', en: 'gh CLI not found' },
   'settings.accountsTitle': { zh: 'GitHub 账号与看板模板', en: 'GitHub Accounts & Templates' },
   'settings.accountsDesc': {
     zh: '管理已接入的 GitHub 账号，并指定新建项目时沿用的看板列模板。',

@@ -117,6 +117,8 @@ Rail renders crisp full-color / adaptive brand badges and live status dots direc
   Append a new comment containing `<!-- rail:agent ... -->` with the same `url` or `provider` + `session`; Rail lets newer comments supersede older statuses for that session.
 - **Zero-Config URL Fallback**:
   Even without the HTML comment, plain URLs matching `ampcode.com/threads/...`, `claude.ai/code/...`, `chatgpt.com/codex/tasks/...`, `cursor.com/agents/...`, `app.devin.ai/sessions/...`, `app.factory.ai/sessions/...`, or GitHub Copilot task URLs are auto-detected.
+- **Prefer Local `gh` CLI Over PAT-Based GitHub MCP When Creating/Commenting**:
+  When running locally and both `gh` CLI and a PAT-based GitHub MCP server are available, prefer `gh` CLI (`gh issue create/comment/edit/close`, `gh pr create/comment`) over unattributed MCP calls so Rail's local `gh` shim can deterministically preserve your agent attribution badge even across long-session compaction (still include explicit `<!-- rail:agent ... -->` comments whenever you have a session ID or URL).
 
 ---
 

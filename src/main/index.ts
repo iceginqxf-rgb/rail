@@ -17,6 +17,7 @@ import type {
   UpdateIssueStatusInput
 } from '../shared/types'
 import { RailDatabase } from './db'
+import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
 import { RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
 
@@ -250,6 +251,10 @@ function registerIpc(): void {
   ipcMain.handle('rail:dock-request-ax', () => {
     return dockManager?.requestAccessibility() ?? null
   })
+
+  ipcMain.handle('rail:get-gh-shim-status', () => getGhShimStatus())
+  ipcMain.handle('rail:install-gh-shim', () => installGhShim())
+  ipcMain.handle('rail:uninstall-gh-shim', () => uninstallGhShim())
 }
 
 void app.whenReady().then(async () => {

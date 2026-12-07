@@ -1,5 +1,9 @@
-import { extractAgentSessions } from '../shared/agent-sessions'
+import {
+  extractAgentSessionsFromSignals,
+  type CommitAttributionSignal
+} from '../shared/agent-sessions'
 import type {
+  AgentSession,
   ProjectField,
   ProjectFieldOption,
   PullRequestMergeMethod,
@@ -229,47 +233,99 @@ export async function fetchProjectItems(
   let hasNextPage = true
   let cursor: string | null = null
 
-  while (hasNextPage) {
-    const data: {
-      node: {
-        items?: {
-          pageInfo: { hasNextPage: boolean; endCursor: string | null }
-          nodes: Array<{
-            id: string
-            updatedAt: string
-            fieldValues: {
-              nodes: Array<{
-                name?: string
-                optionId?: string
-                field?: { id?: string; name?: string } | null
+  interface ProjectItemsResponse {
+    node: {
+      items?: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null }
+        nodes: Array<{
+          id: string
+          updatedAt: string
+          fieldValues: {
+            nodes: Array<{
+              name?: string
+              optionId?: string
+              field?: { id?: string; name?: string } | null
+            } | null>
+          }
+          content: {
+            __typename?: string
+            id?: string
+            number?: number
+            title?: string
+            body?: string | null
+            url?: string
+            state?: 'OPEN' | 'CLOSED'
+            stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null
+            updatedAt?: string
+            author?: { login?: string | null } | null
+            repository?: { id: string; nameWithOwner: string }
+            parent?: { id: string } | null
+            subIssuesSummary?: { total: number; completed: number } | null
+            comments?: {
+              totalCount: number
+              nodes?: Array<{
+                body?: string | null
+                author?: { login?: string | null } | null
               } | null>
             }
-            content: {
-              __typename?: string
-              id?: string
-              number?: number
-              title?: string
-              body?: string | null
-              url?: string
-              state?: 'OPEN' | 'CLOSED'
-              stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null
-              updatedAt?: string
-              repository?: { id: string; nameWithOwner: string }
-              parent?: { id: string } | null
-              subIssuesSummary?: { total: number; completed: number } | null
-              comments?: {
-                totalCount: number
-                nodes?: Array<{ body?: string | null } | null>
-              }
-              labels?: { nodes: Array<{ name: string; color: string } | null> }
-              assignees?: { nodes: Array<{ login: string; avatarUrl: string } | null> }
+            closedByPullRequestsReferences?: {
+              nodes?: Array<{
+                url?: string | null
+                body?: string | null
+                author?: { login?: string | null } | null
+                commits?: {
+                  nodes?: Array<{
+                    commit?: {
+                      message?: string | null
+                      author?: {
+                        email?: string | null
+                        name?: string | null
+                        user?: { login?: string | null } | null
+                      } | null
+                    } | null
+                  } | null>
+                } | null
+              } | null>
             } | null
-          } | null>
-        }
-      } | null
-    } = await graphqlRequest(
-      token,
-      `query($projectId: ID!, $cursor: String) {
+            labels?: { nodes: Array<{ name: string; color: string } | null> }
+            assignees?: { nodes: Array<{ login: string; avatarUrl: string } | null> }
+          } | null
+        } | null>
+      }
+    } | null
+  }
+
+  let useExtendedPrQuery = true
+
+  while (hasNextPage) {
+    let data: ProjectItemsResponse
+    const prAttributionSelection = useExtendedPrQuery
+      ? `closedByPullRequestsReferences(first: 5) {
+                      nodes {
+                        url
+                        body
+                        author {
+                          login
+                        }
+                        commits(last: 5) {
+                          nodes {
+                            commit {
+                              message
+                              author {
+                                email
+                                name
+                                user {
+                                  login
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }`
+      : ''
+
+    const buildQuery = (extraPrSelection: string): string => `query($projectId: ID!, $cursor: String) {
         node(id: $projectId) {
           ... on ProjectV2 {
             items(first: 100, after: $cursor) {
@@ -305,6 +361,9 @@ export async function fetchProjectItems(
                     state
                     stateReason
                     updatedAt
+                    author {
+                      login
+                    }
                     repository {
                       id
                       nameWithOwner
@@ -320,8 +379,12 @@ export async function fetchProjectItems(
                       totalCount
                       nodes {
                         body
+                        author {
+                          login
+                        }
                       }
                     }
+                    ${extraPrSelection}
                     labels(first: 10) {
                       nodes {
                         name
@@ -340,9 +403,22 @@ export async function fetchProjectItems(
             }
           }
         }
-      }`,
-      { projectId, cursor }
-    )
+      }`
+
+    try {
+      data = await graphqlRequest<ProjectItemsResponse>(
+        token,
+        buildQuery(prAttributionSelection),
+        { projectId, cursor }
+      )
+    } catch (err) {
+      if (!useExtendedPrQuery) throw err
+      useExtendedPrQuery = false
+      data = await graphqlRequest<ProjectItemsResponse>(token, buildQuery(''), {
+        projectId,
+        cursor
+      })
+    }
 
     const items = data.node?.items
     if (!items) break
@@ -379,7 +455,32 @@ export async function fetchProjectItems(
       const recentCommentBodies = (c.comments?.nodes ?? [])
         .map((n) => n?.body ?? '')
         .filter(Boolean)
-      const agentSessions = extractAgentSessions([c.body ?? '', ...recentCommentBodies])
+      const botLogins: Array<string | null | undefined> = [
+        c.author?.login,
+        ...(c.comments?.nodes ?? []).map((n) => n?.author?.login)
+      ]
+      const prBodies: string[] = []
+      const prCommits: CommitAttributionSignal[] = []
+      for (const pr of c.closedByPullRequestsReferences?.nodes ?? []) {
+        if (!pr) continue
+        if (pr.body) prBodies.push(pr.body)
+        if (pr.author?.login) botLogins.push(pr.author.login)
+        for (const cmNode of pr.commits?.nodes ?? []) {
+          const cm = cmNode?.commit
+          if (!cm) continue
+          prCommits.push({
+            message: cm.message,
+            authorEmail: cm.author?.email,
+            authorName: cm.author?.name,
+            authorLogin: cm.author?.user?.login
+          })
+        }
+      }
+      const agentSessions = extractAgentSessionsFromSignals({
+        chunks: [c.body ?? '', ...recentCommentBodies, ...prBodies],
+        botLogins,
+        commits: prCommits
+      })
 
       issues.push({
         projectItemId: item.id,
@@ -430,6 +531,7 @@ interface RawTimelineNode {
     id?: string
     number?: number
     title?: string
+    body?: string | null
     url?: string
     state?: 'OPEN' | 'CLOSED' | 'MERGED'
     isDraft?: boolean
@@ -446,6 +548,12 @@ interface RawTimelineNode {
     commits?: {
       nodes: Array<{
         commit?: {
+          message?: string | null
+          author?: {
+            email?: string | null
+            name?: string | null
+            user?: { login?: string | null } | null
+          } | null
           statusCheckRollup?: {
             state?: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' | null
           } | null
@@ -456,8 +564,14 @@ interface RawTimelineNode {
   commit?: {
     oid?: string
     abbreviatedOid?: string
+    message?: string | null
     messageHeadline?: string
     commitUrl?: string
+    author?: {
+      email?: string | null
+      name?: string | null
+      user?: { login?: string | null } | null
+    } | null
   } | null
   previousTitle?: string | null
   currentTitle?: string | null
@@ -587,6 +701,7 @@ export async function fetchIssueDetails(
   comments: RailComment[]
   events: RailTimelineEvent[]
   linkedPrs: RailLinkedPR[]
+  detectedSessions: AgentSession[]
 }> {
   interface IssueDetailsResponse {
     node: {
@@ -705,6 +820,7 @@ export async function fetchIssueDetails(
                       id
                       number
                       title
+                      body
                       url
                       state
                       isDraft
@@ -718,9 +834,15 @@ export async function fetchIssueDetails(
                       reviewDecision
                       mergedAt
                       author { login avatarUrl }
-                      commits(last: 1) {
+                      commits(last: 8) {
                         nodes {
                           commit {
+                            message
+                            author {
+                              email
+                              name
+                              user { login }
+                            }
                             statusCheckRollup {
                               state
                             }
@@ -737,8 +859,14 @@ export async function fetchIssueDetails(
                   commit {
                     oid
                     abbreviatedOid
+                    message
                     messageHeadline
                     commitUrl
+                    author {
+                      email
+                      name
+                      user { login }
+                    }
                   }
                 }
                 ... on RenamedTitleEvent {
@@ -808,6 +936,13 @@ export async function fetchIssueDetails(
   }
 
   const prMap = new Map<string, RailLinkedPR>()
+  const extraChunks: string[] = []
+  const botLogins: Array<string | null | undefined> = [
+    data.node?.author?.login,
+    ...comments.map((c) => c.authorLogin)
+  ]
+  const commitSignals: CommitAttributionSignal[] = []
+
   for (const rawNode of data.node?.timelineItems?.nodes ?? []) {
     if (!rawNode) continue
     const mapped = mapTimelineNode(rawNode)
@@ -817,7 +952,21 @@ export async function fetchIssueDetails(
       const src = rawNode.source
       if (src?.__typename === 'PullRequest' && src.id) {
         const prId = src.id
-        const rollupState = src.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null
+        const commitNodes = src.commits?.nodes ?? []
+        const lastCommit = commitNodes[commitNodes.length - 1]?.commit
+        const rollupState = lastCommit?.statusCheckRollup?.state ?? null
+        if (src.body) extraChunks.push(src.body)
+        if (src.author?.login) botLogins.push(src.author.login)
+        for (const cmNode of commitNodes) {
+          const cm = cmNode?.commit
+          if (!cm) continue
+          commitSignals.push({
+            message: cm.message,
+            authorEmail: cm.author?.email,
+            authorName: cm.author?.name,
+            authorLogin: cm.author?.user?.login
+          })
+        }
         prMap.set(prId, {
           id: prId,
           number: src.number ?? 0,
@@ -839,8 +988,21 @@ export async function fetchIssueDetails(
           mergedAt: src.mergedAt ?? null
         })
       }
+    } else if (rawNode.__typename === 'ReferencedEvent' && rawNode.commit) {
+      commitSignals.push({
+        message: rawNode.commit.message ?? rawNode.commit.messageHeadline,
+        authorEmail: rawNode.commit.author?.email,
+        authorName: rawNode.commit.author?.name,
+        authorLogin: rawNode.commit.author?.user?.login
+      })
     }
   }
+
+  const detectedSessions = extractAgentSessionsFromSignals({
+    chunks: [data.node?.body ?? '', ...comments.map((c) => c.body), ...extraChunks],
+    botLogins,
+    commits: commitSignals
+  })
 
   const stateRank = (s: RailLinkedPR['state']): number =>
     s === 'OPEN' ? 0 : s === 'MERGED' ? 1 : 2
@@ -854,7 +1016,8 @@ export async function fetchIssueDetails(
     body: data.node?.body ?? '',
     comments,
     events,
-    linkedPrs
+    linkedPrs,
+    detectedSessions
   }
 }
 

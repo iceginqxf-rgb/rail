@@ -8,7 +8,8 @@ import {
   formatAgentSessionTitle,
   normalizeAgentProvider,
   parseCachedAgentSessions,
-  sanitizeAgentUrl
+  sanitizeAgentUrl,
+  selectDisplayAgentBadges
 } from '../src/shared/agent-sessions'
 import type { RailIssue } from '../src/shared/types'
 
@@ -20,6 +21,11 @@ describe('agent-sessions', () => {
     expect(normalizeAgentProvider('openai_codex')).toBe('codex')
     expect(normalizeAgentProvider('github-copilot')).toBe('copilot')
     expect(normalizeAgentProvider('agy')).toBe('antigravity')
+    expect(normalizeAgentProvider('hermes')).toBe('hermes')
+    expect(normalizeAgentProvider('hermes-agent')).toBe('hermes')
+    expect(normalizeAgentProvider('factory')).toBe('factory')
+    expect(normalizeAgentProvider('factory-ai')).toBe('factory')
+    expect(normalizeAgentProvider('droid')).toBe('factory')
     expect(normalizeAgentProvider('unknown-bot')).toBe('generic')
   })
 
@@ -93,15 +99,57 @@ describe('agent-sessions', () => {
       '<!-- rail:agent {"provider":"amp","url":"https://ampcode.com/threads/T-200","status":"running"} -->',
       'Thread: https://ampcode.com/threads/T-200',
       'Ref Cursor: https://cursor.com/agents/bc-1234',
-      'Ref Devin: https://app.devin.ai/sessions/dev-999'
+      'Ref Devin: https://app.devin.ai/sessions/dev-999',
+      'Ref Factory: https://app.factory.ai/sessions/fac-777'
     ].join('\n')
 
     const sessions = extractAgentSessions(body)
-    expect(sessions).toHaveLength(3)
-    expect(sessions.map((s) => s.provider)).toEqual(['amp', 'cursor', 'devin'])
+    expect(sessions).toHaveLength(4)
+    expect(sessions.map((s) => s.provider)).toEqual(['amp', 'cursor', 'devin', 'factory'])
     expect(sessions[0].source).toBe('structured')
     expect(sessions[1].source).toBe('url')
+    expect(sessions[3].source).toBe('url')
     expect(formatAgentSessionTitle(sessions[1])).toBe('Cursor · bc-1234')
+    expect(formatAgentSessionTitle(sessions[3])).toBe('Factory · fac-777')
+  })
+
+  it('keeps Hermes creator and Factory developer sessions distinct without URLs and selects side-by-side badges', () => {
+    const body = '<!-- rail:agent {"provider":"hermes","status":"idle"} -->'
+    const comments = [
+      '<!-- rail:agent {"provider":"factory","status":"running"} -->',
+      '<!-- rail:agent {"provider":"custom-planner","label":"PlannerBot"} -->',
+      '<!-- rail:agent {"provider":"custom-qa","label":"QABot"} -->'
+    ]
+    const sessions = extractAgentSessions([body, ...comments])
+
+    // Running Factory comes first, followed by Planner/QA generics (non-overwriting) and Hermes
+    expect(sessions[0]).toMatchObject({ provider: 'factory', label: 'Factory', status: 'running' })
+    expect(sessions.some((s) => s.provider === 'hermes' && s.label === 'Hermes')).toBe(true)
+    expect(sessions.some((s) => s.provider === 'generic' && s.label === 'PlannerBot')).toBe(true)
+    expect(sessions.some((s) => s.provider === 'generic' && s.label === 'QABot')).toBe(true)
+
+    // Side-by-side badge selection: up to 2 distinct providers, deduplicating same provider
+    const pair = selectDisplayAgentBadges([
+      { provider: 'factory', label: 'Factory', url: null, status: 'running', source: 'structured' },
+      { provider: 'hermes', label: 'Hermes', url: null, status: 'idle', source: 'structured' }
+    ])
+    expect(pair.visible.map((s) => s.provider)).toEqual(['factory', 'hermes'])
+    expect(pair.extraCount).toBe(0)
+
+    const sameProvider = selectDisplayAgentBadges([
+      { provider: 'amp', label: 'Amp', url: 'https://ampcode.com/threads/T-1', source: 'structured' },
+      { provider: 'amp', label: 'Amp', url: 'https://ampcode.com/threads/T-2', source: 'structured' }
+    ])
+    expect(sameProvider.visible).toHaveLength(1)
+    expect(sameProvider.extraCount).toBe(1)
+
+    const threeDistinct = selectDisplayAgentBadges([
+      { provider: 'factory', label: 'Factory', url: null, status: 'running', source: 'structured' },
+      { provider: 'hermes', label: 'Hermes', url: null, status: 'idle', source: 'structured' },
+      { provider: 'codex', label: 'Codex', url: null, status: 'done', source: 'structured' }
+    ])
+    expect(threeDistinct.visible.map((s) => s.provider)).toEqual(['factory', 'hermes'])
+    expect(threeDistinct.extraCount).toBe(1)
   })
 
   it('parses cached JSON when present or falls back to body parsing', () => {

@@ -20,6 +20,14 @@ export const AGENT_PROVIDER_META: Record<
   trae: { label: 'Trae', aliases: ['trae'] },
   goose: { label: 'Goose', aliases: ['goose', 'codename-goose'] },
   manus: { label: 'Manus', aliases: ['manus'] },
+  hermes: {
+    label: 'Hermes',
+    aliases: ['hermes', 'hermes-agent', 'hermesagent', 'nous-hermes']
+  },
+  factory: {
+    label: 'Factory',
+    aliases: ['factory', 'factory-ai', 'droid', 'factory-droid']
+  },
   generic: { label: 'Agent', aliases: ['agent', 'generic'] }
 }
 
@@ -41,7 +49,9 @@ const ALLOWED_URL_PROTOCOLS = new Set([
   'windsurf:',
   'antigravity:',
   'claude:',
-  'vscode:'
+  'vscode:',
+  'hermes:',
+  'factory:'
 ])
 
 export function normalizeAgentProvider(raw: string | undefined | null): AgentProviderId {
@@ -98,12 +108,21 @@ const URL_MATCHERS: Array<{ provider: AgentProviderId; regex: RegExp }> = [
   {
     provider: 'copilot',
     regex: /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/tasks\/[A-Za-z0-9_-]+/g
+  },
+  {
+    provider: 'factory',
+    regex: /https:\/\/app\.factory\.ai\/(?:sessions|droids|tasks)\/[A-Za-z0-9_-]+/g
   }
 ]
 
-function sessionDedupKey(session: Pick<AgentSession, 'provider' | 'url' | 'sessionId'>): string {
+function sessionDedupKey(
+  session: Pick<AgentSession, 'provider' | 'label' | 'url' | 'sessionId'>
+): string {
   if (session.url) return `url:${session.url}`
   if (session.sessionId) return `sid:${session.provider}:${session.sessionId.trim()}`
+  if (session.provider === 'generic') {
+    return `prov:generic:${session.label.trim().toLowerCase()}`
+  }
   return `prov:${session.provider}`
 }
 
@@ -261,4 +280,28 @@ export function formatAgentSessionTitle(session: AgentSession): string {
     return `${session.label} · ${session.space}`
   }
   return session.label
+}
+
+/** Select up to `maxVisible` distinct agent providers for side-by-side badges and fold extras into `+N`. */
+export function selectDisplayAgentBadges(
+  sessions: AgentSession[],
+  maxVisible = 2
+): { visible: AgentSession[]; extraCount: number } {
+  if (sessions.length === 0 || maxVisible <= 0) {
+    return { visible: [], extraCount: sessions.length }
+  }
+  const visible: AgentSession[] = []
+  const seenBuckets = new Set<string>()
+  for (const s of sessions) {
+    const bucket =
+      s.provider === 'generic' ? `generic:${s.label.trim().toLowerCase()}` : s.provider
+    if (seenBuckets.has(bucket)) continue
+    seenBuckets.add(bucket)
+    visible.push(s)
+    if (visible.length >= maxVisible) break
+  }
+  return {
+    visible,
+    extraCount: Math.max(0, sessions.length - visible.length)
+  }
 }

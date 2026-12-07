@@ -7,15 +7,17 @@ import codexColorUrl from '@lobehub/icons-static-svg/icons/codex-color.svg'
 import copilotMonoUrl from '@lobehub/icons-static-svg/icons/githubcopilot.svg'
 import cursorMonoUrl from '@lobehub/icons-static-svg/icons/cursor.svg'
 import devinMonoUrl from '../assets/agent-icons/devin.svg'
+import factoryMonoUrl from '../assets/agent-icons/factory.svg'
 import geminiColorUrl from '@lobehub/icons-static-svg/icons/geminicli-color.svg'
 import gooseMonoUrl from '@lobehub/icons-static-svg/icons/goose.svg'
+import hermesMonoUrl from '@lobehub/icons-static-svg/icons/hermesagent.svg'
 import kiroColorUrl from '@lobehub/icons-static-svg/icons/kiro-color.svg'
 import manusMonoUrl from '@lobehub/icons-static-svg/icons/manus.svg'
 import opencodeMonoUrl from '@lobehub/icons-static-svg/icons/opencode.svg'
 import roocodeMonoUrl from '@lobehub/icons-static-svg/icons/roocode.svg'
 import traeColorUrl from '@lobehub/icons-static-svg/icons/trae-color.svg'
 import windsurfMonoUrl from '@lobehub/icons-static-svg/icons/windsurf.svg'
-import { formatAgentSessionTitle } from '../../../shared/agent-sessions'
+import { formatAgentSessionTitle, selectDisplayAgentBadges } from '../../../shared/agent-sessions'
 import type { AgentProviderId, AgentSession, AgentSessionStatus } from '../../../shared/types'
 import { useI18n } from '../i18n'
 
@@ -41,7 +43,9 @@ const PROVIDER_ICONS: Partial<Record<AgentProviderId, IconSpec>> = {
   cline: { url: clineMonoUrl, mode: 'mono' },
   roocode: { url: roocodeMonoUrl, mode: 'mono' },
   goose: { url: gooseMonoUrl, mode: 'mono' },
-  manus: { url: manusMonoUrl, mode: 'mono' }
+  manus: { url: manusMonoUrl, mode: 'mono' },
+  hermes: { url: hermesMonoUrl, mode: 'mono' },
+  factory: { url: factoryMonoUrl, mode: 'mono' }
 }
 
 export function AgentProviderIcon({
@@ -205,6 +209,36 @@ export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: P
   return (
     <span className={compactClass} title={titleText}>
       {content}
+    </span>
+  )
+}
+
+/** Render up to `maxVisible` distinct collaborating agent pills side-by-side in list or board views. */
+export function AgentSessionBadges({
+  sessions,
+  variant,
+  maxVisible = 2,
+  onOpen
+}: {
+  sessions: AgentSession[]
+  variant: 'list' | 'board'
+  maxVisible?: number
+  onOpen?: (url: string) => void
+}) {
+  const { visible, extraCount } = selectDisplayAgentBadges(sessions, maxVisible)
+  if (visible.length === 0) return null
+
+  return (
+    <span className="inline-flex items-center gap-1 shrink-0">
+      {visible.map((session, idx) => (
+        <AgentSessionPill
+          key={`${session.provider}:${session.sessionId ?? session.url ?? session.label}:${idx}`}
+          session={session}
+          extraCount={idx === visible.length - 1 ? extraCount : 0}
+          variant={variant}
+          onOpen={onOpen}
+        />
+      ))}
     </span>
   )
 }

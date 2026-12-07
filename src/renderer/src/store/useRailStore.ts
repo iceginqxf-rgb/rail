@@ -239,6 +239,7 @@ interface RailState {
   workflowSyncByProjectId: Record<string, ProjectWorkflowSyncStatus>
   workflowSyncBusyByProjectId: Record<string, 'checking' | 'setting_up' | undefined>
   workflowSyncErrorByProjectId: Record<string, string | null>
+  toastMessage: string | null
 
   // Modals
   createIssueOpen: boolean
@@ -341,7 +342,10 @@ interface RailState {
   setCreateProjectOpen: (open: boolean) => void
   setSettingsOpen: (open: boolean) => void
   setCommandPaletteOpen: (open: boolean) => void
+  showToast: (message: string) => void
 }
+
+let toastTimer: number | null = null
 
 export const useRailStore = create<RailState>((set, get) => ({
   snapshot: null,
@@ -376,6 +380,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   workflowSyncByProjectId: {},
   workflowSyncBusyByProjectId: {},
   workflowSyncErrorByProjectId: {},
+  toastMessage: null,
 
   createIssueOpen: false,
   createIssueDefaultStatus: null,
@@ -769,6 +774,17 @@ export const useRailStore = create<RailState>((set, get) => ({
   setLanguage: (language) => {
     saveLanguagePreference(language)
     set({ language })
+  },
+
+  showToast: (message) => {
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer)
+    }
+    set({ toastMessage: message })
+    toastTimer = window.setTimeout(() => {
+      toastTimer = null
+      set({ toastMessage: null })
+    }, 1800)
   },
 
   toggleFavorite: async (projectId) => {

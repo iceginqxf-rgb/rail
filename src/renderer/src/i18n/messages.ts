@@ -595,7 +595,14 @@ export const MESSAGES = {
   'agent.idle': { zh: '等待中', en: 'Idle' },
   'agent.done': { zh: '已完成', en: 'Done' },
   'agent.openSession': { zh: '打开 {label}{suffix}', en: 'Open {label}{suffix}' },
-  'agent.statusSuffix': { zh: '（{status}）', en: ' ({status})' }
+  'agent.statusSuffix': { zh: '（{status}）', en: ' ({status})' },
+
+  // Context Menu & Toast
+  'contextMenu.copyLink': { zh: '复制链接', en: 'Copy link' },
+  'contextMenu.copyForAgent': { zh: '复制给 Agent', en: 'Copy for Agent' },
+  'contextMenu.openInGithub': { zh: '在 GitHub 中打开', en: 'Open in GitHub' },
+  'toast.copiedLink': { zh: '已复制任务链接', en: 'Copied issue link' },
+  'toast.copiedForAgent': { zh: '已复制给 Agent', en: 'Copied prompt for Agent' }
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

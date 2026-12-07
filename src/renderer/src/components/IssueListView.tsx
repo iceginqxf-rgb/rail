@@ -24,6 +24,7 @@ import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { AgentProviderIcon, AgentSessionBadges } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
+import { IssueContextMenu } from './IssueContextMenu'
 import { PriorityPicker } from './PriorityPicker'
 import { StatusHoverTooltip, StatusPicker } from './StatusPicker'
 import { SubIssuePopover } from './SubIssuePopover'
@@ -120,6 +121,10 @@ export function IssueListView({
   const [statusHoverTarget, setStatusHoverTarget] = useState<{
     issue: RailIssue
     anchorRect: DOMRect
+  } | null>(null)
+  const [contextMenuTarget, setContextMenuTarget] = useState<{
+    issue: RailIssue
+    position: { x: number; y: number }
   } | null>(null)
 
   const hoverTimerRef = useRef<number | null>(null)
@@ -609,6 +614,16 @@ export function IssueListView({
       <div
         key={`${opts.groupKey}-${opts.dimmed ? 'ctx-' : ''}${issue.projectItemId}`}
         onClick={() => selectIssue(issue.projectItemId)}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          clearHoverTooltip()
+          setStatusPickerTarget(null)
+          setPriorityPickerTarget(null)
+          setAssigneePickerTarget(null)
+          setSubIssuePopoverTarget(null)
+          setContextMenuTarget({ issue, position: { x: e.clientX, y: e.clientY } })
+        }}
         onMouseEnter={() => {
           hoveredRowIssueRef.current = issue
         }}
@@ -1074,6 +1089,14 @@ export function IssueListView({
           }
           onClose={() => setSubIssuePopoverTarget(null)}
           onSelectSubIssue={(sub) => selectIssue(sub.projectItemId)}
+        />
+      )}
+
+      {contextMenuTarget && (
+        <IssueContextMenu
+          issue={contextMenuTarget.issue}
+          position={contextMenuTarget.position}
+          onClose={() => setContextMenuTarget(null)}
         />
       )}
     </div>

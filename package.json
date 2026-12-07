@@ -1,7 +1,7 @@
 {
   "name": "rail",
   "productName": "Rail",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "The bridge between humans and AI agents — a local-first, Linear-inspired macOS workspace backed by GitHub Projects v2 to keep long-horizon agentic development in flow.",
   "license": "MIT",
   "homepage": "https://github.com/iceginqxf-rgb/rail",

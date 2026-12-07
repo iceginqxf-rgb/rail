@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import {
+  correlateCloseEventsWithComments,
   detectAgentFromBotLogin,
   extractAgentSessions,
   extractAgentSessionsFromSignals,
+  extractCommentAgentSessions,
   formatAgentSessionTitle,
   mergeAgentSessions,
   normalizeAgentProvider,
@@ -14,7 +16,7 @@ import {
   sanitizeAgentUrl,
   selectDisplayAgentBadges
 } from '../src/shared/agent-sessions'
-import type { RailIssue } from '../src/shared/types'
+import type { RailComment, RailIssue, RailTimelineEvent } from '../src/shared/types'
 
 describe('agent-sessions', () => {
   it('normalizes provider aliases and falls back to generic cleanly', () => {
@@ -241,6 +243,120 @@ describe('agent-sessions', () => {
     expect(merged).toHaveLength(2)
     expect(merged[0]).toMatchObject({ provider: 'hermes', source: 'structured', status: 'running' })
     expect(merged[1]).toMatchObject({ provider: 'factory', source: 'trailer' })
+  })
+
+  it('extracts per-comment agent sessions from markers, URLs, trailers, and bot logins', () => {
+    expect(
+      extractCommentAgentSessions({
+        authorLogin: 'alice',
+        body: 'Done!\n\n<!-- rail:agent {"provider":"codex","status":"running","session":"cx-10"} -->'
+      })
+    ).toMatchObject([
+      { provider: 'codex', label: 'Codex', status: 'running', sessionId: 'cx-10', source: 'structured' }
+    ])
+
+    expect(
+      extractCommentAgentSessions({
+        authorLogin: 'claude[bot]',
+        body: 'Review looks good\nhttps://ampcode.com/threads/T-55\n\nGenerated with [Factory Droid]'
+      }).map((s) => ({ provider: s.provider, source: s.source }))
+    ).toEqual([
+      { provider: 'amp', source: 'url' },
+      { provider: 'claude', source: 'bot' },
+      { provider: 'factory', source: 'trailer' }
+    ])
+
+    expect(
+      extractCommentAgentSessions({
+        authorLogin: 'alice',
+        body: 'LGTM, ship it!'
+      })
+    ).toEqual([])
+  })
+
+  it('correlates closed events with same-actor done or bot comments within 15s', () => {
+    const baseComment = (overrides: Partial<RailComment>): RailComment => ({
+      id: 'C_1',
+      issueId: 'I_1',
+      authorLogin: 'alice',
+      authorAvatarUrl: '',
+      body: '',
+      url: '',
+      createdAt: '2026-12-08T01:00:00Z',
+      updatedAt: '2026-12-08T01:00:00Z',
+      ...overrides
+    })
+
+    const baseEvent = (overrides: Partial<RailTimelineEvent>): RailTimelineEvent => ({
+      id: 'E_1',
+      kind: 'closed',
+      actorLogin: 'alice',
+      actorAvatarUrl: '',
+      summary: 'closed as completed',
+      createdAt: '2026-12-08T01:00:05Z',
+      ...overrides
+    })
+
+    const comments: RailComment[] = [
+      baseComment({
+        id: 'C_done',
+        authorLogin: 'alice',
+        createdAt: '2026-12-08T01:00:02Z',
+        body: 'Closing\n\n<!-- rail:agent {"provider":"antigravity","status":"done","session":"agy-1"} -->'
+      }),
+      baseComment({
+        id: 'C_running',
+        authorLogin: 'bob',
+        createdAt: '2026-12-08T02:00:02Z',
+        body: 'Still working\n\n<!-- rail:agent {"provider":"claude","status":"running"} -->'
+      }),
+      baseComment({
+        id: 'C_far',
+        authorLogin: 'charlie',
+        createdAt: '2026-12-08T03:00:00Z',
+        body: 'Done earlier\n\n<!-- rail:agent {"provider":"codex","status":"done"} -->'
+      })
+    ]
+
+    const events: RailTimelineEvent[] = [
+      baseEvent({ id: 'E_match', actorLogin: 'Alice', createdAt: '2026-12-08T01:00:05Z' }),
+      baseEvent({ id: 'E_running_ignored', actorLogin: 'bob', createdAt: '2026-12-08T02:00:05Z' }),
+      baseEvent({ id: 'E_outside_window', actorLogin: 'charlie', createdAt: '2026-12-08T03:00:30Z' }),
+      baseEvent({
+        id: 'E_bot_dedup',
+        actorLogin: 'factory-droid[bot]',
+        createdAt: '2026-12-08T04:00:05Z',
+        agentSessions: [
+          { provider: 'factory', label: 'Factory', url: null, status: null, source: 'bot' }
+        ]
+      }),
+      baseEvent({
+        id: 'E_reopened',
+        kind: 'reopened',
+        actorLogin: 'alice',
+        createdAt: '2026-12-08T01:00:03Z'
+      })
+    ]
+
+    const commentsWithBot = [
+      ...comments,
+      baseComment({
+        id: 'C_bot',
+        authorLogin: 'factory-droid[bot]',
+        createdAt: '2026-12-08T04:00:04Z',
+        body: 'Merged and closed'
+      })
+    ]
+
+    const result = correlateCloseEventsWithComments(events, commentsWithBot)
+    expect(result[0].agentSessions).toMatchObject([
+      { provider: 'antigravity', status: 'done', sessionId: 'agy-1' }
+    ])
+    expect(result[1].agentSessions).toBeUndefined()
+    expect(result[2].agentSessions).toBeUndefined()
+    expect(result[3].agentSessions).toHaveLength(1)
+    expect(result[3].agentSessions?.[0].provider).toBe('factory')
+    expect(result[4].agentSessions).toBeUndefined()
   })
 })
 

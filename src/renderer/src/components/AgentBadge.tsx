@@ -124,7 +124,7 @@ function StatusDot({ status }: { status?: AgentSessionStatus | null }) {
 interface PillProps {
   session: AgentSession
   extraCount?: number
-  variant: 'list' | 'board' | 'drawer'
+  variant: 'list' | 'board' | 'drawer' | 'activity'
   onOpen?: (url: string) => void
 }
 
@@ -142,9 +142,14 @@ export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: P
             : ''
   const suffix = statusText ? t('agent.statusSuffix', { status: statusText }) : ''
   const canOpen = Boolean(session.url && onOpen)
-  const titleText = canOpen
-    ? t('agent.openSession', { label: session.label, suffix })
-    : `${session.label}${suffix}`
+  const titleText =
+    variant === 'activity'
+      ? canOpen
+        ? t('agent.openSession', { label: formatAgentSessionTitle(session), suffix: '' })
+        : formatAgentSessionTitle(session)
+      : canOpen
+        ? t('agent.openSession', { label: session.label, suffix })
+        : `${session.label}${suffix}`
 
   if (variant === 'drawer') {
     const labelText = formatAgentSessionTitle(session)
@@ -176,13 +181,15 @@ export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: P
     )
   }
 
-  const compactClass =
-    'shrink-0 inline-flex items-center gap-1 px-1.5 py-[2px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[10.5px] font-medium leading-none'
+  const isActivity = variant === 'activity'
+  const compactClass = isActivity
+    ? 'shrink-0 inline-flex items-center gap-1 px-1.5 py-[2px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[10.5px] font-medium leading-none'
+    : 'shrink-0 inline-flex items-center gap-1 px-1.5 py-[2px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[10.5px] font-medium leading-none'
 
   const content = (
     <>
-      <AgentProviderIcon provider={session.provider} size={12} />
-      <StatusDot status={session.status} />
+      <AgentProviderIcon provider={session.provider} size={isActivity ? 11 : 12} />
+      {!isActivity && <StatusDot status={session.status} />}
       <span>{session.label}</span>
       {extraCount > 0 && (
         <span className="text-[9.5px] text-[var(--text-muted)] tabular-nums">+{extraCount}</span>
@@ -221,7 +228,7 @@ export function AgentSessionBadges({
   onOpen
 }: {
   sessions: AgentSession[]
-  variant: 'list' | 'board'
+  variant: 'list' | 'board' | 'activity'
   maxVisible?: number
   onOpen?: (url: string) => void
 }) {

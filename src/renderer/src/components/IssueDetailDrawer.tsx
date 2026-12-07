@@ -30,6 +30,7 @@ import {
   mergeAgentSessions
 } from '../../../shared/agent-sessions'
 import { isCompletedStatus, parseCachedAgentSessions } from '../../../shared/helpers'
+import { stripMarkdownHtmlComments } from '../../../shared/markdown'
 import type {
   IssueAssignee,
   IssueLabel,
@@ -966,7 +967,7 @@ export function IssueDetailDrawer({
                   onDoubleClick={() => setEditingBody(true)}
                   className="text-[calc(var(--fs-base)+1px)] leading-[1.72] text-[var(--text-primary)] cursor-text min-w-0 max-w-full"
                 >
-                  {issue.body ? (
+                  {stripMarkdownHtmlComments(issue.body).trim() ? (
                     <MarkdownContent content={issue.body} />
                   ) : (
                     <button
@@ -1409,12 +1410,18 @@ export function IssueDetailDrawer({
                     c.agentSessions && c.agentSessions.length > 0
                       ? c.agentSessions
                       : extractCommentAgentSessions(c)
+                  const hasVisibleCommentBody =
+                    stripMarkdownHtmlComments(c.body).trim().length > 0
                   return (
                     <div
                       key={c.id}
                       className="group/cmt rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] overflow-hidden min-w-0 max-w-full"
                     >
-                      <div className="px-4 pt-3.5 pb-2 flex items-center justify-between gap-2">
+                      <div
+                        className={`px-4 pt-3.5 ${
+                          hasVisibleCommentBody ? 'pb-2' : 'pb-3.5'
+                        } flex items-center justify-between gap-2`}
+                      >
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                           {c.authorAvatarUrl ? (
                             <img
@@ -1455,9 +1462,11 @@ export function IssueDetailDrawer({
                         )}
                       </div>
 
-                      <div className="px-4 pb-4 text-[calc(var(--fs-base)+1px)] leading-[1.68] text-[var(--text-primary)] min-w-0 overflow-hidden">
-                        <MarkdownContent content={c.body} />
-                      </div>
+                      {hasVisibleCommentBody && (
+                        <div className="px-4 pb-4 text-[calc(var(--fs-base)+1px)] leading-[1.68] text-[var(--text-primary)] min-w-0 overflow-hidden">
+                          <MarkdownContent content={c.body} />
+                        </div>
+                      )}
                     </div>
                   )
                 })}

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ChevronRight } from 'lucide-react'
+import { stripMarkdownHtmlComments } from '../../../shared/markdown'
 
 type ContentPart =
   | { type: 'markdown'; text: string }
@@ -70,8 +71,11 @@ function DetailsBlock({
   )
 }
 
-export function MarkdownContent({ content }: { content: string }): React.ReactElement {
-  const parts = useMemo(() => splitDetailsBlocks(content), [content])
+export function MarkdownContent({ content }: { content: string }): React.ReactElement | null {
+  const cleaned = useMemo(() => stripMarkdownHtmlComments(content), [content])
+  const parts = useMemo(() => (cleaned.trim() ? splitDetailsBlocks(cleaned) : []), [cleaned])
+
+  if (parts.length === 0) return null
 
   return (
     <div className="markdown-body min-w-0 max-w-full">

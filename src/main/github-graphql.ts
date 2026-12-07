@@ -1,5 +1,7 @@
 import {
+  correlateCloseEventsWithComments,
   extractAgentSessionsFromSignals,
+  extractCommentAgentSessions,
   type CommitAttributionSignal
 } from '../shared/agent-sessions'
 import type {
@@ -544,7 +546,7 @@ interface RawTimelineNode {
     changedFiles?: number
     reviewDecision?: string | null
     mergedAt?: string | null
-    author?: { login: string; avatarUrl: string } | null
+    author?: { login: string; avatarUrl?: string } | null
     commits?: {
       nodes: Array<{
         commit?: {
@@ -577,7 +579,42 @@ interface RawTimelineNode {
   currentTitle?: string | null
 }
 
-function mapTimelineNode(node: RawTimelineNode): RailTimelineEvent | null {
+function extractTimelineNodeAgentSessions(node: RawTimelineNode): AgentSession[] {
+  const chunks: string[] = []
+  const botLogins: Array<string | null | undefined> = [node.actor?.login]
+  const commits: CommitAttributionSignal[] = []
+
+  if (node.__typename === 'CrossReferencedEvent') {
+    const src = node.source
+    if (src?.__typename === 'PullRequest') {
+      if (src.body) chunks.push(src.body)
+      if (src.author?.login) botLogins.push(src.author.login)
+      for (const cmNode of src.commits?.nodes ?? []) {
+        const cm = cmNode?.commit
+        if (!cm) continue
+        commits.push({
+          message: cm.message,
+          authorEmail: cm.author?.email,
+          authorName: cm.author?.name,
+          authorLogin: cm.author?.user?.login
+        })
+      }
+    } else if (src?.__typename === 'Issue' && src.author?.login) {
+      botLogins.push(src.author.login)
+    }
+  } else if (node.__typename === 'ReferencedEvent' && node.commit) {
+    commits.push({
+      message: node.commit.message ?? node.commit.messageHeadline,
+      authorEmail: node.commit.author?.email,
+      authorName: node.commit.author?.name,
+      authorLogin: node.commit.author?.user?.login
+    })
+  }
+
+  return extractAgentSessionsFromSignals({ chunks, botLogins, commits })
+}
+
+function buildTimelineEventBase(node: RawTimelineNode): RailTimelineEvent | null {
   if (!node.__typename || !node.id || !node.createdAt) return null
   const actorLogin = node.actor?.login ?? 'github'
   const actorAvatarUrl = node.actor?.avatarUrl ?? ''
@@ -693,6 +730,13 @@ function mapTimelineNode(node: RawTimelineNode): RailTimelineEvent | null {
   }
 }
 
+function mapTimelineNode(node: RawTimelineNode): RailTimelineEvent | null {
+  const base = buildTimelineEventBase(node)
+  if (!base) return null
+  const agentSessions = extractTimelineNodeAgentSessions(node)
+  return agentSessions.length > 0 ? { ...base, agentSessions } : base
+}
+
 export async function fetchIssueDetails(
   token: string,
   issueId: string
@@ -724,11 +768,7 @@ export async function fetchIssueDetails(
     } | null
   }
 
-  let data: IssueDetailsResponse
-  try {
-    data = await graphqlRequest<IssueDetailsResponse>(
-      token,
-      `query($issueId: ID!) {
+  const buildTimelineQuery = (prSelection: string): string => `query($issueId: ID!) {
         node(id: $issueId) {
           ... on Issue {
             body
@@ -815,40 +855,9 @@ export async function fetchIssueDetails(
                   actor { login avatarUrl }
                   source {
                     __typename
-                    ... on Issue { number title url }
+                    ... on Issue { number title url author { login } }
                     ... on PullRequest {
-                      id
-                      number
-                      title
-                      body
-                      url
-                      state
-                      isDraft
-                      mergeable
-                      mergeStateStatus
-                      headRefName
-                      baseRefName
-                      additions
-                      deletions
-                      changedFiles
-                      reviewDecision
-                      mergedAt
-                      author { login avatarUrl }
-                      commits(last: 8) {
-                        nodes {
-                          commit {
-                            message
-                            author {
-                              email
-                              name
-                              user { login }
-                            }
-                            statusCheckRollup {
-                              state
-                            }
-                          }
-                        }
-                      }
+                      ${prSelection}
                     }
                   }
                 }
@@ -880,58 +889,135 @@ export async function fetchIssueDetails(
             }
           }
         }
-      }`,
-      { issueId }
-    )
+      }`
+
+  const fullPrSelection = `id
+                      number
+                      title
+                      body
+                      url
+                      state
+                      isDraft
+                      mergeable
+                      mergeStateStatus
+                      headRefName
+                      baseRefName
+                      additions
+                      deletions
+                      changedFiles
+                      reviewDecision
+                      mergedAt
+                      author { login avatarUrl }
+                      commits(last: 8) {
+                        nodes {
+                          commit {
+                            message
+                            author {
+                              email
+                              name
+                              user { login }
+                            }
+                            statusCheckRollup {
+                              state
+                            }
+                          }
+                        }
+                      }`
+
+  const simplifiedPrSelection = `id
+                      number
+                      title
+                      body
+                      url
+                      state
+                      isDraft
+                      headRefName
+                      baseRefName
+                      additions
+                      deletions
+                      changedFiles
+                      reviewDecision
+                      mergedAt
+                      author { login avatarUrl }`
+
+  let data: IssueDetailsResponse
+  try {
+    data = await graphqlRequest<IssueDetailsResponse>(token, buildTimelineQuery(fullPrSelection), {
+      issueId
+    })
   } catch {
-    data = await graphqlRequest<IssueDetailsResponse>(
-      token,
-      `query($issueId: ID!) {
-        node(id: $issueId) {
-          ... on Issue {
-            body
-            comments(first: 60) {
-              nodes {
-                id
-                body
-                url
-                createdAt
-                updatedAt
-                author {
-                  login
-                  avatarUrl
+    try {
+      data = await graphqlRequest<IssueDetailsResponse>(
+        token,
+        buildTimelineQuery(simplifiedPrSelection),
+        { issueId }
+      )
+    } catch {
+      data = await graphqlRequest<IssueDetailsResponse>(
+        token,
+        `query($issueId: ID!) {
+          node(id: $issueId) {
+            ... on Issue {
+              body
+              createdAt
+              author {
+                login
+                avatarUrl
+              }
+              comments(first: 60) {
+                nodes {
+                  id
+                  body
+                  url
+                  createdAt
+                  updatedAt
+                  author {
+                    login
+                    avatarUrl
+                  }
                 }
               }
             }
           }
-        }
-      }`,
-      { issueId }
-    )
+        }`,
+        { issueId }
+      )
+    }
   }
 
   const comments: RailComment[] = (data.node?.comments?.nodes ?? [])
     .filter((c): c is NonNullable<typeof c> => Boolean(c))
-    .map((c) => ({
-      id: c.id,
-      issueId,
-      authorLogin: c.author?.login ?? 'unknown',
-      authorAvatarUrl: c.author?.avatarUrl ?? '',
-      body: c.body ?? '',
-      url: c.url ?? '',
-      createdAt: c.createdAt,
-      updatedAt: c.updatedAt
-    }))
+    .map((c) => {
+      const authorLogin = c.author?.login ?? 'unknown'
+      const body = c.body ?? ''
+      const agentSessions = extractCommentAgentSessions({ body, authorLogin })
+      return {
+        id: c.id,
+        issueId,
+        authorLogin,
+        authorAvatarUrl: c.author?.avatarUrl ?? '',
+        body,
+        url: c.url ?? '',
+        createdAt: c.createdAt,
+        updatedAt: c.updatedAt,
+        ...(agentSessions.length > 0 ? { agentSessions } : {})
+      }
+    })
 
   const events: RailTimelineEvent[] = []
   if (data.node?.createdAt) {
+    const createdSessions = extractAgentSessionsFromSignals({
+      chunks: [data.node.body ?? ''],
+      botLogins: [data.node.author?.login]
+    })
     events.push({
       id: `${issueId}:created`,
       kind: 'created',
       actorLogin: data.node.author?.login ?? 'github',
       actorAvatarUrl: data.node.author?.avatarUrl ?? '',
       summary: 'created the issue',
-      createdAt: data.node.createdAt
+      createdAt: data.node.createdAt,
+      ...(createdSessions.length > 0 ? { agentSessions: createdSessions } : {})
     })
   }
 
@@ -1004,6 +1090,8 @@ export async function fetchIssueDetails(
     commits: commitSignals
   })
 
+  const correlatedEvents = correlateCloseEventsWithComments(events, comments)
+
   const stateRank = (s: RailLinkedPR['state']): number =>
     s === 'OPEN' ? 0 : s === 'MERGED' ? 1 : 2
 
@@ -1015,7 +1103,7 @@ export async function fetchIssueDetails(
   return {
     body: data.node?.body ?? '',
     comments,
-    events,
+    events: correlatedEvents,
     linkedPrs,
     detectedSessions
   }

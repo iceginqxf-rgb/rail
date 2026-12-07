@@ -133,6 +133,7 @@ export interface RailComment {
   url: string
   createdAt: string
   updatedAt: string
+  agentSessions?: AgentSession[]
 }
 
 export interface RailTimelineEvent {
@@ -156,6 +157,7 @@ export interface RailTimelineEvent {
   targetUrl?: string
   targetNumber?: number
   createdAt: string
+  agentSessions?: AgentSession[]
 }
 
 export type PullRequestMergeMethod = 'MERGE' | 'SQUASH' | 'REBASE'

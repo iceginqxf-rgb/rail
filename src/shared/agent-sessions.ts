@@ -1,4 +1,11 @@
-import type { AgentProviderId, AgentSession, AgentSessionStatus, RailIssue } from './types'
+import type {
+  AgentProviderId,
+  AgentSession,
+  AgentSessionStatus,
+  RailComment,
+  RailIssue,
+  RailTimelineEvent
+} from './types'
 
 export const AGENT_PROVIDER_META: Record<
   AgentProviderId,
@@ -452,6 +459,67 @@ export function extractAgentSessionsFromSignals(signals: AgentAttributionSignals
   }
 
   return [...base, ...passive]
+}
+
+export function extractCommentAgentSessions(
+  comment: Pick<RailComment, 'body' | 'authorLogin'>
+): AgentSession[] {
+  return extractAgentSessionsFromSignals({
+    chunks: [comment.body],
+    botLogins: [comment.authorLogin]
+  })
+}
+
+export function correlateCloseEventsWithComments(
+  events: RailTimelineEvent[],
+  comments: RailComment[],
+  windowMs = 15_000
+): RailTimelineEvent[] {
+  const commentCandidates: Array<{
+    authorLogin: string
+    ts: number
+    sessions: AgentSession[]
+  }> = []
+
+  for (const comment of comments) {
+    const ts = Date.parse(comment.createdAt)
+    if (!Number.isFinite(ts)) continue
+    const sessions =
+      comment.agentSessions && comment.agentSessions.length > 0
+        ? comment.agentSessions
+        : extractCommentAgentSessions(comment)
+    const qualifyingSessions = sessions.filter(
+      (s) => s.status === 'done' || s.source === 'bot'
+    )
+    if (qualifyingSessions.length === 0) continue
+    commentCandidates.push({
+      authorLogin: comment.authorLogin.trim().toLowerCase(),
+      ts,
+      sessions: qualifyingSessions
+    })
+  }
+
+  if (commentCandidates.length === 0) return events
+
+  return events.map((ev) => {
+    if (ev.kind !== 'closed') return ev
+    const evTs = Date.parse(ev.createdAt)
+    if (!Number.isFinite(evTs)) return ev
+
+    const evActor = ev.actorLogin.trim().toLowerCase()
+    let best: { diff: number; sessions: AgentSession[] } | null = null
+    for (const candidate of commentCandidates) {
+      if (candidate.authorLogin !== evActor) continue
+      const diff = Math.abs(candidate.ts - evTs)
+      if (diff <= windowMs && (!best || diff < best.diff)) {
+        best = { diff, sessions: candidate.sessions }
+      }
+    }
+    if (!best) return ev
+
+    const merged = mergeAgentSessions(ev.agentSessions ?? [], best.sessions)
+    return merged.length > 0 ? { ...ev, agentSessions: merged } : ev
+  })
 }
 
 export function mergeAgentSessions(

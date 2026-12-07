@@ -25,10 +25,11 @@ import {
   X
 } from 'lucide-react'
 import {
-  extractAgentSessions,
-  isCompletedStatus,
-  parseCachedAgentSessions
-} from '../../../shared/helpers'
+  extractAgentSessionsFromSignals,
+  extractCommentAgentSessions,
+  mergeAgentSessions
+} from '../../../shared/agent-sessions'
+import { isCompletedStatus, parseCachedAgentSessions } from '../../../shared/helpers'
 import type {
   IssueAssignee,
   IssueLabel,
@@ -41,7 +42,7 @@ import type {
 } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
-import { AgentSessionPill } from './AgentBadge'
+import { AgentSessionBadges, AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { MarkdownContent } from './MarkdownContent'
 import { PriorityPicker } from './PriorityPicker'
@@ -355,10 +356,15 @@ export function IssueDetailDrawer({
   }, [timelineEvents, comments, issue.issueId, issue.accountLogin, issue.updatedAt])
 
   const agentSessions = useMemo(() => {
+    const cached = parseCachedAgentSessions(issue)
     if (comments.length > 0) {
-      return extractAgentSessions([issue.body, ...comments.map((c) => c.body)])
+      const live = extractAgentSessionsFromSignals({
+        chunks: [issue.body, ...comments.map((c) => c.body)],
+        botLogins: comments.map((c) => c.authorLogin)
+      })
+      return mergeAgentSessions(live, cached)
     }
-    return parseCachedAgentSessions(issue)
+    return cached
   }, [issue.body, issue.agentSessionsJson, comments])
 
   const assignees = useMemo(() => parseJsonArray<IssueAssignee>(issue.assigneesJson), [issue.assigneesJson])
@@ -1384,19 +1390,32 @@ export function IssueDetailDrawer({
                               </span>
                             </>
                           )}
+
+                          {ev.agentSessions && ev.agentSessions.length > 0 && (
+                            <AgentSessionBadges
+                              sessions={ev.agentSessions}
+                              variant="activity"
+                              maxVisible={2}
+                              onOpen={(url) => void window.rail.openExternal(url)}
+                            />
+                          )}
                         </div>
                       </div>
                     )
                   }
 
                   const c = item.comment
+                  const commentSessions =
+                    c.agentSessions && c.agentSessions.length > 0
+                      ? c.agentSessions
+                      : extractCommentAgentSessions(c)
                   return (
                     <div
                       key={c.id}
                       className="group/cmt rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] overflow-hidden min-w-0 max-w-full"
                     >
                       <div className="px-4 pt-3.5 pb-2 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                           {c.authorAvatarUrl ? (
                             <img
                               src={c.authorAvatarUrl}
@@ -1414,6 +1433,14 @@ export function IssueDetailDrawer({
                           <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
                             {formatRelativeTime(c.createdAt, resolvedLanguage)}
                           </span>
+                          {commentSessions.length > 0 && (
+                            <AgentSessionBadges
+                              sessions={commentSessions}
+                              variant="activity"
+                              maxVisible={2}
+                              onOpen={(url) => void window.rail.openExternal(url)}
+                            />
+                          )}
                         </div>
 
                         {c.url && (

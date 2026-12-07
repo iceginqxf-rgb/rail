@@ -76,7 +76,7 @@ Turn the user's requirements into a concise, verifiable issue tree:
    ```bash
    gh api graphql -H "GraphQL-Features: sub_issues" -f query='
      mutation($parentId: ID!, $subId: ID!) {
-       addSubIssue(input: { parentId: $parentId, subIssueId: $subId }) {
+       addSubIssue(input: { issueId: $parentId, subIssueId: $subId }) {
          issue { number }
          subIssue { number }
        }
@@ -100,15 +100,17 @@ Rail renders crisp full-color / adaptive brand badges and live status dots direc
 ```
 
 - **Supported `provider` IDs** (each gets its dedicated brand icon in Rail):
-  `amp`, `claude`, `codex`, `cursor`, `devin`, `copilot`, `antigravity`, `gemini`, `opencode`, `windsurf`, `cline`, `roocode`, `kiro`, `trae`, `goose`, `manus` (or any custom `provider` + `label`).
+  `amp`, `claude`, `codex`, `cursor`, `devin`, `copilot`, `antigravity`, `gemini`, `hermes`, `factory`, `opencode`, `windsurf`, `cline`, `roocode`, `kiro`, `trae`, `goose`, `manus` (or any custom `provider` + `label`).
 - **Session `status` values**:
   - `"running"` → pulsing green dot
   - `"review"` → amber dot
   - `"idle"` / `"done"` → quiet state
+- **Multi-Agent Collaboration (Side-by-Side Badges)**:
+  When one agent plans/creates the issue (e.g. `<!-- rail:agent {"provider":"hermes","status":"idle"} -->`) and another develops it in a comment (`<!-- rail:agent {"provider":"factory","status":"running"} -->`), Rail displays both distinct agent badges side-by-side on List rows and Board cards (up to 2 visible pills, with extras folded as `+N`).
 - **Updating Status Without Editing Issue Body**:
   Append a new comment containing `<!-- rail:agent ... -->` with the same `url` or `provider` + `session`; Rail lets newer comments supersede older statuses for that session.
 - **Zero-Config URL Fallback**:
-  Even without the HTML comment, plain URLs matching `ampcode.com/threads/...`, `claude.ai/code/...`, `chatgpt.com/codex/tasks/...`, `cursor.com/agents/...`, `app.devin.ai/sessions/...`, or GitHub Copilot task URLs are auto-detected.
+  Even without the HTML comment, plain URLs matching `ampcode.com/threads/...`, `claude.ai/code/...`, `chatgpt.com/codex/tasks/...`, `cursor.com/agents/...`, `app.devin.ai/sessions/...`, `app.factory.ai/sessions/...`, or GitHub Copilot task URLs are auto-detected.
 
 ---
 

@@ -22,7 +22,7 @@ import {
 } from '../../../shared/issue-filters'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
-import { AgentProviderIcon, AgentSessionPill } from './AgentBadge'
+import { AgentProviderIcon, AgentSessionBadges } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { PriorityPicker } from './PriorityPicker'
 import { StatusHoverTooltip, StatusPicker } from './StatusPicker'
@@ -714,9 +714,8 @@ export function IssueListView({
           </span>
 
           {displayProperties.amp && agentSessions.length > 0 && (
-            <AgentSessionPill
-              session={agentSessions[0]}
-              extraCount={agentSessions.length - 1}
+            <AgentSessionBadges
+              sessions={agentSessions}
               variant="list"
               onOpen={(url) => void window.rail.openExternal(url)}
             />

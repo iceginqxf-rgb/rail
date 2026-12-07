@@ -16,7 +16,7 @@ import {
 } from '../../../shared/issue-filters'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
-import { AgentProviderIcon, AgentSessionPill } from './AgentBadge'
+import { AgentProviderIcon, AgentSessionBadges } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import {
   formatShortDate,
@@ -625,9 +625,8 @@ export function IssueBoardView({
                           )}
 
                           {displayProperties.amp && agentSessions.length > 0 && (
-                            <AgentSessionPill
-                              session={agentSessions[0]}
-                              extraCount={agentSessions.length - 1}
+                            <AgentSessionBadges
+                              sessions={agentSessions}
                               variant="board"
                               onOpen={(url) => void window.rail.openExternal(url)}
                             />

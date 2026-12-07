@@ -69,6 +69,8 @@ export type AgentProviderId =
   | 'trae'
   | 'goose'
   | 'manus'
+  | 'hermes'
+  | 'factory'
   | 'generic'
 
 export type AgentSessionStatus = 'running' | 'idle' | 'review' | 'done'

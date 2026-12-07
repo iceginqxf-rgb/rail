@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { PanelLeft, RefreshCw } from 'lucide-react'
+import { Check, PanelLeft, RefreshCw } from 'lucide-react'
 import { isCompletedStatus, normalizeStatusKey } from '../../shared/helpers'
 import { applyIssueFilters } from '../../shared/issue-filters'
 import type { FontSizePreference } from '../../shared/types'
@@ -48,7 +48,8 @@ export function App(): React.ReactElement {
     selectIssue,
     openCreateIssueModal,
     setCommandPaletteOpen,
-    setFontSize
+    setFontSize,
+    toastMessage
   } = useRailStore()
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -451,6 +452,12 @@ export function App(): React.ReactElement {
       <CreateProjectModal />
       <CommandPalette />
       <SettingsModal compact={compact} />
+      {toastMessage && (
+        <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[var(--shadow-popover)] text-[var(--fs-sm)] font-medium text-[var(--text-primary)]">
+          <Check className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
     </div>
   )
 }

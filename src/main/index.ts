@@ -9,6 +9,7 @@ import type {
   DockState,
   FontSizePreference,
   MergePullRequestInput,
+  SetupWorkflowSyncInput,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -163,6 +164,14 @@ function registerIpc(): void {
       return syncEngine.getSnapshot()
     }
   )
+
+  ipcMain.handle('rail:check-workflow-sync', async (_e, projectId: string) => {
+    return await syncEngine.checkProjectWorkflowSync(projectId)
+  })
+
+  ipcMain.handle('rail:setup-workflow-sync', async (_e, input: SetupWorkflowSyncInput) => {
+    return await syncEngine.setupProjectWorkflowSync(input)
+  })
 
   ipcMain.handle('rail:add-pat-account', async (_e, token: string) => {
     await syncEngine.addPatAccount(token)

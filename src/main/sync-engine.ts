@@ -5,10 +5,12 @@ import type {
   CreateProjectInput,
   IssueActivityPayload,
   MergePullRequestInput,
+  ProjectWorkflowSyncStatus,
   RailComment,
   RailIssue,
   RailSnapshot,
   RepoSummary,
+  SetupWorkflowSyncInput,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
   UpdateIssuePriorityInput,
@@ -36,6 +38,7 @@ import {
   updateIssueContent,
   updateProjectItemSingleSelect
 } from './github-graphql'
+import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
 
 export type SyncListener = (snapshot: RailSnapshot) => void
 
@@ -290,9 +293,79 @@ export class RailSyncEngine {
     await this.withToken(input.accountLogin, (token) =>
       mergePullRequest(token, input.pullRequestId, input.mergeMethod)
     )
+
+    // Instant local Done transition (doesn't wait for GitHub Actions workflow lag)
+    const project = this.db.listProjects().find((p) => p.id === input.projectId)
+    const issue = this.db
+      .listIssues()
+      .find((i) => i.projectId === input.projectId && i.issueId === input.issueId)
+    if (project && issue && !isCompletedStatus(issue.statusName)) {
+      const statusField = this.db
+        .listProjectFields()
+        .find(
+          (f) => f.projectId === project.id && f.name.trim().toLowerCase() === 'status'
+        )
+      const doneOpt = statusField?.options.find((opt) => normalizeStatusKey(opt.name) === 'done')
+      if (doneOpt) {
+        this.updateIssueStatus({
+          projectId: project.id,
+          projectItemId: issue.projectItemId,
+          issueId: issue.issueId,
+          statusOptionId: doneOpt.id,
+          statusName: doneOpt.name
+        })
+      }
+    }
+
     const refreshed = await this.loadIssueComments(input.accountLogin, input.issueId)
     void this.syncProject(input.projectId)
     return refreshed
+  }
+
+  async checkProjectWorkflowSync(projectId: string): Promise<ProjectWorkflowSyncStatus> {
+    const project = this.db.listProjects().find((p) => p.id === projectId)
+    if (!project) {
+      throw new Error('Project not found')
+    }
+    if (!project.defaultRepoNameWithOwner) {
+      return {
+        repoNameWithOwner: '',
+        hasWorkflow: false,
+        workflowUpToDate: false,
+        hasSecret: false,
+        configuredProjectNumber: null,
+        configuredProjectOwner: null,
+        projectNumberMatches: false,
+        ready: false
+      }
+    }
+    return await this.withToken(project.accountLogin, (token) =>
+      checkRepoWorkflowSync(
+        token,
+        project.defaultRepoNameWithOwner!,
+        project.number,
+        project.accountLogin
+      )
+    )
+  }
+
+  async setupProjectWorkflowSync(input: SetupWorkflowSyncInput): Promise<ProjectWorkflowSyncStatus> {
+    const project = this.db.listProjects().find((p) => p.id === input.projectId)
+    if (!project) {
+      throw new Error('Project not found')
+    }
+    if (!project.defaultRepoNameWithOwner) {
+      throw new Error('Bind a default repository before enabling auto-sync')
+    }
+    return await this.withToken(project.accountLogin, (token) =>
+      setupRepoWorkflowSync({
+        token,
+        repoNameWithOwner: project.defaultRepoNameWithOwner!,
+        projectNumber: project.number,
+        projectOwner: project.accountLogin,
+        customSecretToken: input.customSecretToken
+      })
+    )
   }
 
   async markPullRequestReady(
@@ -556,6 +629,22 @@ export class RailSyncEngine {
 
       if (defaultRepo) {
         this.db.setProjectDefaultRepo(created.id, defaultRepo.id, defaultRepo.nameWithOwner)
+      }
+
+      if (input.installSyncWorkflow && defaultRepo?.nameWithOwner) {
+        const createdNumber = projects.find((p) => p.id === created.id)?.number
+        if (createdNumber) {
+          try {
+            await setupRepoWorkflowSync({
+              token,
+              repoNameWithOwner: defaultRepo.nameWithOwner,
+              projectNumber: createdNumber,
+              projectOwner: input.accountLogin
+            })
+          } catch {
+            // Non-fatal: user can inspect/retry setup directly in Project Properties
+          }
+        }
       }
 
       this.emitSnapshot()

@@ -202,6 +202,24 @@ export interface CreateProjectInput {
   existingRepoId?: string
   existingRepoName?: string
   newRepoName?: string
+  installSyncWorkflow?: boolean
+}
+
+export interface ProjectWorkflowSyncStatus {
+  repoNameWithOwner: string
+  hasWorkflow: boolean
+  workflowUpToDate: boolean
+  hasSecret: boolean
+  configuredProjectNumber: number | null
+  configuredProjectOwner: string | null
+  projectNumberMatches: boolean
+  ready: boolean
+  error?: string
+}
+
+export interface SetupWorkflowSyncInput {
+  projectId: string
+  customSecretToken?: string
 }
 
 export interface CreateIssueInput {

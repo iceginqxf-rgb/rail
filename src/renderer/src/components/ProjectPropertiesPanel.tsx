@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react'
-import { Box, Calendar, ExternalLink, Plus } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { Box, Calendar, ExternalLink, KeyRound, Plus, RefreshCw } from 'lucide-react'
 import { buildIssueTreeForProject, isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
 import type {
   IssueAssignee,
   IssueLabel,
   ProjectFieldOption,
+  ProjectWorkflowSyncStatus,
   RailIssue,
   RailProject,
   RepoSummary
@@ -52,7 +53,62 @@ export function ProjectPropertiesPanel({
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
+  const [wfStatus, setWfStatus] = useState<ProjectWorkflowSyncStatus | null>(null)
+  const [wfChecking, setWfChecking] = useState(false)
+  const [wfSettingUp, setWfSettingUp] = useState(false)
+  const [wfError, setWfError] = useState<string | null>(null)
+  const [showCustomPat, setShowCustomPat] = useState(false)
+  const [customPat, setCustomPat] = useState('')
   const { t, resolvedLanguage: lang } = useI18n()
+
+  useEffect(() => {
+    let cancelled = false
+    setWfError(null)
+    if (!project.defaultRepoNameWithOwner) {
+      setWfStatus(null)
+      setWfChecking(false)
+      return
+    }
+    setWfChecking(true)
+    void window.rail
+      .checkProjectWorkflowSync(project.id)
+      .then((res) => {
+        if (!cancelled) {
+          setWfStatus(res)
+          if (res.error) setWfError(res.error)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setWfError(err instanceof Error ? err.message : String(err))
+      })
+      .finally(() => {
+        if (!cancelled) setWfChecking(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [project.id, project.defaultRepoNameWithOwner])
+
+  const handleSetupWorkflow = async (overridePat?: string): Promise<void> => {
+    setWfSettingUp(true)
+    setWfError(null)
+    try {
+      const next = await window.rail.setupProjectWorkflowSync({
+        projectId: project.id,
+        customSecretToken: overridePat?.trim() || undefined
+      })
+      setWfStatus(next)
+      if (overridePat?.trim()) {
+        setCustomPat('')
+        setShowCustomPat(false)
+      }
+      if (next.error) setWfError(next.error)
+    } catch (err) {
+      setWfError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setWfSettingUp(false)
+    }
+  }
 
   const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
   const accRepos = repos.filter((r) => r.accountLogin === project.accountLogin)
@@ -282,6 +338,106 @@ export function ProjectPropertiesPanel({
                 <ExternalLink className="w-3 h-3" />
               </button>
             </div>
+
+            {project.defaultRepoNameWithOwner && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-[82px_1fr] items-center gap-2">
+                  <span className="text-[var(--text-muted)] text-[var(--fs-sm)]">
+                    {t('properties.autoSync')}
+                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {wfChecking ? (
+                      <span className="text-[var(--fs-meta)] text-[var(--text-muted)]">
+                        {t('properties.autoSyncChecking')}
+                      </span>
+                    ) : wfStatus?.ready ? (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full bg-[#22C55E]/12 text-[#22A06B] text-[var(--fs-meta)] font-medium">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                          <span>{t('properties.autoSyncReady')}</span>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={wfSettingUp}
+                          onClick={() => void handleSetupWorkflow()}
+                          className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 transition-colors"
+                          title={t('properties.autoSyncRefreshTooltip')}
+                        >
+                          <RefreshCw className={`w-3 h-3 ${wfSettingUp ? 'animate-spin' : ''}`} />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={wfSettingUp}
+                        onClick={() => void handleSetupWorkflow()}
+                        className="inline-flex items-center gap-1 h-[24px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)] disabled:opacity-45 transition-colors"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${wfSettingUp ? 'animate-spin' : ''}`} />
+                        <span>
+                          {wfSettingUp
+                            ? t('properties.autoSyncEnabling')
+                            : wfStatus?.hasWorkflow && !wfStatus.projectNumberMatches
+                              ? t('properties.autoSyncNeedsUpdate')
+                              : t('properties.autoSyncEnable')}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomPat((v) => !v)}
+                      className={`p-1 rounded transition-colors ${
+                        showCustomPat
+                          ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                      title={t('properties.autoSyncCustomPat')}
+                    >
+                      <KeyRound className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {showCustomPat && (
+                  <div className="p-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
+                    <input
+                      type="password"
+                      value={customPat}
+                      onChange={(e) => setCustomPat(e.target.value)}
+                      placeholder={t('properties.autoSyncPatPlaceholder')}
+                      className="w-full h-[26px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--fs-meta)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void window.rail.openExternal(
+                            'https://github.com/settings/tokens/new?scopes=repo,project,workflow&description=Rail+Project+Sync'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-[var(--fs-meta)] text-[var(--accent-text)] hover:underline"
+                      >
+                        <span>{t('properties.autoSyncCreatePatLink')}</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={wfSettingUp}
+                        onClick={() => void handleSetupWorkflow(customPat)}
+                        className="h-[22px] px-2.5 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[var(--fs-meta)] font-medium transition-colors"
+                      >
+                        {t('properties.autoSyncApply')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {wfError && (
+                  <p className="text-[11px] leading-snug text-red-500 break-words">{wfError}</p>
+                )}
+              </div>
+            )}
           </div>
         )}
       </section>

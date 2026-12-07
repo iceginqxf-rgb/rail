@@ -7,6 +7,7 @@ const execFileAsync = promisify(execFile)
 
 export const GH_EXEC_ENV = {
   ...process.env,
+  RAIL_GH_SHIM_BYPASS: '1',
   PATH: `${join(homedir(), '.local/bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`
 }
 

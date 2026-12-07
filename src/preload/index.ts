@@ -6,6 +6,7 @@ import type {
   DockOptionsInput,
   DockState,
   FontSizePreference,
+  GhShimStatus,
   IssueActivityPayload,
   MergePullRequestInput,
   ProjectWorkflowSyncStatus,
@@ -71,6 +72,9 @@ export interface RailApi {
   updateDockOptions: (opts: DockOptionsInput) => Promise<DockState | null>
   requestDockAccessibility: () => Promise<DockState | null>
   onDockUpdated: (cb: (state: DockState) => void) => () => void
+  getGhShimStatus: () => Promise<GhShimStatus>
+  installGhShim: () => Promise<GhShimStatus>
+  uninstallGhShim: () => Promise<GhShimStatus>
 }
 
 const api: RailApi = {
@@ -131,7 +135,10 @@ const api: RailApi = {
     return () => {
       ipcRenderer.removeListener('rail:dock-updated', listener)
     }
-  }
+  },
+  getGhShimStatus: () => ipcRenderer.invoke('rail:get-gh-shim-status'),
+  installGhShim: () => ipcRenderer.invoke('rail:install-gh-shim'),
+  uninstallGhShim: () => ipcRenderer.invoke('rail:uninstall-gh-shim')
 }
 
 contextBridge.exposeInMainWorld('rail', api)

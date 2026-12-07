@@ -237,6 +237,246 @@ export function extractAgentSessions(input: string | string[]): AgentSession[] {
   return [...structuredList, ...urlSessions]
 }
 
+export interface CommitAttributionSignal {
+  message?: string | null
+  authorEmail?: string | null
+  authorName?: string | null
+  authorLogin?: string | null
+}
+
+export interface AgentAttributionSignals {
+  chunks: string[]
+  botLogins?: Array<string | null | undefined>
+  commits?: CommitAttributionSignal[]
+}
+
+const BOT_LOGIN_TO_PROVIDER: Record<string, AgentProviderId> = {
+  'factory-droid[bot]': 'factory',
+  'factory-droid': 'factory',
+  'droid[bot]': 'factory',
+  'factory-ai[bot]': 'factory',
+  'claude[bot]': 'claude',
+  'claude-code[bot]': 'claude',
+  'anthropic[bot]': 'claude',
+  'copilot-swe-agent[bot]': 'copilot',
+  'github-copilot[bot]': 'copilot',
+  'copilot[bot]': 'copilot',
+  'devin-ai-integration[bot]': 'devin',
+  'devin[bot]': 'devin',
+  'openai-codex[bot]': 'codex',
+  'codex[bot]': 'codex',
+  'chatgpt-codex-connector[bot]': 'codex',
+  'cursor[bot]': 'cursor',
+  'cursor-agent[bot]': 'cursor',
+  'cursoragent[bot]': 'cursor',
+  'amp[bot]': 'amp',
+  'ampcode[bot]': 'amp',
+  'hermes-agent[bot]': 'hermes',
+  'hermes[bot]': 'hermes',
+  'gemini-code-assist[bot]': 'gemini',
+  'windsurf[bot]': 'windsurf',
+  'codeium[bot]': 'windsurf',
+  'opencode[bot]': 'opencode',
+  'antigravity[bot]': 'antigravity'
+}
+
+export function detectAgentFromBotLogin(login: string | null | undefined): AgentProviderId | null {
+  if (!login || typeof login !== 'string') return null
+  const normalized = login.trim().toLowerCase()
+  if (!normalized) return null
+  return BOT_LOGIN_TO_PROVIDER[normalized] ?? null
+}
+
+export function detectAgentFromCommitAuthor(
+  author: CommitAttributionSignal
+): AgentProviderId | null {
+  const fromLogin = detectAgentFromBotLogin(author.authorLogin)
+  if (fromLogin) return fromLogin
+
+  const email = (author.authorEmail ?? '').trim().toLowerCase()
+  const name = (author.authorName ?? '').trim().toLowerCase()
+  const nameAsBot = detectAgentFromBotLogin(name)
+  if (nameAsBot) return nameAsBot
+
+  if (
+    email.includes('factory.ai') ||
+    email.includes('factory-droid[bot]@users.noreply.github.com') ||
+    name === 'factory droid' ||
+    name === 'factory-droid'
+  ) {
+    return 'factory'
+  }
+  if (
+    email === 'noreply@anthropic.com' ||
+    email === 'claude@anthropic.com' ||
+    (email.endsWith('@anthropic.com') && name.includes('claude'))
+  ) {
+    return 'claude'
+  }
+  if (email === 'codex@openai.com' || (email.includes('@openai.com') && name.includes('codex'))) {
+    return 'codex'
+  }
+  if (
+    email.includes('copilot@github.com') ||
+    email.includes('copilot-swe-agent') ||
+    email.includes('github-copilot')
+  ) {
+    return 'copilot'
+  }
+  if (email === 'cursoragent@cursor.com' || email === 'cursor@cursor.com') {
+    return 'cursor'
+  }
+  if (email.includes('devin-ai-integration[bot]') || email === 'devin@cognition.ai') {
+    return 'devin'
+  }
+  if (email === 'amp@ampcode.com' || (name === 'amp' && email.includes('ampcode.com'))) {
+    return 'amp'
+  }
+  if (email === 'hermes@nousresearch.com' || email.includes('hermes-agent')) {
+    return 'hermes'
+  }
+  if (email === 'windsurf@codeium.com') {
+    return 'windsurf'
+  }
+  if (email.includes('gemini-code-assist') || email.includes('gemini-cli')) {
+    return 'gemini'
+  }
+  if (email.includes('opencode.ai')) {
+    return 'opencode'
+  }
+  if (email === 'goose@block.xyz') {
+    return 'goose'
+  }
+
+  return null
+}
+
+const TRAILER_LINE_RE = /^(?:co-authored-by|signed-off-by)\s*:\s*(.+)$/i
+const GENERATED_FOOTER_MATCHERS: Array<{ provider: AgentProviderId; regex: RegExp }> = [
+  { provider: 'claude', regex: /generated\s+(?:with|by)\s+\[?claude\s+code\]?/i },
+  { provider: 'factory', regex: /generated\s+(?:with|by)\s+\[?factory(?:\s+droid|\s+ai)?\]?/i },
+  { provider: 'codex', regex: /generated\s+(?:with|by)\s+\[?codex\]?/i },
+  { provider: 'cursor', regex: /generated\s+(?:with|by)\s+\[?cursor\]?/i },
+  { provider: 'amp', regex: /generated\s+(?:with|by)\s+\[?amp\]?/i },
+  { provider: 'hermes', regex: /generated\s+(?:with|by)\s+\[?hermes(?:\s+agent)?\]?/i },
+  { provider: 'antigravity', regex: /generated\s+(?:with|by)\s+\[?antigravity\]?/i }
+]
+
+export function extractAgentProvidersFromTextSignals(text: string): AgentProviderId[] {
+  if (!text) return []
+  const providers: AgentProviderId[] = []
+  const seen = new Set<AgentProviderId>()
+  const push = (provider: AgentProviderId | null): void => {
+    if (!provider || provider === 'generic' || seen.has(provider)) return
+    seen.add(provider)
+    providers.push(provider)
+  }
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+
+    const trailerMatch = line.match(TRAILER_LINE_RE)
+    if (trailerMatch) {
+      const value = trailerMatch[1].trim()
+      const emailMatch = value.match(/^([^<]*?)\s*<([^>]+)>/)
+      const authorName = emailMatch ? emailMatch[1].trim() : value
+      const authorEmail = emailMatch ? emailMatch[2].trim() : ''
+      let detected = detectAgentFromCommitAuthor({
+        authorName,
+        authorEmail,
+        authorLogin: authorName
+      })
+      if (!detected) {
+        const lower = value.toLowerCase()
+        if (lower.includes('factory-droid')) detected = 'factory'
+        else if (lower.includes('noreply@anthropic.com') || /\bclaude\b/.test(lower)) detected = 'claude'
+        else if (lower.includes('cursoragent@cursor.com')) detected = 'cursor'
+        else if (lower.includes('copilot-swe-agent')) detected = 'copilot'
+        else if (lower.includes('devin-ai-integration')) detected = 'devin'
+        else if (lower.includes('codex@openai.com')) detected = 'codex'
+        else if (lower.includes('amp@ampcode.com')) detected = 'amp'
+        else if (lower.includes('hermes-agent')) detected = 'hermes'
+      }
+      push(detected)
+    }
+
+    for (const matcher of GENERATED_FOOTER_MATCHERS) {
+      if (matcher.regex.test(line)) {
+        push(matcher.provider)
+      }
+    }
+  }
+
+  return providers
+}
+
+export function extractAgentSessionsFromSignals(signals: AgentAttributionSignals): AgentSession[] {
+  const base = extractAgentSessions(signals.chunks)
+  const knownProviders = new Set<AgentProviderId>(base.map((s) => s.provider))
+  const passive: AgentSession[] = []
+
+  const pushPassive = (
+    provider: AgentProviderId | null,
+    source: 'bot' | 'trailer'
+  ): void => {
+    if (!provider || provider === 'generic' || knownProviders.has(provider)) return
+    knownProviders.add(provider)
+    passive.push({
+      provider,
+      label: AGENT_PROVIDER_META[provider].label,
+      url: null,
+      status: null,
+      source
+    })
+  }
+
+  for (const login of signals.botLogins ?? []) {
+    pushPassive(detectAgentFromBotLogin(login), 'bot')
+  }
+
+  for (const commit of signals.commits ?? []) {
+    pushPassive(detectAgentFromCommitAuthor(commit), 'bot')
+    if (commit.message) {
+      for (const p of extractAgentProvidersFromTextSignals(commit.message)) {
+        pushPassive(p, 'trailer')
+      }
+    }
+  }
+
+  for (const chunk of signals.chunks) {
+    if (!chunk) continue
+    for (const p of extractAgentProvidersFromTextSignals(chunk)) {
+      pushPassive(p, 'trailer')
+    }
+  }
+
+  return [...base, ...passive]
+}
+
+export function mergeAgentSessions(
+  primary: AgentSession[],
+  secondary: AgentSession[]
+): AgentSession[] {
+  if (secondary.length === 0) return primary
+  const seenBuckets = new Set<string>(
+    primary.map((s) =>
+      s.provider === 'generic' ? `generic:${s.label.trim().toLowerCase()}` : s.provider
+    )
+  )
+  const merged = [...primary]
+  for (const session of secondary) {
+    const bucket =
+      session.provider === 'generic'
+        ? `generic:${session.label.trim().toLowerCase()}`
+        : session.provider
+    if (seenBuckets.has(bucket)) continue
+    seenBuckets.add(bucket)
+    merged.push(session)
+  }
+  return merged
+}
+
 function extractSessionIdFromUrl(url: string): string | null {
   try {
     const parsed = new URL(url)

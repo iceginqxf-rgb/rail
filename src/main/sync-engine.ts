@@ -281,7 +281,7 @@ export class RailSyncEngine {
       const details = await this.withToken(accountLogin, (token) =>
         fetchIssueDetails(token, issueId)
       )
-      this.db.replaceIssueComments(issueId, details.comments)
+      this.db.replaceIssueComments(issueId, details.comments, details.detectedSessions)
       this.emitSnapshot()
       return { comments: details.comments, events: details.events, linkedPrs: details.linkedPrs }
     } catch {

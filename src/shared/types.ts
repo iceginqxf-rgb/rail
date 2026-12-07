@@ -82,7 +82,18 @@ export interface AgentSession {
   sessionId?: string | null
   space?: string | null
   status?: AgentSessionStatus | null
-  source: 'structured' | 'url'
+  source: 'structured' | 'url' | 'bot' | 'trailer'
+}
+
+export interface GhShimStatus {
+  supported: boolean
+  installed: boolean
+  upToDate: boolean
+  shimPath: string
+  realGhPath: string | null
+  shellConfigured: boolean
+  configuredFiles: string[]
+  error?: string
 }
 
 export interface RailIssue {

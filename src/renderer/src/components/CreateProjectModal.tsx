@@ -17,6 +17,7 @@ export function CreateProjectModal(): React.ReactElement | null {
   )
   const [existingRepoId, setExistingRepoId] = useState('')
   const [newRepoName, setNewRepoName] = useState('')
+  const [installSyncWorkflow, setInstallSyncWorkflow] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -53,7 +54,8 @@ export function CreateProjectModal(): React.ReactElement | null {
         existingRepoId: defaultRepoMode === 'existing' ? selectedRepo?.id : undefined,
         existingRepoName:
           defaultRepoMode === 'existing' ? selectedRepo?.nameWithOwner : undefined,
-        newRepoName: defaultRepoMode === 'create_private' ? newRepoName || title : undefined
+        newRepoName: defaultRepoMode === 'create_private' ? newRepoName || title : undefined,
+        installSyncWorkflow: defaultRepoMode !== 'none' && installSyncWorkflow
       })
       setTitle('')
       setDescription('')
@@ -201,6 +203,23 @@ export function CreateProjectModal(): React.ReactElement | null {
                 placeholder={t('createProject.privateRepoPlaceholder')}
                 className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               />
+            )}
+
+            {defaultRepoMode !== 'none' && (
+              <div className="p-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                <label className="flex items-center gap-2 text-[var(--fs-sm)] text-[var(--text-primary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={installSyncWorkflow}
+                    onChange={(e) => setInstallSyncWorkflow(e.target.checked)}
+                    className="accent-[#5E6AD2]"
+                  />
+                  <span>{t('createProject.autoSyncWorkflow')}</span>
+                </label>
+                <p className="text-[11px] text-[var(--text-muted)] pl-5 leading-snug">
+                  {t('createProject.autoSyncWorkflowDesc')}
+                </p>
+              </div>
             )}
           </div>
 

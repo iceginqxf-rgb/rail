@@ -14,11 +14,13 @@ import type {
   DockState,
   FontSizePreference,
   MergePullRequestInput,
+  ProjectWorkflowSyncStatus,
   RailComment,
   RailLinkedPR,
   RailSnapshot,
   RailTimelineEvent,
   RunningAppInfo,
+  SetupWorkflowSyncInput,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -234,6 +236,9 @@ interface RailState {
   runningApps: RunningAppInfo[]
   loadingRunningApps: boolean
   language: LanguagePreference
+  workflowSyncByProjectId: Record<string, ProjectWorkflowSyncStatus>
+  workflowSyncBusyByProjectId: Record<string, 'checking' | 'setting_up' | undefined>
+  workflowSyncErrorByProjectId: Record<string, string | null>
 
   // Modals
   createIssueOpen: boolean
@@ -306,6 +311,13 @@ interface RailState {
     repoId: string | null,
     repoName: string | null
   ) => Promise<void>
+  checkProjectWorkflowSync: (
+    projectId: string,
+    opts?: { force?: boolean; expectedRepo?: string | null }
+  ) => Promise<void>
+  setupProjectWorkflowSync: (
+    input: SetupWorkflowSyncInput
+  ) => Promise<ProjectWorkflowSyncStatus | null>
   addPatAccount: (token: string) => Promise<void>
   removeAccount: (login: string) => Promise<void>
   setSyncInterval: (sec: number) => Promise<void>
@@ -361,6 +373,9 @@ export const useRailStore = create<RailState>((set, get) => ({
   runningApps: [],
   loadingRunningApps: false,
   language: loadLanguagePreference(),
+  workflowSyncByProjectId: {},
+  workflowSyncBusyByProjectId: {},
+  workflowSyncErrorByProjectId: {},
 
   createIssueOpen: false,
   createIssueDefaultStatus: null,
@@ -641,8 +656,89 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   setProjectDefaultRepo: async (projectId, repoId, repoName) => {
+    set((s) => {
+      const nextStatus = { ...s.workflowSyncByProjectId }
+      const nextErr = { ...s.workflowSyncErrorByProjectId }
+      delete nextStatus[projectId]
+      delete nextErr[projectId]
+      return { workflowSyncByProjectId: nextStatus, workflowSyncErrorByProjectId: nextErr }
+    })
     const snap = await window.rail.setProjectDefaultRepo(projectId, repoId, repoName)
     get().setSnapshot(snap)
+  },
+
+  checkProjectWorkflowSync: async (projectId, opts) => {
+    const expectedRepo = opts?.expectedRepo ?? null
+    if (!expectedRepo) {
+      set((s) => {
+        if (!s.workflowSyncByProjectId[projectId] && !s.workflowSyncErrorByProjectId[projectId]) {
+          return s
+        }
+        const nextStatus = { ...s.workflowSyncByProjectId }
+        const nextErr = { ...s.workflowSyncErrorByProjectId }
+        delete nextStatus[projectId]
+        delete nextErr[projectId]
+        return { workflowSyncByProjectId: nextStatus, workflowSyncErrorByProjectId: nextErr }
+      })
+      return
+    }
+    const curState = get()
+    if (!opts?.force) {
+      if (curState.workflowSyncBusyByProjectId[projectId]) return
+      if (curState.workflowSyncByProjectId[projectId]?.repoNameWithOwner === expectedRepo) return
+    }
+    set((s) => ({
+      workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: 'checking' },
+      workflowSyncErrorByProjectId: { ...s.workflowSyncErrorByProjectId, [projectId]: null }
+    }))
+    try {
+      const res = await window.rail.checkProjectWorkflowSync(projectId)
+      set((s) => ({
+        workflowSyncByProjectId: { ...s.workflowSyncByProjectId, [projectId]: res },
+        workflowSyncErrorByProjectId: {
+          ...s.workflowSyncErrorByProjectId,
+          [projectId]: res.error ?? null
+        },
+        workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
+      }))
+    } catch (err) {
+      set((s) => ({
+        workflowSyncErrorByProjectId: {
+          ...s.workflowSyncErrorByProjectId,
+          [projectId]: err instanceof Error ? err.message : String(err)
+        },
+        workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
+      }))
+    }
+  },
+
+  setupProjectWorkflowSync: async (input) => {
+    const { projectId } = input
+    set((s) => ({
+      workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: 'setting_up' },
+      workflowSyncErrorByProjectId: { ...s.workflowSyncErrorByProjectId, [projectId]: null }
+    }))
+    try {
+      const res = await window.rail.setupProjectWorkflowSync(input)
+      set((s) => ({
+        workflowSyncByProjectId: { ...s.workflowSyncByProjectId, [projectId]: res },
+        workflowSyncErrorByProjectId: {
+          ...s.workflowSyncErrorByProjectId,
+          [projectId]: res.error ?? null
+        },
+        workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
+      }))
+      return res
+    } catch (err) {
+      set((s) => ({
+        workflowSyncErrorByProjectId: {
+          ...s.workflowSyncErrorByProjectId,
+          [projectId]: err instanceof Error ? err.message : String(err)
+        },
+        workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
+      }))
+      return null
+    }
   },
 
   addPatAccount: async (token) => {

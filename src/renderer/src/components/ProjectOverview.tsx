@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react'
-import { Box, Calendar, ExternalLink, FolderGit2, PenSquare, Plus } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { Box, Calendar, ExternalLink, FolderGit2, PenSquare, Plus, RefreshCw } from 'lucide-react'
 import { buildIssueTreeForProject } from '../../../shared/helpers'
 import type { RailIssue, RailProject } from '../../../shared/types'
 import { useI18n } from '../i18n'
@@ -22,8 +22,21 @@ export function ProjectOverview({
     setProjectNote,
     setActiveTab,
     selectIssue,
-    openCreateIssueModal
+    openCreateIssueModal,
+    workflowSyncByProjectId,
+    workflowSyncBusyByProjectId,
+    workflowSyncErrorByProjectId,
+    checkProjectWorkflowSync,
+    setupProjectWorkflowSync
   } = useRailStore()
+
+  const wfStatus = workflowSyncByProjectId[project.id] ?? null
+  const wfBusy = workflowSyncBusyByProjectId[project.id]
+  const wfError = workflowSyncErrorByProjectId[project.id] ?? null
+
+  useEffect(() => {
+    void checkProjectWorkflowSync(project.id, { expectedRepo: project.defaultRepoNameWithOwner })
+  }, [project.id, project.defaultRepoNameWithOwner, checkProjectWorkflowSync])
 
   const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
   const storedNote = projectNotes[project.id]
@@ -101,10 +114,47 @@ export function ProjectOverview({
           </span>
 
           {project.defaultRepoNameWithOwner && (
-            <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] max-w-full min-w-0">
-              <FolderGit2 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-              <span className="truncate">{project.defaultRepoNameWithOwner}</span>
-            </span>
+            <>
+              <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] max-w-full min-w-0">
+                <FolderGit2 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                <span className="truncate">{project.defaultRepoNameWithOwner}</span>
+              </span>
+
+              {wfBusy === 'checking' && !wfStatus ? (
+                <span className="inline-flex items-center h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                  {t('properties.autoSyncChecking')}
+                </span>
+              ) : wfStatus?.ready ? (
+                <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[#22C55E]/12 border border-[#22C55E]/25 text-[#22A06B] font-medium">
+                  {wfBusy === 'setting_up' ? (
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                  )}
+                  <span>
+                    {wfBusy === 'setting_up'
+                      ? t('properties.autoSyncEnabling')
+                      : t('overview.autoSyncActive')}
+                  </span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={wfBusy === 'setting_up'}
+                  onClick={() => void setupProjectWorkflowSync({ projectId: project.id })}
+                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)] font-medium disabled:opacity-45 transition-colors"
+                >
+                  <RefreshCw className={`w-3 h-3 ${wfBusy === 'setting_up' ? 'animate-spin' : ''}`} />
+                  <span>
+                    {wfBusy === 'setting_up'
+                      ? t('properties.autoSyncEnabling')
+                      : wfStatus?.hasWorkflow && !wfStatus.projectNumberMatches
+                        ? t('overview.autoSyncUpdate')
+                        : t('overview.autoSyncEnable')}
+                  </span>
+                </button>
+              )}
+            </>
           )}
 
           <button
@@ -116,6 +166,10 @@ export function ProjectOverview({
             <span>{t('properties.github')}</span>
           </button>
         </div>
+
+        {wfError && (
+          <p className="text-[11.5px] leading-snug text-red-500 break-words">{wfError}</p>
+        )}
 
         {/* Full-width Write project update card button */}
         <button

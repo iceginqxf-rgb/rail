@@ -178,6 +178,23 @@ export const MESSAGES = {
   'properties.unboundRepo': { zh: '未绑定默认仓库', en: 'No default repo' },
   'properties.repoTooltip': { zh: '默认承载仓库', en: 'Default target repository' },
   'properties.github': { zh: 'GitHub', en: 'GitHub' },
+  'properties.autoSync': { zh: '自动同步', en: 'Auto-sync' },
+  'properties.autoSyncChecking': { zh: '检查中...', en: 'Checking...' },
+  'properties.autoSyncReady': { zh: '已开启', en: 'Active' },
+  'properties.autoSyncNeedsUpdate': { zh: '需更新', en: 'Update' },
+  'properties.autoSyncEnable': { zh: '一键开启', en: 'Enable' },
+  'properties.autoSyncEnabling': { zh: '配置中...', en: 'Setting up...' },
+  'properties.autoSyncRefreshTooltip': {
+    zh: '刷新 PROJECT_TOKEN 与自动同步 Workflow',
+    en: 'Refresh PROJECT_TOKEN & sync workflow'
+  },
+  'properties.autoSyncCustomPat': { zh: '自定义 PAT', en: 'Custom PAT' },
+  'properties.autoSyncPatPlaceholder': {
+    zh: '可选：填入独立 PAT（留空则复用当前账号 Token）',
+    en: 'Optional: dedicated PAT (blank reuses account token)'
+  },
+  'properties.autoSyncCreatePatLink': { zh: '去 GitHub 生成', en: 'Create on GitHub' },
+  'properties.autoSyncApply': { zh: '写入并开启', en: 'Apply' },
   'properties.milestones': { zh: '里程碑', en: 'Milestones' },
   'properties.newMilestoneTooltip': { zh: '新建父级里程碑任务', en: 'New parent milestone' },
   'properties.milestonesEmpty': {
@@ -221,6 +238,9 @@ export const MESSAGES = {
     en: 'No parent milestones with sub-issues yet. Add sub-issues in Issues to track progress.'
   },
   'overview.milestoneBadge': { zh: '里程碑', en: 'Milestone' },
+  'overview.autoSyncActive': { zh: '自动同步已开启', en: 'Auto-sync active' },
+  'overview.autoSyncEnable': { zh: '一键开启自动同步', en: 'Enable auto-sync' },
+  'overview.autoSyncUpdate': { zh: '更新自动同步', en: 'Update auto-sync' },
 
   // Project Activity
   'activity.update': { zh: '进展更新', en: 'Update' },
@@ -400,6 +420,14 @@ export const MESSAGES = {
   'createProject.privateRepoPlaceholder': {
     zh: '私有仓库名（留空则按项目名自动生成）',
     en: 'Private repo name (leave blank to auto-generate)'
+  },
+  'createProject.autoSyncWorkflow': {
+    zh: '自动配置 GitHub Actions 看板同步',
+    en: 'Auto-setup GitHub Actions board sync'
+  },
+  'createProject.autoSyncWorkflowDesc': {
+    zh: '自动向仓库写入 rail-project-sync.yml、项目变量与 PROJECT_TOKEN（复用当前账号 Token，无需网页手配）。',
+    en: 'Installs rail-project-sync.yml, variables, and PROJECT_TOKEN using your account token — zero web setup.'
   },
   'createProject.submitting': { zh: '正在创建并同步...', en: 'Creating & syncing...' },
   'createProject.submit': { zh: '创建项目', en: 'Create Project' },

@@ -8,10 +8,12 @@ import type {
   FontSizePreference,
   IssueActivityPayload,
   MergePullRequestInput,
+  ProjectWorkflowSyncStatus,
   RailComment,
   RailIssue,
   RailSnapshot,
   RunningAppsResponse,
+  SetupWorkflowSyncInput,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -50,6 +52,8 @@ export interface RailApi {
     repoId: string | null,
     repoName: string | null
   ) => Promise<RailSnapshot>
+  checkProjectWorkflowSync: (projectId: string) => Promise<ProjectWorkflowSyncStatus>
+  setupProjectWorkflowSync: (input: SetupWorkflowSyncInput) => Promise<ProjectWorkflowSyncStatus>
   addPatAccount: (token: string) => Promise<RailSnapshot>
   removeAccount: (login: string) => Promise<RailSnapshot>
   setSyncInterval: (sec: number) => Promise<RailSnapshot>
@@ -92,6 +96,9 @@ const api: RailApi = {
     ipcRenderer.invoke('rail:set-account-template', login, projectId),
   setProjectDefaultRepo: (projectId, repoId, repoName) =>
     ipcRenderer.invoke('rail:set-project-default-repo', projectId, repoId, repoName),
+  checkProjectWorkflowSync: (projectId) =>
+    ipcRenderer.invoke('rail:check-workflow-sync', projectId),
+  setupProjectWorkflowSync: (input) => ipcRenderer.invoke('rail:setup-workflow-sync', input),
   addPatAccount: (token) => ipcRenderer.invoke('rail:add-pat-account', token),
   removeAccount: (login) => ipcRenderer.invoke('rail:remove-account', login),
   setSyncInterval: (sec) => ipcRenderer.invoke('rail:set-sync-interval', sec),

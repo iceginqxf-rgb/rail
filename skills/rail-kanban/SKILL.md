@@ -42,21 +42,27 @@ bash skills/rail-kanban/scripts/bootstrap-project.sh \
 
 ---
 
-## Step 2 — Install GitHub Actions Sync Workflow (Recommended)
+## Step 2 — Zero-Web GitHub Actions Sync Workflow (Ask Once on Bootstrap)
 
-Offer or install the bundled workflow so Issue lifecycle and PR state changes sync Project v2 statuses automatically even outside agent turns:
+During project bootstrap, ask the user once if they want server-side GitHub Actions board sync so PR merges, reviews, and web/mobile issue changes keep Project v2 statuses updated automatically even when no agent is active:
 
-1. Copy `skills/rail-kanban/references/rail-project-sync.yml` to `.github/workflows/rail-project-sync.yml`.
-2. Configure repository variables:
-   ```bash
-   gh variable set RAIL_PROJECT_NUMBER --repo "$OWNER/$REPO" --body "<PROJECT_NUMBER>"
-   gh variable set RAIL_PROJECT_OWNER --repo "$OWNER/$REPO" --body "$OWNER"
-   ```
-3. Ask the user to add one repository secret **`PROJECT_TOKEN`** (a Personal Access Token with `repo` and `project` scopes, because GitHub's default `GITHUB_TOKEN` cannot mutate user-owned Projects v2):
-   ```bash
-   gh secret set PROJECT_TOKEN --repo "$OWNER/$REPO"
-   ```
-   *(If `PROJECT_TOKEN` is not configured yet, the workflow skips cleanly with exit code `0` and never breaks CI.)*
+- **One-Command Setup (Recommended — Zero Web UI)**:
+  Pass `--install-workflow` to `bootstrap-project.sh`:
+  ```bash
+  bash skills/rail-kanban/scripts/bootstrap-project.sh \
+    --owner "$OWNER" \
+    --repo "$REPO" \
+    --project-number "$PROJECT_NUMBER" \
+    --install-workflow
+  ```
+  This sets `RAIL_PROJECT_NUMBER` and `RAIL_PROJECT_OWNER`, silently pipes your authenticated `gh` token into the repository secret `PROJECT_TOKEN` (zero plaintext output, zero browser clicks), and commits `.github/workflows/rail-project-sync.yml` (copied from `skills/rail-kanban/references/rail-project-sync.yml`).
+- **Standalone Secret Pipe (If Workflow File Already Exists)**:
+  ```bash
+  gh variable set RAIL_PROJECT_NUMBER --repo "$OWNER/$REPO" --body "$PROJECT_NUMBER"
+  gh variable set RAIL_PROJECT_OWNER --repo "$OWNER/$REPO" --body "$OWNER"
+  gh auth token -u "$OWNER" | gh secret set PROJECT_TOKEN --repo "$OWNER/$REPO"
+  ```
+- **Security & Opt-Out**: Never echo or print the token in stdout or logs. If the user prefers to skip server-side sync or already enabled it in Rail Desktop, skip this step cleanly — Rail works 100% without it. *(If `PROJECT_TOKEN` is absent, the workflow exits `0` cleanly and never breaks CI.)*
 
 ---
 

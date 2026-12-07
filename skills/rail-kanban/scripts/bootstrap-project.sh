@@ -6,13 +6,14 @@ usage() {
 Bootstrap a GitHub Project v2 configured for Rail (canonical Status + Priority options).
 
 Usage:
-  bootstrap-project.sh [--owner <login>] [--repo <name>] [--title <title>] [--project-number <N>] [--dry-run]
+  bootstrap-project.sh [--owner <login>] [--repo <name>] [--title <title>] [--project-number <N>] [--install-workflow] [--dry-run]
 
 Options:
   --owner <login>         GitHub user or org login (default: inferred from git remote origin)
   --repo <name>           GitHub repository name (default: inferred from git remote origin)
   --title <title>         Project v2 title to match or create (default: repo name)
   --project-number <N>    Reuse existing Project v2 number instead of matching by title
+  --install-workflow      Also install rail-project-sync.yml, RAIL_PROJECT_* variables, and PROJECT_TOKEN secret (reusing GH_TOKEN quietly)
   --dry-run               Print planned operations and resolved owner/repo/title without mutating GitHub
   -h, --help              Show this help message
 EOF
@@ -22,6 +23,7 @@ OWNER=""
 REPO=""
 TITLE=""
 PROJECT_NUMBER=""
+INSTALL_WORKFLOW=0
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
@@ -41,6 +43,10 @@ while [[ $# -gt 0 ]]; do
     --project-number)
       PROJECT_NUMBER="${2:-}"
       shift 2
+      ;;
+    --install-workflow)
+      INSTALL_WORKFLOW=1
+      shift
       ;;
     --dry-run)
       DRY_RUN=1
@@ -91,15 +97,16 @@ fi
 TITLE="${TITLE:-${REPO:-$OWNER Roadmap}}"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  python3 - "$OWNER" "$REPO" "$TITLE" "$PROJECT_NUMBER" <<'PY'
+  python3 - "$OWNER" "$REPO" "$TITLE" "$PROJECT_NUMBER" "$INSTALL_WORKFLOW" <<'PY'
 import json, sys
-owner, repo, title, proj_num = sys.argv[1:5]
+owner, repo, title, proj_num, install_wf = sys.argv[1:6]
 print(json.dumps({
   "dryRun": True,
   "owner": owner,
   "repo": f"{owner}/{repo}" if repo else None,
   "title": title,
   "projectNumber": int(proj_num) if proj_num else None,
+  "installWorkflow": install_wf == "1",
   "canonicalStatus": ["Backlog", "Todo", "In Progress", "In Review", "Done", "Canceled"],
   "canonicalPriority": ["Urgent", "High", "Medium", "Low"],
 }, ensure_ascii=False, indent=2))
@@ -273,10 +280,95 @@ fi
 
 FINAL_FIELDS_JSON="$(gh project field-list "$RESOLVED_NUMBER" --owner "$OWNER" --format json)"
 
-python3 - "$OWNER" "$REPO" "$PROJECT_ID" "$RESOLVED_NUMBER" "$PROJECT_TITLE" "$PROJECT_URL" "$FINAL_FIELDS_JSON" <<'PY'
+WORKFLOW_SYNC_JSON=""
+if [[ "$INSTALL_WORKFLOW" -eq 1 && -n "$REPO" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  WF_SRC="$SCRIPT_DIR/../references/rail-project-sync.yml"
+  WF_PATH=".github/workflows/rail-project-sync.yml"
+  VAR_OK=0
+  SECRET_OK=0
+  WF_OK=0
+  WF_NOTE=""
+
+  if gh variable set RAIL_PROJECT_NUMBER --repo "$OWNER/$REPO" --body "$RESOLVED_NUMBER" >/dev/null && \
+     gh variable set RAIL_PROJECT_OWNER --repo "$OWNER/$REPO" --body "$OWNER" >/dev/null; then
+    VAR_OK=1
+  else
+    WF_NOTE="Failed to set RAIL_PROJECT_* variables."
+  fi
+
+  if printf '%s' "$GH_TOKEN" | gh secret set PROJECT_TOKEN --repo "$OWNER/$REPO" >/dev/null; then
+    SECRET_OK=1
+  else
+    WF_NOTE="${WF_NOTE:+$WF_NOTE }Failed to set PROJECT_TOKEN secret."
+  fi
+
+  if [[ -f "$WF_SRC" ]]; then
+    WF_B64="$(python3 - "$WF_SRC" <<'PY'
+import base64, pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes().replace(b"\r\n", b"\n")
+print(base64.b64encode(raw).decode("ascii"))
+PY
+)"
+    EXISTING_INFO="$(gh api "repos/$OWNER/$REPO/contents/$WF_PATH" 2>/dev/null || true)"
+    UP_TO_DATE="$(python3 - "$EXISTING_INFO" "$WF_B64" <<'PY'
+import base64, json, sys
+info_raw, target_b64 = sys.argv[1], sys.argv[2]
+if not info_raw.strip():
+    print("0|")
+    sys.exit(0)
+try:
+    info = json.loads(info_raw)
+    existing = base64.b64decode((info.get("content") or "").replace("\n", "")).replace(b"\r\n", b"\n").rstrip()
+    target = base64.b64decode(target_b64).rstrip()
+    print(("1|" if existing == target else "0|") + (info.get("sha") or ""))
+except Exception:
+    print("0|")
+PY
+)"
+    IS_SAME="${UP_TO_DATE%%|*}"
+    EXISTING_SHA="${UP_TO_DATE#*|}"
+    if [[ "$IS_SAME" == "1" ]]; then
+      WF_OK=1
+    else
+      PUT_PAYLOAD="$(python3 - "$WF_B64" "$EXISTING_SHA" <<'PY'
+import json, sys
+b64, sha = sys.argv[1], sys.argv[2]
+payload = {"message": "chore: configure Rail Project Sync workflow", "content": b64}
+if sha:
+    payload["sha"] = sha
+print(json.dumps(payload))
+PY
+)"
+      if gh api -X PUT "repos/$OWNER/$REPO/contents/$WF_PATH" --input - >/dev/null 2>&1 <<<"$PUT_PAYLOAD"; then
+        WF_OK=1
+      else
+        WF_NOTE="${WF_NOTE:+$WF_NOTE }Could not push $WF_PATH (ensure gh token has 'workflow' scope via: gh auth refresh -s repo,project,workflow)."
+      fi
+    fi
+  else
+    WF_NOTE="${WF_NOTE:+$WF_NOTE }Workflow template not found at $WF_SRC."
+  fi
+
+  WORKFLOW_SYNC_JSON="$(python3 - "$VAR_OK" "$SECRET_OK" "$WF_OK" "$WF_NOTE" <<'PY'
+import json, sys
+v, s, w, note = sys.argv[1:5]
+obj = {
+  "variablesSet": v == "1",
+  "secretSet": s == "1",
+  "workflowInstalled": w == "1",
+}
+if note:
+  obj["workflowNote"] = note
+print(json.dumps(obj))
+PY
+)"
+fi
+
+python3 - "$OWNER" "$REPO" "$PROJECT_ID" "$RESOLVED_NUMBER" "$PROJECT_TITLE" "$PROJECT_URL" "$FINAL_FIELDS_JSON" "$WORKFLOW_SYNC_JSON" <<'PY'
 import json, sys
 
-owner, repo, proj_id, proj_num, proj_title, proj_url, fields_raw = sys.argv[1:8]
+owner, repo, proj_id, proj_num, proj_title, proj_url, fields_raw, wf_raw = sys.argv[1:9]
 fields = json.loads(fields_raw).get("fields", [])
 
 status_field = next((f for f in fields if (f.get("name") or "").lower() == "status"), None)
@@ -287,7 +379,7 @@ def opt_map(field):
         return {}
     return {opt["name"]: opt["id"] for opt in (field.get("options") or [])}
 
-print(json.dumps({
+out = {
     "owner": owner,
     "repo": f"{owner}/{repo}" if repo else None,
     "projectId": proj_id,
@@ -298,5 +390,8 @@ print(json.dumps({
     "statusOptions": opt_map(status_field),
     "priorityFieldId": priority_field["id"] if priority_field else None,
     "priorityOptions": opt_map(priority_field),
-}, ensure_ascii=False, indent=2))
+}
+if wf_raw:
+    out["workflowSync"] = json.loads(wf_raw)
+print(json.dumps(out, ensure_ascii=False, indent=2))
 PY

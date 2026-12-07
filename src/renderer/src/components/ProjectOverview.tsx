@@ -125,13 +125,7 @@ export function ProjectOverview({
                   {t('properties.autoSyncChecking')}
                 </span>
               ) : wfStatus?.ready ? (
-                <button
-                  type="button"
-                  disabled={wfBusy === 'setting_up'}
-                  onClick={() => void setupProjectWorkflowSync({ projectId: project.id })}
-                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[#22C55E]/12 hover:bg-[#22C55E]/18 border border-[#22C55E]/25 text-[#22A06B] font-medium disabled:opacity-45 transition-colors"
-                  title={t('properties.autoSyncRefreshTooltip')}
-                >
+                <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[#22C55E]/12 border border-[#22C55E]/25 text-[#22A06B] font-medium">
                   {wfBusy === 'setting_up' ? (
                     <RefreshCw className="w-3 h-3 animate-spin" />
                   ) : (
@@ -142,7 +136,7 @@ export function ProjectOverview({
                       ? t('properties.autoSyncEnabling')
                       : t('overview.autoSyncActive')}
                   </span>
-                </button>
+                </span>
               ) : (
                 <button
                   type="button"

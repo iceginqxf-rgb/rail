@@ -238,6 +238,9 @@ export const MESSAGES = {
     en: 'No parent milestones with sub-issues yet. Add sub-issues in Issues to track progress.'
   },
   'overview.milestoneBadge': { zh: '里程碑', en: 'Milestone' },
+  'overview.autoSyncActive': { zh: '自动同步已开启', en: 'Auto-sync active' },
+  'overview.autoSyncEnable': { zh: '一键开启自动同步', en: 'Enable auto-sync' },
+  'overview.autoSyncUpdate': { zh: '更新自动同步', en: 'Update auto-sync' },
 
   // Project Activity
   'activity.update': { zh: '进展更新', en: 'Update' },

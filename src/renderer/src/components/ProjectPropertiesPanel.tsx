@@ -5,7 +5,6 @@ import type {
   IssueAssignee,
   IssueLabel,
   ProjectFieldOption,
-  ProjectWorkflowSyncStatus,
   RailIssue,
   RailProject,
   RepoSummary
@@ -48,65 +47,38 @@ export function ProjectPropertiesPanel({
     setActiveTab,
     addFilter,
     selectIssue,
-    openCreateIssueModal
+    openCreateIssueModal,
+    workflowSyncByProjectId,
+    workflowSyncBusyByProjectId,
+    workflowSyncErrorByProjectId,
+    checkProjectWorkflowSync,
+    setupProjectWorkflowSync
   } = useRailStore()
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
-  const [wfStatus, setWfStatus] = useState<ProjectWorkflowSyncStatus | null>(null)
-  const [wfChecking, setWfChecking] = useState(false)
-  const [wfSettingUp, setWfSettingUp] = useState(false)
-  const [wfError, setWfError] = useState<string | null>(null)
   const [showCustomPat, setShowCustomPat] = useState(false)
   const [customPat, setCustomPat] = useState('')
   const { t, resolvedLanguage: lang } = useI18n()
 
+  const wfStatus = workflowSyncByProjectId[project.id] ?? null
+  const wfBusy = workflowSyncBusyByProjectId[project.id]
+  const wfChecking = wfBusy === 'checking' && !wfStatus
+  const wfSettingUp = wfBusy === 'setting_up'
+  const wfError = workflowSyncErrorByProjectId[project.id] ?? null
+
   useEffect(() => {
-    let cancelled = false
-    setWfError(null)
-    if (!project.defaultRepoNameWithOwner) {
-      setWfStatus(null)
-      setWfChecking(false)
-      return
-    }
-    setWfChecking(true)
-    void window.rail
-      .checkProjectWorkflowSync(project.id)
-      .then((res) => {
-        if (!cancelled) {
-          setWfStatus(res)
-          if (res.error) setWfError(res.error)
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) setWfError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        if (!cancelled) setWfChecking(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [project.id, project.defaultRepoNameWithOwner])
+    void checkProjectWorkflowSync(project.id, { expectedRepo: project.defaultRepoNameWithOwner })
+  }, [project.id, project.defaultRepoNameWithOwner, checkProjectWorkflowSync])
 
   const handleSetupWorkflow = async (overridePat?: string): Promise<void> => {
-    setWfSettingUp(true)
-    setWfError(null)
-    try {
-      const next = await window.rail.setupProjectWorkflowSync({
-        projectId: project.id,
-        customSecretToken: overridePat?.trim() || undefined
-      })
-      setWfStatus(next)
-      if (overridePat?.trim()) {
-        setCustomPat('')
-        setShowCustomPat(false)
-      }
-      if (next.error) setWfError(next.error)
-    } catch (err) {
-      setWfError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setWfSettingUp(false)
+    const res = await setupProjectWorkflowSync({
+      projectId: project.id,
+      customSecretToken: overridePat?.trim() || undefined
+    })
+    if (res && overridePat?.trim()) {
+      setCustomPat('')
+      setShowCustomPat(false)
     }
   }
 

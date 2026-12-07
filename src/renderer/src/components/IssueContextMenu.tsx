@@ -1,10 +1,6 @@
 import React, { useEffect, useRef } from 'react'
-import { Bot, ExternalLink, Hash, Link2 } from 'lucide-react'
-import {
-  formatIssueAgentPrompt,
-  formatIssueIdTitle,
-  formatIssueUrl
-} from '../../../shared/issue-copy'
+import { Bot, ExternalLink, Link2 } from 'lucide-react'
+import { formatIssueAgentPrompt, formatIssueUrl } from '../../../shared/issue-copy'
 import type { RailIssue } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -41,7 +37,7 @@ export function IssueContextMenu({
 
   const issueUrl = formatIssueUrl(issue)
   const width = 204
-  const estimatedHeight = issueUrl ? 160 : 120
+  const estimatedHeight = issueUrl ? 124 : 84
   const left = Math.max(10, Math.min(position.x, window.innerWidth - width - 10))
   const top = Math.max(10, Math.min(position.y, window.innerHeight - estimatedHeight - 10))
 
@@ -86,20 +82,6 @@ export function IssueContextMenu({
     >
       <button
         type="button"
-        disabled={!issueUrl}
-        onClick={() => {
-          if (!issueUrl) return
-          void copyText(issueUrl).then(() => showToast(t('toast.copiedLink')))
-          onClose()
-        }}
-        className={rowClass}
-      >
-        <Link2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-        <span className="truncate">{t('contextMenu.copyLink')}</span>
-      </button>
-
-      <button
-        type="button"
         onClick={() => {
           void copyText(formatIssueAgentPrompt(issue, lang)).then(() =>
             showToast(t('toast.copiedForAgent'))
@@ -114,14 +96,16 @@ export function IssueContextMenu({
 
       <button
         type="button"
+        disabled={!issueUrl}
         onClick={() => {
-          void copyText(formatIssueIdTitle(issue)).then(() => showToast(t('toast.copiedIdTitle')))
+          if (!issueUrl) return
+          void copyText(issueUrl).then(() => showToast(t('toast.copiedLink')))
           onClose()
         }}
         className={rowClass}
       >
-        <Hash className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-        <span className="truncate">{t('contextMenu.copyIdTitle')}</span>
+        <Link2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        <span className="truncate">{t('contextMenu.copyLink')}</span>
       </button>
 
       {issueUrl && (

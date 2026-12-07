@@ -21,12 +21,23 @@ export function formatIssueAgentPrompt(
 ): string {
   const url = formatIssueUrl(issue)
   const title = issue.title.trim()
+  const repo = issue.repoNameWithOwner.trim()
+
   if (lang === 'zh-CN') {
-    return url
-      ? `请处理任务 #${issue.number}（${url}）：${title}`
-      : `请处理任务 #${issue.number}：${title}`
+    if (url && repo) {
+      return `请处理 GitHub 任务 #${issue.number}（${url}）：${title}\n请先用 \`gh issue view ${issue.number} -R ${repo}\` 查看完整描述，按 rail-kanban 流程建分支开发、更新你的 <!-- rail:agent --> 徽章，完成后提 PR（关联 Closes #${issue.number}）并将看板状态移至 In Review。`
+    }
+    if (url) {
+      return `请处理 GitHub 任务 #${issue.number}（${url}）：${title}\n请按 rail-kanban 流程建分支开发、更新你的 <!-- rail:agent --> 徽章，完成后提 PR（关联 Closes #${issue.number}）并将看板状态移至 In Review。`
+    }
+    return `请处理任务 #${issue.number}：${title}\n请按 rail-kanban 流程建分支开发、更新你的 <!-- rail:agent --> 徽章，完成后提 PR（关联 Closes #${issue.number}）并将看板状态移至 In Review。`
   }
-  return url
-    ? `Please work on issue #${issue.number} (${url}): ${title}`
-    : `Please work on issue #${issue.number}: ${title}`
+
+  if (url && repo) {
+    return `Please work on GitHub issue #${issue.number} (${url}): ${title}\nRun \`gh issue view ${issue.number} -R ${repo}\` to read full details, follow the rail-kanban workflow (branch, update your <!-- rail:agent --> badge), then open a PR with \`Closes #${issue.number}\` and move the board status to In Review.`
+  }
+  if (url) {
+    return `Please work on GitHub issue #${issue.number} (${url}): ${title}\nFollow the rail-kanban workflow (branch, update your <!-- rail:agent --> badge), then open a PR with \`Closes #${issue.number}\` and move the board status to In Review.`
+  }
+  return `Please work on issue #${issue.number}: ${title}\nFollow the rail-kanban workflow (branch, update your <!-- rail:agent --> badge), then open a PR with \`Closes #${issue.number}\` and move the board status to In Review.`
 }

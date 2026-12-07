@@ -50,16 +50,22 @@ describe('issue-copy helpers', () => {
     }
 
     expect(formatIssueAgentPrompt(sample, 'zh-CN')).toBe(
-      '请处理任务 #14（https://github.com/acme/demo/issues/14）：Add right-click copy menu'
+      '请处理 GitHub 任务 #14（https://github.com/acme/demo/issues/14）：Add right-click copy menu\n' +
+        '请先用 `gh issue view 14 -R acme/demo` 查看完整描述，按 rail-kanban 流程建分支开发、更新你的 <!-- rail:agent --> 徽章，完成后提 PR（关联 Closes #14）并将看板状态移至 In Review。'
     )
     expect(formatIssueAgentPrompt(sample, 'en-US')).toBe(
-      'Please work on issue #14 (https://github.com/acme/demo/issues/14): Add right-click copy menu'
+      'Please work on GitHub issue #14 (https://github.com/acme/demo/issues/14): Add right-click copy menu\n' +
+        'Run `gh issue view 14 -R acme/demo` to read full details, follow the rail-kanban workflow (branch, update your <!-- rail:agent --> badge), then open a PR with `Closes #14` and move the board status to In Review.'
     )
 
     const noUrl = { url: '', repoNameWithOwner: '', number: 7, title: 'Pending sync issue' }
-    expect(formatIssueAgentPrompt(noUrl, 'zh-CN')).toBe('请处理任务 #7：Pending sync issue')
+    expect(formatIssueAgentPrompt(noUrl, 'zh-CN')).toBe(
+      '请处理任务 #7：Pending sync issue\n' +
+        '请按 rail-kanban 流程建分支开发、更新你的 <!-- rail:agent --> 徽章，完成后提 PR（关联 Closes #7）并将看板状态移至 In Review。'
+    )
     expect(formatIssueAgentPrompt(noUrl, 'en-US')).toBe(
-      'Please work on issue #7: Pending sync issue'
+      'Please work on issue #7: Pending sync issue\n' +
+        'Follow the rail-kanban workflow (branch, update your <!-- rail:agent --> badge), then open a PR with `Closes #7` and move the board status to In Review.'
     )
   })
 })

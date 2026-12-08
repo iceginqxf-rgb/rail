@@ -29,7 +29,9 @@ import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-sk
 import { RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
 import {
+  cleanupCompletedWorktrees,
   cleanupIssueWorktree,
+  DEFAULT_AUTO_CLEANUP_GRACE_MS,
   detectDispatchEnvironment,
   dispatchIssueToAgent,
   inspectWorktreeStatus,
@@ -42,6 +44,15 @@ let mainWindow: BrowserWindow | null = null
 let db: RailDatabase
 let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
+let autoGcInProgress = false
+let lastAutoGcAt = 0
+const AUTO_GC_THROTTLE_MS = 60_000
+
+function notifyWorktreesAutoCleaned(numbers: number[]): void {
+  if (numbers.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('rail:worktrees-auto-cleaned', numbers)
+  }
+}
 
 const getResolvedTheme = (): 'light' | 'dark' =>
   nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
@@ -125,7 +136,19 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:merge-pr', async (_e, input: MergePullRequestInput) => {
-    return await syncEngine.mergePullRequest(input)
+    const payload = await syncEngine.mergePullRequest(input)
+    try {
+      if (db.getAppSettings().autoCleanupWorktrees) {
+        const gc = cleanupCompletedWorktrees(db, { targetIssueId: input.issueId, minAgeMs: 0 })
+        if (gc.removedCount > 0) {
+          syncEngine.notifyAppearanceChanged()
+          notifyWorktreesAutoCleaned(gc.removedNumbers)
+        }
+      }
+    } catch {
+      // non-fatal: merge already succeeded
+    }
+    return payload
   })
 
   ipcMain.handle(
@@ -394,6 +417,9 @@ function registerIpc(): void {
           : ''
       )
     }
+    if (prefs.autoCleanupWorktrees !== undefined) {
+      db.setSetting('autoCleanupWorktrees', prefs.autoCleanupWorktrees ? 'true' : 'false')
+    }
     syncEngine.notifyAppearanceChanged()
     return syncEngine.getSnapshot()
   })
@@ -403,6 +429,14 @@ function registerIpc(): void {
       copyToClipboard: (text) => clipboard.writeText(text)
     })
     syncEngine.notifyAppearanceChanged()
+    return { result, snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle('rail:cleanup-completed-worktrees', () => {
+    const result = cleanupCompletedWorktrees(db, { minAgeMs: 0 })
+    if (result.removedCount > 0) {
+      syncEngine.notifyAppearanceChanged()
+    }
     return { result, snapshot: syncEngine.getSnapshot() }
   })
 
@@ -425,6 +459,14 @@ function registerIpc(): void {
     })
     if (result.removed) {
       db.removeIssueWorktree(input.repoNameWithOwner, input.issueNumber)
+      syncEngine.notifyAppearanceChanged()
+    }
+    return { result, snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle('rail:cleanup-completed-worktrees', () => {
+    const result = cleanupCompletedWorktrees(db, { minAgeMs: 0 })
+    if (result.removedCount > 0) {
       syncEngine.notifyAppearanceChanged()
     }
     return { result, snapshot: syncEngine.getSnapshot() }
@@ -471,6 +513,31 @@ void app.whenReady().then(async () => {
   syncEngine.onSnapshot((snapshot) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('rail:sync-updated', snapshot)
+    }
+    if (
+      !snapshot.syncStatus.syncing &&
+      snapshot.settings.autoCleanupWorktrees &&
+      snapshot.worktrees.length > 0 &&
+      !autoGcInProgress &&
+      Date.now() - lastAutoGcAt >= AUTO_GC_THROTTLE_MS
+    ) {
+      autoGcInProgress = true
+      lastAutoGcAt = Date.now()
+      setTimeout(() => {
+        try {
+          const gc = cleanupCompletedWorktrees(db, {
+            minAgeMs: DEFAULT_AUTO_CLEANUP_GRACE_MS
+          })
+          if (gc.removedCount > 0) {
+            syncEngine.notifyAppearanceChanged()
+            notifyWorktreesAutoCleaned(gc.removedNumbers)
+          }
+        } catch {
+          // non-fatal background GC
+        } finally {
+          autoGcInProgress = false
+        }
+      }, 0)
     }
   })
 

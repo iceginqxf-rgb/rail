@@ -50,6 +50,8 @@ export function App(): React.ReactElement {
     openCreateIssueModal,
     setCommandPaletteOpen,
     setFontSize,
+    refreshWorktreeStatuses,
+    showToast,
     toastMessage
   } = useRailStore()
 
@@ -74,6 +76,15 @@ export function App(): React.ReactElement {
 
   // Apply resolved Light/Dark theme, font size, and language to <html>
   const { resolvedLanguage, t } = useI18n()
+
+  useEffect(() => {
+    return window.rail.onWorktreesAutoCleaned((nums) => {
+      if (nums.length === 0) return
+      const issues = nums.map((n) => `#${n}`).join(', ')
+      showToast(t('toast.worktreesAutoCleaned', { count: nums.length, issues }))
+      void refreshWorktreeStatuses()
+    })
+  }, [refreshWorktreeStatuses, showToast, t])
   const resolvedTheme = snapshot?.settings.resolvedTheme ?? 'dark'
   const fontSize = snapshot?.settings.fontSize ?? 'md'
 

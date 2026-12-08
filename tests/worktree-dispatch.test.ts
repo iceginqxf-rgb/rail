@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import {
+  cleanupCompletedWorktrees,
   cleanupIssueWorktree,
+  DEFAULT_AUTO_CLEANUP_GRACE_MS,
   detectDispatchEnvironment,
   dispatchIssueToAgent,
   ensureIssueWorktree,
@@ -13,6 +15,7 @@ import {
   installAgentCli,
   validateLocalGitRepo
 } from '../src/main/worktree-dispatch'
+import type { RailIssue } from '../src/shared/types'
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], {
@@ -332,5 +335,154 @@ describe('worktree-dispatch integration', () => {
     expect(refused.error).toBeTruthy()
     expect(existsSync(uncommittedFile)).toBe(true)
     expect(existsSync(dispatchRes.launcherPath)).toBe(true)
+  })
+
+  it('auto-cleans completed clean worktrees without unpushed commits while skipping open, dirty, unpushed, locked, or recent ones', () => {
+    // Configure a real local bare remote so we can test pushed vs unpushed commits accurately
+    const bareRemote = join(tmpRoot, 'origin.git')
+    execFileSync('git', ['init', '--bare', '-b', 'main', bareRemote], {
+      encoding: 'utf8',
+      env: { ...process.env, RAIL_GH_SHIM_BYPASS: '1' }
+    })
+    git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
+    git(repoDir, ['push', '-u', 'origin', 'main'])
+
+    db.upsertAccount({
+      login: 'alice',
+      nodeId: 'U_1',
+      avatarUrl: '',
+      source: 'gh'
+    })
+    db.replaceAccountProjects('alice', [
+      {
+        id: 'PVT_1',
+        number: 1,
+        title: 'Sample',
+        shortDescription: '',
+        url: 'https://github.com/users/alice/projects/1',
+        closed: false,
+        statusFieldId: null,
+        priorityFieldId: null,
+        updatedAt: '2026-12-08T00:00:00Z',
+        fields: []
+      }
+    ])
+
+    const makeIssue = (
+      num: number,
+      state: 'OPEN' | 'CLOSED',
+      statusName: string
+    ): RailIssue => ({
+      projectItemId: `PVTI_${num}`,
+      issueId: `I_${num}`,
+      projectId: 'PVT_1',
+      accountLogin: 'alice',
+      repoId: 'R_1',
+      repoNameWithOwner: 'acme/sample-repo',
+      number: num,
+      title: `Issue ${num}`,
+      body: '',
+      url: `https://github.com/acme/sample-repo/issues/${num}`,
+      state,
+      stateReason: state === 'CLOSED' ? 'COMPLETED' : null,
+      statusOptionId: null,
+      statusName,
+      priorityOptionId: null,
+      priorityName: null,
+      parentIssueId: null,
+      subIssuesTotal: 0,
+      subIssuesCompleted: 0,
+      commentsCount: 0,
+      labelsJson: '[]',
+      assigneesJson: '[]',
+      updatedAt: '2026-12-08T00:00:00Z',
+      pendingSync: false
+    })
+
+    db.replaceProjectIssues('PVT_1', [
+      makeIssue(20, 'CLOSED', 'Done'), // clean -> should be removed
+      makeIssue(21, 'OPEN', 'In Progress'), // open -> untouched
+      makeIssue(22, 'CLOSED', 'Done'), // dirty -> skipped
+      makeIssue(23, 'OPEN', 'Done'), // unpushed commit -> skipped until pushed
+      makeIssue(24, 'CLOSED', 'Done') // locked -> skipped by git refusal
+    ])
+
+    db.setRepoLocalPath('acme/sample-repo', repoDir)
+    const dispatch = (num: number) =>
+      dispatchIssueToAgent(
+        db,
+        {
+          repoNameWithOwner: 'acme/sample-repo',
+          issueId: `I_${num}`,
+          issueNumber: num,
+          issueTitle: `Issue ${num}`,
+          issueUrl: `https://github.com/acme/sample-repo/issues/${num}`,
+          agentCli: 'claude',
+          terminalApp: 'terminal',
+          prompt: `Work on #${num}`
+        },
+        { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+      )
+
+    const wt20 = dispatch(20).worktree
+    const wt21 = dispatch(21).worktree
+    const wt22 = dispatch(22).worktree
+    const wt23 = dispatch(23).worktree
+    const wt24 = dispatch(24).worktree
+
+    // #22 has uncommitted changes
+    writeFileSync(join(wt22.worktreePath, 'dirty.txt'), 'uncommitted\n', 'utf8')
+
+    // #23 has an unpushed local commit
+    writeFileSync(join(wt23.worktreePath, 'feature.txt'), 'committed\n', 'utf8')
+    git(wt23.worktreePath, ['add', 'feature.txt'])
+    git(wt23.worktreePath, ['commit', '-m', 'Add feature'])
+
+    // #24 is locked by git
+    git(repoDir, ['worktree', 'lock', wt24.worktreePath])
+
+    // Grace period skips recently dispatched #20
+    const graceSkipped = cleanupCompletedWorktrees(db, {
+      homeDir,
+      minAgeMs: DEFAULT_AUTO_CLEANUP_GRACE_MS,
+      nowMs: Date.now()
+    })
+    expect(graceSkipped.removedCount).toBe(0)
+    expect(graceSkipped.skippedReasons.find((s) => s.issueNumber === 20)?.reason).toBe(
+      'recently_dispatched'
+    )
+    expect(existsSync(wt20.worktreePath)).toBe(true)
+
+    // After grace period: #20 removed, #21 open untouched, #22/#23/#24 preserved
+    const firstPass = cleanupCompletedWorktrees(db, {
+      homeDir,
+      minAgeMs: DEFAULT_AUTO_CLEANUP_GRACE_MS,
+      nowMs: Date.now() + DEFAULT_AUTO_CLEANUP_GRACE_MS + 1000
+    })
+    expect(firstPass.removedNumbers).toEqual([20])
+    expect(firstPass.skippedCount).toBe(3)
+    expect(firstPass.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ issueNumber: 22, reason: 'dirty' }),
+        expect.objectContaining({ issueNumber: 23, reason: 'unpushed' }),
+        expect.objectContaining({ issueNumber: 24 })
+      ])
+    )
+    expect(existsSync(wt20.worktreePath)).toBe(false)
+    expect(existsSync(wt21.worktreePath)).toBe(true)
+    expect(existsSync(wt22.worktreePath)).toBe(true)
+    expect(existsSync(wt23.worktreePath)).toBe(true)
+    expect(existsSync(wt24.worktreePath)).toBe(true)
+
+    // Once #23 is pushed to origin, targetIssueId cleanup (Merge PR path) cleans it immediately
+    git(wt23.worktreePath, ['push', '-u', 'origin', 'rail/issue-23'])
+    const mergeGc = cleanupCompletedWorktrees(db, {
+      homeDir,
+      targetIssueId: 'I_23',
+      minAgeMs: 0
+    })
+    expect(mergeGc.removedNumbers).toEqual([23])
+    expect(existsSync(wt23.worktreePath)).toBe(false)
+    expect(db.listIssueWorktrees().map((w) => w.issueNumber).sort()).toEqual([21, 22, 24])
   })
 })

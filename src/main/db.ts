@@ -314,7 +314,8 @@ export class RailDatabase {
       fontSize,
       favoriteProjectIds,
       preferredAgentCli,
-      preferredTerminal
+      preferredTerminal,
+      autoCleanupWorktrees: this.getSetting('autoCleanupWorktrees', 'true') !== 'false'
     }
   }
 

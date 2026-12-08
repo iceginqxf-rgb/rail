@@ -8,6 +8,7 @@ import type {
   SortDirection
 } from '../../../shared/issue-filters'
 import type {
+  BatchCleanupWorktreesResult,
   CreateIssueInput,
   CreateProjectInput,
   DispatchEnvironment,
@@ -375,6 +376,7 @@ interface RailState {
   dispatchIssue: (input: DispatchIssueInput) => Promise<DispatchIssueResult>
   refreshWorktreeStatuses: () => Promise<void>
   removeWorktree: (input: RemoveWorktreeInput) => Promise<RemoveWorktreeResult>
+  cleanupCompletedWorktrees: () => Promise<BatchCleanupWorktreesResult>
   openWorktreePath: (
     worktreePath: string,
     action: 'finder' | 'terminal',
@@ -998,6 +1000,13 @@ export const useRailStore = create<RailState>((set, get) => ({
     } else {
       void get().refreshWorktreeStatuses()
     }
+    return res.result
+  },
+
+  cleanupCompletedWorktrees: async () => {
+    const res = await window.rail.cleanupCompletedWorktrees()
+    get().setSnapshot(res.snapshot)
+    await get().refreshWorktreeStatuses()
     return res.result
   },
 

@@ -22,6 +22,7 @@ import {
   DISPATCH_AGENT_SPECS,
   DISPATCH_TERMINAL_SPECS,
   getDispatchAgentSpec,
+  makeWorktreeKey,
   normalizeRepoKey,
   parseGitHubRepoFromRemoteUrl,
   renderAgentInstallScript,
@@ -29,7 +30,9 @@ import {
   renderWarpLaunchConfigYaml,
   shellSingleQuote
 } from '../shared/agent-dispatch'
+import { isCompletedStatus } from '../shared/helpers'
 import type {
+  BatchCleanupWorktreesResult,
   DispatchEnvironment,
   DispatchIssueInput,
   DispatchIssueResult,
@@ -636,6 +639,169 @@ export function cleanupIssueWorktree(opts: {
   return {
     removed: true,
     deletedBranch
+  }
+}
+
+export const DEFAULT_AUTO_CLEANUP_GRACE_MS = 10 * 60 * 1000
+
+export function checkWorktreeSafeForAutoCleanup(
+  record: IssueWorktreeRecord,
+  opts?: {
+    worktreesRoot?: string
+    minAgeMs?: number
+    nowMs?: number
+  }
+): { safe: boolean; reason?: string } {
+  const worktreesRoot = opts?.worktreesRoot ?? getWorktreesRoot()
+  const minAgeMs = opts?.minAgeMs ?? 0
+  const nowMs = opts?.nowMs ?? Date.now()
+
+  if (!isStrictlyInsideDir(record.worktreePath, worktreesRoot)) {
+    return { safe: false, reason: 'outside_root' }
+  }
+
+  if (minAgeMs > 0) {
+    const dispatchedAt = Date.parse(record.lastDispatchedAt)
+    if (Number.isFinite(dispatchedAt) && nowMs - dispatchedAt < minAgeMs) {
+      return { safe: false, reason: 'recently_dispatched' }
+    }
+  }
+
+  if (!existsSync(record.worktreePath)) {
+    return { safe: true }
+  }
+
+  if (!existsSync(record.localRepoPath)) {
+    return { safe: false, reason: 'missing_repo' }
+  }
+
+  if (!existsSync(join(record.worktreePath, '.git'))) {
+    return { safe: false, reason: 'missing_git' }
+  }
+
+  const statusRes = runGit(record.worktreePath, ['status', '--porcelain'])
+  if (!statusRes.ok) {
+    return { safe: false, reason: 'status_failed' }
+  }
+  const hasDirty = statusRes.stdout
+    .split('\n')
+    .some((line) => line.trim().length > 0)
+  if (hasDirty) {
+    return { safe: false, reason: 'dirty' }
+  }
+
+  const upstreamRes = runGit(record.worktreePath, [
+    'rev-list',
+    '--count',
+    '@{upstream}..HEAD'
+  ])
+  if (upstreamRes.ok) {
+    const ahead = Number.parseInt(upstreamRes.stdout, 10)
+    if (!Number.isFinite(ahead) || ahead > 0) {
+      return { safe: false, reason: 'unpushed' }
+    }
+    return { safe: true }
+  }
+
+  const baseRef = resolveBaseRef(record.localRepoPath)
+  const baseRes = runGit(record.worktreePath, ['rev-list', '--count', `${baseRef}..HEAD`])
+  if (baseRes.ok) {
+    const ahead = Number.parseInt(baseRes.stdout, 10)
+    if (Number.isFinite(ahead) && ahead === 0) {
+      return { safe: true }
+    }
+  }
+
+  return { safe: false, reason: 'unpushed' }
+}
+
+export function cleanupCompletedWorktrees(
+  db: RailDatabase,
+  opts?: {
+    homeDir?: string
+    targetIssueId?: string
+    minAgeMs?: number
+    nowMs?: number
+  }
+): BatchCleanupWorktreesResult {
+  const worktrees = db.listIssueWorktrees()
+  if (worktrees.length === 0) {
+    return {
+      removedCount: 0,
+      skippedCount: 0,
+      removedNumbers: [],
+      skippedReasons: []
+    }
+  }
+
+  const homeDir = opts?.homeDir ?? homedir()
+  const worktreesRoot = getWorktreesRoot(homeDir)
+  const dispatchDir = getDispatchDir(homeDir)
+
+  const completedKeys = new Set<string>()
+  const completedIssueIds = new Set<string>()
+  if (!opts?.targetIssueId) {
+    for (const issue of db.listIssues()) {
+      if (issue.state === 'CLOSED' || isCompletedStatus(issue.statusName)) {
+        completedKeys.add(makeWorktreeKey(issue.repoNameWithOwner, issue.number))
+        completedIssueIds.add(issue.issueId)
+      }
+    }
+  }
+
+  const eligible = worktrees.filter((rec) => {
+    if (opts?.targetIssueId) {
+      return rec.issueId === opts.targetIssueId
+    }
+    return (
+      completedKeys.has(makeWorktreeKey(rec.repoNameWithOwner, rec.issueNumber)) ||
+      completedIssueIds.has(rec.issueId)
+    )
+  })
+
+  const removedNumbers: number[] = []
+  const skippedReasons: Array<{ repoNameWithOwner: string; issueNumber: number; reason: string }> =
+    []
+
+  for (const record of eligible) {
+    const check = checkWorktreeSafeForAutoCleanup(record, {
+      worktreesRoot,
+      minAgeMs: opts?.minAgeMs ?? 0,
+      nowMs: opts?.nowMs
+    })
+    if (!check.safe) {
+      skippedReasons.push({
+        repoNameWithOwner: record.repoNameWithOwner,
+        issueNumber: record.issueNumber,
+        reason: check.reason ?? 'unsafe'
+      })
+      continue
+    }
+
+    const res = cleanupIssueWorktree({
+      record,
+      force: false,
+      deleteBranch: false,
+      worktreesRoot,
+      dispatchDir
+    })
+    if (res.removed) {
+      db.removeIssueWorktree(record.repoNameWithOwner, record.issueNumber)
+      removedNumbers.push(record.issueNumber)
+    } else {
+      skippedReasons.push({
+        repoNameWithOwner: record.repoNameWithOwner,
+        issueNumber: record.issueNumber,
+        reason: res.error ?? 'git_refused'
+      })
+    }
+  }
+
+  return {
+    removedCount: removedNumbers.length,
+    skippedCount: skippedReasons.length,
+    removedNumbers,
+    skippedReasons
   }
 }
 

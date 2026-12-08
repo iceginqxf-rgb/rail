@@ -200,9 +200,17 @@ export interface RemoveWorktreeResult {
   error?: string
 }
 
+export interface BatchCleanupWorktreesResult {
+  removedCount: number
+  skippedCount: number
+  removedNumbers: number[]
+  skippedReasons: Array<{ repoNameWithOwner: string; issueNumber: number; reason: string }>
+}
+
 export interface DispatchPreferencesInput {
   preferredAgentCli?: DispatchAgentCliId | null
   preferredTerminal?: DispatchTerminalId | null
+  autoCleanupWorktrees?: boolean
 }
 
 export interface GhShimStatus {
@@ -490,6 +498,7 @@ export interface RailSnapshot {
     favoriteProjectIds: string[]
     preferredAgentCli: DispatchAgentCliId | null
     preferredTerminal: DispatchTerminalId | null
+    autoCleanupWorktrees: boolean
   }
 }
 

@@ -7,6 +7,7 @@ import {
   makeWorktreeKey,
   normalizeRepoKey
 } from '../../../shared/agent-dispatch'
+import { isCompletedStatus } from '../../../shared/helpers'
 import type {
   DispatchAgentCliId,
   DispatchTerminalId,
@@ -45,6 +46,7 @@ export function SettingsModal({
     worktreeStatusByKey,
     refreshWorktreeStatuses,
     removeWorktree,
+    cleanupCompletedWorktrees,
     openWorktreePath,
     showToast
   } = useRailStore()
@@ -62,6 +64,7 @@ export function SettingsModal({
   const [wtForceByKey, setWtForceByKey] = useState<Record<string, number>>({})
   const [wtErrorByKey, setWtErrorByKey] = useState<Record<string, string>>({})
   const [wtBusyKey, setWtBusyKey] = useState<string | null>(null)
+  const [batchCleaningWt, setBatchCleaningWt] = useState(false)
 
   useEffect(() => {
     if (!settingsOpen) return
@@ -881,6 +884,44 @@ export function SettingsModal({
                     </select>
                   </div>
 
+                  <div
+                    className={`py-3.5 flex ${
+                      compact
+                        ? 'flex-col items-stretch gap-2.5'
+                        : 'py-4 items-center justify-between gap-4'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
+                        {t('settings.autoCleanupTitle')}
+                      </div>
+                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
+                        {t('settings.autoCleanupDesc')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.autoCleanupWorktrees}
+                      onClick={() =>
+                        void setDispatchPrefs({
+                          autoCleanupWorktrees: !settings.autoCleanupWorktrees
+                        })
+                      }
+                      className={`relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full transition-colors ${
+                        settings.autoCleanupWorktrees
+                          ? 'bg-[var(--accent)]'
+                          : 'bg-[var(--border-strong)]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform ${
+                          settings.autoCleanupWorktrees ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
                   {railSkillStatus?.supported && (
                     <div
                       className={`py-3.5 flex ${
@@ -964,33 +1005,100 @@ export function SettingsModal({
                 </div>
 
                 {/* Active Isolated Worktrees */}
+                {(() => {
+                  const completedKeys = new Set<string>()
+                  const completedIssueIds = new Set<string>()
+                  for (const iss of snapshot.issues) {
+                    if (iss.state === 'CLOSED' || isCompletedStatus(iss.statusName)) {
+                      completedKeys.add(makeWorktreeKey(iss.repoNameWithOwner, iss.number))
+                      completedIssueIds.add(iss.issueId)
+                    }
+                  }
+                  const isWtCompleted = (wt: (typeof snapshot.worktrees)[number]): boolean =>
+                    completedKeys.has(makeWorktreeKey(wt.repoNameWithOwner, wt.issueNumber)) ||
+                    completedIssueIds.has(wt.issueId)
+                  const sortedWorktrees = [...(snapshot.worktrees ?? [])].sort((a, b) => {
+                    const aKey = makeWorktreeKey(a.repoNameWithOwner, a.issueNumber)
+                    const bKey = makeWorktreeKey(b.repoNameWithOwner, b.issueNumber)
+                    const aDone =
+                      isWtCompleted(a) || (worktreeStatusByKey[aKey] && !worktreeStatusByKey[aKey].exists)
+                    const bDone =
+                      isWtCompleted(b) || (worktreeStatusByKey[bKey] && !worktreeStatusByKey[bKey].exists)
+                    if (aDone !== bDone) return aDone ? -1 : 1
+                    return 0
+                  })
+                  const completedCount = sortedWorktrees.filter((wt) => isWtCompleted(wt)).length
+
+                  return (
                 <div className="pt-4 mt-2 border-t border-[var(--border-subtle)] space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[length:var(--fs-sm)] font-semibold text-[var(--text-primary)]">
                       {t('settings.worktreesSectionTitle')}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void refreshWorktreeStatuses()}
-                      className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>{t('settings.worktreeRefresh')}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {completedCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={batchCleaningWt}
+                          onClick={() => {
+                            setBatchCleaningWt(true)
+                            void cleanupCompletedWorktrees()
+                              .then((res) => {
+                                if (res.removedCount > 0 && res.skippedCount > 0) {
+                                  showToast(
+                                    t('toast.worktreesBatchPartial', {
+                                      removed: res.removedCount,
+                                      skipped: res.skippedCount
+                                    })
+                                  )
+                                } else if (res.removedCount > 0) {
+                                  showToast(
+                                    t('toast.worktreesBatchCleaned', {
+                                      removed: res.removedCount
+                                    })
+                                  )
+                                } else if (res.skippedCount > 0) {
+                                  showToast(
+                                    t('toast.worktreesBatchNone', {
+                                      skipped: res.skippedCount
+                                    })
+                                  )
+                                }
+                              })
+                              .finally(() => setBatchCleaningWt(false))
+                          }}
+                          className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-emerald-500/12 border border-emerald-500/30 hover:bg-emerald-500/20 text-[length:var(--fs-xs)] font-medium text-emerald-600 dark:text-emerald-400 disabled:opacity-50 transition-colors"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>
+                            {t('settings.cleanupCompletedBtn', { count: completedCount })}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void refreshWorktreeStatuses()}
+                        className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{t('settings.worktreeRefresh')}</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {(snapshot.worktrees ?? []).length === 0 ? (
+                  {sortedWorktrees.length === 0 ? (
                     <p className="text-[length:var(--fs-xs)] leading-relaxed text-[var(--text-muted)] py-2">
                       {t('settings.worktreesEmpty')}
                     </p>
                   ) : (
                     <div className="space-y-2">
-                      {snapshot.worktrees.map((wt) => {
+                      {sortedWorktrees.map((wt) => {
                         const key = makeWorktreeKey(wt.repoNameWithOwner, wt.issueNumber)
                         const status = worktreeStatusByKey[key]
                         const dirtyForceCount = wtForceByKey[key]
                         const wtError = wtErrorByKey[key]
                         const busy = wtBusyKey === key
+                        const completed = isWtCompleted(wt)
                         return (
                           <div
                             key={key}
@@ -1006,21 +1114,28 @@ export function SettingsModal({
                                   ({wt.branchName})
                                 </span>
                               </div>
-                              <span
-                                className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium shrink-0 ${
-                                  status && !status.exists
-                                    ? 'bg-red-500/12 text-red-500'
+                              <div className="flex items-center gap-1 shrink-0">
+                                {completed && (
+                                  <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                                    {t('settings.worktreeCompletedBadge')}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium ${
+                                    status && !status.exists
+                                      ? 'bg-red-500/12 text-red-500'
+                                      : status && status.dirtyCount > 0
+                                        ? 'bg-amber-500/12 text-[#E5A00D]'
+                                        : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                                  }`}
+                                >
+                                  {status && !status.exists
+                                    ? t('drawer.worktreeMissing')
                                     : status && status.dirtyCount > 0
-                                      ? 'bg-amber-500/12 text-[#E5A00D]'
-                                      : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                                }`}
-                              >
-                                {status && !status.exists
-                                  ? t('drawer.worktreeMissing')
-                                  : status && status.dirtyCount > 0
-                                    ? t('drawer.worktreeDirty', { count: status.dirtyCount })
-                                    : t('drawer.worktreeClean')}
-                              </span>
+                                      ? t('drawer.worktreeDirty', { count: status.dirtyCount })
+                                      : t('drawer.worktreeClean')}
+                                </span>
+                              </div>
                             </div>
 
                             <div className="text-[length:var(--fs-xs)] font-mono text-[var(--text-muted)] truncate">
@@ -1123,6 +1238,8 @@ export function SettingsModal({
                     </div>
                   )}
                 </div>
+                  )
+                })()}
               </div>
             )}
           </div>

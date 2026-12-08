@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   ActiveSyncContext,
+  BatchCleanupWorktreesResult,
   CreateIssueInput,
   CreateProjectInput,
   DispatchEnvironment,
@@ -109,6 +110,11 @@ export interface RailApi {
   removeWorktree: (
     input: RemoveWorktreeInput
   ) => Promise<{ result: RemoveWorktreeResult; snapshot: RailSnapshot }>
+  cleanupCompletedWorktrees: () => Promise<{
+    result: BatchCleanupWorktreesResult
+    snapshot: RailSnapshot
+  }>
+  onWorktreesAutoCleaned: (cb: (issueNumbers: number[]) => void) => () => void
   openWorktreePath: (
     worktreePath: string,
     action: 'finder' | 'terminal',
@@ -193,6 +199,16 @@ const api: RailApi = {
   dispatchIssue: (input) => ipcRenderer.invoke('rail:dispatch-issue', input),
   listWorktreeStatuses: () => ipcRenderer.invoke('rail:list-worktree-statuses'),
   removeWorktree: (input) => ipcRenderer.invoke('rail:remove-worktree', input),
+  cleanupCompletedWorktrees: () => ipcRenderer.invoke('rail:cleanup-completed-worktrees'),
+  onWorktreesAutoCleaned: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, issueNumbers: number[]): void => {
+      cb(issueNumbers)
+    }
+    ipcRenderer.on('rail:worktrees-auto-cleaned', listener)
+    return () => {
+      ipcRenderer.removeListener('rail:worktrees-auto-cleaned', listener)
+    }
+  },
   openWorktreePath: (worktreePath, action, terminalApp) =>
     ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp)
 }

@@ -654,6 +654,22 @@ export const MESSAGES = {
     zh: '无法清理 Worktree（目录与分支已保留）：{error}',
     en: 'Could not remove worktree (files & branch preserved): {error}'
   },
+  'toast.worktreesAutoCleaned': {
+    zh: '已自动清理 {count} 个已完结的干净 Worktree（{issues}）',
+    en: 'Auto-cleaned {count} completed clean worktree(s) ({issues})'
+  },
+  'toast.worktreesBatchCleaned': {
+    zh: '已清理 {removed} 个已完结 Worktree',
+    en: 'Cleaned {removed} completed worktree(s)'
+  },
+  'toast.worktreesBatchPartial': {
+    zh: '已清理 {removed} 个，跳过 {skipped} 个（存在未提交或未推送改动）',
+    en: 'Cleaned {removed}, skipped {skipped} with uncommitted or unpushed changes'
+  },
+  'toast.worktreesBatchNone': {
+    zh: '没有可安全清理的已完结 Worktree（跳过 {skipped} 个有未提交或未推送改动）',
+    en: 'No clean completed worktrees to remove (skipped {skipped} with uncommitted or unpushed changes)'
+  },
   'toast.repoBound': {
     zh: '已绑定本地仓库目录：{path}',
     en: 'Bound local clone: {path}'
@@ -782,6 +798,19 @@ export const MESSAGES = {
     zh: '支持 Ghostty、iTerm2、Warp 与 macOS Terminal',
     en: 'Supports Ghostty, iTerm2, Warp, and macOS Terminal'
   },
+  'settings.autoCleanupTitle': {
+    zh: '自动清理已完结 Worktree',
+    en: 'Auto-clean completed worktrees'
+  },
+  'settings.autoCleanupDesc': {
+    zh: 'PR 合并或任务完结后，自动回收完全干净且无未推送提交的隔离 Worktree（非强制，有未提交改动自动保留）。',
+    en: 'Automatically removes isolated worktrees after PR merge or issue completion only when clean with zero unpushed commits.'
+  },
+  'settings.cleanupCompletedBtn': {
+    zh: '清理已完结 ({count})',
+    en: 'Clean completed ({count})'
+  },
+  'settings.worktreeCompletedBadge': { zh: '已完结', en: 'Completed' },
   'settings.railSkillTitle': {
     zh: 'rail-kanban Agent 技能',
     en: 'Built-in rail-kanban Skill'

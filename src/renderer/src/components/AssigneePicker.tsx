@@ -213,7 +213,7 @@ export function AssigneePicker({
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={t('picker.assigneePlaceholder')}
-          className="flex-1 min-w-0 bg-transparent text-[var(--fs-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+          className="flex-1 min-w-0 bg-transparent text-[length:var(--fs-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
         />
         <kbd className="inline-flex items-center justify-center w-[18px] h-[18px] rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-muted)]">
           A
@@ -235,7 +235,7 @@ export function AssigneePicker({
               type="button"
               onMouseEnter={() => setActiveIdx(idx)}
               onClick={() => choose(choice)}
-              className={`w-full h-[30px] px-2 rounded-[6px] flex items-center justify-between text-[var(--fs-ui)] transition-colors ${
+              className={`w-full h-[30px] px-2 rounded-[6px] flex items-center justify-between text-[length:var(--fs-ui)] transition-colors ${
                 isHighlighted
                   ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -274,14 +274,14 @@ export function AssigneePicker({
 
         {customChoice && (
           <div className="pt-1.5 mt-1 border-t border-[var(--border-subtle)]">
-            <div className="px-2 pb-1 text-[var(--fs-meta)] text-[var(--text-muted)]">
+            <div className="px-2 pb-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
               {t('picker.githubUser')}
             </div>
             <button
               type="button"
               onMouseEnter={() => setActiveIdx(filtered.length)}
               onClick={() => choose(customChoice)}
-              className={`w-full h-[30px] px-2 rounded-[6px] flex items-center gap-2.5 text-[var(--fs-ui)] transition-colors ${
+              className={`w-full h-[30px] px-2 rounded-[6px] flex items-center gap-2.5 text-[length:var(--fs-ui)] transition-colors ${
                 activeIdx === filtered.length
                   ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'

@@ -450,7 +450,7 @@ export function IssueDetailDrawer({
             {compact && <ArrowLeft className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />}
             <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
             <span
-              className={`inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate ${
+              className={`inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate ${
                 compact ? 'max-w-[100px]' : 'max-w-[160px]'
               }`}
             >
@@ -460,10 +460,10 @@ export function IssueDetailDrawer({
 
           {ancestors.map((anc) => (
             <React.Fragment key={anc.issueId}>
-              <span className="text-[var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
+              <span className="text-[length:var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
               <button
                 onClick={() => selectIssue(anc.projectItemId)}
-                className="text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums shrink-0 transition-colors"
+                className="text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums shrink-0 transition-colors"
                 title={anc.title}
               >
                 {anc.number > 0 ? `#${anc.number}` : anc.title}
@@ -471,20 +471,20 @@ export function IssueDetailDrawer({
             </React.Fragment>
           ))}
 
-          <span className="text-[var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
+          <span className="text-[length:var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
 
-          <span className="text-[var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0">
+          <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0">
             {issue.number > 0 ? `#${issue.number}` : t('common.syncing')}
           </span>
 
           {!compact && (
-            <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
+            <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
               {issue.title}
             </span>
           )}
 
           {issue.pendingSync && (
-            <span className="text-[var(--fs-xs)] px-1.5 py-0.5 rounded-full bg-amber-500/12 text-[#E5A00D] font-medium shrink-0">
+            <span className="text-[length:var(--fs-xs)] px-1.5 py-0.5 rounded-full bg-amber-500/12 text-[#E5A00D] font-medium shrink-0">
               {t('common.pendingSync')}
             </span>
           )}
@@ -502,7 +502,7 @@ export function IssueDetailDrawer({
 
         <div className="flex items-center gap-1.5 shrink-0">
           {!compact && currentIdx >= 0 && (
-            <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums mr-1">
+            <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums mr-1">
               {currentIdx + 1} / {navList.length}
             </span>
           )}
@@ -576,7 +576,7 @@ export function IssueDetailDrawer({
               )}
 
               {parentIssue && (
-                <div className="flex flex-wrap items-center gap-2 text-[var(--fs-ui)] text-[var(--text-muted)] min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-[length:var(--fs-ui)] text-[var(--text-muted)] min-w-0">
                   <button
                     onClick={() => selectIssue(parentIssue.projectItemId)}
                     className="inline-flex items-center gap-2 hover:text-[var(--text-primary)] transition-colors min-w-0 max-w-full"
@@ -626,7 +626,7 @@ export function IssueDetailDrawer({
                       setAssigneeTarget(null)
                       setStatusTarget({ issue, anchorRect: e.currentTarget.getBoundingClientRect() })
                     }}
-                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)] transition-colors"
+                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] transition-colors"
                   >
                     <StatusIcon statusName={issue.statusName} size={13} />
                     <span>{issue.statusName || 'Todo'}</span>
@@ -643,7 +643,7 @@ export function IssueDetailDrawer({
                         anchorRect: e.currentTarget.getBoundingClientRect()
                       })
                     }}
-                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)] transition-colors"
+                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] transition-colors"
                   >
                     <PriorityBadge
                       priorityName={issue.priorityName}
@@ -664,7 +664,7 @@ export function IssueDetailDrawer({
                         anchorRect: e.currentTarget.getBoundingClientRect()
                       })
                     }}
-                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)] max-w-[160px] transition-colors"
+                    className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] max-w-[160px] transition-colors"
                     title={t('drawer.assignTooltip')}
                   >
                     {assignees.length > 0 ? (
@@ -695,7 +695,7 @@ export function IssueDetailDrawer({
                   {labels.map((l) => (
                     <span
                       key={l.name}
-                      className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-xs)] font-medium text-[var(--text-secondary)]"
+                      className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]"
                     >
                       <span
                         className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -726,7 +726,7 @@ export function IssueDetailDrawer({
                     <button
                       type="button"
                       onClick={() => setSubsCollapsed((c) => !c)}
-                      className="inline-flex items-center gap-2 text-[var(--fs-base)] font-medium text-[var(--text-primary)] hover:opacity-85 transition-opacity"
+                      className="inline-flex items-center gap-2 text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] hover:opacity-85 transition-opacity"
                     >
                       <ChevronDown
                         className={`w-3.5 h-3.5 text-[var(--text-secondary)] transition-transform duration-150 ${
@@ -735,7 +735,7 @@ export function IssueDetailDrawer({
                       />
                       <span>{t('drawer.subIssues')}</span>
                       <MiniProgressRing pct={doneSubs / Math.max(1, totalSubs)} size={14} />
-                      <span className="text-[var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums">
+                      <span className="text-[length:var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums">
                         {doneSubs}/{totalSubs}
                       </span>
                     </button>
@@ -806,11 +806,11 @@ export function IssueDetailDrawer({
                                 <StatusIcon statusName={sub.statusName} size={14} />
                               </button>
 
-                              <span className="text-[var(--fs-meta)] text-[var(--text-id)] tabular-nums shrink-0">
+                              <span className="text-[length:var(--fs-meta)] text-[var(--text-id)] tabular-nums shrink-0">
                                 #{sub.number}
                               </span>
 
-                              <span className="text-[var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
+                              <span className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
                                 {sub.title}
                               </span>
                             </div>
@@ -885,7 +885,7 @@ export function IssueDetailDrawer({
                       })}
 
                       {visibleSubIssues.length === 0 && (
-                        <div className="px-2 py-2 text-[var(--fs-meta)] text-[var(--text-muted)]">
+                        <div className="px-2 py-2 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
                           {t('drawer.allSubsDoneHint')}
                         </div>
                       )}
@@ -897,11 +897,11 @@ export function IssueDetailDrawer({
                             value={newSubTitle}
                             onChange={(e) => setNewSubTitle(e.target.value)}
                             placeholder={t('drawer.subIssuePlaceholder')}
-                            className="flex-1 h-[32px] px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fs-ui)] text-[var(--text-primary)] outline-none"
+                            className="flex-1 h-[32px] px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[length:var(--fs-ui)] text-[var(--text-primary)] outline-none"
                           />
                           <button
                             type="submit"
-                            className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-meta)] font-medium"
+                            className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium"
                           >
                             {t('common.create')}
                           </button>
@@ -911,7 +911,7 @@ export function IssueDetailDrawer({
                               setAddingSub(false)
                               setNewSubTitle('')
                             }}
-                            className="h-[32px] px-2.5 rounded-[7px] text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                            className="h-[32px] px-2.5 rounded-[7px] text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                           >
                             {t('common.cancel')}
                           </button>
@@ -928,7 +928,7 @@ export function IssueDetailDrawer({
               {!editingBody && (
                 <button
                   onClick={() => setEditingBody(true)}
-                  className="float-right text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/desc:opacity-100 px-2 py-0.5 rounded hover:bg-[var(--bg-hover)] transition-opacity"
+                  className="float-right text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/desc:opacity-100 px-2 py-0.5 rounded hover:bg-[var(--bg-hover)] transition-opacity"
                 >
                   {t('common.edit')}
                 </button>
@@ -950,13 +950,13 @@ export function IssueDetailDrawer({
                         setBodyDraft(issue.body)
                         setEditingBody(false)
                       }}
-                      className="h-[28px] px-3 rounded-[6px] text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      className="h-[28px] px-3 rounded-[6px] text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                     >
                       {t('common.cancel')}
                     </button>
                     <button
                       onClick={handleSaveBody}
-                      className="h-[28px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-ui)] font-medium"
+                      className="h-[28px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-ui)] font-medium"
                     >
                       {t('common.save')}
                     </button>
@@ -1005,11 +1005,11 @@ export function IssueDetailDrawer({
                       value={newSubTitle}
                       onChange={(e) => setNewSubTitle(e.target.value)}
                       placeholder={t('drawer.subIssuePlaceholder')}
-                      className="flex-1 h-[32px] px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fs-ui)] text-[var(--text-primary)] outline-none"
+                      className="flex-1 h-[32px] px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[length:var(--fs-ui)] text-[var(--text-primary)] outline-none"
                     />
                     <button
                       type="submit"
-                      className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-meta)] font-medium"
+                      className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium"
                     >
                       {t('common.create')}
                     </button>
@@ -1019,7 +1019,7 @@ export function IssueDetailDrawer({
                         setAddingSub(false)
                         setNewSubTitle('')
                       }}
-                      className="h-[32px] px-2.5 rounded-[7px] text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                      className="h-[32px] px-2.5 rounded-[7px] text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                     >
                       {t('common.cancel')}
                     </button>
@@ -1027,7 +1027,7 @@ export function IssueDetailDrawer({
                 ) : (
                   <button
                     onClick={() => setAddingSub(true)}
-                    className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] px-2 py-1 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] transition-colors"
+                    className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] px-2 py-1 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{t('drawer.addSubIssues')}</span>
@@ -1040,10 +1040,10 @@ export function IssueDetailDrawer({
             {linkedPrs.length > 0 && (
               <section className="pt-6 border-t border-[var(--border-subtle)] space-y-3 min-w-0 max-w-full">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
+                  <h2 className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                     {t('drawer.pullRequests')}
                   </h2>
-                  <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
+                  <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
                     {linkedPrs.length}
                   </span>
                 </div>
@@ -1089,11 +1089,11 @@ export function IssueDetailDrawer({
                             ) : (
                               <GitPullRequest className="w-3.5 h-3.5 text-[#3FB950] shrink-0 mt-0.5" />
                             )}
-                            <span className="text-[var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0 mt-[1px]">
+                            <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0 mt-[1px]">
                               #{pr.number}
                             </span>
                             <span
-                              className={`text-[var(--fs-ui)] font-medium text-[var(--text-primary)] group-hover/pr:underline ${
+                              className={`text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] group-hover/pr:underline ${
                                 compact ? 'line-clamp-2' : 'truncate'
                               }`}
                             >
@@ -1107,24 +1107,24 @@ export function IssueDetailDrawer({
                             }`}
                           >
                             {pr.state === 'MERGED' ? (
-                              <span className="inline-flex items-center gap-1 h-[24px] px-2 rounded-full bg-[#8957E5]/14 text-[#8957E5] text-[var(--fs-xs)] font-medium">
+                              <span className="inline-flex items-center gap-1 h-[24px] px-2 rounded-full bg-[#8957E5]/14 text-[#8957E5] text-[length:var(--fs-xs)] font-medium">
                                 <GitMerge className="w-3 h-3" />
                                 <span>{t('drawer.merged')}</span>
                               </span>
                             ) : pr.state === 'CLOSED' ? (
-                              <span className="inline-flex items-center h-[24px] px-2 rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] text-[var(--fs-xs)] font-medium">
+                              <span className="inline-flex items-center h-[24px] px-2 rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] text-[length:var(--fs-xs)] font-medium">
                                 {t('drawer.closed')}
                               </span>
                             ) : pr.isDraft ? (
                               <>
-                                <span className="inline-flex items-center h-[24px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[var(--fs-xs)] font-medium">
+                                <span className="inline-flex items-center h-[24px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[length:var(--fs-xs)] font-medium">
                                   {t('drawer.draft')}
                                 </span>
                                 <button
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void handleMarkPrReady(pr.id)}
-                                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-[var(--fs-meta)] font-semibold disabled:opacity-50 transition-colors"
+                                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-[length:var(--fs-meta)] font-semibold disabled:opacity-50 transition-colors"
                                 >
                                   {busy && <Loader2 className="w-3 h-3 animate-spin" />}
                                   <span>{t('drawer.readyForReview')}</span>
@@ -1139,7 +1139,7 @@ export function IssueDetailDrawer({
                                   type="button"
                                   disabled={busy || hasConflict}
                                   onClick={() => void handleMergePr(pr.id, selectedMethod)}
-                                  className="inline-flex items-center gap-1.5 h-[26px] pl-2.5 pr-2 rounded-l-[6px] bg-[#2EA043] hover:bg-[#3FB950] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] text-white text-[var(--fs-meta)] font-semibold disabled:opacity-45 transition-colors"
+                                  className="inline-flex items-center gap-1.5 h-[26px] pl-2.5 pr-2 rounded-l-[6px] bg-[#2EA043] hover:bg-[#3FB950] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] text-white text-[length:var(--fs-meta)] font-semibold disabled:opacity-45 transition-colors"
                                   title={
                                     hasConflict
                                       ? t('drawer.conflictDisabled')
@@ -1202,10 +1202,10 @@ export function IssueDetailDrawer({
                                         className="w-full px-2.5 py-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] text-left flex items-start justify-between gap-2 transition-colors"
                                       >
                                         <div className="min-w-0">
-                                          <div className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)]">
+                                          <div className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
                                             {opt.title}
                                           </div>
-                                          <div className="text-[var(--fs-xs)] text-[var(--text-muted)]">
+                                          <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
                                             {opt.desc}
                                           </div>
                                         </div>
@@ -1221,9 +1221,9 @@ export function IssueDetailDrawer({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fs-meta)] text-[var(--text-muted)]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
                           {pr.headRefName && pr.baseRefName && (
-                            <span className="font-mono text-[var(--fs-xs)] text-[var(--text-secondary)] truncate max-w-full sm:max-w-[320px]">
+                            <span className="font-mono text-[length:var(--fs-xs)] text-[var(--text-secondary)] truncate max-w-full sm:max-w-[320px]">
                               {pr.headRefName} → {pr.baseRefName}
                             </span>
                           )}
@@ -1261,7 +1261,7 @@ export function IssueDetailDrawer({
                         </div>
 
                         {errMsg && (
-                          <div className="text-[var(--fs-xs)] text-rose-400 pt-1 break-words">
+                          <div className="text-[length:var(--fs-xs)] text-rose-400 pt-1 break-words">
                             {errMsg}
                           </div>
                         )}
@@ -1275,11 +1275,11 @@ export function IssueDetailDrawer({
             {/* Activity Timeline & Comment Cards section */}
             <section className="pt-6 border-t border-[var(--border-subtle)] space-y-4 min-w-0 max-w-full">
               <div className="flex items-center justify-between">
-                <h2 className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
+                <h2 className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                   {t('drawer.activitySection')}
                 </h2>
                 {isLoadingComments && (
-                  <span className="text-[var(--fs-meta)] text-[var(--text-muted)]">
+                  <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)]">
                     {t('drawer.loadingActivity')}
                   </span>
                 )}
@@ -1340,7 +1340,7 @@ export function IssueDetailDrawer({
                     return (
                       <div
                         key={ev.id}
-                        className="flex items-start gap-2.5 py-1 px-1 text-[var(--fs-meta)] leading-[1.5] text-[var(--text-muted)] min-w-0"
+                        className="flex items-start gap-2.5 py-1 px-1 text-[length:var(--fs-meta)] leading-[1.5] text-[var(--text-muted)] min-w-0"
                       >
                         <span className="w-4 h-[19px] flex items-center justify-center shrink-0">
                           {renderEventIcon()}
@@ -1353,7 +1353,7 @@ export function IssueDetailDrawer({
 
                           {ev.targetLabel && (
                             ev.targetColor ? (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-xs)] text-[var(--text-secondary)]">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-xs)] text-[var(--text-secondary)]">
                                 <span
                                   className="w-1.5 h-1.5 rounded-full shrink-0"
                                   style={{ backgroundColor: `#${ev.targetColor.replace(/^#/, '')}` }}
@@ -1434,10 +1434,10 @@ export function IssueDetailDrawer({
                               {c.authorLogin.slice(0, 1)}
                             </span>
                           )}
-                          <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
+                          <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
                             {c.authorLogin}
                           </span>
-                          <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
+                          <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
                             {formatRelativeTime(c.createdAt, resolvedLanguage)}
                           </span>
                           {commentSessions.length > 0 && (
@@ -1491,7 +1491,7 @@ export function IssueDetailDrawer({
                   className="w-full bg-transparent text-[calc(var(--fs-base)+1px)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none leading-relaxed"
                 />
                 <div className="flex items-center justify-between pt-1">
-                  <span className="text-[var(--fs-xs)] text-[var(--text-muted)]">
+                  <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
                     {t('drawer.sendHint')}
                   </span>
                   <button
@@ -1513,11 +1513,11 @@ export function IssueDetailDrawer({
           <aside className="w-[300px] shrink-0 bg-[var(--bg-canvas)] overflow-y-auto px-7 py-9 space-y-7 select-none">
             {/* Properties */}
             <section className="space-y-3">
-              <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
+              <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
                 {t('drawer.propertiesTitle')}
               </div>
 
-              <div className="space-y-2 text-[var(--fs-ui)]">
+              <div className="space-y-2 text-[length:var(--fs-ui)]">
                 <button
                   ref={statusBtnRef}
                   type="button"
@@ -1617,7 +1617,7 @@ export function IssueDetailDrawer({
 
             {/* Labels */}
             <section className="space-y-2.5">
-              <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
+              <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
                 {t('properties.labels')}
               </div>
               {labels.length > 0 ? (
@@ -1625,7 +1625,7 @@ export function IssueDetailDrawer({
                   {labels.map((l) => (
                     <span
                       key={l.name}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)]"
                     >
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
@@ -1640,7 +1640,7 @@ export function IssueDetailDrawer({
                   ))}
                 </div>
               ) : (
-                <div className="text-[var(--fs-meta)] text-[var(--text-muted)]">
+                <div className="text-[length:var(--fs-meta)] text-[var(--text-muted)]">
                   {t('drawer.emptyLabels')}
                 </div>
               )}
@@ -1648,7 +1648,7 @@ export function IssueDetailDrawer({
 
             {/* Project */}
             <section className="space-y-2.5">
-              <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
+              <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
                 {t('drawer.project')}
               </div>
               <button
@@ -1657,7 +1657,7 @@ export function IssueDetailDrawer({
                 title={t('drawer.backToProject')}
               >
                 <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
-                <span className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate max-w-[200px]">
+                <span className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate max-w-[200px]">
                   {project.title}
                 </span>
               </button>
@@ -1665,10 +1665,10 @@ export function IssueDetailDrawer({
 
             {/* Repository */}
             <section className="space-y-2">
-              <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
+              <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
                 {t('drawer.repository')}
               </div>
-              <div className="flex items-center justify-between gap-2 text-[var(--fs-meta)] text-[var(--text-secondary)]">
+              <div className="flex items-center justify-between gap-2 text-[length:var(--fs-meta)] text-[var(--text-secondary)]">
                 <span className="inline-flex items-center gap-1.5 min-w-0">
                   <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span className="truncate">{issue.repoNameWithOwner}</span>
@@ -1688,7 +1688,7 @@ export function IssueDetailDrawer({
             {/* Linked Pull Requests summary */}
             {linkedPrs.length > 0 && (
               <section className="space-y-2">
-                <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)]">
+                <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
                   {t('drawer.pullRequests')}
                 </div>
                 <div className="space-y-1">
@@ -1712,10 +1712,10 @@ export function IssueDetailDrawer({
                             }`}
                           />
                         )}
-                        <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] tabular-nums shrink-0">
+                        <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] tabular-nums shrink-0">
                           #{pr.number}
                         </span>
-                        <span className="text-[var(--fs-meta)] text-[var(--text-secondary)] truncate">
+                        <span className="text-[length:var(--fs-meta)] text-[var(--text-secondary)] truncate">
                           {pr.title}
                         </span>
                       </span>

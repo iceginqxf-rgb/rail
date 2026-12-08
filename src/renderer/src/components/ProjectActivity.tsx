@@ -93,13 +93,13 @@ export function ProjectActivity({
         {/* Linear-style Project Update composer card */}
         <div className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-3.5">
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center px-2 py-0.5 rounded-[5px] bg-[var(--bg-active-nav)] text-[var(--fs-meta)] font-medium text-[var(--text-primary)]">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-[5px] bg-[var(--bg-active-nav)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)]">
               {t('activity.update')}
             </span>
             <button
               type="button"
               onClick={cycleHealth}
-              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[var(--fs-meta)] font-medium transition-opacity hover:opacity-85 ${healthInfo.badgeClass}`}
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[length:var(--fs-meta)] font-medium transition-opacity hover:opacity-85 ${healthInfo.badgeClass}`}
               title={t('activity.healthTooltip')}
             >
               <span className={`w-1.5 h-1.5 rounded-full ${healthInfo.dotClass}`} />
@@ -112,11 +112,11 @@ export function ProjectActivity({
             onChange={(e) => setBody(e.target.value)}
             rows={3}
             placeholder={t('activity.placeholder')}
-            className="w-full bg-transparent text-[var(--fs-base)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none leading-relaxed"
+            className="w-full bg-transparent text-[length:var(--fs-base)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none leading-relaxed"
           />
 
           {/* Left-bordered summary snapshot */}
-          <div className="border-l-2 border-[var(--border-strong)] pl-3 py-0.5 space-y-1 text-[var(--fs-meta)]">
+          <div className="border-l-2 border-[var(--border-strong)] pl-3 py-0.5 space-y-1 text-[length:var(--fs-meta)]">
             <div className={`flex items-center ${compact ? 'gap-3' : 'gap-6'}`}>
               <span
                 className={`text-[var(--text-muted)] shrink-0 ${
@@ -163,7 +163,7 @@ export function ProjectActivity({
               type="button"
               onClick={handlePost}
               disabled={!body.trim()}
-              className="h-[28px] px-3 rounded-[6px] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] disabled:opacity-45 border border-[var(--border-subtle)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] transition-colors"
+              className="h-[28px] px-3 rounded-[6px] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] disabled:opacity-45 border border-[var(--border-subtle)] text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] transition-colors"
             >
               {t('activity.postUpdate')}
             </button>
@@ -179,7 +179,7 @@ export function ProjectActivity({
                 key={upd.id}
                 className="rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-2"
               >
-                <div className="flex items-center justify-between text-[var(--fs-meta)]">
+                <div className="flex items-center justify-between text-[length:var(--fs-meta)]">
                   <div className="flex items-center gap-2">
                     <span
                       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-medium ${info.badgeClass}`}
@@ -204,7 +204,7 @@ export function ProjectActivity({
 
           {recentIssues.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[var(--fs-meta)] font-medium text-[var(--text-muted)] px-1">
+              <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] px-1">
                 {t('activity.recentIssues')}
               </div>
               <div className="space-y-0.5">
@@ -216,14 +216,14 @@ export function ProjectActivity({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <StatusIcon statusName={issue.statusName} size={13} />
-                      <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
+                      <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
                         #{issue.number}
                       </span>
-                      <span className="text-[var(--fs-ui)] font-normal text-[var(--text-primary)] truncate">
+                      <span className="text-[length:var(--fs-ui)] font-normal text-[var(--text-primary)] truncate">
                         {issue.title}
                       </span>
                     </span>
-                    <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
+                    <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
                       {formatShortDate(issue.updatedAt, lang)}
                     </span>
                   </button>
@@ -233,7 +233,7 @@ export function ProjectActivity({
           )}
 
           {/* Bottom created project entry */}
-          <div className="flex items-center gap-2.5 px-2 py-2 text-[var(--fs-meta)] text-[var(--text-muted)]">
+          <div className="flex items-center gap-2.5 px-2 py-2 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
             <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
             <span>
               {t('properties.createdProject', {

@@ -125,7 +125,7 @@ export function PriorityBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 text-[var(--fs-meta)] font-medium text-[var(--text-secondary)] ${
+      className={`inline-flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] ${
         isEmpty && subtleWhenEmpty ? 'opacity-35 group-hover:opacity-85 transition-opacity' : ''
       }`}
       title={priorityName ? t('icon.priority', { label }) : t('icon.setPriority')}
@@ -194,7 +194,7 @@ export function ProgressRingPill({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex items-center gap-1.5 h-[22px] px-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] hover:text-[var(--text-secondary)] shrink-0 transition-colors"
+      className="inline-flex items-center gap-1.5 h-[22px] px-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] hover:text-[var(--text-secondary)] shrink-0 transition-colors"
       title={t('icon.subProgress', { completed, total })}
     >
       <svg width="12" height="12" viewBox="0 0 12 12" className="shrink-0 -rotate-90">

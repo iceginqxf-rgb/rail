@@ -85,12 +85,12 @@ export function Sidebar({
       <div className="flex items-center justify-between px-1.5 py-1.5 mb-2">
         <div className="flex items-center gap-2 min-w-0">
           <RailLogo size={22} className="shrink-0 shadow-xs" />
-          <span className="font-semibold text-[var(--fs-ui)] text-[var(--text-primary)] truncate">
+          <span className="font-semibold text-[length:var(--fs-ui)] text-[var(--text-primary)] truncate">
             Rail
           </span>
           {syncStatus.pendingOutbox > 0 && (
             <span
-              className="text-[var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 font-medium tabular-nums"
+              className="text-[length:var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 font-medium tabular-nums"
               title={t('sidebar.pendingSyncTooltip')}
             >
               {syncStatus.pendingOutbox}
@@ -131,7 +131,7 @@ export function Sidebar({
               setActiveNav('all_active')
               closeIfOverlay()
             }}
-            className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[var(--fs-ui)] font-medium transition-colors ${
+            className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[length:var(--fs-ui)] font-medium transition-colors ${
               activeNav === 'all_active'
                 ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -147,7 +147,7 @@ export function Sidebar({
               />
               <span className="truncate">{t('sidebar.allActive')}</span>
             </span>
-            <span className="text-[var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
+            <span className="text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
               {allActiveCount}
             </span>
           </button>
@@ -157,7 +157,7 @@ export function Sidebar({
               setActiveNav('in_progress')
               closeIfOverlay()
             }}
-            className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[var(--fs-ui)] font-medium transition-colors ${
+            className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[length:var(--fs-ui)] font-medium transition-colors ${
               activeNav === 'in_progress'
                 ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -173,7 +173,7 @@ export function Sidebar({
               />
               <span className="truncate">{t('sidebar.inProgressReview')}</span>
             </span>
-            <span className="text-[var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
+            <span className="text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
               {inProgressCount}
             </span>
           </button>
@@ -182,7 +182,7 @@ export function Sidebar({
         {/* Favorites section (1:1 Linear) */}
         {favoriteProjects.length > 0 && (
           <div className="space-y-0.5">
-            <div className="px-2 py-0.5 text-[var(--fs-meta)] font-medium text-[var(--text-muted)] flex items-center gap-1">
+            <div className="px-2 py-0.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] flex items-center gap-1">
               <span>{t('sidebar.favorites')}</span>
             </div>
             {favoriteProjects.map((proj) => {
@@ -195,7 +195,7 @@ export function Sidebar({
                     selectProject(proj.id)
                     closeIfOverlay()
                   }}
-                  className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[var(--fs-base)] font-medium transition-colors ${
+                  className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[length:var(--fs-base)] font-medium transition-colors ${
                     active
                       ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -217,7 +217,7 @@ export function Sidebar({
         {/* GitHub Accounts & Projects */}
         <div className="space-y-4">
           <div className="flex items-center justify-between px-2">
-            <span className="text-[var(--fs-sm)] font-medium text-[var(--text-muted)]">
+            <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-muted)]">
               {t('sidebar.projects')}
             </span>
             <button
@@ -225,7 +225,7 @@ export function Sidebar({
                 closeIfOverlay()
                 setCreateProjectOpen(true)
               }}
-              className="inline-flex items-center gap-0.5 text-[var(--fs-sm)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
+              className="inline-flex items-center gap-0.5 text-[length:var(--fs-sm)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
               title={t('sidebar.newProjectTooltip')}
             >
               <Plus className="w-3 h-3" />
@@ -234,7 +234,7 @@ export function Sidebar({
           </div>
 
           {enabledAccounts.length === 0 && (
-            <div className="px-2 py-2 text-[var(--fs-meta)] text-[var(--text-muted)] leading-relaxed">
+            <div className="px-2 py-2 text-[length:var(--fs-meta)] text-[var(--text-muted)] leading-relaxed">
               {t('sidebar.noEnabledAccountHint')}
             </div>
           )}
@@ -281,7 +281,7 @@ export function Sidebar({
                   {!isCollapsed && (
                     <div className="mt-1.5 space-y-1 pl-4">
                       {accProjects.length === 0 ? (
-                        <div className="px-2 py-1 text-[var(--fs-meta)] text-[var(--text-muted)]">
+                        <div className="px-2 py-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
                           {t('sidebar.noActiveProjects')}
                         </div>
                       ) : (
@@ -295,7 +295,7 @@ export function Sidebar({
                                 selectProject(proj.id)
                                 closeIfOverlay()
                               }}
-                              className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[var(--fs-base)] font-medium transition-colors ${
+                              className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[length:var(--fs-base)] font-medium transition-colors ${
                                 active
                                   ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
                                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -314,7 +314,7 @@ export function Sidebar({
                                   <span className="truncate">{proj.title}</span>
                                 )}
                               </span>
-                              <span className="text-[var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums pl-2 shrink-0">
+                              <span className="text-[length:var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums pl-2 shrink-0">
                                 {proj.itemCount}
                               </span>
                             </button>
@@ -337,7 +337,7 @@ export function Sidebar({
             closeIfOverlay()
             setSettingsOpen(true)
           }}
-          className="flex items-center gap-2 px-2 py-1 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          className="flex items-center gap-2 px-2 py-1 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
         >
           <Settings className="w-3.5 h-3.5" />
           <span>{t('sidebar.settings')}</span>

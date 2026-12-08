@@ -79,14 +79,14 @@ export function ProjectOverview({
           </h1>
 
           {project.shortDescription && (
-            <p className="text-[var(--fs-base)] text-[var(--text-secondary)] leading-relaxed">
+            <p className="text-[length:var(--fs-base)] text-[var(--text-secondary)] leading-relaxed">
               {project.shortDescription}
             </p>
           )}
         </div>
 
         {/* Inline pill metadata bar (Linear Image 2 style) */}
-        <div className="flex flex-wrap items-center gap-2 text-[var(--fs-meta)]">
+        <div className="flex flex-wrap items-center gap-2 text-[length:var(--fs-meta)]">
           <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
             <StatusIcon statusName={project.closed ? 'Done' : 'In Progress'} size={13} />
             <span>{project.closed ? t('properties.completed') : t('properties.inProgress')}</span>
@@ -168,13 +168,13 @@ export function ProjectOverview({
         </div>
 
         {wfError && (
-          <p className="text-[var(--fs-meta)] leading-snug text-red-500 break-words">{wfError}</p>
+          <p className="text-[length:var(--fs-meta)] leading-snug text-red-500 break-words">{wfError}</p>
         )}
 
         {/* Full-width Write project update card button */}
         <button
           onClick={() => setActiveTab('activity')}
-          className="w-full h-[46px] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] flex items-center justify-center gap-2 text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+          className="w-full h-[46px] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] flex items-center justify-center gap-2 text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
         >
           <PenSquare className="w-3.5 h-3.5" />
           <span>{t('overview.writeUpdate')}</span>
@@ -183,7 +183,7 @@ export function ProjectOverview({
         {/* Editable Description section */}
         <section className="space-y-2 pt-2">
           <div className="flex items-center justify-between">
-            <h2 className="text-[var(--fs-ui)] font-medium text-[var(--text-secondary)]">
+            <h2 className="text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)]">
               {t('overview.description')}
             </h2>
             {!editingDesc && (
@@ -192,7 +192,7 @@ export function ProjectOverview({
                   setDraftDesc(currentDescription)
                   setEditingDesc(true)
                 }}
-                className="text-[var(--fs-meta)] text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
+                className="text-[length:var(--fs-meta)] text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]"
               >
                 {t('common.edit')}
               </button>
@@ -206,18 +206,18 @@ export function ProjectOverview({
                 onChange={(e) => setDraftDesc(e.target.value)}
                 rows={4}
                 placeholder={t('overview.descPlaceholder')}
-                className="w-full p-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fs-base)] text-[var(--text-primary)] outline-none resize-y"
+                className="w-full p-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[length:var(--fs-base)] text-[var(--text-primary)] outline-none resize-y"
               />
               <div className="flex items-center justify-end gap-2">
                 <button
                   onClick={() => setEditingDesc(false)}
-                  className="px-2.5 py-1 rounded-md text-[var(--fs-meta)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  className="px-2.5 py-1 rounded-md text-[length:var(--fs-meta)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                 >
                   {t('common.cancel')}
                 </button>
                 <button
                   onClick={saveDescription}
-                  className="px-3 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[var(--fs-meta)] font-medium"
+                  className="px-3 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium"
                 >
                   {t('overview.saveDesc')}
                 </button>
@@ -229,7 +229,7 @@ export function ProjectOverview({
                 setDraftDesc(currentDescription)
                 setEditingDesc(true)
               }}
-              className="rounded-[8px] px-3 py-2.5 -mx-3 hover:bg-[var(--bg-hover)] cursor-text text-[var(--fs-base)] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap transition-colors"
+              className="rounded-[8px] px-3 py-2.5 -mx-3 hover:bg-[var(--bg-hover)] cursor-text text-[length:var(--fs-base)] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap transition-colors"
             >
               {currentDescription || (
                 <span className="text-[var(--text-muted)]">
@@ -243,12 +243,12 @@ export function ProjectOverview({
         {/* Milestones (parent epics with progress rings) */}
         <section className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
           <div className="flex items-center justify-between">
-            <h2 className="text-[var(--fs-ui)] font-medium text-[var(--text-secondary)]">
+            <h2 className="text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)]">
               {t('properties.milestones')}
             </h2>
             <button
               onClick={() => openCreateIssueModal()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{t('overview.milestoneBadge')}</span>
@@ -256,7 +256,7 @@ export function ProjectOverview({
           </div>
 
           {milestones.length === 0 ? (
-            <p className="text-[var(--fs-sm)] text-[var(--text-muted)] py-1">
+            <p className="text-[length:var(--fs-sm)] text-[var(--text-muted)] py-1">
               {t('overview.milestonesEmpty')}
             </p>
           ) : (
@@ -269,10 +269,10 @@ export function ProjectOverview({
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <StatusIcon statusName={node.issue.statusName} size={14} />
-                    <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
+                    <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
                       #{node.issue.number}
                     </span>
-                    <span className="text-[var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
+                    <span className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
                       {node.issue.title}
                     </span>
                   </span>

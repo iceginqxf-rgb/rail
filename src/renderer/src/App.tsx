@@ -343,7 +343,7 @@ export function App(): React.ReactElement {
           <div className="flex items-center min-w-0 flex-1 overflow-hidden no-drag">
             {activeAccount && (
               <div
-                className={`inline-flex items-center gap-2 h-[26px] px-1 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-primary)] min-w-0 ${
+                className={`inline-flex items-center gap-2 h-[26px] px-1 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] min-w-0 ${
                   compact ? 'max-w-full' : 'max-w-[240px]'
                 }`}
               >
@@ -365,7 +365,7 @@ export function App(): React.ReactElement {
             <DockPopover compact={compact} />
             <button
               onClick={() => void syncAll()}
-              className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+              className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
               title={t('app.syncTooltip')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--accent)]' : ''}`} />
@@ -429,10 +429,10 @@ export function App(): React.ReactElement {
                 <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                   {activeNav === 'project' && !project ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6 text-center">
-                      <p className="text-[var(--fs-base)] font-medium text-[var(--text-primary)]">
+                      <p className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                         {t('app.loadingProjects')}
                       </p>
-                      <p className="text-[var(--fs-sm)]">
+                      <p className="text-[length:var(--fs-sm)]">
                         {t('app.emptyProjectsHint')}
                       </p>
                     </div>
@@ -481,7 +481,7 @@ export function App(): React.ReactElement {
       <CommandPalette />
       <SettingsModal compact={compact} />
       {toastMessage && (
-        <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[var(--shadow-popover)] text-[var(--fs-sm)] font-medium text-[var(--text-primary)]">
+        <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">
           <Check className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
           <span>{toastMessage}</span>
         </div>

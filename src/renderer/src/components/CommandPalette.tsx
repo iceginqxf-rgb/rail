@@ -584,7 +584,7 @@ export function CommandPalette(): React.ReactElement | null {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
             placeholder={activeScopeMeta.placeholder}
-            className="flex-1 min-w-0 bg-transparent text-[var(--fs-base)] font-medium text-[var(--text-primary)] placeholder:text-[var(--fs-ui)] outline-none"
+            className="flex-1 min-w-0 bg-transparent text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] placeholder:text-[length:var(--fs-ui)] outline-none"
           />
 
           {query && (

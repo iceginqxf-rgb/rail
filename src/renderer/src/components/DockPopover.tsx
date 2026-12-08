@@ -161,7 +161,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[var(--fs-ui)] font-medium transition-colors ${
+        className={`inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium transition-colors ${
           isAttached
             ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
             : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -225,7 +225,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
                 placeholder={t('dock.filterPlaceholder')}
-                className="flex-1 min-w-0 bg-transparent text-[var(--fs-meta)] font-medium text-[var(--text-primary)] placeholder:text-[var(--fs-xs)] outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] placeholder:text-[length:var(--fs-xs)] outline-none"
               />
               {query && (
                 <button

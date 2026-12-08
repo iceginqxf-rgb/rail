@@ -588,7 +588,7 @@ export function IssueBoardView({
                             <StatusIcon statusName={issue.statusName} size={14} />
                           </button>
                         )}
-                        <div className="text-[var(--fs-base)] font-medium leading-[1.4] tracking-[-0.006em] text-[var(--text-primary)] line-clamp-2 flex-1 min-w-0">
+                        <div className="text-[length:var(--fs-base)] font-medium leading-[1.4] tracking-[-0.006em] text-[var(--text-primary)] line-clamp-2 flex-1 min-w-0">
                           {issue.title}
                         </div>
                       </div>
@@ -824,7 +824,7 @@ export function IssueBoardView({
       </div>
 
       {hiddenByFiltersCount > 0 && (
-        <div className="shrink-0 h-[34px] px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center gap-3 text-[var(--fs-meta)] text-[var(--text-muted)]">
+        <div className="shrink-0 h-[34px] px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center gap-3 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
           <span>{t('filter.hiddenCount', { count: hiddenByFiltersCount })}</span>
           <button
             type="button"

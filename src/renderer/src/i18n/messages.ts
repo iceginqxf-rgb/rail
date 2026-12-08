@@ -615,11 +615,151 @@ export const MESSAGES = {
   'agent.statusSuffix': { zh: '（{status}）', en: ' ({status})' },
 
   // Context Menu & Toast
+  'contextMenu.dispatchAgent': { zh: '派发到 Agent TUI...', en: 'Dispatch to Agent TUI...' },
+  'contextMenu.cleanupWorktree': { zh: '清理隔离 Worktree', en: 'Clean up Worktree' },
   'contextMenu.copyLink': { zh: '复制链接', en: 'Copy link' },
   'contextMenu.copyForAgent': { zh: '复制给 Agent', en: 'Copy for Agent' },
   'contextMenu.openInGithub': { zh: '在 GitHub 中打开', en: 'Open in GitHub' },
   'toast.copiedLink': { zh: '已复制任务链接', en: 'Copied issue link' },
-  'toast.copiedForAgent': { zh: '已复制给 Agent', en: 'Copied prompt for Agent' }
+  'toast.copiedForAgent': { zh: '已复制给 Agent', en: 'Copied prompt for Agent' },
+  'toast.dispatchedToAgent': {
+    zh: '已在 {terminal} 为 #{number} 打开 {agent}',
+    en: 'Opened {agent} for #{number} in {terminal}'
+  },
+  'toast.worktreeCleaned': {
+    zh: '已清理 #{number} 的隔离 Worktree',
+    en: 'Cleaned up worktree for #{number}'
+  },
+  'toast.worktreeDirtyWarning': {
+    zh: 'Worktree 存在 {count} 处未提交改动，请在详情页或设置中确认强制清理',
+    en: 'Worktree has {count} uncommitted changes — confirm force cleanup in Issue Details or Settings'
+  },
+  'toast.repoBound': {
+    zh: '已绑定本地仓库目录：{path}',
+    en: 'Bound local clone: {path}'
+  },
+
+  // Project Properties Local Repo
+  'properties.localDir': { zh: '本地目录', en: 'Local dir' },
+  'properties.bindLocalDir': { zh: '绑定本地目录...', en: 'Bind local clone...' },
+  'properties.changeLocalDir': { zh: '更换本地目录', en: 'Change local clone' },
+  'properties.clearLocalDir': { zh: '解除本地目录绑定', en: 'Unbind local clone' },
+
+  // Dispatch Modal & Worktree Lifecycle
+  'dispatch.title': { zh: '派发到 Coding Agent TUI', en: 'Dispatch to Agent TUI' },
+  'dispatch.closeTitle': { zh: '关闭派发弹窗', en: 'Close dispatch modal' },
+  'dispatch.localRepoLabel': { zh: '本地 Git 仓库', en: 'Local Git repository' },
+  'dispatch.localRepoUnbound': {
+    zh: '尚未绑定 {repo} 的本地克隆目录，请选择一个本机 git 仓库路径。',
+    en: 'No local clone bound for {repo}. Choose your local git repository directory.'
+  },
+  'dispatch.bindDirBtn': { zh: '选择本地目录...', en: 'Choose folder...' },
+  'dispatch.changeDirBtn': { zh: '更换', en: 'Change' },
+  'dispatch.remoteMismatch': {
+    zh: '警告：所选目录 origin 指向 {remote}，与 {repo} 不一致，但仍可继续使用。',
+    en: 'Warning: origin remote points to {remote} instead of {repo}, you can still proceed.'
+  },
+  'dispatch.invalidGitRepo': {
+    zh: '所选目录不是有效的 Git 仓库：{err}',
+    en: 'Selected folder is not a valid git repository: {err}'
+  },
+  'dispatch.worktreeLabel': { zh: '隔离 Worktree', en: 'Isolated worktree' },
+  'dispatch.worktreeReused': { zh: '复用已有 Worktree', en: 'Reusing worktree' },
+  'dispatch.worktreeNew': { zh: '新建隔离 Worktree', en: 'New isolated worktree' },
+  'dispatch.worktreeSafeHint': {
+    zh: '在独立分支与目录中执行，绝不修改主工作区未提交文件。',
+    en: 'Runs on an isolated branch & folder — never touches uncommitted files in your main clone.'
+  },
+  'dispatch.agentLabel': { zh: '目标 Agent CLI', en: 'Target Agent CLI' },
+  'dispatch.agentNotFound': {
+    zh: '当前 PATH 未检测到 {binary}，请确认已安装或先点击「仅打开终端」运行。',
+    en: '{binary} was not found in PATH — ensure it is installed before pressing Enter.'
+  },
+  'dispatch.terminalLabel': { zh: '目标终端', en: 'Target terminal' },
+  'dispatch.notInstalled': { zh: '未安装', en: 'Not found' },
+  'dispatch.promptLabel': { zh: 'rail-kanban 初始提示词', en: 'rail-kanban Prompt' },
+  'dispatch.resetPrompt': { zh: '重置默认', en: 'Reset' },
+  'dispatch.launchModeLabel': { zh: '启动确认', en: 'Launch mode' },
+  'dispatch.modeConfirm': { zh: '终端内确认后回车启动', en: 'Review & press Enter in terminal' },
+  'dispatch.modeImmediate': { zh: '直接启动 Agent TUI', en: 'Launch TUI immediately' },
+  'dispatch.clipboardHint': {
+    zh: '同时自动复制提示词到剪贴板（{agent} 需在 TUI 内 ⌘V 粘贴）',
+    en: 'Prompt is also copied to clipboard (paste with ⌘V in {agent})'
+  },
+  'dispatch.clipboardAutoHint': {
+    zh: '同时自动复制到剪贴板，⌘↵ 立即派发',
+    en: 'Also copied to clipboard · ⌘↵ to dispatch'
+  },
+  'dispatch.submitBtn': { zh: '派发到 {agent}', en: 'Dispatch to {agent}' },
+  'dispatch.submittingBtn': { zh: '正在创建 Worktree...', en: 'Preparing worktree...' },
+  'dispatch.issueMissingRepo': {
+    zh: '此任务缺少所属 GitHub 仓库信息，无法创建 worktree。',
+    en: 'This issue has no GitHub repository metadata.'
+  },
+  'dispatch.issueDraftNumber': {
+    zh: '任务正在同步编号中，请稍候再派发。',
+    en: 'Issue number is still syncing; please wait a moment.'
+  },
+
+  // Issue Detail Drawer Dispatch & Worktree Card
+  'drawer.dispatchBtn': { zh: '派发', en: 'Dispatch' },
+  'drawer.dispatchTooltip': {
+    zh: '派发到本地 Coding Agent TUI（隔离 Worktree）',
+    en: 'Dispatch to local Coding Agent TUI (isolated worktree)'
+  },
+  'drawer.worktreeTitle': { zh: '隔离 Worktree', en: 'Isolated Worktree' },
+  'drawer.worktreeClean': { zh: '工作区干净', en: 'Clean' },
+  'drawer.worktreeDirty': { zh: '{count} 项未提交改动', en: '{count} uncommitted' },
+  'drawer.worktreeMissing': { zh: '本地目录已缺失', en: 'Directory missing' },
+  'drawer.worktreeMergeReady': {
+    zh: '关联 PR 已合并或任务已完成，可一键清理此 Worktree。',
+    en: 'PR merged or issue done — ready to clean up this worktree.'
+  },
+  'drawer.openWorktreeTerminal': { zh: '终端', en: 'Terminal' },
+  'drawer.openWorktreeFinder': { zh: '访达', en: 'Finder' },
+  'drawer.cleanupWorktree': { zh: '清理', en: 'Clean up' },
+  'drawer.forceCleanupWorktree': { zh: '强制清理', en: 'Force remove' },
+  'drawer.deleteBranchLabel': { zh: '同时删除本地分支', en: 'Also delete local branch' },
+  'drawer.confirmForceHint': {
+    zh: '存在 {count} 处未提交改动，点击「强制清理」将丢弃这些改动。',
+    en: '{count} uncommitted changes detected. Force remove will discard them.'
+  },
+
+  // Settings Dispatch Tab
+  'settings.tabDispatch': { zh: 'Agent 派发', en: 'Agent Dispatch' },
+  'settings.reposLocalLabel': { zh: '本地克隆目录', en: 'Local clone' },
+  'settings.reposLocalUnbound': { zh: '未绑定', en: 'Not bound' },
+  'settings.reposBindBtn': { zh: '绑定目录', en: 'Bind' },
+  'settings.dispatchTitle': { zh: 'Agent TUI 派发与隔离 Worktree', en: 'Agent TUI Dispatch & Worktrees' },
+  'settings.dispatchDesc': {
+    zh: '配置默认 Agent CLI、终端应用，以及清理 ~/.rail/worktrees 隔离工作区。',
+    en: 'Configure default agent CLI, terminal app, and manage isolated ~/.rail/worktrees.'
+  },
+  'settings.defaultAgentTitle': { zh: '默认 Coding Agent CLI', en: 'Default Coding Agent CLI' },
+  'settings.defaultAgentDesc': {
+    zh: '一键派发时默认选中的本机终端 Agent',
+    en: 'Pre-selected CLI when dispatching an issue'
+  },
+  'settings.defaultTerminalTitle': { zh: '默认终端应用', en: 'Default Terminal App' },
+  'settings.defaultTerminalDesc': {
+    zh: '支持 Ghostty、iTerm2、Warp 与 macOS Terminal',
+    en: 'Supports Ghostty, iTerm2, Warp, and macOS Terminal'
+  },
+  'settings.defaultLaunchModeTitle': { zh: '默认启动方式', en: 'Default Launch Behavior' },
+  'settings.defaultLaunchModeDesc': {
+    zh: '是否在终端中先展示提示词并等待按 Enter 确认',
+    en: 'Review the prefilled prompt and press Enter in terminal before starting'
+  },
+  'settings.autoDetectOption': { zh: '自动选择已安装', en: 'Auto-detect installed' },
+  'settings.worktreesSectionTitle': {
+    zh: '活跃隔离 Worktree（~/.rail/worktrees）',
+    en: 'Active Isolated Worktrees (~/.rail/worktrees)'
+  },
+  'settings.worktreesEmpty': {
+    zh: '当前没有派发创建的隔离 Worktree。在任意任务上右键或点击「派发」即可自动创建。',
+    en: 'No active worktrees yet. Right-click any issue or click Dispatch to create one.'
+  },
+  'settings.worktreeRefresh': { zh: '刷新状态', en: 'Refresh status' }
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

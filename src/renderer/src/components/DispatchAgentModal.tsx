@@ -1,0 +1,543 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  Check,
+  FolderGit2,
+  GitBranch,
+  Loader2,
+  RotateCcw,
+  Terminal,
+  X
+} from 'lucide-react'
+import {
+  buildIssueBranchName,
+  buildIssueWorktreePath,
+  compressHomePath,
+  DISPATCH_AGENT_SPECS,
+  DISPATCH_TERMINAL_SPECS,
+  formatDispatchPrompt,
+  makeWorktreeKey,
+  normalizeRepoKey
+} from '../../../shared/agent-dispatch'
+import type {
+  DispatchAgentCliId,
+  DispatchLaunchMode,
+  DispatchTerminalId,
+  LocalRepoValidation
+} from '../../../shared/types'
+import { useI18n } from '../i18n'
+import { useRailStore } from '../store/useRailStore'
+import { AgentProviderIcon } from './AgentBadge'
+
+export function DispatchAgentModal({
+  compact = false
+}: {
+  compact?: boolean
+}): React.ReactElement | null {
+  const { t, resolvedLanguage } = useI18n()
+  const {
+    snapshot,
+    dispatchModalIssue: issue,
+    dispatchEnv,
+    closeDispatchModal,
+    pickAndBindLocalRepo,
+    dispatchIssue,
+    showToast
+  } = useRailStore()
+
+  const [agentCli, setAgentCli] = useState<DispatchAgentCliId>('claude')
+  const [terminalApp, setTerminalApp] = useState<DispatchTerminalId>('terminal')
+  const [launchMode, setLaunchMode] = useState<DispatchLaunchMode>('confirm')
+  const [prompt, setPrompt] = useState('')
+  const [promptDirty, setPromptDirty] = useState(false)
+  const [pickingDir, setPickingDir] = useState(false)
+  const [dirWarning, setDirWarning] = useState<string | null>(null)
+  const [dirError, setDirError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+
+  const repoKey = issue ? normalizeRepoKey(issue.repoNameWithOwner) : ''
+  const boundLocalPath = repoKey ? snapshot?.repoLocalPaths?.[repoKey] ?? null : null
+  const existingWorktree = useMemo(() => {
+    if (!issue || !snapshot) return null
+    const targetKey = makeWorktreeKey(issue.repoNameWithOwner, issue.number)
+    return (
+      snapshot.worktrees.find(
+        (w) => makeWorktreeKey(w.repoNameWithOwner, w.issueNumber) === targetKey
+      ) ?? null
+    )
+  }, [issue, snapshot])
+
+  const branchName = existingWorktree?.branchName ?? (issue ? buildIssueBranchName(issue.number) : '')
+  const worktreePreviewPath =
+    existingWorktree?.worktreePath ??
+    (issue && dispatchEnv
+      ? buildIssueWorktreePath(dispatchEnv.worktreesRoot, issue.repoNameWithOwner, issue.number)
+      : issue
+        ? `~/.rail/worktrees/${buildIssueBranchName(issue.number)}`
+        : '')
+
+  // Initialize defaults when modal opens for a given issue
+  useEffect(() => {
+    if (!issue) return
+    setPrompt(formatDispatchPrompt(issue, resolvedLanguage, { branchName }))
+    setPromptDirty(false)
+    setDirWarning(null)
+    setDirError(null)
+    setSubmitError(null)
+    setSubmitting(false)
+    setLaunchMode(snapshot?.settings.dispatchLaunchMode ?? 'confirm')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [issue?.projectItemId])
+
+  // Update default prompt on language change unless user edited it
+  useEffect(() => {
+    if (!issue || promptDirty) return
+    setPrompt(formatDispatchPrompt(issue, resolvedLanguage, { branchName }))
+  }, [issue, resolvedLanguage, branchName, promptDirty])
+
+  // Select best available Agent CLI & Terminal once env is loaded
+  useEffect(() => {
+    if (!issue || !dispatchEnv) return
+    const prefAgent = snapshot?.settings.preferredAgentCli
+    const prefAgentAvailable =
+      prefAgent && dispatchEnv.agents.some((a) => a.id === prefAgent && a.installed)
+    const firstInstalledAgent = dispatchEnv.agents.find((a) => a.installed)?.id
+    setAgentCli(
+      (prefAgentAvailable ? prefAgent : firstInstalledAgent ?? prefAgent ?? 'claude') as DispatchAgentCliId
+    )
+
+    const prefTerm = snapshot?.settings.preferredTerminal
+    const prefTermAvailable =
+      prefTerm && dispatchEnv.terminals.some((tm) => tm.id === prefTerm && tm.installed)
+    const firstInstalledTerm = dispatchEnv.terminals.find((tm) => tm.installed)?.id
+    setTerminalApp(
+      (prefTermAvailable ? prefTerm : firstInstalledTerm ?? prefTerm ?? 'terminal') as DispatchTerminalId
+    )
+  }, [issue?.projectItemId, dispatchEnv, snapshot?.settings.preferredAgentCli, snapshot?.settings.preferredTerminal])
+
+  if (!issue) return null
+
+  const agents = dispatchEnv?.agents ?? DISPATCH_AGENT_SPECS.map((s) => ({
+    ...s,
+    installed: false,
+    binaryPath: null
+  }))
+  const terminals = dispatchEnv?.terminals ?? DISPATCH_TERMINAL_SPECS.map((s) => ({
+    id: s.id,
+    label: s.label,
+    installed: s.id === 'terminal',
+    appPath: null
+  }))
+
+  const selectedAgent = agents.find((a) => a.id === agentCli) ?? agents[0]
+  const selectedTerminal = terminals.find((tm) => tm.id === terminalApp) ?? terminals[0]
+
+  const handlePickLocalRepo = async (): Promise<void> => {
+    if (!issue.repoNameWithOwner) return
+    setPickingDir(true)
+    setDirError(null)
+    setDirWarning(null)
+    try {
+      const res = await pickAndBindLocalRepo(issue.repoNameWithOwner)
+      if (res.canceled) return
+      const val: LocalRepoValidation | undefined = res.validation
+      if (!val?.valid) {
+        setDirError(t('dispatch.invalidGitRepo', { err: val?.error ?? 'unknown' }))
+        return
+      }
+      if (val.remoteMatches === false && val.remoteUrl) {
+        setDirWarning(
+          t('dispatch.remoteMismatch', {
+            remote: val.remoteUrl,
+            repo: issue.repoNameWithOwner
+          })
+        )
+      }
+      if (val.repoRoot) {
+        showToast(t('toast.repoBound', { path: compressHomePath(val.repoRoot) }))
+      }
+    } finally {
+      setPickingDir(false)
+    }
+  }
+
+  const canSubmit =
+    Boolean(issue.repoNameWithOwner) &&
+    issue.number > 0 &&
+    Boolean(boundLocalPath) &&
+    prompt.trim().length > 0 &&
+    !submitting
+
+  const handleSubmit = async (e?: React.FormEvent): Promise<void> => {
+    e?.preventDefault()
+    if (!canSubmit) return
+    setSubmitting(true)
+    setSubmitError(null)
+    try {
+      const res = await dispatchIssue({
+        repoNameWithOwner: issue.repoNameWithOwner,
+        issueId: issue.issueId,
+        issueNumber: issue.number,
+        issueTitle: issue.title,
+        issueUrl: issue.url,
+        agentCli,
+        terminalApp,
+        prompt: prompt.trim(),
+        launchMode
+      })
+      if (res.ok) {
+        closeDispatchModal()
+        showToast(
+          t('toast.dispatchedToAgent', {
+            agent: selectedAgent.label,
+            number: issue.number,
+            terminal: selectedTerminal.label
+          })
+        )
+      } else {
+        setSubmitError(res.error ?? 'Dispatch failed')
+      }
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center ${
+        compact ? 'p-2.5' : 'p-4'
+      }`}
+      onClick={closeDispatchModal}
+    >
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation()
+            closeDispatchModal()
+          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && canSubmit) {
+            e.preventDefault()
+            void handleSubmit()
+          }
+        }}
+        className={`w-full rounded-[12px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] flex flex-col overflow-hidden ${
+          compact ? 'max-w-full max-h-[90vh]' : 'max-w-[600px] max-h-[88vh]'
+        }`}
+      >
+        {/* Header */}
+        <div className="shrink-0 px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 select-none">
+          <div className="flex items-center gap-2 min-w-0">
+            <Terminal className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+            <span className="text-[length:var(--fs-base)] font-semibold text-[var(--text-primary)] truncate">
+              {t('dispatch.title')}
+            </span>
+            <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums shrink-0">
+              #{issue.number}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={closeDispatchModal}
+            className="w-[26px] h-[26px] rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
+            title={t('dispatch.closeTitle')}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Scrollable body */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-4">
+          {/* Issue summary */}
+          <div className="px-3 py-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+            <div className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] line-clamp-2">
+              {issue.title}
+            </div>
+            {issue.repoNameWithOwner && (
+              <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] mt-0.5 font-mono">
+                {issue.repoNameWithOwner}
+              </div>
+            )}
+          </div>
+
+          {!issue.repoNameWithOwner ? (
+            <div className="p-2.5 rounded-[8px] bg-amber-500/10 border border-amber-500/25 text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+              {t('dispatch.issueMissingRepo')}
+            </div>
+          ) : issue.number <= 0 ? (
+            <div className="p-2.5 rounded-[8px] bg-amber-500/10 border border-amber-500/25 text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+              {t('dispatch.issueDraftNumber')}
+            </div>
+          ) : null}
+
+          {/* 1. Local Repo Binding */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+                {t('dispatch.localRepoLabel')}
+              </span>
+              {boundLocalPath && (
+                <button
+                  type="button"
+                  disabled={pickingDir}
+                  onClick={() => void handlePickLocalRepo()}
+                  className="text-[length:var(--fs-xs)] font-medium text-[var(--accent-text)] hover:underline disabled:opacity-50"
+                >
+                  {t('dispatch.changeDirBtn')}
+                </button>
+              )}
+            </div>
+
+            {boundLocalPath ? (
+              <div className="flex items-center gap-2 px-2.5 py-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                <FolderGit2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span className="text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)] truncate flex-1">
+                  {boundLocalPath}
+                </span>
+              </div>
+            ) : (
+              <div className="p-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-dashed border-[var(--border-strong)] flex items-center justify-between gap-3">
+                <span className="text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-snug">
+                  {t('dispatch.localRepoUnbound', { repo: issue.repoNameWithOwner || 'repo' })}
+                </span>
+                <button
+                  type="button"
+                  disabled={pickingDir || !issue.repoNameWithOwner}
+                  onClick={() => void handlePickLocalRepo()}
+                  className="h-[28px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium shrink-0 disabled:opacity-45 transition-colors"
+                >
+                  {pickingDir ? '...' : t('dispatch.bindDirBtn')}
+                </button>
+              </div>
+            )}
+
+            {dirWarning && (
+              <div className="flex items-start gap-1.5 text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{dirWarning}</span>
+              </div>
+            )}
+            {dirError && (
+              <div className="text-[length:var(--fs-xs)] text-red-500">{dirError}</div>
+            )}
+          </div>
+
+          {/* 2. Isolated Worktree Preview */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+                {t('dispatch.worktreeLabel')}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full text-[10.5px] font-medium ${
+                  existingWorktree
+                    ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                }`}
+              >
+                {existingWorktree ? t('dispatch.worktreeReused') : t('dispatch.worktreeNew')}
+              </span>
+            </div>
+            <div className="px-2.5 py-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+              <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)]">
+                <GitBranch className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                <span className="truncate">{branchName}</span>
+              </div>
+              <div className="text-[length:var(--fs-xs)] font-mono text-[var(--text-muted)] truncate pl-5">
+                {worktreePreviewPath}
+              </div>
+            </div>
+            <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+              {t('dispatch.worktreeSafeHint')}
+            </div>
+          </div>
+
+          {/* 3. Target Agent CLI */}
+          <div className="space-y-1.5">
+            <span className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+              {t('dispatch.agentLabel')}
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {agents.map((ag) => {
+                const active = ag.id === agentCli
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    onClick={() => setAgentCli(ag.id)}
+                    className={`h-[32px] px-2.5 rounded-[7px] border flex items-center justify-between gap-1.5 text-left transition-colors ${
+                      active
+                        ? 'bg-[var(--bg-active-nav)] border-[var(--accent)] text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                    } ${!ag.installed && !active ? 'opacity-65' : ''}`}
+                    title={ag.binaryPath ?? `${ag.binary} (${t('dispatch.notInstalled')})`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <AgentProviderIcon provider={ag.provider} size={13} />
+                      <span className="text-[length:var(--fs-meta)] font-medium truncate">
+                        {ag.label}
+                      </span>
+                    </span>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        ag.installed ? 'bg-[#22C55E]' : 'bg-[var(--border-strong)]'
+                      }`}
+                    />
+                  </button>
+                )
+              })}
+            </div>
+            {!selectedAgent.installed && (
+              <div className="text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+                {t('dispatch.agentNotFound', { binary: selectedAgent.binary })}
+              </div>
+            )}
+          </div>
+
+          {/* 4. Target Terminal & Launch Mode */}
+          <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2'}`}>
+            <div className="space-y-1.5">
+              <span className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+                {t('dispatch.terminalLabel')}
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {terminals.map((tm) => {
+                  const active = tm.id === terminalApp
+                  return (
+                    <button
+                      key={tm.id}
+                      type="button"
+                      onClick={() => setTerminalApp(tm.id)}
+                      className={`h-[30px] px-2 rounded-[7px] border flex items-center justify-between gap-1.5 text-[length:var(--fs-meta)] font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--bg-active-nav)] border-[var(--accent)] text-[var(--text-primary)]'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      } ${!tm.installed && !active ? 'opacity-55' : ''}`}
+                      title={tm.appPath ?? t('dispatch.notInstalled')}
+                    >
+                      <span className="truncate">{tm.label}</span>
+                      {active ? (
+                        <Check className="w-3 h-3 text-[var(--accent-text)] shrink-0" />
+                      ) : (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            tm.installed ? 'bg-[#22C55E]' : 'bg-[var(--border-strong)]'
+                          }`}
+                        />
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+                {t('dispatch.launchModeLabel')}
+              </span>
+              <div className="space-y-1">
+                {(
+                  [
+                    { id: 'confirm', label: t('dispatch.modeConfirm') },
+                    { id: 'immediate', label: t('dispatch.modeImmediate') }
+                  ] as Array<{ id: DispatchLaunchMode; label: string }>
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setLaunchMode(mode.id)}
+                    className={`w-full h-[30px] px-2.5 rounded-[7px] border flex items-center justify-between text-[length:var(--fs-meta)] font-medium transition-colors ${
+                      launchMode === mode.id
+                        ? 'bg-[var(--bg-active-nav)] border-[var(--accent)] text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <span className="truncate">{mode.label}</span>
+                    {launchMode === mode.id && (
+                      <Check className="w-3 h-3 text-[var(--accent-text)] shrink-0" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* 5. Prefilled Prompt */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+                {t('dispatch.promptLabel')}
+              </span>
+              {promptDirty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrompt(formatDispatchPrompt(issue, resolvedLanguage, { branchName }))
+                    setPromptDirty(false)
+                  }}
+                  className="inline-flex items-center gap-1 text-[length:var(--fs-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>{t('dispatch.resetPrompt')}</span>
+                </button>
+              )}
+            </div>
+            <textarea
+              rows={4}
+              value={prompt}
+              onChange={(e) => {
+                setPrompt(e.target.value)
+                setPromptDirty(true)
+              }}
+              className="w-full p-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-ui)] leading-relaxed text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)] resize-y"
+            />
+          </div>
+
+          {submitError && (
+            <div className="p-2.5 rounded-[8px] bg-red-500/10 border border-red-500/25 text-[length:var(--fs-xs)] text-red-500 break-words">
+              {submitError}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="shrink-0 px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)]/60 flex items-center justify-between gap-3 select-none">
+          <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate">
+            {selectedAgent.promptDelivery === 'clipboard'
+              ? t('dispatch.clipboardHint', { agent: selectedAgent.label })
+              : t('dispatch.clipboardAutoHint')}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={closeDispatchModal}
+              className="h-[30px] px-3 rounded-[7px] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="submit"
+              disabled={!canSubmit}
+              className="inline-flex items-center gap-1.5 h-[30px] px-3.5 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium transition-colors"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{t('dispatch.submittingBtn')}</span>
+                </>
+              ) : (
+                <>
+                  <Terminal className="w-3.5 h-3.5" />
+                  <span>{t('dispatch.submitBtn', { agent: selectedAgent.label })}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  )
+}

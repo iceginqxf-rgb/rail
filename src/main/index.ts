@@ -1,15 +1,20 @@
-import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
 import type {
   ActiveSyncContext,
   CreateIssueInput,
   CreateProjectInput,
+  DispatchIssueInput,
+  DispatchPreferencesInput,
+  DispatchTerminalId,
   DockAttachInput,
   DockOptionsInput,
   DockState,
   FontSizePreference,
   MergePullRequestInput,
+  RemoveWorktreeInput,
   SetupWorkflowSyncInput,
   ThemePreference,
   UpdateIssueAssigneesInput,
@@ -21,6 +26,14 @@ import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
 import { RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
+import {
+  cleanupIssueWorktree,
+  detectDispatchEnvironment,
+  dispatchIssueToAgent,
+  inspectWorktreeStatus,
+  launchTerminalTab,
+  validateLocalGitRepo
+} from './worktree-dispatch'
 
 let mainWindow: BrowserWindow | null = null
 let db: RailDatabase
@@ -264,6 +277,134 @@ function registerIpc(): void {
   ipcMain.handle('rail:get-gh-shim-status', () => getGhShimStatus())
   ipcMain.handle('rail:install-gh-shim', () => installGhShim())
   ipcMain.handle('rail:uninstall-gh-shim', () => uninstallGhShim())
+
+  // ---- Issue Worktree & Coding Agent TUI Dispatch ----
+  ipcMain.handle('rail:get-dispatch-env', () => detectDispatchEnvironment())
+
+  ipcMain.handle('rail:pick-local-repo-dir', async (_e, expectedRepo?: string) => {
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, {
+          properties: ['openDirectory']
+        })
+      : await dialog.showOpenDialog({
+          properties: ['openDirectory']
+        })
+    if (res.canceled || res.filePaths.length === 0) {
+      return { canceled: true }
+    }
+    const chosenPath = res.filePaths[0]
+    const validation = validateLocalGitRepo(chosenPath, expectedRepo)
+    return {
+      canceled: false,
+      path: validation.repoRoot ?? chosenPath,
+      validation
+    }
+  })
+
+  ipcMain.handle(
+    'rail:set-repo-local-path',
+    (_e, repoNameWithOwner: string, localPath: string | null) => {
+      if (!localPath || !localPath.trim()) {
+        db.setRepoLocalPath(repoNameWithOwner, null)
+        syncEngine.notifyAppearanceChanged()
+        return { snapshot: syncEngine.getSnapshot() }
+      }
+      const validation = validateLocalGitRepo(localPath, repoNameWithOwner)
+      if (!validation.valid || !validation.repoRoot) {
+        return { snapshot: syncEngine.getSnapshot(), validation }
+      }
+      db.setRepoLocalPath(repoNameWithOwner, validation.repoRoot)
+      syncEngine.notifyAppearanceChanged()
+      return { snapshot: syncEngine.getSnapshot(), validation }
+    }
+  )
+
+  ipcMain.handle('rail:set-dispatch-prefs', (_e, prefs: DispatchPreferencesInput) => {
+    if (prefs.preferredAgentCli !== undefined) {
+      db.setSetting(
+        'preferredAgentCli',
+        prefs.preferredAgentCli && isDispatchAgentCliId(prefs.preferredAgentCli)
+          ? prefs.preferredAgentCli
+          : ''
+      )
+    }
+    if (prefs.preferredTerminal !== undefined) {
+      db.setSetting(
+        'preferredTerminal',
+        prefs.preferredTerminal && isDispatchTerminalId(prefs.preferredTerminal)
+          ? prefs.preferredTerminal
+          : ''
+      )
+    }
+    if (prefs.dispatchLaunchMode !== undefined) {
+      db.setSetting(
+        'dispatchLaunchMode',
+        prefs.dispatchLaunchMode === 'immediate' ? 'immediate' : 'confirm'
+      )
+    }
+    syncEngine.notifyAppearanceChanged()
+    return syncEngine.getSnapshot()
+  })
+
+  ipcMain.handle('rail:dispatch-issue', (_e, input: DispatchIssueInput) => {
+    const result = dispatchIssueToAgent(db, input, {
+      copyToClipboard: (text) => clipboard.writeText(text)
+    })
+    syncEngine.notifyAppearanceChanged()
+    return { result, snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle('rail:list-worktree-statuses', () => {
+    return db.listIssueWorktrees().map((rec) => inspectWorktreeStatus(rec))
+  })
+
+  ipcMain.handle('rail:remove-worktree', (_e, input: RemoveWorktreeInput) => {
+    const record = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)
+    if (!record) {
+      return {
+        result: { removed: false, error: 'Worktree record not found' },
+        snapshot: syncEngine.getSnapshot()
+      }
+    }
+    const result = cleanupIssueWorktree({
+      record,
+      force: input.force,
+      deleteBranch: input.deleteBranch
+    })
+    if (result.removed) {
+      db.removeIssueWorktree(input.repoNameWithOwner, input.issueNumber)
+      syncEngine.notifyAppearanceChanged()
+    }
+    return { result, snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle(
+    'rail:open-worktree-path',
+    (_e, worktreePath: string, action: 'finder' | 'terminal', terminalApp?: DispatchTerminalId) => {
+      if (!worktreePath || !existsSync(worktreePath)) {
+        return false
+      }
+      if (action === 'finder') {
+        shell.showItemInFolder(worktreePath)
+        return true
+      }
+      const env = detectDispatchEnvironment()
+      const preferred = db.getAppSettings().preferredTerminal
+      const targetTerm: DispatchTerminalId =
+        terminalApp && isDispatchTerminalId(terminalApp)
+          ? terminalApp
+          : preferred && env.terminals.some((t) => t.id === preferred && t.installed)
+            ? preferred
+            : (env.terminals.find((t) => t.installed)?.id ?? 'terminal')
+      launchTerminalTab({
+        terminalApp: targetTerm,
+        worktreePath,
+        command: `cd ${shellSingleQuote(worktreePath)} && exec "\${SHELL:-/bin/zsh}" -l`,
+        tabTitle: 'Rail Worktree'
+      })
+      return true
+    }
+  )
 }
 
 void app.whenReady().then(async () => {

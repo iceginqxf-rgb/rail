@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Box, Calendar, ExternalLink, KeyRound, Plus, RefreshCw } from 'lucide-react'
+import { Box, Calendar, ExternalLink, FolderOpen, KeyRound, Plus, RefreshCw, X } from 'lucide-react'
+import { compressHomePath, normalizeRepoKey } from '../../../shared/agent-dispatch'
 import { buildIssueTreeForProject, isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
 import type {
   IssueAssignee,
@@ -52,7 +53,10 @@ export function ProjectPropertiesPanel({
     workflowSyncBusyByProjectId,
     workflowSyncErrorByProjectId,
     checkProjectWorkflowSync,
-    setupProjectWorkflowSync
+    setupProjectWorkflowSync,
+    pickAndBindLocalRepo,
+    setRepoLocalPath,
+    showToast
   } = useRailStore()
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
@@ -85,6 +89,9 @@ export function ProjectPropertiesPanel({
   const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
   const accRepos = repos.filter((r) => r.accountLogin === project.accountLogin)
   const updates = projectUpdates[project.id] ?? []
+  const boundLocalPath = project.defaultRepoNameWithOwner
+    ? snapshot?.repoLocalPaths?.[normalizeRepoKey(project.defaultRepoNameWithOwner)] ?? null
+    : null
 
   const stats = useMemo(() => {
     const scope = issues.length
@@ -297,6 +304,70 @@ export function ProjectPropertiesPanel({
                 ))}
               </select>
             </div>
+
+            {project.defaultRepoNameWithOwner && (
+              <div className="grid grid-cols-[82px_1fr] items-center gap-2">
+                <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
+                  {t('properties.localDir')}
+                </span>
+                <div className="flex items-center gap-1 min-w-0">
+                  {boundLocalPath ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!project.defaultRepoNameWithOwner) return
+                          void pickAndBindLocalRepo(project.defaultRepoNameWithOwner).then((res) => {
+                            if (!res.canceled && res.validation?.repoRoot) {
+                              showToast(
+                                t('toast.repoBound', {
+                                  path: compressHomePath(res.validation.repoRoot)
+                                })
+                              )
+                            }
+                          })
+                        }}
+                        className="flex-1 min-w-0 h-[24px] px-2 -ml-1 rounded-md hover:bg-[var(--bg-hover)] text-left text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)] truncate transition-colors"
+                        title={`${boundLocalPath} (${t('properties.changeLocalDir')})`}
+                      >
+                        {boundLocalPath}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!project.defaultRepoNameWithOwner) return
+                          void setRepoLocalPath(project.defaultRepoNameWithOwner, null)
+                        }}
+                        className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+                        title={t('properties.clearLocalDir')}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!project.defaultRepoNameWithOwner) return
+                        void pickAndBindLocalRepo(project.defaultRepoNameWithOwner).then((res) => {
+                          if (!res.canceled && res.validation?.repoRoot) {
+                            showToast(
+                              t('toast.repoBound', {
+                                path: compressHomePath(res.validation.repoRoot)
+                              })
+                            )
+                          }
+                        })
+                      }}
+                      className="inline-flex items-center gap-1.5 h-[24px] px-2 -ml-1 rounded-md hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                    >
+                      <FolderOpen className="w-3 h-3 text-[var(--text-muted)]" />
+                      <span>{t('properties.bindLocalDir')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
               <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">

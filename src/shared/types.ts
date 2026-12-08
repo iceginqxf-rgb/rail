@@ -85,6 +85,115 @@ export interface AgentSession {
   source: 'structured' | 'url' | 'bot' | 'trailer'
 }
 
+export type DispatchAgentCliId =
+  | 'claude'
+  | 'codex'
+  | 'droid'
+  | 'hermes'
+  | 'amp'
+  | 'gemini'
+  | 'opencode'
+
+export type DispatchTerminalId = 'ghostty' | 'iterm2' | 'warp' | 'terminal'
+
+export type DispatchLaunchMode = 'confirm' | 'immediate'
+
+export interface DispatchAgentCliInfo {
+  id: DispatchAgentCliId
+  label: string
+  provider: AgentProviderId
+  binary: string
+  installed: boolean
+  binaryPath: string | null
+  promptDelivery: 'arg' | 'flag' | 'file' | 'clipboard'
+}
+
+export interface DispatchTerminalInfo {
+  id: DispatchTerminalId
+  label: string
+  installed: boolean
+  appPath: string | null
+}
+
+export interface DispatchEnvironment {
+  supported: boolean
+  worktreesRoot: string
+  agents: DispatchAgentCliInfo[]
+  terminals: DispatchTerminalInfo[]
+}
+
+export interface LocalRepoValidation {
+  valid: boolean
+  repoRoot: string | null
+  remoteUrl: string | null
+  defaultBranch: string | null
+  remoteMatches: boolean | null
+  error?: string
+}
+
+export interface IssueWorktreeRecord {
+  repoNameWithOwner: string
+  issueNumber: number
+  issueId: string
+  localRepoPath: string
+  worktreePath: string
+  branchName: string
+  agentCli: DispatchAgentCliId
+  terminalApp: DispatchTerminalId
+  createdAt: string
+  lastDispatchedAt: string
+}
+
+export interface WorktreeRuntimeStatus extends IssueWorktreeRecord {
+  exists: boolean
+  dirtyCount: number
+  aheadCount: number
+  currentBranch: string | null
+}
+
+export interface DispatchIssueInput {
+  repoNameWithOwner: string
+  issueId: string
+  issueNumber: number
+  issueTitle: string
+  issueUrl: string
+  agentCli: DispatchAgentCliId
+  terminalApp: DispatchTerminalId
+  prompt: string
+  launchMode: DispatchLaunchMode
+  baseBranch?: string | null
+}
+
+export interface DispatchIssueResult {
+  ok: boolean
+  worktree: WorktreeRuntimeStatus
+  reusedWorktree: boolean
+  promptCopied: boolean
+  launcherPath: string
+  error?: string
+}
+
+export interface RemoveWorktreeInput {
+  repoNameWithOwner: string
+  issueNumber: number
+  force?: boolean
+  deleteBranch?: boolean
+}
+
+export interface RemoveWorktreeResult {
+  removed: boolean
+  needsForce?: boolean
+  dirtyCount?: number
+  deletedBranch?: boolean
+  error?: string
+}
+
+export interface DispatchPreferencesInput {
+  preferredAgentCli?: DispatchAgentCliId | null
+  preferredTerminal?: DispatchTerminalId | null
+  dispatchLaunchMode?: DispatchLaunchMode
+}
+
 export interface GhShimStatus {
   supported: boolean
   installed: boolean
@@ -339,6 +448,8 @@ export interface RailSnapshot {
   fields: ProjectField[]
   issues: RailIssue[]
   repos: RepoSummary[]
+  repoLocalPaths: Record<string, string>
+  worktrees: IssueWorktreeRecord[]
   syncStatus: SyncStatus
   settings: {
     syncIntervalSec: number
@@ -348,6 +459,9 @@ export interface RailSnapshot {
     resolvedTheme: 'light' | 'dark'
     fontSize: FontSizePreference
     favoriteProjectIds: string[]
+    preferredAgentCli: DispatchAgentCliId | null
+    preferredTerminal: DispatchTerminalId | null
+    dispatchLaunchMode: DispatchLaunchMode
   }
 }
 

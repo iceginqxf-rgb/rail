@@ -3,24 +3,33 @@ import type {
   ActiveSyncContext,
   CreateIssueInput,
   CreateProjectInput,
+  DispatchEnvironment,
+  DispatchIssueInput,
+  DispatchIssueResult,
+  DispatchPreferencesInput,
+  DispatchTerminalId,
   DockAttachInput,
   DockOptionsInput,
   DockState,
   FontSizePreference,
   GhShimStatus,
   IssueActivityPayload,
+  LocalRepoValidation,
   MergePullRequestInput,
   ProjectWorkflowSyncStatus,
   RailComment,
   RailIssue,
   RailSnapshot,
+  RemoveWorktreeInput,
+  RemoveWorktreeResult,
   RunningAppsResponse,
   SetupWorkflowSyncInput,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
   UpdateIssuePriorityInput,
-  UpdateIssueStatusInput
+  UpdateIssueStatusInput,
+  WorktreeRuntimeStatus
 } from '../shared/types'
 
 export interface RailApi {
@@ -77,6 +86,27 @@ export interface RailApi {
   getGhShimStatus: () => Promise<GhShimStatus>
   installGhShim: () => Promise<GhShimStatus>
   uninstallGhShim: () => Promise<GhShimStatus>
+  getDispatchEnvironment: () => Promise<DispatchEnvironment>
+  pickLocalRepoDir: (
+    expectedRepo?: string
+  ) => Promise<{ canceled: boolean; path?: string; validation?: LocalRepoValidation }>
+  setRepoLocalPath: (
+    repoNameWithOwner: string,
+    localPath: string | null
+  ) => Promise<{ snapshot: RailSnapshot; validation?: LocalRepoValidation }>
+  setDispatchPreferences: (prefs: DispatchPreferencesInput) => Promise<RailSnapshot>
+  dispatchIssue: (
+    input: DispatchIssueInput
+  ) => Promise<{ result: DispatchIssueResult; snapshot: RailSnapshot }>
+  listWorktreeStatuses: () => Promise<WorktreeRuntimeStatus[]>
+  removeWorktree: (
+    input: RemoveWorktreeInput
+  ) => Promise<{ result: RemoveWorktreeResult; snapshot: RailSnapshot }>
+  openWorktreePath: (
+    worktreePath: string,
+    action: 'finder' | 'terminal',
+    terminalApp?: DispatchTerminalId
+  ) => Promise<boolean>
 }
 
 const api: RailApi = {
@@ -142,7 +172,17 @@ const api: RailApi = {
   },
   getGhShimStatus: () => ipcRenderer.invoke('rail:get-gh-shim-status'),
   installGhShim: () => ipcRenderer.invoke('rail:install-gh-shim'),
-  uninstallGhShim: () => ipcRenderer.invoke('rail:uninstall-gh-shim')
+  uninstallGhShim: () => ipcRenderer.invoke('rail:uninstall-gh-shim'),
+  getDispatchEnvironment: () => ipcRenderer.invoke('rail:get-dispatch-env'),
+  pickLocalRepoDir: (expectedRepo) => ipcRenderer.invoke('rail:pick-local-repo-dir', expectedRepo),
+  setRepoLocalPath: (repoNameWithOwner, localPath) =>
+    ipcRenderer.invoke('rail:set-repo-local-path', repoNameWithOwner, localPath),
+  setDispatchPreferences: (prefs) => ipcRenderer.invoke('rail:set-dispatch-prefs', prefs),
+  dispatchIssue: (input) => ipcRenderer.invoke('rail:dispatch-issue', input),
+  listWorktreeStatuses: () => ipcRenderer.invoke('rail:list-worktree-statuses'),
+  removeWorktree: (input) => ipcRenderer.invoke('rail:remove-worktree', input),
+  openWorktreePath: (worktreePath, action, terminalApp) =>
+    ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp)
 }
 
 contextBridge.exposeInMainWorld('rail', api)

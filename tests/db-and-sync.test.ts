@@ -233,4 +233,41 @@ github.com
       { login: 'bob', active: false }
     ])
   })
+
+  it('persists repo local paths, issue worktrees, and dispatch settings across reload', async () => {
+    db.setRepoLocalPath('Acme/App', '/tmp/acme-app')
+    db.setSetting('preferredAgentCli', 'hermes')
+    db.setSetting('preferredTerminal', 'warp')
+    db.setSetting('dispatchLaunchMode', 'immediate')
+    db.upsertIssueWorktree({
+      repoNameWithOwner: 'Acme/App',
+      issueNumber: 16,
+      issueId: 'I_16',
+      localRepoPath: '/tmp/acme-app',
+      worktreePath: '/tmp/.rail/worktrees/acme--app/issue-16',
+      branchName: 'rail/issue-16',
+      agentCli: 'hermes',
+      terminalApp: 'warp',
+      createdAt: '2026-12-08T00:00:00Z',
+      lastDispatchedAt: '2026-12-08T00:01:00Z'
+    })
+    db.flush()
+    db.close()
+
+    const reloaded = new RailDatabase(dbPath)
+    await reloaded.init()
+    const snap = reloaded.getSnapshot(false)
+    expect(snap.repoLocalPaths).toEqual({ 'acme/app': '/tmp/acme-app' })
+    expect(snap.settings.preferredAgentCli).toBe('hermes')
+    expect(snap.settings.preferredTerminal).toBe('warp')
+    expect(snap.settings.dispatchLaunchMode).toBe('immediate')
+    expect(snap.worktrees).toHaveLength(1)
+    expect(snap.worktrees[0].branchName).toBe('rail/issue-16')
+
+    reloaded.removeIssueWorktree('acme/app', 16)
+    reloaded.setRepoLocalPath('acme/app', null)
+    expect(reloaded.listIssueWorktrees()).toEqual([])
+    expect(reloaded.listRepoLocalPaths()).toEqual({})
+    reloaded.close()
+  })
 })

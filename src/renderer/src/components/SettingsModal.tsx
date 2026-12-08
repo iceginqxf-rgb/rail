@@ -1,10 +1,24 @@
 import React, { useEffect, useState } from 'react'
-import { FolderGit2, Palette, Plus, Trash2, Users, X } from 'lucide-react'
-import type { FontSizePreference, GhShimStatus, ThemePreference } from '../../../shared/types'
+import { FolderGit2, FolderOpen, GitBranch, Palette, Plus, RefreshCw, Terminal, Trash2, Users, X } from 'lucide-react'
+import {
+  compressHomePath,
+  DISPATCH_AGENT_SPECS,
+  DISPATCH_TERMINAL_SPECS,
+  makeWorktreeKey,
+  normalizeRepoKey
+} from '../../../shared/agent-dispatch'
+import type {
+  DispatchAgentCliId,
+  DispatchLaunchMode,
+  DispatchTerminalId,
+  FontSizePreference,
+  GhShimStatus,
+  ThemePreference
+} from '../../../shared/types'
 import { useI18n, type LanguagePreference } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
-type SettingsTab = 'appearance' | 'accounts' | 'repos'
+type SettingsTab = 'appearance' | 'accounts' | 'repos' | 'dispatch'
 
 export function SettingsModal({
   compact = false
@@ -22,7 +36,17 @@ export function SettingsModal({
     removeAccount,
     setSyncInterval,
     setTheme,
-    setFontSize
+    setFontSize,
+    dispatchEnv,
+    loadDispatchEnv,
+    pickAndBindLocalRepo,
+    setRepoLocalPath,
+    setDispatchPrefs,
+    worktreeStatusByKey,
+    refreshWorktreeStatuses,
+    removeWorktree,
+    openWorktreePath,
+    showToast
   } = useRailStore()
 
   const { language, setLanguage, t } = useI18n()
@@ -33,6 +57,8 @@ export function SettingsModal({
   const [addingPat, setAddingPat] = useState(false)
   const [ghShimStatus, setGhShimStatus] = useState<GhShimStatus | null>(null)
   const [ghShimBusy, setGhShimBusy] = useState(false)
+  const [wtForceByKey, setWtForceByKey] = useState<Record<string, number>>({})
+  const [wtBusyKey, setWtBusyKey] = useState<string | null>(null)
 
   useEffect(() => {
     if (!settingsOpen) return
@@ -45,10 +71,12 @@ export function SettingsModal({
       .catch(() => {
         // ignore if unsupported
       })
+    void loadDispatchEnv()
+    void refreshWorktreeStatuses()
     return () => {
       cancelled = true
     }
-  }, [settingsOpen])
+  }, [settingsOpen, loadDispatchEnv, refreshWorktreeStatuses])
 
   if (!settingsOpen || !snapshot) return null
 
@@ -92,7 +120,8 @@ export function SettingsModal({
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'appearance', label: t('settings.tabAppearance'), icon: <Palette className="w-3.5 h-3.5" /> },
     { id: 'accounts', label: t('settings.tabAccounts'), icon: <Users className="w-3.5 h-3.5" /> },
-    { id: 'repos', label: t('settings.tabRepos'), icon: <FolderGit2 className="w-3.5 h-3.5" /> }
+    { id: 'repos', label: t('settings.tabRepos'), icon: <FolderGit2 className="w-3.5 h-3.5" /> },
+    { id: 'dispatch', label: t('settings.tabDispatch'), icon: <Terminal className="w-3.5 h-3.5" /> }
   ]
 
   return (
@@ -126,7 +155,7 @@ export function SettingsModal({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1 p-0.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+            <div className="grid grid-cols-4 gap-1 p-0.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
               {navItems.map((item) => {
                 const active = activeTab === item.id
                 return (
@@ -586,47 +615,413 @@ export function SettingsModal({
                 <div className="divide-y divide-[var(--border-subtle)]">
                   {projects.map((proj) => {
                     const accRepos = repos.filter((r) => r.accountLogin === proj.accountLogin)
+                    const boundLocalPath = proj.defaultRepoNameWithOwner
+                      ? snapshot.repoLocalPaths?.[normalizeRepoKey(proj.defaultRepoNameWithOwner)] ??
+                        null
+                      : null
                     return (
-                      <div
-                        key={proj.id}
-                        className={`py-3.5 flex ${
-                          compact
-                            ? 'flex-col items-stretch gap-2'
-                            : 'items-center justify-between gap-4'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
-                            {proj.title}
-                          </div>
-                          <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] mt-0.5">
-                            {proj.accountLogin}
-                          </div>
-                        </div>
-                        <select
-                          value={proj.defaultRepoId ?? ''}
-                          onChange={(e) => {
-                            const r = accRepos.find((item) => item.id === e.target.value)
-                            void setProjectDefaultRepo(
-                              proj.id,
-                              r?.id ?? null,
-                              r?.nameWithOwner ?? null
-                            )
-                          }}
-                          className={`h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
-                            compact ? 'w-full' : 'w-[228px] shrink-0'
+                      <div key={proj.id} className="py-3.5 space-y-2">
+                        <div
+                          className={`flex ${
+                            compact
+                              ? 'flex-col items-stretch gap-2'
+                              : 'items-center justify-between gap-4'
                           }`}
                         >
-                          <option value="">{t('settings.unboundRepo')}</option>
-                          {accRepos.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.nameWithOwner}
-                            </option>
-                          ))}
-                        </select>
+                          <div className="min-w-0">
+                            <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
+                              {proj.title}
+                            </div>
+                            <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] mt-0.5">
+                              {proj.accountLogin}
+                            </div>
+                          </div>
+                          <select
+                            value={proj.defaultRepoId ?? ''}
+                            onChange={(e) => {
+                              const r = accRepos.find((item) => item.id === e.target.value)
+                              void setProjectDefaultRepo(
+                                proj.id,
+                                r?.id ?? null,
+                                r?.nameWithOwner ?? null
+                              )
+                            }}
+                            className={`h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
+                              compact ? 'w-full' : 'w-[228px] shrink-0'
+                            }`}
+                          >
+                            <option value="">{t('settings.unboundRepo')}</option>
+                            {accRepos.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.nameWithOwner}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {proj.defaultRepoNameWithOwner && (
+                          <div
+                            className={`flex ${
+                              compact
+                                ? 'flex-col items-stretch gap-1.5'
+                                : 'items-center justify-between gap-3'
+                            }`}
+                          >
+                            <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)] shrink-0">
+                              {t('settings.reposLocalLabel')}
+                            </span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {boundLocalPath ? (
+                                <>
+                                  <span
+                                    className="text-[length:var(--fs-xs)] font-mono text-[var(--text-secondary)] truncate"
+                                    title={boundLocalPath}
+                                  >
+                                    {boundLocalPath}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!proj.defaultRepoNameWithOwner) return
+                                      void pickAndBindLocalRepo(proj.defaultRepoNameWithOwner).then(
+                                        (res) => {
+                                          if (!res.canceled && res.validation?.repoRoot) {
+                                            showToast(
+                                              t('toast.repoBound', {
+                                                path: compressHomePath(res.validation.repoRoot)
+                                              })
+                                            )
+                                          }
+                                        }
+                                      )
+                                    }}
+                                    className="h-[24px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)] shrink-0"
+                                  >
+                                    {t('dispatch.changeDirBtn')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!proj.defaultRepoNameWithOwner) return
+                                      void setRepoLocalPath(proj.defaultRepoNameWithOwner, null)
+                                    }}
+                                    className="p-1 rounded text-[var(--text-muted)] hover:text-red-500 hover:bg-[var(--bg-hover)] shrink-0"
+                                    title={t('properties.clearLocalDir')}
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!proj.defaultRepoNameWithOwner) return
+                                    void pickAndBindLocalRepo(proj.defaultRepoNameWithOwner).then(
+                                      (res) => {
+                                        if (!res.canceled && res.validation?.repoRoot) {
+                                          showToast(
+                                            t('toast.repoBound', {
+                                              path: compressHomePath(res.validation.repoRoot)
+                                            })
+                                          )
+                                        }
+                                      }
+                                    )
+                                  }}
+                                  className="inline-flex items-center gap-1 h-[24px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)]"
+                                >
+                                  <FolderOpen className="w-3 h-3 text-[var(--text-muted)]" />
+                                  <span>{t('settings.reposBindBtn')}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )
                   })}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'dispatch' && (
+              <div>
+                <h2
+                  className={`font-semibold text-[var(--text-primary)] ${
+                    compact ? 'text-[length:var(--fs-title)]' : 'text-[calc(var(--fs-title)+2px)]'
+                  }`}
+                >
+                  {t('settings.dispatchTitle')}
+                </h2>
+                <p
+                  className={`text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-1 ${
+                    compact ? 'mb-3.5' : 'mb-5'
+                  }`}
+                >
+                  {t('settings.dispatchDesc')}
+                </p>
+
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  <div
+                    className={`py-3.5 flex ${
+                      compact
+                        ? 'flex-col items-stretch gap-2'
+                        : 'py-4 items-center justify-between gap-4'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
+                        {t('settings.defaultAgentTitle')}
+                      </div>
+                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
+                        {t('settings.defaultAgentDesc')}
+                      </div>
+                    </div>
+                    <select
+                      value={settings.preferredAgentCli ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value
+                        void setDispatchPrefs({
+                          preferredAgentCli: v ? (v as DispatchAgentCliId) : null
+                        })
+                      }}
+                      className={`h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
+                        compact ? 'w-full' : 'w-[180px] shrink-0'
+                      }`}
+                    >
+                      <option value="">{t('settings.autoDetectOption')}</option>
+                      {(dispatchEnv?.agents ?? DISPATCH_AGENT_SPECS.map((s) => ({
+                        id: s.id,
+                        label: s.label,
+                        installed: false
+                      }))).map((ag) => (
+                        <option key={ag.id} value={ag.id}>
+                          {ag.label}
+                          {ag.installed ? ' ✓' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div
+                    className={`py-3.5 flex ${
+                      compact
+                        ? 'flex-col items-stretch gap-2'
+                        : 'py-4 items-center justify-between gap-4'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
+                        {t('settings.defaultTerminalTitle')}
+                      </div>
+                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
+                        {t('settings.defaultTerminalDesc')}
+                      </div>
+                    </div>
+                    <select
+                      value={settings.preferredTerminal ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value
+                        void setDispatchPrefs({
+                          preferredTerminal: v ? (v as DispatchTerminalId) : null
+                        })
+                      }}
+                      className={`h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
+                        compact ? 'w-full' : 'w-[180px] shrink-0'
+                      }`}
+                    >
+                      <option value="">{t('settings.autoDetectOption')}</option>
+                      {(dispatchEnv?.terminals ?? DISPATCH_TERMINAL_SPECS.map((s) => ({
+                        id: s.id,
+                        label: s.label,
+                        installed: false
+                      }))).map((tm) => (
+                        <option key={tm.id} value={tm.id}>
+                          {tm.label}
+                          {tm.installed ? ' ✓' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div
+                    className={`py-3.5 flex ${
+                      compact
+                        ? 'flex-col items-stretch gap-2.5'
+                        : 'py-4 items-center justify-between gap-4'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
+                        {t('settings.defaultLaunchModeTitle')}
+                      </div>
+                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
+                        {t('settings.defaultLaunchModeDesc')}
+                      </div>
+                    </div>
+                    <div
+                      className={`grid grid-cols-2 gap-1 p-1 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] ${
+                        compact ? 'w-full' : 'w-[228px] shrink-0'
+                      }`}
+                    >
+                      {(
+                        [
+                          { id: 'confirm', label: t('dispatch.modeConfirm') },
+                          { id: 'immediate', label: t('dispatch.modeImmediate') }
+                        ] as Array<{ id: DispatchLaunchMode; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => void setDispatchPrefs({ dispatchLaunchMode: opt.id })}
+                          className={`py-1 px-1.5 rounded-[6px] text-[length:var(--fs-xs)] font-medium truncate transition-colors ${
+                            settings.dispatchLaunchMode === opt.id
+                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                          title={opt.label}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Active Isolated Worktrees */}
+                <div className="pt-4 mt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[length:var(--fs-sm)] font-semibold text-[var(--text-primary)]">
+                      {t('settings.worktreesSectionTitle')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void refreshWorktreeStatuses()}
+                      className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>{t('settings.worktreeRefresh')}</span>
+                    </button>
+                  </div>
+
+                  {(snapshot.worktrees ?? []).length === 0 ? (
+                    <p className="text-[length:var(--fs-xs)] leading-relaxed text-[var(--text-muted)] py-2">
+                      {t('settings.worktreesEmpty')}
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {snapshot.worktrees.map((wt) => {
+                        const key = makeWorktreeKey(wt.repoNameWithOwner, wt.issueNumber)
+                        const status = worktreeStatusByKey[key]
+                        const dirtyForceCount = wtForceByKey[key]
+                        const busy = wtBusyKey === key
+                        return (
+                          <div
+                            key={key}
+                            className="p-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <GitBranch className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                                <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] truncate">
+                                  {wt.repoNameWithOwner} #{wt.issueNumber}
+                                </span>
+                                <span className="text-[length:var(--fs-xs)] font-mono text-[var(--text-muted)] truncate">
+                                  ({wt.branchName})
+                                </span>
+                              </div>
+                              <span
+                                className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium shrink-0 ${
+                                  status && !status.exists
+                                    ? 'bg-red-500/12 text-red-500'
+                                    : status && status.dirtyCount > 0
+                                      ? 'bg-amber-500/12 text-[#E5A00D]'
+                                      : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {status && !status.exists
+                                  ? t('drawer.worktreeMissing')
+                                  : status && status.dirtyCount > 0
+                                    ? t('drawer.worktreeDirty', { count: status.dirtyCount })
+                                    : t('drawer.worktreeClean')}
+                              </span>
+                            </div>
+
+                            <div className="text-[length:var(--fs-xs)] font-mono text-[var(--text-muted)] truncate">
+                              {wt.worktreePath}
+                            </div>
+
+                            {dirtyForceCount !== undefined && (
+                              <div className="text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+                                {t('drawer.confirmForceHint', { count: dirtyForceCount })}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => void openWorktreePath(wt.worktreePath, 'terminal')}
+                                className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)]"
+                              >
+                                <Terminal className="w-3 h-3" />
+                                <span>{t('drawer.openWorktreeTerminal')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void openWorktreePath(wt.worktreePath, 'finder')}
+                                className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)]"
+                              >
+                                <FolderOpen className="w-3 h-3" />
+                                <span>{t('drawer.openWorktreeFinder')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setWtBusyKey(key)
+                                  void removeWorktree({
+                                    repoNameWithOwner: wt.repoNameWithOwner,
+                                    issueNumber: wt.issueNumber,
+                                    force: dirtyForceCount !== undefined
+                                  })
+                                    .then((res) => {
+                                      if (res.removed) {
+                                        setWtForceByKey((prev) => {
+                                          const next = { ...prev }
+                                          delete next[key]
+                                          return next
+                                        })
+                                        showToast(
+                                          t('toast.worktreeCleaned', { number: wt.issueNumber })
+                                        )
+                                      } else if (res.needsForce) {
+                                        setWtForceByKey((prev) => ({
+                                          ...prev,
+                                          [key]: res.dirtyCount ?? 1
+                                        }))
+                                      }
+                                    })
+                                    .finally(() => setWtBusyKey(null))
+                                }}
+                                className={`inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] border text-[length:var(--fs-xs)] font-medium disabled:opacity-50 ${
+                                  dirtyForceCount !== undefined
+                                    ? 'bg-red-500/12 border-red-500/35 text-red-500'
+                                    : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>
+                                  {dirtyForceCount !== undefined
+                                    ? t('drawer.forceCleanupWorktree')
+                                    : t('drawer.cleanupWorktree')}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

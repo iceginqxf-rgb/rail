@@ -212,7 +212,7 @@ export function ProgressRingPill({
             cy="6"
             r={r}
             fill="none"
-            stroke="#5E6AD2"
+            stroke="var(--accent)"
             strokeWidth="1.25"
             strokeDasharray={c}
             strokeDashoffset={offset}
@@ -255,7 +255,7 @@ export function MiniProgressRing({
           cy="6"
           r={r}
           fill="none"
-          stroke="#5E6AD2"
+          stroke="var(--accent)"
           strokeWidth="1.4"
           strokeDasharray={c}
           strokeDashoffset={offset}

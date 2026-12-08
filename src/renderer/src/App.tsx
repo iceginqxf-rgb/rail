@@ -483,7 +483,7 @@ export function App(): React.ReactElement {
       <SettingsModal compact={compact} />
       <DispatchAgentModal compact={compact} />
       {toastMessage && (
-        <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">
+        <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">
           <Check className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
           <span>{toastMessage}</span>
         </div>

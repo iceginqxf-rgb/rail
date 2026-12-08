@@ -146,7 +146,7 @@ export function CreateProjectModal(): React.ReactElement | null {
                 checked={useTemplate && hasTemplate}
                 disabled={!hasTemplate}
                 onChange={(e) => setUseTemplate(e.target.checked)}
-                className="accent-[#5E6AD2]"
+                className="accent-[var(--accent)]"
               />
               <span>{t('createProject.cloneTemplate')}</span>
             </label>
@@ -212,7 +212,7 @@ export function CreateProjectModal(): React.ReactElement | null {
                     type="checkbox"
                     checked={installSyncWorkflow}
                     onChange={(e) => setInstallSyncWorkflow(e.target.checked)}
-                    className="accent-[#5E6AD2]"
+                    className="accent-[var(--accent)]"
                   />
                   <span>{t('createProject.autoSyncWorkflow')}</span>
                 </label>
@@ -240,7 +240,7 @@ export function CreateProjectModal(): React.ReactElement | null {
             <button
               type="submit"
               disabled={submitting || !title.trim()}
-              className="px-3.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium"
+              className="px-3.5 py-1.5 rounded-md bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium"
             >
               {submitting ? t('createProject.submitting') : t('createProject.submit')}
             </button>

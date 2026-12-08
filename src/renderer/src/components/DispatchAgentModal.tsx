@@ -224,7 +224,7 @@ export function DispatchAgentModal({
             void handleSubmit()
           }
         }}
-        className={`w-full rounded-[12px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] flex flex-col overflow-hidden ${
+        className={`w-full rounded-[12px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] flex flex-col overflow-hidden ${
           compact ? 'max-w-full max-h-[90vh]' : 'max-w-[600px] max-h-[88vh]'
         }`}
       >
@@ -307,7 +307,7 @@ export function DispatchAgentModal({
                   type="button"
                   disabled={pickingDir || !issue.repoNameWithOwner}
                   onClick={() => void handlePickLocalRepo()}
-                  className="h-[28px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium shrink-0 disabled:opacity-45 transition-colors"
+                  className="h-[28px] px-2.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium shrink-0 disabled:opacity-45 transition-colors"
                 >
                   {pickingDir ? '...' : t('dispatch.bindDirBtn')}
                 </button>
@@ -370,7 +370,7 @@ export function DispatchAgentModal({
                     onClick={() => setAgentCli(ag.id)}
                     className={`h-[32px] px-2.5 rounded-[7px] border flex items-center justify-between gap-1.5 text-left transition-colors ${
                       active
-                        ? 'bg-[var(--bg-active-nav)] border-[var(--accent)] text-[var(--text-primary)]'
+                        ? 'bg-[var(--bg-active-nav)] border-[var(--border-strong)] text-[var(--text-primary)]'
                         : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                     } ${!ag.installed && !active ? 'opacity-65' : ''}`}
                     title={ag.binaryPath ?? `${ag.binary} (${t('dispatch.notInstalled')})`}
@@ -413,7 +413,7 @@ export function DispatchAgentModal({
                       onClick={() => setTerminalApp(tm.id)}
                       className={`h-[30px] px-2 rounded-[7px] border flex items-center justify-between gap-1.5 text-[length:var(--fs-meta)] font-medium transition-colors ${
                         active
-                          ? 'bg-[var(--bg-active-nav)] border-[var(--accent)] text-[var(--text-primary)]'
+                          ? 'bg-[var(--bg-active-nav)] border-[var(--border-strong)] text-[var(--text-primary)]'
                           : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                       } ${!tm.installed && !active ? 'opacity-55' : ''}`}
                       title={tm.appPath ?? t('dispatch.notInstalled')}
@@ -451,7 +451,7 @@ export function DispatchAgentModal({
                     onClick={() => setLaunchMode(mode.id)}
                     className={`w-full h-[30px] px-2.5 rounded-[7px] border flex items-center justify-between text-[length:var(--fs-meta)] font-medium transition-colors ${
                       launchMode === mode.id
-                        ? 'bg-[var(--bg-active-nav)] border-[var(--accent)] text-[var(--text-primary)]'
+                        ? 'bg-[var(--bg-active-nav)] border-[var(--border-strong)] text-[var(--text-primary)]'
                         : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
@@ -506,9 +506,11 @@ export function DispatchAgentModal({
         {/* Footer */}
         <div className="shrink-0 px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)]/60 flex items-center justify-between gap-3 select-none">
           <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate">
-            {selectedAgent.promptDelivery === 'clipboard'
-              ? t('dispatch.clipboardHint', { agent: selectedAgent.label })
-              : t('dispatch.clipboardAutoHint')}
+            {!boundLocalPath
+              ? t('dispatch.bindFirstHint')
+              : selectedAgent.promptDelivery === 'clipboard'
+                ? t('dispatch.clipboardHint', { agent: selectedAgent.label })
+                : t('dispatch.clipboardAutoHint')}
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -521,7 +523,8 @@ export function DispatchAgentModal({
             <button
               type="submit"
               disabled={!canSubmit}
-              className="inline-flex items-center gap-1.5 h-[30px] px-3.5 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium transition-colors"
+              title={!boundLocalPath ? t('dispatch.bindFirstHint') : undefined}
+              className="inline-flex items-center gap-1.5 h-[30px] px-3.5 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium transition-colors"
             >
               {submitting ? (
                 <>

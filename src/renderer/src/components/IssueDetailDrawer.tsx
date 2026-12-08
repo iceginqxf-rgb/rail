@@ -1046,7 +1046,7 @@ export function IssueDetailDrawer({
                           />
                           <button
                             type="submit"
-                            className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium"
+                            className="h-[32px] px-3 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium"
                           >
                             {t('common.create')}
                           </button>
@@ -1101,7 +1101,7 @@ export function IssueDetailDrawer({
                     </button>
                     <button
                       onClick={handleSaveBody}
-                      className="h-[28px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-ui)] font-medium"
+                      className="h-[28px] px-3.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-ui)] font-medium"
                     >
                       {t('common.save')}
                     </button>
@@ -1154,7 +1154,7 @@ export function IssueDetailDrawer({
                     />
                     <button
                       type="submit"
-                      className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium"
+                      className="h-[32px] px-3 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium"
                     >
                       {t('common.create')}
                     </button>
@@ -1269,7 +1269,7 @@ export function IssueDetailDrawer({
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void handleMarkPrReady(pr.id)}
-                                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-[length:var(--fs-meta)] font-semibold disabled:opacity-50 transition-colors"
+                                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-semibold disabled:opacity-50 transition-colors"
                                 >
                                   {busy && <Loader2 className="w-3 h-3 animate-spin" />}
                                   <span>{t('drawer.readyForReview')}</span>
@@ -1642,7 +1642,7 @@ export function IssueDetailDrawer({
                   <button
                     type="submit"
                     disabled={!commentDraft.trim()}
-                    className="w-[26px] h-[26px] rounded-full bg-[var(--bg-active-nav)] hover:bg-[var(--accent)] hover:text-white disabled:opacity-35 flex items-center justify-center text-[var(--text-primary)] transition-colors"
+                    className="w-[26px] h-[26px] rounded-full bg-[var(--bg-active-nav)] hover:bg-[var(--btn-primary-bg)] hover:text-[var(--btn-primary-text)] disabled:opacity-35 flex items-center justify-center text-[var(--text-primary)] transition-colors"
                     title={t('drawer.sendComment')}
                   >
                     <ArrowUp className="w-3.5 h-3.5" />
@@ -1883,7 +1883,7 @@ export function IssueDetailDrawer({
                       type="checkbox"
                       checked={wtDeleteBranch}
                       onChange={(e) => setWtDeleteBranch(e.target.checked)}
-                      className="accent-[#5E6AD2] w-3 h-3"
+                      className="accent-[var(--accent)] w-3 h-3"
                     />
                     <span>{t('drawer.deleteBranchLabel')}</span>
                   </label>

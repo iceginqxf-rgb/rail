@@ -447,7 +447,7 @@ export function SettingsModal({
                               type="button"
                               disabled={ghShimBusy}
                               onClick={() => void handleInstallGhShim()}
-                              className="h-[28px] px-2.5 rounded-[6px] bg-[#5E6AD2] hover:bg-[#525EC4] text-white text-[length:var(--fs-meta)] font-medium disabled:opacity-50 transition-colors"
+                              className="h-[28px] px-2.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium disabled:opacity-50 transition-colors"
                             >
                               {t('settings.ghShimUpdate')}
                             </button>
@@ -465,7 +465,7 @@ export function SettingsModal({
                             type="button"
                             disabled={ghShimBusy}
                             onClick={() => void handleInstallGhShim()}
-                            className="h-[28px] px-2.5 rounded-[6px] bg-[#5E6AD2] hover:bg-[#525EC4] text-white text-[length:var(--fs-meta)] font-medium disabled:opacity-50 transition-colors"
+                            className="h-[28px] px-2.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium disabled:opacity-50 transition-colors"
                           >
                             {t('settings.ghShimEnable')}
                           </button>
@@ -505,7 +505,7 @@ export function SettingsModal({
                               type="checkbox"
                               checked={acc.enabled}
                               onChange={(e) => void setAccountEnabled(acc.login, e.target.checked)}
-                              className="accent-[#5E6AD2] w-3.5 h-3.5 shrink-0"
+                              className="accent-[var(--accent)] w-3.5 h-3.5 shrink-0"
                             />
                             {acc.avatarUrl && (
                               <img
@@ -585,7 +585,7 @@ export function SettingsModal({
                   <button
                     type="submit"
                     disabled={addingPat || !patInput.trim()}
-                    className="inline-flex items-center gap-1 h-[30px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium shrink-0"
+                    className="inline-flex items-center gap-1 h-[30px] px-3 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{t('settings.addPatBtn')}</span>

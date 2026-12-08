@@ -650,10 +650,10 @@ export const MESSAGES = {
   'dispatch.closeTitle': { zh: '关闭派发弹窗', en: 'Close dispatch modal' },
   'dispatch.localRepoLabel': { zh: '本地 Git 仓库', en: 'Local Git repository' },
   'dispatch.localRepoUnbound': {
-    zh: '尚未绑定 {repo} 的本地克隆目录，请选择一个本机 git 仓库路径。',
-    en: 'No local clone bound for {repo}. Choose your local git repository directory.'
+    zh: '选择本机已 clone 的 {repo} 根目录（只需绑定一次；不限当前分支，不会改动该目录文件）。',
+    en: 'Select your local {repo} clone folder (bound once; current branch & uncommitted files stay untouched).'
   },
-  'dispatch.bindDirBtn': { zh: '选择本地目录...', en: 'Choose folder...' },
+  'dispatch.bindDirBtn': { zh: '绑定仓库目录...', en: 'Bind repo folder...' },
   'dispatch.changeDirBtn': { zh: '更换', en: 'Change' },
   'dispatch.remoteMismatch': {
     zh: '警告：所选目录 origin 指向 {remote}，与 {repo} 不一致，但仍可继续使用。',
@@ -667,8 +667,12 @@ export const MESSAGES = {
   'dispatch.worktreeReused': { zh: '复用已有 Worktree', en: 'Reusing worktree' },
   'dispatch.worktreeNew': { zh: '新建隔离 Worktree', en: 'New isolated worktree' },
   'dispatch.worktreeSafeHint': {
-    zh: '在独立分支与目录中执行，绝不修改主工作区未提交文件。',
-    en: 'Runs on an isolated branch & folder — never touches uncommitted files in your main clone.'
+    zh: '自动基于默认分支（如 origin/main）创建独立工作区，不会切换或修改主目录的分支与文件。',
+    en: 'Branches cleanly from the default branch (e.g. origin/main) in an isolated folder without touching your main clone.'
+  },
+  'dispatch.bindFirstHint': {
+    zh: '请先在上方绑定本地仓库目录',
+    en: 'Bind a local repository folder above to dispatch'
   },
   'dispatch.agentLabel': { zh: '目标 Agent CLI', en: 'Target Agent CLI' },
   'dispatch.agentNotFound': {

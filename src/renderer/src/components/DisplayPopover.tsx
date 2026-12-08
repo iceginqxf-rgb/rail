@@ -74,7 +74,7 @@ function PillSelect<T extends string>({
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full mt-1 min-w-full w-[166px] rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] border border-[var(--border-subtle)] p-1 z-50 space-y-0.5">
+        <div className="absolute right-0 top-full mt-1 min-w-full w-[166px] rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-1 z-50 space-y-0.5">
           {options.map((opt) => {
             const active = opt.value === value
             return (
@@ -197,7 +197,7 @@ export function DisplayPopover({
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="absolute right-0 top-full mt-1.5 w-[326px] max-w-[calc(100vw-24px)] rounded-[12px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] border border-[var(--border-subtle)] p-3 z-50 text-[12px] select-none"
+      className="absolute right-0 top-full mt-1.5 w-[326px] max-w-[calc(100vw-24px)] rounded-[12px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-3 z-50 text-[12px] select-none"
     >
       {/* Linear full-pill List | Board segmented switcher */}
       <div className="grid grid-cols-2 gap-1 p-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] mb-3">

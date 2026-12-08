@@ -206,7 +206,7 @@ export function CreateIssueModal(): React.ReactElement | null {
             <button
               type="submit"
               disabled={!title.trim() || accountRepos.length === 0}
-              className="px-3.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium"
+              className="px-3.5 py-1.5 rounded-md bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium"
             >
               {t('createIssue.submit')}
             </button>

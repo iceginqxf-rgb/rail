@@ -21,6 +21,7 @@
   - `pnpm test`
   - `pnpm build` (and `pnpm install:mac` when updating `/Applications/Rail.app` on macOS)
 - **Privacy hygiene**: Keep personal usernames, local `$HOME` / absolute paths, and unrelated private repo names out of tracked source files, tests, skills, commits, issues, PRs, and screenshots.
+- **UI Elevation & Theme Discipline**: Never add an outer CSS `border` class to modals, popovers, dropdowns, or floating pills that already use `shadow-[var(--shadow-popover)]` (which provides its own 1px hairline ring; stacking `border` produces a thick gray rim). Use semantic `--btn-primary-bg` / `--btn-primary-hover` / `--btn-primary-text` for primary CTA buttons (Obsidian Monochrome) and `--accent` / `--accent-text` (`#3E63DD` Cobalt) for switches, Done status, progress indicators, and links — never hardcode `#5E6AD2`.
 
 ### Dogfooding Workflow & Upcoming Roadmap
 - Track work in this repository's GitHub Project **#8** (`PVT_kwHOD_G0l84BusYg`, Status field `PVTSSF_lAHOD_G0l84BusYgzhsvok4`: `Backlog: ce392fbc`, `Todo: 6a26f930`, `In Progress: ef904214`, `In Review: c636b6a6`, `Done: 462439b6`, `Canceled: 94f597ee`; Priority field `PVTSSF_lAHOD_G0l84BusYgzhsvop4`: `High: 60236ca9`).

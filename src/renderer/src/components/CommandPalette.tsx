@@ -25,7 +25,7 @@ import { formatTimeInStatus, StatusIcon } from './StatusIcons'
 
 type PaletteScope = 'all' | 'issues' | 'projects' | 'commands'
 
-const PROJECT_COLORS = ['#E5A00D', '#5E6AD2', '#22A06B', '#E5484D', '#3E63DD', '#F76B15']
+const PROJECT_COLORS = ['#E5A00D', '#3E63DD', '#22A06B', '#E5484D', '#4B6E9B', '#F76B15']
 
 function projectBadgeColor(id: string): string {
   let hash = 0

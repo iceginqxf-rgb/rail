@@ -468,7 +468,7 @@ export function ProjectPropertiesPanel({
                         type="button"
                         disabled={wfSettingUp}
                         onClick={() => void handleSetupWorkflow(customPat)}
-                        className="h-[22px] px-2.5 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium transition-colors"
+                        className="h-[22px] px-2.5 rounded-full bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium transition-colors"
                       >
                         {t('properties.autoSyncApply')}
                       </button>
@@ -577,7 +577,7 @@ export function ProjectPropertiesPanel({
 
               <div>
                 <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
-                  <span className="w-1.5 h-1.5 rounded-xs bg-[#5E6AD2]" />
+                  <span className="w-1.5 h-1.5 rounded-xs bg-[var(--accent)]" />
                   <span>{t('properties.completedMetric')}</span>
                 </div>
                 <div className="text-[length:var(--fs-title)] font-semibold tracking-[-0.02em] tabular-nums text-[var(--text-primary)] mt-0.5 pl-3">
@@ -636,7 +636,7 @@ export function ProjectPropertiesPanel({
                 <path
                   d={`M0,76 Q20,75 34,${activeEndY}`}
                   fill="none"
-                  stroke="#5E6AD2"
+                  stroke="var(--accent)"
                   strokeWidth="1.5"
                 />
                 {/* Vertical progress highlight at current day */}
@@ -645,12 +645,12 @@ export function ProjectPropertiesPanel({
                   y1="76"
                   x2="34"
                   y2={Math.min(activeEndY, startedEndY) - 6}
-                  stroke="#5E6AD2"
+                  stroke="var(--accent)"
                   strokeWidth="2.6"
                   strokeLinecap="round"
                 />
                 <circle cx="34" cy={startedEndY} r="2.6" fill="#E5A00D" />
-                <circle cx="34" cy={activeEndY} r="2.6" fill="#5E6AD2" />
+                <circle cx="34" cy={activeEndY} r="2.6" fill="var(--accent)" />
               </svg>
 
               <div className="flex items-center justify-between text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums">

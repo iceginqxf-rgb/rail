@@ -501,7 +501,7 @@ export function IssueDetailDrawer({
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
       {/* Linear Secondary Page Top Breadcrumb Bar (full ancestor path) */}
       <header
-        className={`h-[46px] shrink-0 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-canvas)] select-none ${
+        className={`h-[46px] shrink-0 flex items-center justify-between bg-[var(--bg-canvas)] select-none ${
           compact ? 'px-3 gap-2' : 'px-5 gap-3'
         }`}
       >
@@ -611,6 +611,7 @@ export function IssueDetailDrawer({
           </button>
         </div>
       </header>
+      <div className="rail-hairline-divider" />
 
       {/* Main 2-column body */}
       <div className="flex-1 min-h-0 flex overflow-hidden">

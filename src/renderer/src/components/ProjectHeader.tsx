@@ -79,7 +79,7 @@ export function ProjectHeader({
     <header className="shrink-0 bg-[var(--bg-canvas)] select-none z-20">
       {/* Tier 1: Breadcrumb + primary actions */}
       <div
-        className={`h-[46px] flex items-center justify-between border-b border-[var(--border-subtle)] ${
+        className={`h-[40px] pt-1 flex items-center justify-between ${
           compact ? 'px-3 gap-2' : 'px-5 gap-3'
         }`}
       >
@@ -154,7 +154,7 @@ export function ProjectHeader({
 
       {/* Tier 2: Overview | Activity | Issues pill tabs + Filter / Display / Inspector */}
       <div
-        className={`h-[44px] flex items-center justify-between border-b border-[var(--border-subtle)] relative ${
+        className={`h-[40px] pb-1 flex items-center justify-between relative ${
           compact ? 'px-3 gap-1.5' : 'px-5 gap-2'
         }`}
       >
@@ -288,6 +288,8 @@ export function ProjectHeader({
           priorityOptions={priorityOptions}
         />
       )}
+
+      <div className="rail-hairline-divider" />
     </header>
   )
 }

@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, FolderGit2, Layers, MessageSquare, Plus, X } from 'lucide-react'
 import { AGENT_PROVIDER_META } from '../../../shared/agent-sessions'
+import {
+  shouldCollapseContainerBadges,
+  shouldCollapseRowBadges
+} from '../../../shared/agent-badge-layout'
 import type {
   AgentProviderId,
+  AgentSession,
+  FontSizePreference,
   IssueAssignee,
   IssueLabel,
   ProjectField,
@@ -65,6 +71,109 @@ interface IssueGroup {
 function parseFirstAssignee(assigneesJson: string): IssueAssignee | null {
   const arr = parseIssueJsonArray<IssueAssignee>(assigneesJson)
   return arr.length > 0 ? arr[0] : null
+}
+
+function AdaptiveTitleWithBadges({
+  title,
+  isClosed,
+  sessions,
+  pendingSync,
+  pendingSyncTitle,
+  containerCompact,
+  fontSize,
+  layoutTrigger,
+  onOpenAgentUrl
+}: {
+  title: string
+  isClosed: boolean
+  sessions: AgentSession[]
+  pendingSync: boolean
+  pendingSyncTitle: string
+  containerCompact: boolean
+  fontSize: FontSizePreference
+  layoutTrigger: string
+  onOpenAgentUrl: (url: string) => void
+}) {
+  const slotRef = useRef<HTMLDivElement | null>(null)
+  const titleRef = useRef<HTMLSpanElement | null>(null)
+  const badgesRef = useRef<HTMLSpanElement | null>(null)
+  const expandedBadgesWidthRef = useRef<{ key: string; width: number } | null>(null)
+  const [rowCollapsed, setRowCollapsed] = useState(false)
+
+  const sessionsKey = sessions
+    .map((s) => `${s.provider}:${s.label}:${s.status ?? ''}:${s.sessionId ?? s.url ?? ''}`)
+    .join('|')
+  const measureKey = `${sessionsKey}::${fontSize}`
+  const effectiveIconOnly = containerCompact || rowCollapsed
+
+  useLayoutEffect(() => {
+    if (containerCompact) return
+    const slotEl = slotRef.current
+    const titleEl = titleRef.current
+    const badgesEl = badgesRef.current
+    if (!slotEl || !titleEl || !badgesEl) return
+
+    if (!rowCollapsed) {
+      const w = Math.ceil(badgesEl.getBoundingClientRect().width)
+      if (w > 0) {
+        expandedBadgesWidthRef.current = { key: measureKey, width: w }
+      }
+    }
+
+    const expandedWidth =
+      expandedBadgesWidthRef.current?.key === measureKey
+        ? expandedBadgesWidthRef.current.width
+        : 0
+
+    if (expandedWidth <= 0) {
+      if (rowCollapsed) {
+        setRowCollapsed(false)
+      }
+      return
+    }
+
+    const nextCollapsed = shouldCollapseRowBadges({
+      availableWidth: slotEl.clientWidth,
+      titleNaturalWidth: titleEl.scrollWidth,
+      expandedBadgesWidth: expandedWidth,
+      extraWidth: pendingSync ? 14 : 0,
+      gapWidth: 8,
+      currentlyCollapsed: rowCollapsed
+    })
+
+    if (nextCollapsed !== rowCollapsed) {
+      setRowCollapsed(nextCollapsed)
+    }
+  }, [containerCompact, rowCollapsed, measureKey, title, pendingSync, layoutTrigger])
+
+  return (
+    <div ref={slotRef} className="flex-1 min-w-0 flex items-center gap-2 mr-3">
+      <span
+        ref={titleRef}
+        className={`min-w-0 text-[var(--fs-base)] font-medium tracking-[-0.006em] truncate ${
+          isClosed ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'
+        }`}
+      >
+        {title}
+      </span>
+
+      <span ref={badgesRef} className="shrink-0 inline-flex items-center">
+        <AgentSessionBadges
+          sessions={sessions}
+          variant="list"
+          iconOnly={effectiveIconOnly}
+          onOpen={onOpenAgentUrl}
+        />
+      </span>
+
+      {pendingSync && (
+        <span
+          className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#E5A00D]"
+          title={pendingSyncTitle}
+        />
+      )}
+    </div>
+  )
 }
 
 export function IssueListView({
@@ -131,6 +240,45 @@ export function IssueListView({
   const hoveredRowIssueRef = useRef<RailIssue | null>(null)
   const statusBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const assigneeBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+  const listContainerRef = useRef<HTMLDivElement | null>(null)
+  const [listWidth, setListWidth] = useState(0)
+  const [containerCompact, setContainerCompact] = useState(false)
+
+  const hasIssues = issues.length > 0
+  useLayoutEffect(() => {
+    const el = listContainerRef.current
+    if (!el) return
+
+    const updateWidth = (rawWidth: number) => {
+      const width = Math.round(rawWidth)
+      if (width <= 0) return
+      setListWidth((prev) => (Math.abs(prev - width) >= 1 ? width : prev))
+      setContainerCompact((prev) => shouldCollapseContainerBadges(width, prev))
+    }
+
+    updateWidth(el.clientWidth)
+
+    let rafId: number | null = null
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      const nextWidth = entry.contentRect.width
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        updateWidth(nextWidth)
+      })
+    })
+    observer.observe(el)
+
+    return () => {
+      observer.disconnect()
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+    }
+  }, [hasIssues])
+
+  const fontSize: FontSizePreference = snapshot?.settings.fontSize ?? 'md'
+  const displayLayoutKey = `${listWidth}:${fontSize}:${displayProperties.priority ? 1 : 0}:${displayProperties.id ? 1 : 0}:${displayProperties.status ? 1 : 0}:${displayProperties.labels ? 1 : 0}:${displayProperties.repo ? 1 : 0}:${displayProperties.comments ? 1 : 0}:${displayProperties.timeInStatus ? 1 : 0}:${displayProperties.assignee ? 1 : 0}:${displayProperties.updated ? 1 : 0}`
 
   const clearHoverTooltip = () => {
     if (hoverTimerRef.current !== null) {
@@ -717,32 +865,38 @@ export function IssueListView({
         )}
 
         {/* Title (Linear style: PingFang SC + Inter 500 weight) */}
-        <div className="flex-1 min-w-0 flex items-center gap-2 pr-3">
-          <span
-            className={`text-[var(--fs-base)] font-medium tracking-[-0.006em] truncate ${
-              issue.state === 'CLOSED'
-                ? 'text-[var(--text-secondary)]'
-                : 'text-[var(--text-primary)]'
-            }`}
-          >
-            {issue.title}
-          </span>
-
-          {displayProperties.amp && agentSessions.length > 0 && (
-            <AgentSessionBadges
-              sessions={agentSessions}
-              variant="list"
-              onOpen={(url) => void window.rail.openExternal(url)}
-            />
-          )}
-
-          {issue.pendingSync && (
+        {displayProperties.amp && agentSessions.length > 0 ? (
+          <AdaptiveTitleWithBadges
+            title={issue.title}
+            isClosed={issue.state === 'CLOSED'}
+            sessions={agentSessions}
+            pendingSync={issue.pendingSync}
+            pendingSyncTitle={t('common.pendingSync')}
+            containerCompact={containerCompact}
+            fontSize={fontSize}
+            layoutTrigger={`${displayLayoutKey}:${opts.isChild ? 1 : 0}:${labels.length}:${showProgress ? 1 : 0}:${issue.commentsCount > 0 ? 1 : 0}:${assignee ? 1 : 0}`}
+            onOpenAgentUrl={(url) => void window.rail.openExternal(url)}
+          />
+        ) : (
+          <div className="flex-1 min-w-0 flex items-center gap-2 pr-3">
             <span
-              className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#E5A00D]"
-              title={t('common.pendingSync')}
-            />
-          )}
-        </div>
+              className={`text-[var(--fs-base)] font-medium tracking-[-0.006em] truncate ${
+                issue.state === 'CLOSED'
+                  ? 'text-[var(--text-secondary)]'
+                  : 'text-[var(--text-primary)]'
+              }`}
+            >
+              {issue.title}
+            </span>
+
+            {issue.pendingSync && (
+              <span
+                className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#E5A00D]"
+                title={t('common.pendingSync')}
+              />
+            )}
+          </div>
+        )}
 
         {/* Minimalist Linear right metadata column */}
         <div className="shrink-0 flex items-center gap-3.5 text-[var(--fs-meta)] text-[var(--text-muted)] whitespace-nowrap">
@@ -872,8 +1026,9 @@ export function IssueListView({
 
   return (
     <div
+      ref={listContainerRef}
       onScroll={clearHoverTooltip}
-      className="flex-1 overflow-y-auto py-3 space-y-3.5 relative"
+      className="issue-list-container flex-1 overflow-y-auto py-3 space-y-3.5 relative"
     >
       {groups.map((group) => {
         const isCollapsed = Boolean(collapsedGroups[group.key])

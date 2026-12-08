@@ -15,7 +15,6 @@ import {
 import type {
   AgentSession,
   DispatchAgentCliId,
-  DispatchLaunchMode,
   DispatchTerminalId,
   FontSizePreference,
   GitHubAccount,
@@ -306,10 +305,6 @@ export class RailDatabase {
       ? rawPreferredTerminal
       : null
 
-    const rawLaunchMode = this.getSetting('dispatchLaunchMode', 'confirm')
-    const dispatchLaunchMode: DispatchLaunchMode =
-      rawLaunchMode === 'immediate' ? 'immediate' : 'confirm'
-
     return {
       syncIntervalSec: Number(this.getSetting('syncIntervalSec', '25')) || 25,
       alwaysOnTop: this.getSetting('alwaysOnTop', 'false') === 'true',
@@ -319,8 +314,7 @@ export class RailDatabase {
       fontSize,
       favoriteProjectIds,
       preferredAgentCli,
-      preferredTerminal,
-      dispatchLaunchMode
+      preferredTerminal
     }
   }
 

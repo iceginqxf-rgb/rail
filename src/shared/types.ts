@@ -98,8 +98,6 @@ export type DispatchAgentCliId =
 
 export type DispatchTerminalId = 'ghostty' | 'iterm2' | 'warp' | 'terminal'
 
-export type DispatchLaunchMode = 'confirm' | 'immediate'
-
 export interface DispatchAgentCliInfo {
   id: DispatchAgentCliId
   label: string
@@ -107,7 +105,6 @@ export interface DispatchAgentCliInfo {
   binary: string
   installed: boolean
   binaryPath: string | null
-  promptDelivery: 'arg' | 'flag' | 'file' | 'clipboard'
   installCommand: string
   docsUrl: string
 }
@@ -176,7 +173,6 @@ export interface DispatchIssueInput {
   agentCli: DispatchAgentCliId
   terminalApp: DispatchTerminalId
   prompt: string
-  launchMode: DispatchLaunchMode
   baseBranch?: string | null
 }
 
@@ -207,7 +203,6 @@ export interface RemoveWorktreeResult {
 export interface DispatchPreferencesInput {
   preferredAgentCli?: DispatchAgentCliId | null
   preferredTerminal?: DispatchTerminalId | null
-  dispatchLaunchMode?: DispatchLaunchMode
 }
 
 export interface GhShimStatus {
@@ -477,7 +472,6 @@ export interface RailSnapshot {
     favoriteProjectIds: string[]
     preferredAgentCli: DispatchAgentCliId | null
     preferredTerminal: DispatchTerminalId | null
-    dispatchLaunchMode: DispatchLaunchMode
   }
 }
 

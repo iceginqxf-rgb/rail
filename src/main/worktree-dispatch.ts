@@ -182,7 +182,6 @@ export function detectDispatchEnvironment(opts?: {
       binary: spec.binary,
       installed: Boolean(binaryPath),
       binaryPath,
-      promptDelivery: spec.promptDelivery,
       installCommand: spec.installCommand,
       docsUrl: spec.docsUrl
     }
@@ -599,7 +598,6 @@ export function writeDispatchArtifacts(opts: {
   worktreePath: string
   branchName: string
   prompt: string
-  launchMode: DispatchIssueInput['launchMode']
 }): { promptFilePath: string; launcherPath: string } {
   const dispatchDir = opts.dispatchDir ?? getDispatchDir()
   mkdirSync(dispatchDir, { recursive: true })
@@ -618,8 +616,7 @@ export function writeDispatchArtifacts(opts: {
     promptFilePath,
     branchName: opts.branchName,
     issueNumber: opts.issueNumber,
-    repoNameWithOwner: opts.repoNameWithOwner,
-    launchMode: opts.launchMode
+    repoNameWithOwner: opts.repoNameWithOwner
   })
   writeFileSync(launcherPath, script, { encoding: 'utf8', mode: 0o700 })
   chmodSync(launcherPath, 0o700)
@@ -739,8 +736,7 @@ export function dispatchIssueToAgent(
     agentBinaryPath: resolvedBin,
     worktreePath: wt.worktreePath,
     branchName: wt.branchName,
-    prompt: input.prompt,
-    launchMode: input.launchMode
+    prompt: input.prompt
   })
 
   let promptCopied = false
@@ -783,7 +779,6 @@ export function dispatchIssueToAgent(
   db.upsertIssueWorktree(record)
   db.setSetting('preferredAgentCli', input.agentCli)
   db.setSetting('preferredTerminal', input.terminalApp)
-  db.setSetting('dispatchLaunchMode', input.launchMode)
 
   const status = inspectWorktreeStatus(record)
   return {

@@ -711,16 +711,9 @@ export const MESSAGES = {
   'dispatch.notInstalled': { zh: '未安装', en: 'Not found' },
   'dispatch.promptLabel': { zh: 'rail-kanban 初始提示词', en: 'rail-kanban Prompt' },
   'dispatch.resetPrompt': { zh: '重置默认', en: 'Reset' },
-  'dispatch.launchModeLabel': { zh: '启动确认', en: 'Launch mode' },
-  'dispatch.modeConfirm': { zh: '终端内确认后回车启动', en: 'Review & press Enter in terminal' },
-  'dispatch.modeImmediate': { zh: '直接启动 Agent TUI', en: 'Launch TUI immediately' },
-  'dispatch.clipboardHint': {
-    zh: '同时自动复制提示词到剪贴板（{agent} 需在 TUI 内 ⌘V 粘贴）',
-    en: 'Prompt is also copied to clipboard (paste with ⌘V in {agent})'
-  },
-  'dispatch.clipboardAutoHint': {
-    zh: '同时自动复制到剪贴板，⌘↵ 立即派发',
-    en: 'Also copied to clipboard · ⌘↵ to dispatch'
+  'dispatch.pasteInTuiHint': {
+    zh: '提示词已自动复制，进 TUI 选好模型后 ⌘V 粘贴 · ⌘↵ 派发',
+    en: 'Prompt copied to clipboard — pick model in TUI, then ⌘V · ⌘↵'
   },
   'dispatch.submitBtn': { zh: '派发到 {agent}', en: 'Dispatch to {agent}' },
   'dispatch.submittingBtn': { zh: '正在创建 Worktree...', en: 'Preparing worktree...' },
@@ -776,11 +769,6 @@ export const MESSAGES = {
   'settings.defaultTerminalDesc': {
     zh: '支持 Ghostty、iTerm2、Warp 与 macOS Terminal',
     en: 'Supports Ghostty, iTerm2, Warp, and macOS Terminal'
-  },
-  'settings.defaultLaunchModeTitle': { zh: '默认启动方式', en: 'Default Launch Behavior' },
-  'settings.defaultLaunchModeDesc': {
-    zh: '是否在终端中先展示提示词并等待按 Enter 确认',
-    en: 'Review the prefilled prompt and press Enter in terminal before starting'
   },
   'settings.autoDetectOption': { zh: '自动选择已安装', en: 'Auto-detect installed' },
   'settings.worktreesSectionTitle': {

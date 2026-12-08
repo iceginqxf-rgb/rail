@@ -374,12 +374,6 @@ function registerIpc(): void {
           : ''
       )
     }
-    if (prefs.dispatchLaunchMode !== undefined) {
-      db.setSetting(
-        'dispatchLaunchMode',
-        prefs.dispatchLaunchMode === 'immediate' ? 'immediate' : 'confirm'
-      )
-    }
     syncEngine.notifyAppearanceChanged()
     return syncEngine.getSnapshot()
   })

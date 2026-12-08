@@ -121,8 +121,7 @@ describe('worktree-dispatch integration', () => {
         issueUrl: 'https://github.com/acme/sample-repo/issues/16',
         agentCli: 'claude',
         terminalApp: 'terminal',
-        prompt: 'Work on #16',
-        launchMode: 'confirm'
+        prompt: 'Work on #16'
       },
       {
         homeDir,

@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  buildAgentLaunchLines,
   buildIssueBranchName,
   buildIssueWorktreePath,
   buildRepoWorktreeSlug,
@@ -63,32 +62,38 @@ describe('agent-dispatch helpers', () => {
     expect(shellSingleQuote("it's a $test")).toBe("'it'\\''s a $test'")
   })
 
-  it('renders valid Bash 3.2 launcher scripts for all 9 agents in confirm and immediate modes', () => {
+  it('renders valid Bash 3.2 direct-TUI launcher scripts for all 9 agents without auto-sending prompts', () => {
     expect(DISPATCH_AGENT_SPECS.length).toBe(9)
     for (const spec of DISPATCH_AGENT_SPECS) {
       expect(spec.installCommand.trim().length).toBeGreaterThan(0)
       expect(spec.docsUrl.startsWith('https://')).toBe(true)
 
-      for (const launchMode of ['confirm', 'immediate'] as const) {
-        const script = renderDispatchLauncherScript({
-          agentCli: spec.id,
-          agentBinaryPath: `/usr/local/bin/${spec.binary}`,
-          worktreePath: '/tmp/.rail/worktrees/acme--app/issue-16',
-          promptFilePath: '/tmp/.rail/dispatch/acme--app--issue-16.prompt.txt',
-          branchName: 'rail/issue-16',
-          issueNumber: 16,
-          repoNameWithOwner: 'acme/app',
-          launchMode
-        })
+      const script = renderDispatchLauncherScript({
+        agentCli: spec.id,
+        agentBinaryPath: `/usr/local/bin/${spec.binary}`,
+        worktreePath: '/tmp/.rail/worktrees/acme--app/issue-16',
+        promptFilePath: '/tmp/.rail/dispatch/acme--app--issue-16.prompt.txt',
+        branchName: 'rail/issue-16',
+        issueNumber: 16,
+        repoNameWithOwner: 'acme/app'
+      })
 
-        expect(script).toContain('#!/bin/bash')
-        expect(script).toContain('PATH="$HOME/.rail/bin:')
-        expect(script).not.toMatch(/\$\{[^}]+,,\}/)
-        expect(script).not.toContain('declare -A')
+      expect(script).toContain('#!/bin/bash')
+      expect(script).toContain('PATH="$HOME/.rail/bin:')
+      expect(script).toContain('pbcopy < "$PROMPT_FILE"')
+      expect(script).toContain('Cmd+V')
+      expect(script).toContain('\n"$AGENT_BIN"\n')
+      expect(script).not.toContain('LAUNCH_ACTION')
+      expect(script).not.toContain('read -r choice')
+      expect(script).not.toContain('--query-file')
+      expect(script).not.toContain('--prompt-file')
+      expect(script).not.toContain('--prompt')
+      expect(script).not.toContain('-i "$(cat')
+      expect(script).not.toMatch(/\$\{[^}]+,,\}/)
+      expect(script).not.toContain('declare -A')
 
-        // Validate syntax with system bash -n
-        execFileSync('/bin/bash', ['-n'], { input: script, encoding: 'utf8' })
-      }
+      // Validate syntax with system bash -n
+      execFileSync('/bin/bash', ['-n'], { input: script, encoding: 'utf8' })
 
       const installScript = renderAgentInstallScript({ agentCli: spec.id })
       expect(installScript).toContain('#!/bin/bash')
@@ -100,18 +105,6 @@ describe('agent-dispatch helpers', () => {
       expect(installScript).not.toContain('declare -A')
       execFileSync('/bin/bash', ['-n'], { input: installScript, encoding: 'utf8' })
     }
-  })
-
-  it('builds expected CLI prompt invocations per agent', () => {
-    expect(buildAgentLaunchLines('claude').withPrompt).toBe('"$AGENT_BIN" "$(cat "$PROMPT_FILE")"')
-    expect(buildAgentLaunchLines('codex').withPrompt).toBe('"$AGENT_BIN" "$(cat "$PROMPT_FILE")"')
-    expect(buildAgentLaunchLines('hermes').withPrompt).toBe('"$AGENT_BIN" chat --query-file "$PROMPT_FILE"')
-    expect(buildAgentLaunchLines('gemini').withPrompt).toBe('"$AGENT_BIN" -i "$(cat "$PROMPT_FILE")"')
-    expect(buildAgentLaunchLines('agy').withPrompt).toBe('"$AGENT_BIN" -i "$(cat "$PROMPT_FILE")"')
-    expect(buildAgentLaunchLines('devin').withPrompt).toBe('"$AGENT_BIN" --prompt-file "$PROMPT_FILE"')
-    expect(buildAgentLaunchLines('opencode').withPrompt).toBe('"$AGENT_BIN" --prompt "$(cat "$PROMPT_FILE")"')
-    expect(buildAgentLaunchLines('amp').withPrompt).toBe('"$AGENT_BIN"')
-    expect(buildAgentLaunchLines('droid').withPrompt).toBe('"$AGENT_BIN"')
   })
 
   it('renders Warp launch YAML and terminal AppleScripts safely', () => {

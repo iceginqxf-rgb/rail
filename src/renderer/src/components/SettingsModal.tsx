@@ -9,7 +9,6 @@ import {
 } from '../../../shared/agent-dispatch'
 import type {
   DispatchAgentCliId,
-  DispatchLaunchMode,
   DispatchTerminalId,
   FontSizePreference,
   GhShimStatus,
@@ -842,49 +841,6 @@ export function SettingsModal({
                         </option>
                       ))}
                     </select>
-                  </div>
-
-                  <div
-                    className={`py-3.5 flex ${
-                      compact
-                        ? 'flex-col items-stretch gap-2.5'
-                        : 'py-4 items-center justify-between gap-4'
-                    }`}
-                  >
-                    <div>
-                      <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
-                        {t('settings.defaultLaunchModeTitle')}
-                      </div>
-                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
-                        {t('settings.defaultLaunchModeDesc')}
-                      </div>
-                    </div>
-                    <div
-                      className={`grid grid-cols-2 gap-1 p-1 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] ${
-                        compact ? 'w-full' : 'w-[228px] shrink-0'
-                      }`}
-                    >
-                      {(
-                        [
-                          { id: 'confirm', label: t('dispatch.modeConfirm') },
-                          { id: 'immediate', label: t('dispatch.modeImmediate') }
-                        ] as Array<{ id: DispatchLaunchMode; label: string }>
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => void setDispatchPrefs({ dispatchLaunchMode: opt.id })}
-                          className={`py-1 px-1.5 rounded-[6px] text-[length:var(--fs-xs)] font-medium truncate transition-colors ${
-                            settings.dispatchLaunchMode === opt.id
-                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
-                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                          }`}
-                          title={opt.label}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 </div>
 

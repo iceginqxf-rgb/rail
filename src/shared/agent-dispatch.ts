@@ -2,7 +2,6 @@ import { formatIssueAgentPrompt } from './issue-copy'
 import type {
   AgentProviderId,
   DispatchAgentCliId,
-  DispatchLaunchMode,
   DispatchTerminalId,
   RailIssue
 } from './types'
@@ -12,7 +11,6 @@ export interface DispatchAgentSpec {
   label: string
   provider: AgentProviderId
   binary: string
-  promptDelivery: 'arg' | 'flag' | 'file' | 'clipboard'
   installCommand: string
   docsUrl: string
 }
@@ -30,7 +28,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'Claude Code',
     provider: 'claude',
     binary: 'claude',
-    promptDelivery: 'arg',
     installCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
     docsUrl: 'https://docs.anthropic.com/en/docs/claude-code'
   },
@@ -39,7 +36,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'Codex',
     provider: 'codex',
     binary: 'codex',
-    promptDelivery: 'arg',
     installCommand: 'npm install -g @openai/codex',
     docsUrl: 'https://github.com/openai/codex'
   },
@@ -48,7 +44,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'Factory Droid',
     provider: 'factory',
     binary: 'droid',
-    promptDelivery: 'clipboard',
     installCommand: 'curl -fsSL https://app.factory.ai/cli | sh',
     docsUrl: 'https://docs.factory.ai/cli/getting-started/quickstart'
   },
@@ -57,7 +52,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'Hermes',
     provider: 'hermes',
     binary: 'hermes',
-    promptDelivery: 'file',
     installCommand: 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash',
     docsUrl: 'https://hermes-agent.nousresearch.com'
   },
@@ -66,7 +60,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'Amp',
     provider: 'amp',
     binary: 'amp',
-    promptDelivery: 'clipboard',
     installCommand: 'curl -fsSL https://ampcode.com/install.sh | bash',
     docsUrl: 'https://ampcode.com'
   },
@@ -75,7 +68,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'Gemini CLI',
     provider: 'gemini',
     binary: 'gemini',
-    promptDelivery: 'flag',
     installCommand: 'npm install -g @google/gemini-cli',
     docsUrl: 'https://github.com/google-gemini/gemini-cli'
   },
@@ -84,7 +76,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'OpenCode',
     provider: 'opencode',
     binary: 'opencode',
-    promptDelivery: 'flag',
     installCommand: 'curl -fsSL https://opencode.ai/install | bash',
     docsUrl: 'https://opencode.ai'
   },
@@ -93,7 +84,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'Antigravity',
     provider: 'antigravity',
     binary: 'agy',
-    promptDelivery: 'flag',
     installCommand: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
     docsUrl: 'https://antigravity.google/docs/getting-started'
   },
@@ -102,7 +92,6 @@ export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
     label: 'Devin CLI',
     provider: 'devin',
     binary: 'devin',
-    promptDelivery: 'file',
     installCommand: 'curl -fsSL https://cli.devin.ai/install.sh | bash',
     docsUrl: 'https://cli.devin.ai'
   }
@@ -242,50 +231,6 @@ export function escapeAppleScriptString(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
-export function buildAgentLaunchLines(
-  agentCli: DispatchAgentCliId,
-  binaryVar = '$AGENT_BIN',
-  promptFileVar = '$PROMPT_FILE'
-): { withPrompt: string; bare: string } {
-  const binRef = `"${binaryVar}"`
-  const promptFileRef = `"${promptFileVar}"`
-  switch (agentCli) {
-    case 'claude':
-    case 'codex':
-      return {
-        withPrompt: `${binRef} "$(cat ${promptFileRef})"`,
-        bare: binRef
-      }
-    case 'hermes':
-      return {
-        withPrompt: `${binRef} chat --query-file ${promptFileRef}`,
-        bare: binRef
-      }
-    case 'gemini':
-    case 'agy':
-      return {
-        withPrompt: `${binRef} -i "$(cat ${promptFileRef})"`,
-        bare: binRef
-      }
-    case 'devin':
-      return {
-        withPrompt: `${binRef} --prompt-file ${promptFileRef}`,
-        bare: binRef
-      }
-    case 'opencode':
-      return {
-        withPrompt: `${binRef} --prompt "$(cat ${promptFileRef})"`,
-        bare: binRef
-      }
-    case 'droid':
-    case 'amp':
-      return {
-        withPrompt: binRef,
-        bare: binRef
-      }
-  }
-}
-
 export interface RenderLauncherScriptOptions {
   agentCli: DispatchAgentCliId
   agentBinaryPath: string
@@ -294,17 +239,15 @@ export interface RenderLauncherScriptOptions {
   branchName: string
   issueNumber: number
   repoNameWithOwner: string
-  launchMode: DispatchLaunchMode
 }
 
 /**
  * Generates a macOS Bash 3.2-compatible launcher script that runs inside the
- * target terminal tab within the isolated git worktree.
+ * target terminal tab within the isolated git worktree, copies the prompt to
+ * the clipboard, and opens the Agent TUI directly without auto-sending.
  */
 export function renderDispatchLauncherScript(opts: RenderLauncherScriptOptions): string {
   const spec = getDispatchAgentSpec(opts.agentCli)
-  const launch = buildAgentLaunchLines(opts.agentCli)
-  const isClipboardOnly = spec.promptDelivery === 'clipboard'
 
   const lines: string[] = [
     '#!/bin/bash',
@@ -340,72 +283,18 @@ export function renderDispatchLauncherScript(opts: RenderLauncherScriptOptions):
     '',
     'copy_prompt_clipboard',
     'print_banner',
+    '',
+    'if ! command -v "$AGENT_BIN" >/dev/null 2>&1 && [ ! -x "$AGENT_BIN" ]; then',
+    `  printf "\\n[Rail] Agent CLI '%s' was not found in PATH.\\n" "$AGENT_BIN"`,
+    '  exec "${SHELL:-/bin/zsh}" -l',
+    'fi',
+    `printf "\\n[Rail] Prompt copied to clipboard — select your model/effort in %s, then press Cmd+V to paste.\\n" ${shellSingleQuote(spec.label)}`,
+    '"$AGENT_BIN"',
+    '',
+    'exec "${SHELL:-/bin/zsh}" -l',
     ''
   ]
 
-  if (opts.launchMode === 'confirm') {
-    lines.push(
-      'if ! command -v "$AGENT_BIN" >/dev/null 2>&1 && [ ! -x "$AGENT_BIN" ]; then',
-      `  printf "\\n[Rail] Agent CLI '%s' was not found in PATH.\\n" "$AGENT_BIN"`,
-      '  exec "${SHELL:-/bin/zsh}" -l',
-      'fi',
-      '',
-      'LAUNCH_ACTION=""',
-      'while [ -z "$LAUNCH_ACTION" ]; do',
-      isClipboardOnly
-        ? `  printf "\\n[Enter] Start ${spec.label} (Cmd+V to paste prompt)  [e] Edit prompt  [q] Shell only: "`
-        : `  printf "\\n[Enter] Start ${spec.label} with prompt  [e] Edit prompt  [s] Start empty TUI  [q] Shell only: "`,
-      '  IFS= read -r choice || choice="q"',
-      '  case "$choice" in',
-      '    "")',
-      '      LAUNCH_ACTION="prompt"',
-      '      ;;',
-      '    e|E)',
-      '      "${EDITOR:-vi}" "$PROMPT_FILE"',
-      '      copy_prompt_clipboard',
-      '      print_banner',
-      '      ;;',
-      '    s|S)',
-      '      LAUNCH_ACTION="bare"',
-      '      ;;',
-      '    q|Q)',
-      '      exec "${SHELL:-/bin/zsh}" -l',
-      '      ;;',
-      '    *)',
-      '      printf "Unknown option: %s\\n" "$choice"',
-      '      ;;',
-      '  esac',
-      'done',
-      '',
-      'if [ "$LAUNCH_ACTION" = "bare" ]; then',
-      `  ${launch.bare}`,
-      'else',
-      ...(isClipboardOnly
-        ? [
-            `  printf "\\n[Rail] Prompt is on your clipboard — press Cmd+V inside ${spec.label} to paste.\\n"`,
-            `  ${launch.withPrompt}`
-          ]
-        : [`  ${launch.withPrompt}`]),
-      'fi',
-      ''
-    )
-  } else {
-    lines.push(
-      'if ! command -v "$AGENT_BIN" >/dev/null 2>&1 && [ ! -x "$AGENT_BIN" ]; then',
-      `  printf "\\n[Rail] Agent CLI '%s' was not found in PATH.\\n" "$AGENT_BIN"`,
-      '  exec "${SHELL:-/bin/zsh}" -l',
-      'fi',
-      ...(isClipboardOnly
-        ? [
-            `printf "\\n[Rail] Prompt is on your clipboard — press Cmd+V inside ${spec.label} to paste.\\n"`,
-            launch.withPrompt
-          ]
-        : [launch.withPrompt]),
-      ''
-    )
-  }
-
-  lines.push('exec "${SHELL:-/bin/zsh}" -l', '')
   return lines.join('\n')
 }
 

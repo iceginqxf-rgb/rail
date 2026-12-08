@@ -26,7 +26,6 @@ import {
 import type {
   DispatchAgentCliId,
   DispatchAgentCliInfo,
-  DispatchLaunchMode,
   DispatchTerminalId,
   LocalRepoValidation
 } from '../../../shared/types'
@@ -54,7 +53,6 @@ export function DispatchAgentModal({
 
   const [agentCli, setAgentCli] = useState<DispatchAgentCliId>('claude')
   const [terminalApp, setTerminalApp] = useState<DispatchTerminalId>('terminal')
-  const [launchMode, setLaunchMode] = useState<DispatchLaunchMode>('confirm')
   const [prompt, setPrompt] = useState('')
   const [promptDirty, setPromptDirty] = useState(false)
   const [pickingDir, setPickingDir] = useState(false)
@@ -113,7 +111,6 @@ export function DispatchAgentModal({
     setInstallingAgentId(null)
     setInstallError(null)
     setCopiedInstallCmd(false)
-    setLaunchMode(snapshot?.settings.dispatchLaunchMode ?? 'confirm')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issue?.projectItemId])
 
@@ -301,8 +298,7 @@ export function DispatchAgentModal({
         issueUrl: issue.url,
         agentCli,
         terminalApp,
-        prompt: prompt.trim(),
-        launchMode
+        prompt: prompt.trim()
       })
       if (res.ok) {
         closeDispatchModal()
@@ -560,71 +556,39 @@ export function DispatchAgentModal({
             )}
           </div>
 
-          {/* 4. Target Terminal & Launch Mode */}
-          <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2'}`}>
-            <div className="space-y-1.5">
-              <span className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
-                {t('dispatch.terminalLabel')}
-              </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {terminals.map((tm) => {
-                  const active = tm.id === terminalApp
-                  return (
-                    <button
-                      key={tm.id}
-                      type="button"
-                      onClick={() => setTerminalApp(tm.id)}
-                      className={`h-[30px] px-2 rounded-[7px] border flex items-center justify-between gap-1.5 text-[length:var(--fs-meta)] font-medium transition-colors ${
-                        active
-                          ? 'bg-[var(--bg-active-nav)] border-[var(--border-strong)] text-[var(--text-primary)]'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                      } ${!tm.installed && !active ? 'opacity-55' : ''}`}
-                      title={tm.appPath ?? t('dispatch.notInstalled')}
-                    >
-                      <span className="truncate">{tm.label}</span>
-                      {active ? (
-                        <Check className="w-3 h-3 text-[var(--accent-text)] shrink-0" />
-                      ) : (
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            tm.installed ? 'bg-[#22C55E]' : 'bg-[var(--border-strong)]'
-                          }`}
-                        />
-                      )}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <span className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
-                {t('dispatch.launchModeLabel')}
-              </span>
-              <div className="space-y-1">
-                {(
-                  [
-                    { id: 'confirm', label: t('dispatch.modeConfirm') },
-                    { id: 'immediate', label: t('dispatch.modeImmediate') }
-                  ] as Array<{ id: DispatchLaunchMode; label: string }>
-                ).map((mode) => (
+          {/* 4. Target Terminal */}
+          <div className="space-y-1.5">
+            <span className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+              {t('dispatch.terminalLabel')}
+            </span>
+            <div className={`grid gap-1.5 ${compact ? 'grid-cols-2' : 'grid-cols-4'}`}>
+              {terminals.map((tm) => {
+                const active = tm.id === terminalApp
+                return (
                   <button
-                    key={mode.id}
+                    key={tm.id}
                     type="button"
-                    onClick={() => setLaunchMode(mode.id)}
-                    className={`w-full h-[30px] px-2.5 rounded-[7px] border flex items-center justify-between text-[length:var(--fs-meta)] font-medium transition-colors ${
-                      launchMode === mode.id
+                    onClick={() => setTerminalApp(tm.id)}
+                    className={`h-[30px] px-2 rounded-[7px] border flex items-center justify-between gap-1.5 text-[length:var(--fs-meta)] font-medium transition-colors ${
+                      active
                         ? 'bg-[var(--bg-active-nav)] border-[var(--border-strong)] text-[var(--text-primary)]'
                         : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                    }`}
+                    } ${!tm.installed && !active ? 'opacity-55' : ''}`}
+                    title={tm.appPath ?? t('dispatch.notInstalled')}
                   >
-                    <span className="truncate">{mode.label}</span>
-                    {launchMode === mode.id && (
+                    <span className="truncate">{tm.label}</span>
+                    {active ? (
                       <Check className="w-3 h-3 text-[var(--accent-text)] shrink-0" />
+                    ) : (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          tm.installed ? 'bg-[#22C55E]' : 'bg-[var(--border-strong)]'
+                        }`}
+                      />
                     )}
                   </button>
-                ))}
-              </div>
+                )
+              })}
             </div>
           </div>
 
@@ -669,11 +633,7 @@ export function DispatchAgentModal({
         {/* Footer */}
         <div className="shrink-0 px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)]/60 flex items-center justify-between gap-3 select-none">
           <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate">
-            {!boundLocalPath
-              ? t('dispatch.bindFirstHint')
-              : selectedAgent.promptDelivery === 'clipboard'
-                ? t('dispatch.clipboardHint', { agent: selectedAgent.label })
-                : t('dispatch.clipboardAutoHint')}
+            {!boundLocalPath ? t('dispatch.bindFirstHint') : t('dispatch.pasteInTuiHint')}
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button

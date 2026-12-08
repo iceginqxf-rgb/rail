@@ -238,7 +238,6 @@ github.com
     db.setRepoLocalPath('Acme/App', '/tmp/acme-app')
     db.setSetting('preferredAgentCli', 'hermes')
     db.setSetting('preferredTerminal', 'warp')
-    db.setSetting('dispatchLaunchMode', 'immediate')
     db.upsertIssueWorktree({
       repoNameWithOwner: 'Acme/App',
       issueNumber: 16,
@@ -260,7 +259,6 @@ github.com
     expect(snap.repoLocalPaths).toEqual({ 'acme/app': '/tmp/acme-app' })
     expect(snap.settings.preferredAgentCli).toBe('hermes')
     expect(snap.settings.preferredTerminal).toBe('warp')
-    expect(snap.settings.dispatchLaunchMode).toBe('immediate')
     expect(snap.worktrees).toHaveLength(1)
     expect(snap.worktrees[0].branchName).toBe('rail/issue-16')
 

@@ -203,7 +203,7 @@ export function SettingsModal({
                   {t('settings.appearanceTitle')}
                 </h2>
                 <p
-                  className={`text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-[1.5] mt-1 ${
+                  className={`text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-1 ${
                     compact ? 'mb-3.5' : 'mb-5'
                   }`}
                 >
@@ -222,7 +222,7 @@ export function SettingsModal({
                       <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                         {t('settings.themeTitle')}
                       </div>
-                      <div className="text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-[1.5] mt-0.5">
+                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
                         {t('settings.themeDesc')}
                       </div>
                     </div>
@@ -241,7 +241,7 @@ export function SettingsModal({
                         <button
                           key={opt.id}
                           onClick={() => void setTheme(opt.id)}
-                          className={`py-1 rounded-[6px] text-[length:var(--fs-sm)] font-medium transition-colors ${
+                          className={`py-1 rounded-[6px] text-[length:var(--fs-meta)] font-medium transition-colors ${
                             settings.theme === opt.id
                               ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
                               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -264,7 +264,7 @@ export function SettingsModal({
                       <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                         {t('settings.langTitle')}
                       </div>
-                      <div className="text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-[1.5] mt-0.5">
+                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
                         {t('settings.langDesc')}
                       </div>
                     </div>
@@ -283,7 +283,7 @@ export function SettingsModal({
                         <button
                           key={opt.id}
                           onClick={() => setLanguage(opt.id)}
-                          className={`py-1 rounded-[6px] text-[length:var(--fs-sm)] font-medium transition-colors ${
+                          className={`py-1 rounded-[6px] text-[length:var(--fs-meta)] font-medium transition-colors ${
                             language === opt.id
                               ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
                               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -306,7 +306,7 @@ export function SettingsModal({
                       <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                         {t('settings.densityTitle')}
                       </div>
-                      <div className="text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-[1.5] mt-0.5">
+                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
                         {t('settings.densityDesc')}
                       </div>
                     </div>
@@ -325,7 +325,7 @@ export function SettingsModal({
                         <button
                           key={opt.id}
                           onClick={() => void setFontSize(opt.id)}
-                          className={`py-1 rounded-[6px] text-[length:var(--fs-sm)] font-medium transition-colors ${
+                          className={`py-1 rounded-[6px] text-[length:var(--fs-meta)] font-medium transition-colors ${
                             settings.fontSize === opt.id
                               ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
                               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -348,14 +348,14 @@ export function SettingsModal({
                       <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                         {t('settings.syncFreqTitle')}
                       </div>
-                      <div className="text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-[1.5] mt-0.5">
+                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
                         {t('settings.syncFreqDesc')}
                       </div>
                     </div>
                     <select
                       value={settings.syncIntervalSec}
                       onChange={(e) => void setSyncInterval(Number(e.target.value))}
-                      className={`h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
+                      className={`h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
                         compact ? 'w-full' : 'w-[140px]'
                       }`}
                     >
@@ -378,7 +378,7 @@ export function SettingsModal({
                         <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                           {t('settings.ghShimTitle')}
                         </div>
-                        <div className="text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-[1.5] mt-0.5">
+                        <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
                           {t('settings.ghShimDesc')}
                         </div>
                         {ghShimStatus.installed && (
@@ -393,21 +393,21 @@ export function SettingsModal({
 
                       <div className="flex items-center gap-2 shrink-0">
                         {!ghShimStatus.realGhPath ? (
-                          <span className="px-2.5 py-1 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+                          <span className="px-1.5 py-[2px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10.5px] font-medium text-[var(--text-muted)]">
                             {t('settings.ghShimNoGh')}
                           </span>
                         ) : ghShimStatus.installed &&
                           ghShimStatus.upToDate &&
                           ghShimStatus.shellConfigured ? (
                           <>
-                            <span className="px-2 py-1 rounded-[6px] bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[length:var(--fs-xs)] font-medium">
+                            <span className="px-1.5 py-[2px] rounded-[5px] bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[10.5px] font-medium">
                               {t('settings.ghShimActive')}
                             </span>
                             <button
                               type="button"
                               disabled={ghShimBusy}
                               onClick={() => void handleUninstallGhShim()}
-                              className="h-[30px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-secondary)] disabled:opacity-50 transition-colors"
+                              className="h-[28px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] disabled:opacity-50 transition-colors"
                             >
                               {t('settings.ghShimDisable')}
                             </button>
@@ -418,7 +418,7 @@ export function SettingsModal({
                               type="button"
                               disabled={ghShimBusy}
                               onClick={() => void handleInstallGhShim()}
-                              className="h-[30px] px-3 rounded-[7px] bg-[#5E6AD2] hover:bg-[#525EC4] text-white text-[length:var(--fs-sm)] font-medium disabled:opacity-50 transition-colors"
+                              className="h-[28px] px-2.5 rounded-[6px] bg-[#5E6AD2] hover:bg-[#525EC4] text-white text-[length:var(--fs-meta)] font-medium disabled:opacity-50 transition-colors"
                             >
                               {t('settings.ghShimUpdate')}
                             </button>
@@ -426,7 +426,7 @@ export function SettingsModal({
                               type="button"
                               disabled={ghShimBusy}
                               onClick={() => void handleUninstallGhShim()}
-                              className="h-[30px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-secondary)] disabled:opacity-50 transition-colors"
+                              className="h-[28px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] disabled:opacity-50 transition-colors"
                             >
                               {t('settings.ghShimDisable')}
                             </button>
@@ -436,7 +436,7 @@ export function SettingsModal({
                             type="button"
                             disabled={ghShimBusy}
                             onClick={() => void handleInstallGhShim()}
-                            className="h-[30px] px-3 rounded-[7px] bg-[#5E6AD2] hover:bg-[#525EC4] text-white text-[length:var(--fs-sm)] font-medium disabled:opacity-50 transition-colors"
+                            className="h-[28px] px-2.5 rounded-[6px] bg-[#5E6AD2] hover:bg-[#525EC4] text-white text-[length:var(--fs-meta)] font-medium disabled:opacity-50 transition-colors"
                           >
                             {t('settings.ghShimEnable')}
                           </button>
@@ -458,7 +458,7 @@ export function SettingsModal({
                   {t('settings.accountsTitle')}
                 </h2>
                 <p
-                  className={`text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-[1.5] mt-1 ${
+                  className={`text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-1 ${
                     compact ? 'mb-3.5' : 'mb-5'
                   }`}
                 >
@@ -488,7 +488,7 @@ export function SettingsModal({
                             <span className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
                               {acc.login}
                             </span>
-                            <span className="text-[length:var(--fs-xs)] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] shrink-0">
+                            <span className="text-[10.5px] font-medium px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] shrink-0 leading-tight">
                               {acc.source === 'gh' ? 'gh CLI' : 'PAT'}
                             </span>
                           </label>
@@ -505,7 +505,7 @@ export function SettingsModal({
                         </div>
 
                         {acc.syncError && (
-                          <div className="text-[length:var(--fs-sm)] text-red-500 bg-red-500/8 px-2.5 py-1.5 rounded-[6px]">
+                          <div className="text-[length:var(--fs-xs)] text-red-500 bg-red-500/8 px-2.5 py-1.5 rounded-[6px]">
                             {t('settings.syncErrorPrefix', { msg: acc.syncError })}
                           </div>
                         )}
@@ -517,7 +517,7 @@ export function SettingsModal({
                               : 'items-center justify-between gap-4 pl-6'
                           }`}
                         >
-                          <span className="text-[length:var(--fs-xs)] text-[var(--text-secondary)]">
+                          <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
                             {t('settings.templateLabel')}
                           </span>
                           <select
@@ -525,7 +525,7 @@ export function SettingsModal({
                             onChange={(e) =>
                               void setAccountTemplate(acc.login, e.target.value || null)
                             }
-                            className={`h-[30px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
+                            className={`h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
                               compact ? 'w-full' : 'w-[240px]'
                             }`}
                           >
@@ -551,18 +551,18 @@ export function SettingsModal({
                     value={patInput}
                     onChange={(e) => setPatInput(e.target.value)}
                     placeholder={t('settings.patPlaceholder')}
-                    className="flex-1 min-w-0 h-[32px] px-3 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
+                    className="flex-1 min-w-0 h-[30px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] placeholder:text-[length:var(--fs-meta)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                   <button
                     type="submit"
                     disabled={addingPat || !patInput.trim()}
-                    className="inline-flex items-center gap-1 h-[32px] px-3.5 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-ui)] font-medium shrink-0"
+                    className="inline-flex items-center gap-1 h-[30px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{t('settings.addPatBtn')}</span>
                   </button>
                 </form>
-                {patError && <div className="text-[length:var(--fs-sm)] text-red-500 mt-2">{patError}</div>}
+                {patError && <div className="text-[length:var(--fs-xs)] text-red-500 mt-2">{patError}</div>}
               </div>
             )}
 
@@ -576,7 +576,7 @@ export function SettingsModal({
                   {t('settings.reposTitle')}
                 </h2>
                 <p
-                  className={`text-[length:var(--fs-xs)] text-[var(--text-secondary)] leading-[1.5] mt-1 ${
+                  className={`text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-1 ${
                     compact ? 'mb-3.5' : 'mb-5'
                   }`}
                 >
@@ -599,7 +599,7 @@ export function SettingsModal({
                           <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
                             {proj.title}
                           </div>
-                          <div className="text-[length:var(--fs-xs)] text-[var(--text-secondary)] mt-0.5">
+                          <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] mt-0.5">
                             {proj.accountLogin}
                           </div>
                         </div>
@@ -613,7 +613,7 @@ export function SettingsModal({
                               r?.nameWithOwner ?? null
                             )
                           }}
-                          className={`h-[30px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
+                          className={`h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
                             compact ? 'w-full' : 'w-[228px] shrink-0'
                           }`}
                         >

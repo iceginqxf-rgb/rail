@@ -27,6 +27,7 @@
   --accent-text: #4b57c4;
   --shadow-canvas: 0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.03), 0 0 0 1px rgba(0, 0, 0, 0.035);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.035), 0 2px 6px rgba(0, 0, 0, 0.02), 0 0 0 1px rgba(0, 0, 0, 0.035);
+  --shadow-floating-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 23, 42, 0.065);
   --shadow-popover: 0 8px 28px rgba(0, 0, 0, 0.11), 0 0 0 1px rgba(15, 23, 42, 0.06);
   --scrollbar-thumb: rgba(15, 23, 42, 0.13);
   --scrollbar-thumb-hover: rgba(15, 23, 42, 0.24);
@@ -76,6 +77,7 @@
   --accent-text: #8c97ff;
   --shadow-canvas: 0 2px 12px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --shadow-floating-card: 0 2px 10px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.045);
   --shadow-popover: 0 12px 36px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.035);
   --scrollbar-thumb: rgba(255, 255, 255, 0.13);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.23);

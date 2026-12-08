@@ -209,9 +209,9 @@ export function ProjectPropertiesPanel({
   )
 
   return (
-    <aside className="w-[352px] shrink-0 bg-[var(--bg-trough)] overflow-y-auto p-3 space-y-2.5 select-none">
+    <aside className="w-[352px] shrink-0 bg-transparent overflow-y-auto p-3 space-y-3 select-none">
       {/* Card 1: Properties */}
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-3">
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-3">
         <div className="flex items-center justify-between">
           <button
             onClick={() => toggleSection('properties')}
@@ -415,7 +415,7 @@ export function ProjectPropertiesPanel({
       </section>
 
       {/* Card 2: Milestones */}
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-2.5">
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <button
             onClick={() => toggleSection('milestones')}
@@ -470,7 +470,7 @@ export function ProjectPropertiesPanel({
       </section>
 
       {/* Card 3: Progress + Burn-up SVG + Assignees/Labels breakdown */}
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-3.5">
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-3.5">
         <button
           onClick={() => toggleSection('progress')}
           className="inline-flex items-center gap-1.5 text-[var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]"
@@ -701,7 +701,7 @@ export function ProjectPropertiesPanel({
       </section>
 
       {/* Card 4: Activity */}
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] p-4 space-y-2.5">
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <button
             onClick={() => toggleSection('activity')}

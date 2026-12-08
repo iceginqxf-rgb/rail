@@ -434,7 +434,9 @@ export async function fetchProjectItems(
         { projectId, cursor }
       )
     } catch (err) {
-      if (!useExtendedPrQuery) throw err
+      const isSchemaFallbackCandidate =
+        err instanceof GitHubGraphQLError && !err.isRateLimit && err.status === 200
+      if (!useExtendedPrQuery || !isSchemaFallbackCandidate) throw err
       useExtendedPrQuery = false
       data = await graphqlRequest<ProjectItemsResponse>(token, buildQuery(''), {
         projectId,

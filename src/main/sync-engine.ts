@@ -65,6 +65,7 @@ export class RailSyncEngine {
   private lastRepoSyncAt = new Map<string, number>()
   private lastScheduledSyncAt = 0
   private rateLimitBackoffUntil = new Map<string, number>()
+  private dirtyProjectIds = new Set<string>()
   private listeners = new Set<SyncListener>()
   private timer: ReturnType<typeof setInterval> | null = null
 
@@ -247,11 +248,7 @@ export class RailSyncEngine {
           })
           this.db.setAccountSyncState(acc.login, null, null)
         } catch (err) {
-          this.db.setAccountSyncState(
-            acc.login,
-            null,
-            err instanceof Error ? err.message : String(err)
-          )
+          this.recordSyncError(acc.login, err)
         }
       })
     )
@@ -276,6 +273,7 @@ export class RailSyncEngine {
   async syncAll(): Promise<void> {
     if (this.fullSyncInFlight) return this.fullSyncInFlight
     this.rateLimitBackoffUntil.clear()
+    this.lastScheduledSyncAt = Date.now()
 
     this.fullSyncInFlight = this.runTracked(async () => {
       await this.flushOutbox()
@@ -296,6 +294,7 @@ export class RailSyncEngine {
   }
 
   async syncStartup(): Promise<void> {
+    this.lastScheduledSyncAt = Date.now()
     await this.runTracked(async () => {
       await this.flushOutbox()
       const accounts = this.db.listAccounts().filter((a) => a.enabled)
@@ -410,13 +409,31 @@ export class RailSyncEngine {
         this.db.replaceAccountProjects(login, projects)
         this.lastMetadataProbeAt.set(login, Date.now())
 
-        const targetIds = selectProjectsToRefreshAfterProbe({
+        const selectedIds = selectProjectsToRefreshAfterProbe({
           incomingProjects: projects,
           cachedProjectsById,
           activeContext: this.activeContext,
           inProgressProjectIds: this.getInProgressProjectIds(),
           forceAll: opts.forceAll,
           includeUncached: opts.includeUncached
+        })
+
+        const selectedSet = new Set(selectedIds)
+        const extraDirtyIds: string[] = []
+        for (const p of projects) {
+          if (this.dirtyProjectIds.has(p.id) && !selectedSet.has(p.id)) {
+            selectedSet.add(p.id)
+            extraDirtyIds.push(p.id)
+          }
+        }
+        const projectOrder = new Map(projects.map((p) => [p.id, p]))
+        const targetIds = [...selectedIds, ...extraDirtyIds].sort((a, b) => {
+          const aActive = this.activeContext.projectId === a ? 0 : 1
+          const bActive = this.activeContext.projectId === b ? 0 : 1
+          if (aActive !== bActive) return aActive - bActive
+          const aClosed = projectOrder.get(a)?.closed ? 1 : 0
+          const bClosed = projectOrder.get(b)?.closed ? 1 : 0
+          return aClosed - bClosed
         })
 
         let anyFailed = false
@@ -484,10 +501,12 @@ export class RailSyncEngine {
           )
           this.db.replaceProjectIssues(project.id, items)
         })
+        this.dirtyProjectIds.delete(projectId)
         this.lastProjectSyncedAt.set(project.id, Date.now())
         this.db.setAccountSyncState(project.accountLogin, new Date().toISOString(), null)
         succeeded = true
       } catch (err) {
+        this.dirtyProjectIds.add(projectId)
         this.recordSyncError(project.accountLogin, err)
         succeeded = false
       }

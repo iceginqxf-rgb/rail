@@ -104,7 +104,7 @@ export function SubIssuePopover({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Open sub-issue..."
+          placeholder={t('picker.subIssuePlaceholder')}
           className="flex-1 min-w-0 bg-transparent text-[var(--fs-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
         />
         <div className="flex items-center gap-1 shrink-0">

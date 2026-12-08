@@ -79,7 +79,7 @@ export function ProjectOverview({
           </h1>
 
           {project.shortDescription && (
-            <p className="text-[13.5px] text-[var(--text-secondary)] leading-relaxed">
+            <p className="text-[var(--fs-base)] text-[var(--text-secondary)] leading-relaxed">
               {project.shortDescription}
             </p>
           )}
@@ -168,7 +168,7 @@ export function ProjectOverview({
         </div>
 
         {wfError && (
-          <p className="text-[11.5px] leading-snug text-red-500 break-words">{wfError}</p>
+          <p className="text-[var(--fs-meta)] leading-snug text-red-500 break-words">{wfError}</p>
         )}
 
         {/* Full-width Write project update card button */}
@@ -229,7 +229,7 @@ export function ProjectOverview({
                 setDraftDesc(currentDescription)
                 setEditingDesc(true)
               }}
-              className="rounded-[8px] px-3 py-2.5 -mx-3 hover:bg-[var(--bg-hover)] cursor-text text-[13.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap transition-colors"
+              className="rounded-[8px] px-3 py-2.5 -mx-3 hover:bg-[var(--bg-hover)] cursor-text text-[var(--fs-base)] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap transition-colors"
             >
               {currentDescription || (
                 <span className="text-[var(--text-muted)]">

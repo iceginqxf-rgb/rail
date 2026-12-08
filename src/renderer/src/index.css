@@ -144,6 +144,22 @@ body,
   font-size: var(--fs-base);
 }
 
+input,
+textarea,
+select,
+button {
+  font-family: inherit;
+  font-feature-settings: inherit;
+  -webkit-font-smoothing: antialiased;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  font-weight: 400;
+  opacity: 1;
+}
+
 ::selection {
   background: var(--accent-soft);
 }
@@ -166,12 +182,23 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
-  border-radius: 3px;
+  background: transparent;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
+.is-scrolling::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover,
+.is-scrolling::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
+  border: 1.5px solid transparent;
+  background-clip: content-box;
 }
 
 .markdown-body {

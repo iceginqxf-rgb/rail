@@ -225,7 +225,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
                 placeholder={t('dock.filterPlaceholder')}
-                className="flex-1 min-w-0 bg-transparent text-[11.5px] font-medium text-[var(--text-primary)] placeholder:text-[11px] placeholder:font-medium placeholder:text-[var(--text-muted)] outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[var(--fs-meta)] font-medium text-[var(--text-primary)] placeholder:text-[var(--fs-xs)] outline-none"
               />
               {query && (
                 <button

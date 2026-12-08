@@ -88,6 +88,34 @@ export function App(): React.ReactElement {
     document.documentElement.lang = resolvedLanguage
   }, [resolvedLanguage])
 
+  // Scheme 1: reveal delicate scrollbars only while actively scrolling
+  useEffect(() => {
+    const timers = new Map<HTMLElement, number>()
+    const onScroll = (event: Event): void => {
+      const target = event.target
+      if (!(target instanceof HTMLElement)) return
+      target.classList.add('is-scrolling')
+      const prevTimer = timers.get(target)
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer)
+      }
+      const nextTimer = window.setTimeout(() => {
+        timers.delete(target)
+        target.classList.remove('is-scrolling')
+      }, 800)
+      timers.set(target, nextTimer)
+    }
+
+    document.addEventListener('scroll', onScroll, true)
+    return () => {
+      document.removeEventListener('scroll', onScroll, true)
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId)
+      }
+      timers.clear()
+    }
+  }, [])
+
   useEffect(() => {
     const onResize = (): void => {
       const w = window.innerWidth

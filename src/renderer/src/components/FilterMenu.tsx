@@ -452,7 +452,7 @@ export function FilterMenu({
           placeholder={
             selectedField === 'content' ? t('filter.contentPrompt') : t('filter.addFilter')
           }
-          className="flex-1 min-w-0 bg-transparent text-[12.5px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+          className="flex-1 min-w-0 bg-transparent text-[var(--fs-ui)] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
         />
 
         <kbd className="inline-flex items-center justify-center w-[18px] h-[18px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-semibold text-[var(--text-muted)] shrink-0">

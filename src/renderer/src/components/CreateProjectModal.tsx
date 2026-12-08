@@ -91,7 +91,7 @@ export function CreateProjectModal(): React.ReactElement | null {
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-4 space-y-3.5 overflow-y-auto">
           <div>
-            <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)] mb-1">
+            <label className="block text-[var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
               {t('createProject.account')}
             </label>
             <select
@@ -103,7 +103,7 @@ export function CreateProjectModal(): React.ReactElement | null {
                 setUseTemplate(Boolean(acc?.templateProjectId))
                 setExistingRepoId('')
               }}
-              className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)]"
+              className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-ui)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             >
               {enabledAccounts.map((a) => (
                 <option key={a.login} value={a.login}>
@@ -114,7 +114,7 @@ export function CreateProjectModal(): React.ReactElement | null {
           </div>
 
           <div>
-            <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)] mb-1">
+            <label className="block text-[var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
               {t('createProject.name')}
             </label>
             <input
@@ -123,24 +123,24 @@ export function CreateProjectModal(): React.ReactElement | null {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={t('createProject.namePlaceholder')}
-              className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+              className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-ui)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
 
           <div>
-            <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)] mb-1">
+            <label className="block text-[var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
               {t('createProject.shortDesc')}
             </label>
             <input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t('createProject.shortDescPlaceholder')}
-              className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+              className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-ui)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
 
           <div className="p-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
-            <label className="flex items-center gap-2 text-[var(--fs-sm)] text-[var(--text-primary)] cursor-pointer">
+            <label className="flex items-center gap-2 text-[var(--fs-ui)] text-[var(--text-primary)] cursor-pointer">
               <input
                 type="checkbox"
                 checked={useTemplate && hasTemplate}
@@ -150,13 +150,13 @@ export function CreateProjectModal(): React.ReactElement | null {
               />
               <span>{t('createProject.cloneTemplate')}</span>
             </label>
-            <p className="text-[11px] text-[var(--text-muted)] pl-5">
+            <p className="text-[var(--fs-xs)] text-[var(--text-secondary)] pl-5 leading-[1.5]">
               {hasTemplate ? t('createProject.cloneTemplateYes') : t('createProject.cloneTemplateNo')}
             </p>
           </div>
 
           <div className="space-y-2">
-            <label className="block text-[var(--fs-xs)] text-[var(--text-secondary)]">
+            <label className="block text-[var(--fs-xs)] font-medium text-[var(--text-secondary)]">
               {t('createProject.defaultRepo')}
             </label>
             <div className="grid grid-cols-3 gap-1.5">
@@ -186,7 +186,7 @@ export function CreateProjectModal(): React.ReactElement | null {
               <select
                 value={existingRepoId || accountRepos[0]?.id || ''}
                 onChange={(e) => setExistingRepoId(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)]"
+                className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-ui)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               >
                 {accountRepos.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -201,13 +201,13 @@ export function CreateProjectModal(): React.ReactElement | null {
                 value={newRepoName}
                 onChange={(e) => setNewRepoName(e.target.value)}
                 placeholder={t('createProject.privateRepoPlaceholder')}
-                className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-ui)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               />
             )}
 
             {defaultRepoMode !== 'none' && (
               <div className="p-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
-                <label className="flex items-center gap-2 text-[var(--fs-sm)] text-[var(--text-primary)] cursor-pointer">
+                <label className="flex items-center gap-2 text-[var(--fs-ui)] text-[var(--text-primary)] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={installSyncWorkflow}
@@ -216,7 +216,7 @@ export function CreateProjectModal(): React.ReactElement | null {
                   />
                   <span>{t('createProject.autoSyncWorkflow')}</span>
                 </label>
-                <p className="text-[11px] text-[var(--text-muted)] pl-5 leading-snug">
+                <p className="text-[var(--fs-xs)] text-[var(--text-secondary)] pl-5 leading-[1.5]">
                   {t('createProject.autoSyncWorkflowDesc')}
                 </p>
               </div>

@@ -112,7 +112,7 @@ export function ProjectActivity({
             onChange={(e) => setBody(e.target.value)}
             rows={3}
             placeholder={t('activity.placeholder')}
-            className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none leading-relaxed"
+            className="w-full bg-transparent text-[var(--fs-base)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none leading-relaxed"
           />
 
           {/* Left-bordered summary snapshot */}

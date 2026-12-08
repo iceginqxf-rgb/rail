@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  ActiveSyncContext,
   CreateIssueInput,
   CreateProjectInput,
   DockAttachInput,
@@ -26,6 +27,7 @@ export interface RailApi {
   getSnapshot: () => Promise<RailSnapshot>
   syncAll: () => Promise<RailSnapshot>
   syncProject: (projectId: string) => Promise<RailSnapshot>
+  setActiveContext: (context: ActiveSyncContext, triggerImmediateSync?: boolean) => Promise<boolean>
   loadComments: (accountLogin: string, issueId: string) => Promise<IssueActivityPayload>
   mergePullRequest: (input: MergePullRequestInput) => Promise<IssueActivityPayload>
   markPullRequestReady: (
@@ -81,6 +83,8 @@ const api: RailApi = {
   getSnapshot: () => ipcRenderer.invoke('rail:get-snapshot'),
   syncAll: () => ipcRenderer.invoke('rail:sync-all'),
   syncProject: (projectId) => ipcRenderer.invoke('rail:sync-project', projectId),
+  setActiveContext: (context, triggerImmediateSync) =>
+    ipcRenderer.invoke('rail:set-active-context', context, triggerImmediateSync),
   loadComments: (accountLogin, issueId) =>
     ipcRenderer.invoke('rail:load-comments', accountLogin, issueId),
   mergePullRequest: (input) => ipcRenderer.invoke('rail:merge-pr', input),

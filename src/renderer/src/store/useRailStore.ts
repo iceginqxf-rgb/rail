@@ -390,6 +390,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   commandPaletteOpen: false,
 
   setSnapshot: (snapshot) => {
+    const prevProjectId = get().selectedProjectId
     set((state) => {
       let nextProjectId = state.selectedProjectId
       if (!nextProjectId || !snapshot.projects.some((p) => p.id === nextProjectId)) {
@@ -397,11 +398,17 @@ export const useRailStore = create<RailState>((set, get) => ({
       }
       return { snapshot, selectedProjectId: nextProjectId }
     })
+    const { activeNav, selectedProjectId } = get()
+    if (selectedProjectId !== prevProjectId) {
+      void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId }, false)
+    }
   },
 
   init: async () => {
     const snap = await window.rail.getSnapshot()
     get().setSnapshot(snap)
+    const { activeNav, selectedProjectId } = get()
+    void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId }, false)
   },
 
   syncAll: async () => {
@@ -414,23 +421,30 @@ export const useRailStore = create<RailState>((set, get) => ({
     get().setSnapshot(snap)
   },
 
-  setActiveNav: (activeNav) =>
+  setActiveNav: (activeNav) => {
     set({
       activeNav,
       selectedIssueItemId: null,
       filters: [],
       filterMenuOpen: false,
       activeTab: activeNav === 'project' ? get().activeTab : 'issues'
-    }),
+    })
+    void window.rail.setActiveContext(
+      { activeNav, projectId: get().selectedProjectId },
+      true
+    )
+  },
 
-  selectProject: (projectId) =>
+  selectProject: (projectId) => {
     set({
       activeNav: 'project',
       selectedProjectId: projectId,
       selectedIssueItemId: null,
       filters: [],
       filterMenuOpen: false
-    }),
+    })
+    void window.rail.setActiveContext({ activeNav: 'project', projectId }, true)
+  },
 
   selectIssue: (projectItemId) => {
     set({ selectedIssueItemId: projectItemId })

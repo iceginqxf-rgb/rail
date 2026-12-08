@@ -82,10 +82,10 @@ export function CreateIssueModal(): React.ReactElement | null {
       >
         <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[var(--fs-base)] font-semibold text-[var(--text-primary)] shrink-0">
+            <span className="text-[length:var(--fs-base)] font-semibold text-[var(--text-primary)] shrink-0">
               {t('createIssue.title')}
             </span>
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] truncate max-w-[160px]">
+            <span className="text-[10.5px] font-medium px-1.5 py-[2px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] truncate max-w-[160px] leading-none">
               {project.title}
             </span>
           </div>
@@ -104,7 +104,7 @@ export function CreateIssueModal(): React.ReactElement | null {
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder={t('createIssue.titlePlaceholder')}
-            className="w-full px-3 py-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-base)] font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+            className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] placeholder:text-[length:var(--fs-meta)] focus:outline-none focus:border-[var(--accent)]"
           />
 
           <textarea
@@ -112,18 +112,18 @@ export function CreateIssueModal(): React.ReactElement | null {
             value={body}
             onChange={(e) => setBody(e.target.value)}
             placeholder={t('createIssue.bodyPlaceholder')}
-            className="w-full px-3 py-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+            className="w-full px-2.5 py-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] leading-relaxed text-[var(--text-primary)] placeholder:text-[length:var(--fs-meta)] focus:outline-none focus:border-[var(--accent)]"
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+              <label className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
                 {t('createIssue.targetRepo')}
               </label>
               <select
                 value={repoId}
                 onChange={(e) => setRepoId(e.target.value)}
-                className="w-full px-2 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)]"
+                className="w-full h-[30px] px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               >
                 {accountRepos.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -134,13 +134,13 @@ export function CreateIssueModal(): React.ReactElement | null {
             </div>
 
             <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+              <label className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
                 {t('createIssue.parentIssue')}
               </label>
               <select
                 value={parentIssueId}
                 onChange={(e) => setParentIssueId(e.target.value)}
-                className="w-full px-2 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)]"
+                className="w-full h-[30px] px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               >
                 <option value="">{t('createIssue.noParent')}</option>
                 {projectIssues
@@ -154,13 +154,13 @@ export function CreateIssueModal(): React.ReactElement | null {
             </div>
 
             <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+              <label className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
                 {t('createIssue.status')}
               </label>
               <select
                 value={statusOptionId}
                 onChange={(e) => setStatusOptionId(e.target.value)}
-                className="w-full px-2 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)]"
+                className="w-full h-[30px] px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               >
                 {(statusField?.options ?? []).map((o) => (
                   <option key={o.id} value={o.id}>
@@ -171,13 +171,13 @@ export function CreateIssueModal(): React.ReactElement | null {
             </div>
 
             <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+              <label className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
                 {t('createIssue.priority')}
               </label>
               <select
                 value={priorityOptionId}
                 onChange={(e) => setPriorityOptionId(e.target.value)}
-                className="w-full px-2 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fs-sm)] text-[var(--text-primary)]"
+                className="w-full h-[30px] px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               >
                 <option value="">{t('common.noPriority')}</option>
                 {(priorityField?.options ?? []).map((o) => (
@@ -190,7 +190,7 @@ export function CreateIssueModal(): React.ReactElement | null {
           </div>
 
           {accountRepos.length === 0 && (
-            <div className="text-[11.5px] text-amber-500">
+            <div className="text-[length:var(--fs-meta)] text-amber-500">
               {t('createIssue.noWritableRepo')}
             </div>
           )}
@@ -199,14 +199,14 @@ export function CreateIssueModal(): React.ReactElement | null {
             <button
               type="button"
               onClick={closeCreateIssueModal}
-              className="px-3 py-1.5 rounded-md text-[var(--fs-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              className="px-3 py-1.5 rounded-md text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
               {t('common.cancel')}
             </button>
             <button
               type="submit"
               disabled={!title.trim() || accountRepos.length === 0}
-              className="px-3.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[var(--fs-sm)] font-medium"
+              className="px-3.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium"
             >
               {t('createIssue.submit')}
             </button>

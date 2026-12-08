@@ -150,7 +150,7 @@ function AdaptiveTitleWithBadges({
     <div ref={slotRef} className="flex-1 min-w-0 flex items-center gap-2 mr-3">
       <span
         ref={titleRef}
-        className={`min-w-0 text-[var(--fs-base)] font-medium tracking-[-0.006em] truncate ${
+        className={`min-w-0 text-[length:var(--fs-base)] font-medium tracking-[-0.006em] truncate ${
           isClosed ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'
         }`}
       >
@@ -712,13 +712,13 @@ export function IssueListView({
       <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] p-8 gap-2.5 text-center">
         {hiddenByFiltersCount > 0 ? (
           <>
-            <p className="text-[var(--fs-base)] font-medium text-[var(--text-secondary)]">
+            <p className="text-[length:var(--fs-base)] font-medium text-[var(--text-secondary)]">
               {t('filter.hiddenCount', { count: hiddenByFiltersCount })}
             </p>
             <button
               type="button"
               onClick={clearFilters}
-              className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--fs-sm)] font-medium text-[var(--text-primary)] transition-colors"
+              className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] transition-colors"
             >
               <span>{t('filter.clearFilters')}</span>
               <X className="w-3 h-3 text-[var(--text-muted)]" />
@@ -726,10 +726,10 @@ export function IssueListView({
           </>
         ) : (
           <>
-            <p className="text-[var(--fs-base)] font-medium text-[var(--text-secondary)]">
+            <p className="text-[length:var(--fs-base)] font-medium text-[var(--text-secondary)]">
               {t('list.emptyTitle')}
             </p>
-            <p className="text-[var(--fs-sm)]">{t('list.emptyHint')}</p>
+            <p className="text-[length:var(--fs-sm)]">{t('list.emptyHint')}</p>
           </>
         )}
       </div>
@@ -836,7 +836,7 @@ export function IssueListView({
         {/* Razor-straight Issue ID column (crisp medium-slate matching Linear) */}
         {displayProperties.id && (
           <span
-            className={`${idWidthClass} mr-2 shrink-0 text-[var(--fs-meta)] font-[450] text-[var(--text-id)] tabular-nums whitespace-nowrap select-none`}
+            className={`${idWidthClass} mr-2 shrink-0 text-[length:var(--fs-meta)] font-[450] text-[var(--text-id)] tabular-nums whitespace-nowrap select-none`}
           >
             #{issue.number}
           </span>
@@ -880,7 +880,7 @@ export function IssueListView({
         ) : (
           <div className="flex-1 min-w-0 flex items-center gap-2 pr-3">
             <span
-              className={`text-[var(--fs-base)] font-medium tracking-[-0.006em] truncate ${
+              className={`text-[length:var(--fs-base)] font-medium tracking-[-0.006em] truncate ${
                 issue.state === 'CLOSED'
                   ? 'text-[var(--text-secondary)]'
                   : 'text-[var(--text-primary)]'
@@ -899,7 +899,7 @@ export function IssueListView({
         )}
 
         {/* Minimalist Linear right metadata column */}
-        <div className="shrink-0 flex items-center gap-3.5 text-[var(--fs-meta)] text-[var(--text-muted)] whitespace-nowrap">
+        <div className="shrink-0 flex items-center gap-3.5 text-[length:var(--fs-meta)] text-[var(--text-muted)] whitespace-nowrap">
           {displayProperties.labels && labels.length > 0 && (
             <div className="hidden sm:flex items-center gap-1">
               {labels.slice(0, 2).map((lbl) => (
@@ -961,7 +961,7 @@ export function IssueListView({
 
           {displayProperties.timeInStatus && (
             <span
-              className="tabular-nums text-[var(--fs-meta)] text-[var(--text-muted)]"
+              className="tabular-nums text-[length:var(--fs-meta)] text-[var(--text-muted)]"
               title={t('header.propTimeInStatus')}
             >
               {formatTimeInStatus(issue.updatedAt, lang)}
@@ -1073,10 +1073,10 @@ export function IssueListView({
                   <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                 )}
 
-                <span className="text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
+                <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
                   {group.label}
                 </span>
-                <span className="text-[var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
+                <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
                   {group.matchingCount}
                 </span>
               </div>
@@ -1142,7 +1142,7 @@ export function IssueListView({
       })}
 
       {hiddenByFiltersCount > 0 && (
-        <div className="flex items-center justify-center gap-3 py-5 text-[var(--fs-sm)] text-[var(--text-muted)]">
+        <div className="flex items-center justify-center gap-3 py-5 text-[length:var(--fs-sm)] text-[var(--text-muted)]">
           <span>{t('filter.hiddenCount', { count: hiddenByFiltersCount })}</span>
           <button
             type="button"

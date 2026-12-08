@@ -70,7 +70,7 @@ export function IssueContextMenu({
   }, [onClose])
 
   const rowClass =
-    'w-full h-[30px] px-2.5 rounded-[6px] flex items-center gap-2 text-[var(--fs-ui)] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:pointer-events-none transition-colors text-left'
+    'w-full h-[30px] px-2.5 rounded-[6px] flex items-center gap-2 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:pointer-events-none transition-colors text-left'
 
   return (
     <div

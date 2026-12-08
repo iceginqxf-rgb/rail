@@ -88,16 +88,16 @@ export function ProjectHeader({
             <>
               {!compact && (
                 <>
-                  <span className="text-[var(--fs-ui)] font-medium text-[var(--text-muted)] shrink-0">
+                  <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-muted)] shrink-0">
                     {t('sidebar.projects')}
                   </span>
-                  <span className="text-[var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
+                  <span className="text-[length:var(--fs-ui)] text-[var(--text-muted)]/60 shrink-0">›</span>
                 </>
               )}
               <span className="inline-flex items-center gap-1.5 min-w-0">
                 <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
                 <span
-                  className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--fs-ui)] font-medium text-[var(--text-primary)] truncate"
+                  className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate"
                   title={`${project.accountLogin} · ${project.title}`}
                 >
                   {project.title}
@@ -116,12 +116,12 @@ export function ProjectHeader({
               </button>
             </>
           ) : activeNav === 'all_active' ? (
-            <span className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]">
+            <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
               <Layers className="w-3.5 h-3.5 text-[var(--text-primary)]" />
               <span>{t('sidebar.allActive')}</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]">
+            <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
               <Zap className="w-3.5 h-3.5 text-[var(--text-primary)]" />
               <span>{t('sidebar.inProgressReview')}</span>
             </span>
@@ -141,7 +141,7 @@ export function ProjectHeader({
 
           <button
             onClick={() => openCreateIssueModal()}
-            className={`inline-flex items-center justify-center rounded-full text-[var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors ${
+            className={`inline-flex items-center justify-center rounded-full text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors ${
               compact ? 'w-[28px] h-[28px] px-0' : 'gap-1 h-[28px] px-3'
             }`}
             title={t('header.newIssueTooltip')}
@@ -163,7 +163,7 @@ export function ProjectHeader({
             <>
               <button
                 onClick={() => setActiveTab('overview')}
-                className={`h-[28px] rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                className={`h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
                   compact ? 'px-2.5' : 'px-3'
                 } ${
                   activeTab === 'overview'
@@ -175,7 +175,7 @@ export function ProjectHeader({
               </button>
               <button
                 onClick={() => setActiveTab('activity')}
-                className={`h-[28px] rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                className={`h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
                   compact ? 'px-2.5' : 'px-3'
                 } ${
                   activeTab === 'activity'
@@ -187,7 +187,7 @@ export function ProjectHeader({
               </button>
               <button
                 onClick={() => setActiveTab('issues')}
-                className={`h-[28px] rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                className={`h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
                   compact ? 'px-2.5' : 'px-3'
                 } ${
                   activeTab === 'issues'
@@ -199,7 +199,7 @@ export function ProjectHeader({
               </button>
             </>
           ) : (
-            <span className="inline-flex items-center h-[28px] px-3 rounded-full text-[var(--fs-ui)] bg-[var(--bg-active-nav)] text-[var(--text-primary)] font-medium">
+            <span className="inline-flex items-center h-[28px] px-3 rounded-full text-[length:var(--fs-ui)] bg-[var(--bg-active-nav)] text-[var(--text-primary)] font-medium">
               {t('header.issues')}
             </span>
           )}
@@ -215,7 +215,7 @@ export function ProjectHeader({
                     setDisplayOpen(false)
                     setFilterMenuOpen(!filterMenuOpen)
                   }}
-                  className={`relative inline-flex items-center justify-center w-[28px] h-[28px] rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                  className={`relative inline-flex items-center justify-center w-[28px] h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
                     filterMenuOpen || hasActiveFilter
                       ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
                       : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -246,7 +246,7 @@ export function ProjectHeader({
                     setFilterMenuOpen(false)
                     setDisplayOpen((o) => !o)
                   }}
-                  className={`inline-flex items-center justify-center rounded-full text-[var(--fs-ui)] font-medium transition-colors ${
+                  className={`inline-flex items-center justify-center rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
                     compact ? 'w-[28px] h-[28px] px-0' : 'gap-1.5 h-[28px] px-3'
                   } ${
                     displayOpen

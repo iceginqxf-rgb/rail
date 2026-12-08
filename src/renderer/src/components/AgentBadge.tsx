@@ -193,7 +193,7 @@ export function AgentSessionPill({
   if (variant === 'drawer') {
     const labelText = formatAgentSessionTitle(session)
     const drawerClass =
-      'inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-[var(--fs-meta)] font-medium transition-colors'
+      'inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-[length:var(--fs-meta)] font-medium transition-colors'
 
     if (canOpen && session.url) {
       return (

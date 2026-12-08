@@ -52,7 +52,7 @@ function DetailsBlock({
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="w-full px-3 py-2 flex items-center gap-2 text-left text-[var(--fs-ui)] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+        className="w-full px-3 py-2 flex items-center gap-2 text-left text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
       >
         <ChevronRight
           className={`w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0 transition-transform duration-150 ${
@@ -94,7 +94,7 @@ export function MarkdownContent({ content }: { content: string }): React.ReactEl
             components={{
               table: ({ children }) => (
                 <div className="my-3 w-full max-w-full overflow-x-auto rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/40">
-                  <table className="w-full border-collapse text-[var(--fs-sm)] text-left">
+                  <table className="w-full border-collapse text-[length:var(--fs-sm)] text-left">
                     {children}
                   </table>
                 </div>
@@ -111,7 +111,7 @@ export function MarkdownContent({ content }: { content: string }): React.ReactEl
                 </td>
               ),
               pre: ({ children }) => (
-                <pre className="my-2.5 max-w-full overflow-x-auto rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 text-[var(--fs-sm)]">
+                <pre className="my-2.5 max-w-full overflow-x-auto rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 text-[length:var(--fs-sm)]">
                   {children}
                 </pre>
               ),

@@ -38,21 +38,21 @@ export function StatusHoverTooltip({
       className="pointer-events-none fixed z-50 rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] select-none overflow-hidden"
     >
       <div className="px-3 py-2.5 space-y-2">
-        <div className="text-[var(--fs-meta)] font-medium text-[var(--text-primary)]">
+        <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)]">
           {t('header.propTimeInStatus')}
         </div>
         <div className="flex items-center justify-between gap-3">
-          <span className="flex items-center gap-2 min-w-0 text-[var(--fs-ui)] font-medium text-[var(--text-primary)]">
+          <span className="flex items-center gap-2 min-w-0 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
             <StatusIcon statusName={statusName} size={14} />
             <span className="truncate">{statusName || 'Todo'}</span>
           </span>
-          <span className="text-[var(--fs-meta)] tabular-nums text-[var(--text-secondary)] shrink-0">
+          <span className="text-[length:var(--fs-meta)] tabular-nums text-[var(--text-secondary)] shrink-0">
             {formatTimeInStatus(updatedAt, lang)}
           </span>
         </div>
       </div>
 
-      <div className="border-t border-[var(--border-subtle)] px-3 py-2 flex items-center justify-between text-[var(--fs-meta)]">
+      <div className="border-t border-[var(--border-subtle)] px-3 py-2 flex items-center justify-between text-[length:var(--fs-meta)]">
         <span className="text-[var(--text-secondary)]">{t('picker.changeStatus')}</span>
         <kbd className="inline-flex items-center justify-center w-[18px] h-[18px] rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-muted)]">
           S
@@ -203,7 +203,7 @@ export function StatusPicker({
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={t('picker.statusPlaceholder')}
-          className="flex-1 min-w-0 bg-transparent text-[var(--fs-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+          className="flex-1 min-w-0 bg-transparent text-[length:var(--fs-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
         />
         <kbd className="inline-flex items-center justify-center w-[18px] h-[18px] rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-muted)]">
           S
@@ -224,7 +224,7 @@ export function StatusPicker({
               type="button"
               onMouseEnter={() => setActiveIdx(idx)}
               onClick={() => choose(choice)}
-              className={`w-full h-[30px] px-2 rounded-[6px] flex items-center justify-between text-[var(--fs-ui)] transition-colors ${
+              className={`w-full h-[30px] px-2 rounded-[6px] flex items-center justify-between text-[length:var(--fs-ui)] transition-colors ${
                 isHighlighted
                   ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -250,7 +250,7 @@ export function StatusPicker({
         })}
 
         {filtered.length === 0 && (
-          <div className="px-2.5 py-2 text-[var(--fs-meta)] text-[var(--text-muted)]">
+          <div className="px-2.5 py-2 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
             {t('picker.noMatchingStatus')}
           </div>
         )}

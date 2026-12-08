@@ -10,6 +10,7 @@ import {
   DISPATCH_AGENT_SPECS,
   formatDispatchPrompt,
   parseGitHubRepoFromRemoteUrl,
+  renderAgentInstallScript,
   renderDispatchLauncherScript,
   renderWarpLaunchConfigYaml,
   shellSingleQuote
@@ -59,8 +60,12 @@ describe('agent-dispatch helpers', () => {
     expect(shellSingleQuote("it's a $test")).toBe("'it'\\''s a $test'")
   })
 
-  it('renders valid Bash 3.2 launcher scripts for all 7 agents in confirm and immediate modes', () => {
+  it('renders valid Bash 3.2 launcher scripts for all 9 agents in confirm and immediate modes', () => {
+    expect(DISPATCH_AGENT_SPECS.length).toBe(9)
     for (const spec of DISPATCH_AGENT_SPECS) {
+      expect(spec.installCommand.trim().length).toBeGreaterThan(0)
+      expect(spec.docsUrl.startsWith('https://')).toBe(true)
+
       for (const launchMode of ['confirm', 'immediate'] as const) {
         const script = renderDispatchLauncherScript({
           agentCli: spec.id,
@@ -81,6 +86,16 @@ describe('agent-dispatch helpers', () => {
         // Validate syntax with system bash -n
         execFileSync('/bin/bash', ['-n'], { input: script, encoding: 'utf8' })
       }
+
+      const installScript = renderAgentInstallScript({ agentCli: spec.id })
+      expect(installScript).toContain('#!/bin/bash')
+      expect(installScript).toContain(spec.installCommand)
+      expect(installScript).toContain('cd "$HOME"')
+      expect(installScript).not.toContain('PROMPT_FILE')
+      expect(installScript).not.toContain('worktrees')
+      expect(installScript).not.toMatch(/\$\{[^}]+,,\}/)
+      expect(installScript).not.toContain('declare -A')
+      execFileSync('/bin/bash', ['-n'], { input: installScript, encoding: 'utf8' })
     }
   })
 
@@ -89,6 +104,8 @@ describe('agent-dispatch helpers', () => {
     expect(buildAgentLaunchLines('codex').withPrompt).toBe('"$AGENT_BIN" "$(cat "$PROMPT_FILE")"')
     expect(buildAgentLaunchLines('hermes').withPrompt).toBe('"$AGENT_BIN" chat --query-file "$PROMPT_FILE"')
     expect(buildAgentLaunchLines('gemini').withPrompt).toBe('"$AGENT_BIN" -i "$(cat "$PROMPT_FILE")"')
+    expect(buildAgentLaunchLines('agy').withPrompt).toBe('"$AGENT_BIN" -i "$(cat "$PROMPT_FILE")"')
+    expect(buildAgentLaunchLines('devin').withPrompt).toBe('"$AGENT_BIN" --prompt-file "$PROMPT_FILE"')
     expect(buildAgentLaunchLines('opencode').withPrompt).toBe('"$AGENT_BIN" --prompt "$(cat "$PROMPT_FILE")"')
     expect(buildAgentLaunchLines('amp').withPrompt).toBe('"$AGENT_BIN"')
     expect(buildAgentLaunchLines('droid').withPrompt).toBe('"$AGENT_BIN"')

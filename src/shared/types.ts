@@ -93,6 +93,8 @@ export type DispatchAgentCliId =
   | 'amp'
   | 'gemini'
   | 'opencode'
+  | 'agy'
+  | 'devin'
 
 export type DispatchTerminalId = 'ghostty' | 'iterm2' | 'warp' | 'terminal'
 
@@ -106,6 +108,20 @@ export interface DispatchAgentCliInfo {
   installed: boolean
   binaryPath: string | null
   promptDelivery: 'arg' | 'flag' | 'file' | 'clipboard'
+  installCommand: string
+  docsUrl: string
+}
+
+export interface InstallAgentCliInput {
+  agentCli: DispatchAgentCliId
+  terminalApp: DispatchTerminalId
+}
+
+export interface InstallAgentCliResult {
+  ok: boolean
+  launcherPath: string
+  command: string
+  error?: string
 }
 
 export interface DispatchTerminalInfo {

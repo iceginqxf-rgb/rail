@@ -19,6 +19,8 @@ import type {
   DockOptionsInput,
   DockState,
   FontSizePreference,
+  InstallAgentCliInput,
+  InstallAgentCliResult,
   LocalRepoValidation,
   MergePullRequestInput,
   ProjectWorkflowSyncStatus,
@@ -358,7 +360,8 @@ interface RailState {
   setCommandPaletteOpen: (open: boolean) => void
   showToast: (message: string) => void
 
-  loadDispatchEnv: () => Promise<DispatchEnvironment>
+  loadDispatchEnv: (forceRefresh?: boolean) => Promise<DispatchEnvironment>
+  installAgentCli: (input: InstallAgentCliInput) => Promise<InstallAgentCliResult>
   openDispatchModal: (issue: RailIssue) => void
   closeDispatchModal: () => void
   pickAndBindLocalRepo: (
@@ -922,10 +925,14 @@ export const useRailStore = create<RailState>((set, get) => ({
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
 
-  loadDispatchEnv: async () => {
-    const env = await window.rail.getDispatchEnvironment()
+  loadDispatchEnv: async (forceRefresh) => {
+    const env = await window.rail.getDispatchEnvironment(forceRefresh)
     set({ dispatchEnv: env })
     return env
+  },
+
+  installAgentCli: async (input) => {
+    return await window.rail.installAgentCli(input)
   },
 
   openDispatchModal: (issue) => {

@@ -21,8 +21,10 @@ import {
   buildTerminalAppleScript,
   DISPATCH_AGENT_SPECS,
   DISPATCH_TERMINAL_SPECS,
+  getDispatchAgentSpec,
   normalizeRepoKey,
   parseGitHubRepoFromRemoteUrl,
+  renderAgentInstallScript,
   renderDispatchLauncherScript,
   renderWarpLaunchConfigYaml,
   shellSingleQuote
@@ -32,6 +34,8 @@ import type {
   DispatchIssueInput,
   DispatchIssueResult,
   DispatchTerminalId,
+  InstallAgentCliInput,
+  InstallAgentCliResult,
   IssueWorktreeRecord,
   LocalRepoValidation,
   RemoveWorktreeResult,
@@ -55,7 +59,10 @@ export function getDispatchDir(homeDir = homedir()): string {
   return join(homeDir, '.rail', 'dispatch')
 }
 
-export function discoverLoginShellPath(): string[] {
+export function discoverLoginShellPath(forceRefresh = false): string[] {
+  if (forceRefresh) {
+    cachedLoginShellDirs = null
+  }
   if (cachedLoginShellDirs !== null) return cachedLoginShellDirs
   if (process.platform === 'win32') {
     cachedLoginShellDirs = []
@@ -90,11 +97,12 @@ export function resolveAgentBinary(
     homeDir?: string
     extraSearchDirs?: string[]
     skipLoginShell?: boolean
+    forceRefresh?: boolean
   }
 ): string | null {
   const home = opts?.homeDir ?? homedir()
   const envPathDirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
-  const loginDirs = opts?.skipLoginShell ? [] : discoverLoginShellPath()
+  const loginDirs = opts?.skipLoginShell ? [] : discoverLoginShellPath(opts?.forceRefresh)
   const candidates = [
     ...(opts?.extraSearchDirs ?? []),
     ...envPathDirs,
@@ -104,6 +112,8 @@ export function resolveAgentBinary(
     join(home, '.bun', 'bin'),
     join(home, '.volta', 'bin'),
     join(home, '.npm-global', 'bin'),
+    join(home, '.opencode', 'bin'),
+    join(home, '.devin', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
     '/usr/bin'
@@ -152,6 +162,7 @@ export function detectDispatchEnvironment(opts?: {
   platform?: NodeJS.Platform
   extraSearchDirs?: string[]
   skipLoginShell?: boolean
+  forceRefresh?: boolean
 }): DispatchEnvironment {
   const homeDir = opts?.homeDir ?? homedir()
   const platform = opts?.platform ?? process.platform
@@ -161,7 +172,8 @@ export function detectDispatchEnvironment(opts?: {
     const binaryPath = resolveAgentBinary(spec.binary, {
       homeDir,
       extraSearchDirs: opts?.extraSearchDirs,
-      skipLoginShell: opts?.skipLoginShell
+      skipLoginShell: opts?.skipLoginShell,
+      forceRefresh: opts?.forceRefresh
     })
     return {
       id: spec.id,
@@ -170,7 +182,9 @@ export function detectDispatchEnvironment(opts?: {
       binary: spec.binary,
       installed: Boolean(binaryPath),
       binaryPath,
-      promptDelivery: spec.promptDelivery
+      promptDelivery: spec.promptDelivery,
+      installCommand: spec.installCommand,
+      docsUrl: spec.docsUrl
     }
   })
 
@@ -633,6 +647,7 @@ export function launchTerminalTab(opts: {
   command: string
   tabTitle: string
   homeDir?: string
+  warpConfigName?: string
 }): void {
   const homeDir = opts.homeDir ?? homedir()
   if (process.platform !== 'darwin') {
@@ -642,7 +657,7 @@ export function launchTerminalTab(opts: {
   if (opts.terminalApp === 'warp') {
     const warpConfigDir = join(homeDir, '.warp', 'launch_configurations')
     mkdirSync(warpConfigDir, { recursive: true })
-    const configName = 'rail-dispatch'
+    const configName = opts.warpConfigName ?? 'rail-dispatch'
     const configPath = join(warpConfigDir, `${configName}.yaml`)
     const yaml = renderWarpLaunchConfigYaml({
       name: configName,
@@ -777,5 +792,41 @@ export function dispatchIssueToAgent(
     reusedWorktree: wt.reused,
     promptCopied,
     launcherPath
+  }
+}
+
+export function installAgentCli(
+  input: InstallAgentCliInput,
+  opts?: {
+    homeDir?: string
+    skipLaunch?: boolean
+  }
+): InstallAgentCliResult {
+  const homeDir = opts?.homeDir ?? homedir()
+  const spec = getDispatchAgentSpec(input.agentCli)
+  const dispatchDir = getDispatchDir(homeDir)
+  mkdirSync(dispatchDir, { recursive: true })
+
+  const launcherPath = join(dispatchDir, `install-${spec.id}.sh`)
+  const script = renderAgentInstallScript({ agentCli: spec.id })
+  writeFileSync(launcherPath, script, { encoding: 'utf8', mode: 0o700 })
+  chmodSync(launcherPath, 0o700)
+
+  if (!opts?.skipLaunch) {
+    const command = `/bin/bash ${shellSingleQuote(launcherPath)}`
+    launchTerminalTab({
+      terminalApp: input.terminalApp,
+      worktreePath: homeDir,
+      command,
+      tabTitle: `Install ${spec.label}`,
+      homeDir,
+      warpConfigName: 'rail-install'
+    })
+  }
+
+  return {
+    ok: true,
+    launcherPath,
+    command: spec.installCommand
   }
 }

@@ -1,10 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
+  Copy,
+  Download,
+  ExternalLink,
   FolderGit2,
   GitBranch,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Terminal,
   X
@@ -21,6 +25,7 @@ import {
 } from '../../../shared/agent-dispatch'
 import type {
   DispatchAgentCliId,
+  DispatchAgentCliInfo,
   DispatchLaunchMode,
   DispatchTerminalId,
   LocalRepoValidation
@@ -40,8 +45,10 @@ export function DispatchAgentModal({
     dispatchModalIssue: issue,
     dispatchEnv,
     closeDispatchModal,
+    loadDispatchEnv,
     pickAndBindLocalRepo,
     dispatchIssue,
+    installAgentCli,
     showToast
   } = useRailStore()
 
@@ -55,6 +62,14 @@ export function DispatchAgentModal({
   const [dirError, setDirError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+
+  const [confirmInstallAgent, setConfirmInstallAgent] = useState<DispatchAgentCliInfo | null>(null)
+  const [installingAgentId, setInstallingAgentId] = useState<DispatchAgentCliId | null>(null)
+  const [installLaunching, setInstallLaunching] = useState(false)
+  const [installError, setInstallError] = useState<string | null>(null)
+  const [refreshingEnv, setRefreshingEnv] = useState(false)
+  const [copiedInstallCmd, setCopiedInstallCmd] = useState(false)
+  const initializedForItemRef = useRef<string | null>(null)
 
   const repoKey = issue ? normalizeRepoKey(issue.repoNameWithOwner) : ''
   const boundLocalPath = repoKey ? snapshot?.repoLocalPaths?.[repoKey] ?? null : null
@@ -79,13 +94,25 @@ export function DispatchAgentModal({
 
   // Initialize defaults when modal opens for a given issue
   useEffect(() => {
-    if (!issue) return
+    if (!issue) {
+      initializedForItemRef.current = null
+      setConfirmInstallAgent(null)
+      setInstallingAgentId(null)
+      setInstallError(null)
+      setCopiedInstallCmd(false)
+      return
+    }
+    initializedForItemRef.current = null
     setPrompt(formatDispatchPrompt(issue, resolvedLanguage, { branchName }))
     setPromptDirty(false)
     setDirWarning(null)
     setDirError(null)
     setSubmitError(null)
     setSubmitting(false)
+    setConfirmInstallAgent(null)
+    setInstallingAgentId(null)
+    setInstallError(null)
+    setCopiedInstallCmd(false)
     setLaunchMode(snapshot?.settings.dispatchLaunchMode ?? 'confirm')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issue?.projectItemId])
@@ -96,9 +123,12 @@ export function DispatchAgentModal({
     setPrompt(formatDispatchPrompt(issue, resolvedLanguage, { branchName }))
   }, [issue, resolvedLanguage, branchName, promptDirty])
 
-  // Select best available Agent CLI & Terminal once env is loaded
+  // Select best available Agent CLI & Terminal once env is loaded for this modal open
   useEffect(() => {
     if (!issue || !dispatchEnv) return
+    if (initializedForItemRef.current === issue.projectItemId) return
+    initializedForItemRef.current = issue.projectItemId
+
     const prefAgent = snapshot?.settings.preferredAgentCli
     const prefAgentAvailable =
       prefAgent && dispatchEnv.agents.some((a) => a.id === prefAgent && a.installed)
@@ -114,7 +144,46 @@ export function DispatchAgentModal({
     setTerminalApp(
       (prefTermAvailable ? prefTerm : firstInstalledTerm ?? prefTerm ?? 'terminal') as DispatchTerminalId
     )
-  }, [issue?.projectItemId, dispatchEnv, snapshot?.settings.preferredAgentCli, snapshot?.settings.preferredTerminal])
+  }, [
+    issue,
+    dispatchEnv,
+    snapshot?.settings.preferredAgentCli,
+    snapshot?.settings.preferredTerminal
+  ])
+
+  // Re-detect installed CLIs whenever window regains focus while modal is open
+  useEffect(() => {
+    if (!issue) return
+    const handleFocus = (): void => {
+      void loadDispatchEnv(true)
+    }
+    window.addEventListener('focus', handleFocus)
+    return () => window.removeEventListener('focus', handleFocus)
+  }, [issue, loadDispatchEnv])
+
+  // Poll after launching an installer until the CLI becomes available (or timeout after 90s)
+  useEffect(() => {
+    if (!issue || !installingAgentId) return
+    const matched = dispatchEnv?.agents.find((a) => a.id === installingAgentId)
+    if (matched?.installed) {
+      setAgentCli(installingAgentId)
+      setInstallingAgentId(null)
+      showToast(t('toast.agentInstalledDetected', { agent: matched.label }))
+      return
+    }
+
+    let ticks = 0
+    const timer = window.setInterval(() => {
+      ticks += 1
+      if (ticks > 36) {
+        window.clearInterval(timer)
+        setInstallingAgentId(null)
+        return
+      }
+      void loadDispatchEnv(true)
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [issue, installingAgentId, dispatchEnv, loadDispatchEnv, showToast, t])
 
   if (!issue) return null
 
@@ -132,6 +201,55 @@ export function DispatchAgentModal({
 
   const selectedAgent = agents.find((a) => a.id === agentCli) ?? agents[0]
   const selectedTerminal = terminals.find((tm) => tm.id === terminalApp) ?? terminals[0]
+  const effectiveInstallTerminal = selectedTerminal.installed
+    ? selectedTerminal
+    : (terminals.find((tm) => tm.installed) ?? selectedTerminal)
+
+  const handleRefreshEnv = async (): Promise<void> => {
+    setRefreshingEnv(true)
+    try {
+      await loadDispatchEnv(true)
+    } finally {
+      setRefreshingEnv(false)
+    }
+  }
+
+  const openInstallConfirm = (agent: DispatchAgentCliInfo): void => {
+    setAgentCli(agent.id)
+    setInstallError(null)
+    setCopiedInstallCmd(false)
+    setConfirmInstallAgent(agent)
+  }
+
+  const handleConfirmInstall = async (): Promise<void> => {
+    if (!confirmInstallAgent || installLaunching) return
+    setInstallLaunching(true)
+    setInstallError(null)
+    try {
+      const res = await installAgentCli({
+        agentCli: confirmInstallAgent.id,
+        terminalApp: effectiveInstallTerminal.id
+      })
+      if (res.ok) {
+        const installedLabel = confirmInstallAgent.label
+        const installedId = confirmInstallAgent.id
+        setConfirmInstallAgent(null)
+        setInstallingAgentId(installedId)
+        showToast(
+          t('toast.agentInstallStarted', {
+            agent: installedLabel,
+            terminal: effectiveInstallTerminal.label
+          })
+        )
+      } else {
+        setInstallError(res.error ?? 'Failed to launch installer')
+      }
+    } catch (err) {
+      setInstallError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setInstallLaunching(false)
+    }
+  }
 
   const handlePickLocalRepo = async (): Promise<void> => {
     if (!issue.repoNameWithOwner) return
@@ -218,8 +336,17 @@ export function DispatchAgentModal({
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation()
-            closeDispatchModal()
-          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && canSubmit) {
+            if (confirmInstallAgent) {
+              setConfirmInstallAgent(null)
+            } else {
+              closeDispatchModal()
+            }
+          } else if (
+            e.key === 'Enter' &&
+            (e.metaKey || e.ctrlKey) &&
+            canSubmit &&
+            !confirmInstallAgent
+          ) {
             e.preventDefault()
             void handleSubmit()
           }
@@ -357,23 +484,43 @@ export function DispatchAgentModal({
 
           {/* 3. Target Agent CLI */}
           <div className="space-y-1.5">
-            <span className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
-              {t('dispatch.agentLabel')}
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+                {t('dispatch.agentLabel')}
+              </span>
+              <button
+                type="button"
+                disabled={refreshingEnv}
+                onClick={() => void handleRefreshEnv()}
+                className="inline-flex items-center gap-1 text-[length:var(--fs-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className={`w-3 h-3 ${refreshingEnv ? 'animate-spin' : ''}`} />
+                <span>{t('dispatch.refreshEnvBtn')}</span>
+              </button>
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
               {agents.map((ag) => {
                 const active = ag.id === agentCli
+                const isInstalling = installingAgentId === ag.id && !ag.installed
                 return (
                   <button
                     key={ag.id}
                     type="button"
                     onClick={() => setAgentCli(ag.id)}
+                    onDoubleClick={() => {
+                      if (!ag.installed) {
+                        openInstallConfirm(ag)
+                      }
+                    }}
                     className={`h-[32px] px-2.5 rounded-[7px] border flex items-center justify-between gap-1.5 text-left transition-colors ${
                       active
                         ? 'bg-[var(--bg-active-nav)] border-[var(--border-strong)] text-[var(--text-primary)]'
                         : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                     } ${!ag.installed && !active ? 'opacity-65' : ''}`}
-                    title={ag.binaryPath ?? `${ag.binary} (${t('dispatch.notInstalled')})`}
+                    title={
+                      ag.binaryPath ??
+                      t('dispatch.notInstalledDoubleClick', { binary: ag.binary })
+                    }
                   >
                     <span className="inline-flex items-center gap-1.5 min-w-0">
                       <AgentProviderIcon provider={ag.provider} size={13} />
@@ -383,7 +530,11 @@ export function DispatchAgentModal({
                     </span>
                     <span
                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        ag.installed ? 'bg-[#22C55E]' : 'bg-[var(--border-strong)]'
+                        ag.installed
+                          ? 'bg-[#22C55E]'
+                          : isInstalling
+                            ? 'bg-amber-400 animate-pulse'
+                            : 'bg-[var(--border-strong)]'
                       }`}
                     />
                   </button>
@@ -391,8 +542,20 @@ export function DispatchAgentModal({
               })}
             </div>
             {!selectedAgent.installed && (
-              <div className="text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
-                {t('dispatch.agentNotFound', { binary: selectedAgent.binary })}
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400 leading-snug">
+                  {installingAgentId === selectedAgent.id
+                    ? t('dispatch.installingWatchHint', { agent: selectedAgent.label })
+                    : t('dispatch.agentNotFound', { binary: selectedAgent.binary })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openInstallConfirm(selectedAgent)}
+                  className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)] shrink-0 transition-colors"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{t('dispatch.installBtn', { agent: selectedAgent.label })}</span>
+                </button>
               </div>
             )}
           </div>
@@ -541,6 +704,118 @@ export function DispatchAgentModal({
           </div>
         </div>
       </form>
+
+      {confirmInstallAgent && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-4"
+          onClick={(e) => {
+            e.stopPropagation()
+            setConfirmInstallAgent(null)
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] rounded-[12px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden flex flex-col"
+          >
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 select-none">
+              <div className="flex items-center gap-2 min-w-0">
+                <AgentProviderIcon provider={confirmInstallAgent.provider} size={15} />
+                <span className="text-[length:var(--fs-base)] font-semibold text-[var(--text-primary)] truncate">
+                  {t('dispatch.installConfirmTitle', { agent: confirmInstallAgent.label })}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmInstallAgent(null)}
+                className="w-[24px] h-[24px] rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="px-4 py-3.5 space-y-3">
+              <p className="text-[length:var(--fs-ui)] text-[var(--text-secondary)] leading-relaxed">
+                {t('dispatch.installConfirmDesc', { terminal: effectiveInstallTerminal.label })}
+              </p>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
+                    {t('dispatch.installCommandLabel')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(confirmInstallAgent.installCommand)
+                      setCopiedInstallCmd(true)
+                      window.setTimeout(() => setCopiedInstallCmd(false), 1500)
+                    }}
+                    className="inline-flex items-center gap-1 text-[length:var(--fs-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                  >
+                    {copiedInstallCmd ? (
+                      <Check className="w-3 h-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>
+                      {copiedInstallCmd
+                        ? t('dispatch.installCopiedCmd')
+                        : t('dispatch.installCopyCmd')}
+                    </span>
+                  </button>
+                </div>
+                <pre className="px-2.5 py-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-xs)] font-mono text-[var(--text-primary)] overflow-x-auto select-all whitespace-pre-wrap break-all">
+                  {confirmInstallAgent.installCommand}
+                </pre>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => void window.rail.openExternal(confirmInstallAgent.docsUrl)}
+                  className="inline-flex items-center gap-1 text-[length:var(--fs-xs)] text-[var(--accent-text)] hover:underline"
+                >
+                  <span>{t('dispatch.installDocsLink')}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              </div>
+
+              {installError && (
+                <div className="p-2.5 rounded-[8px] bg-red-500/10 border border-red-500/25 text-[length:var(--fs-xs)] text-red-500 break-words">
+                  {installError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)]/60 flex items-center justify-end gap-2 select-none">
+              <button
+                type="button"
+                onClick={() => setConfirmInstallAgent(null)}
+                className="h-[30px] px-3 rounded-[7px] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={installLaunching}
+                onClick={() => void handleConfirmInstall()}
+                className="inline-flex items-center gap-1.5 h-[30px] px-3.5 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium transition-colors"
+              >
+                {installLaunching ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {t('dispatch.installConfirmBtn', {
+                    terminal: effectiveInstallTerminal.label
+                  })}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -10,6 +10,7 @@ import {
   dispatchIssueToAgent,
   ensureIssueWorktree,
   inspectWorktreeStatus,
+  installAgentCli,
   validateLocalGitRepo
 } from '../src/main/worktree-dispatch'
 
@@ -171,11 +172,15 @@ describe('worktree-dispatch integration', () => {
     expect(existsSync(result.launcherPath)).toBe(false)
   })
 
-  it('detects agent binaries in custom search dirs', () => {
+  it('detects agent binaries including agy and devin in custom search dirs and includes install metadata', () => {
     const binDir = join(tmpRoot, 'mock-bin')
     mkdirSync(binDir, { recursive: true })
     const fakeHermes = join(binDir, 'hermes')
+    const fakeAgy = join(binDir, 'agy')
+    const fakeDevin = join(binDir, 'devin')
     writeFileSync(fakeHermes, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    writeFileSync(fakeAgy, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    writeFileSync(fakeDevin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
 
     const env = detectDispatchEnvironment({
       homeDir,
@@ -186,5 +191,30 @@ describe('worktree-dispatch integration', () => {
     const hermes = env.agents.find((a) => a.id === 'hermes')
     expect(hermes?.installed).toBe(true)
     expect(hermes?.binaryPath).toBe(fakeHermes)
+
+    const agy = env.agents.find((a) => a.id === 'agy')
+    expect(agy?.installed).toBe(true)
+    expect(agy?.binaryPath).toBe(fakeAgy)
+    expect(agy?.installCommand).toContain('antigravity.google')
+    expect(agy?.docsUrl).toContain('https://')
+
+    const devin = env.agents.find((a) => a.id === 'devin')
+    expect(devin?.installed).toBe(true)
+    expect(devin?.binaryPath).toBe(fakeDevin)
+    expect(devin?.installCommand).toContain('cli.devin.ai')
+    expect(devin?.docsUrl).toContain('https://')
+  })
+
+  it('installs an Agent CLI standalone without creating worktrees or dispatching', () => {
+    const res = installAgentCli(
+      { agentCli: 'devin', terminalApp: 'terminal' },
+      { homeDir, skipLaunch: true }
+    )
+    expect(res.ok).toBe(true)
+    expect(res.command).toBe('curl -fsSL https://cli.devin.ai/install.sh | bash')
+    expect(existsSync(res.launcherPath)).toBe(true)
+    expect(statSync(res.launcherPath).mode & 0o777).toBe(0o700)
+    expect(readFileSync(res.launcherPath, 'utf8')).toContain(res.command)
+    expect(existsSync(join(homeDir, '.rail', 'worktrees'))).toBe(false)
   })
 })

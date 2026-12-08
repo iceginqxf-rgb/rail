@@ -626,6 +626,14 @@ export const MESSAGES = {
     zh: '已在 {terminal} 为 #{number} 打开 {agent}',
     en: 'Opened {agent} for #{number} in {terminal}'
   },
+  'toast.agentInstallStarted': {
+    zh: '已在 {terminal} 启动 {agent} 安装',
+    en: 'Started installing {agent} in {terminal}'
+  },
+  'toast.agentInstalledDetected': {
+    zh: '{agent} 已安装可用，现在可以直接派发',
+    en: '{agent} is now installed and ready to dispatch'
+  },
   'toast.worktreeCleaned': {
     zh: '已清理 #{number} 的隔离 Worktree',
     en: 'Cleaned up worktree for #{number}'
@@ -675,10 +683,30 @@ export const MESSAGES = {
     en: 'Bind a local repository folder above to dispatch'
   },
   'dispatch.agentLabel': { zh: '目标 Agent CLI', en: 'Target Agent CLI' },
-  'dispatch.agentNotFound': {
-    zh: '当前 PATH 未检测到 {binary}，请确认已安装或先点击「仅打开终端」运行。',
-    en: '{binary} was not found in PATH — ensure it is installed before pressing Enter.'
+  'dispatch.refreshEnvBtn': { zh: '重新检测', en: 'Refresh' },
+  'dispatch.notInstalledDoubleClick': {
+    zh: '{binary}（未安装，双击安装）',
+    en: '{binary} (not installed — double-click to install)'
   },
+  'dispatch.agentNotFound': {
+    zh: '当前 PATH 未检测到 {binary}，可双击上方卡片或点击右侧按钮先安装。',
+    en: '{binary} was not found in PATH. Double-click the card above or click Install first.'
+  },
+  'dispatch.installBtn': { zh: '安装 {agent}', en: 'Install {agent}' },
+  'dispatch.installingWatchHint': {
+    zh: '正在等待 {agent} 安装完成，装好后将自动变为可用...',
+    en: 'Waiting for {agent} installation to finish — status will update automatically...'
+  },
+  'dispatch.installConfirmTitle': { zh: '安装 {agent}', en: 'Install {agent}' },
+  'dispatch.installConfirmDesc': {
+    zh: '将在 {terminal} 中打开独立终端执行官方安装命令。此操作仅安装 CLI，不会创建 Worktree 或派发当前任务。',
+    en: 'Opens a separate tab in {terminal} to run the official installer. This only installs the CLI and will not create a worktree or dispatch this issue.'
+  },
+  'dispatch.installCommandLabel': { zh: '官方安装命令', en: 'Official install command' },
+  'dispatch.installCopyCmd': { zh: '复制命令', en: 'Copy' },
+  'dispatch.installCopiedCmd': { zh: '已复制', en: 'Copied' },
+  'dispatch.installDocsLink': { zh: '查看官方文档', en: 'Official docs' },
+  'dispatch.installConfirmBtn': { zh: '在 {terminal} 中安装', en: 'Install in {terminal}' },
   'dispatch.terminalLabel': { zh: '目标终端', en: 'Target terminal' },
   'dispatch.notInstalled': { zh: '未安装', en: 'Not found' },
   'dispatch.promptLabel': { zh: 'rail-kanban 初始提示词', en: 'rail-kanban Prompt' },

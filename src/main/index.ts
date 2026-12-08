@@ -13,6 +13,7 @@ import type {
   DockOptionsInput,
   DockState,
   FontSizePreference,
+  InstallAgentCliInput,
   MergePullRequestInput,
   RemoveWorktreeInput,
   SetupWorkflowSyncInput,
@@ -31,6 +32,7 @@ import {
   detectDispatchEnvironment,
   dispatchIssueToAgent,
   inspectWorktreeStatus,
+  installAgentCli,
   launchTerminalTab,
   validateLocalGitRepo
 } from './worktree-dispatch'
@@ -279,7 +281,43 @@ function registerIpc(): void {
   ipcMain.handle('rail:uninstall-gh-shim', () => uninstallGhShim())
 
   // ---- Issue Worktree & Coding Agent TUI Dispatch ----
-  ipcMain.handle('rail:get-dispatch-env', () => detectDispatchEnvironment())
+  ipcMain.handle('rail:get-dispatch-env', (_e, forceRefresh?: boolean) =>
+    detectDispatchEnvironment({ forceRefresh: Boolean(forceRefresh) })
+  )
+
+  ipcMain.handle('rail:install-agent-cli', (_e, input: InstallAgentCliInput) => {
+    try {
+      if (!input || !isDispatchAgentCliId(input.agentCli)) {
+        return {
+          ok: false,
+          launcherPath: '',
+          command: '',
+          error: 'Unsupported Agent CLI'
+        }
+      }
+      const env = detectDispatchEnvironment()
+      const requestedTerminal = isDispatchTerminalId(input.terminalApp)
+        ? input.terminalApp
+        : 'terminal'
+      const isRequestedInstalled = env.terminals.some(
+        (tm) => tm.id === requestedTerminal && tm.installed
+      )
+      const targetTerminal: DispatchTerminalId = isRequestedInstalled
+        ? requestedTerminal
+        : (env.terminals.find((tm) => tm.installed)?.id ?? 'terminal')
+      return installAgentCli({
+        agentCli: input.agentCli,
+        terminalApp: targetTerminal
+      })
+    } catch (err) {
+      return {
+        ok: false,
+        launcherPath: '',
+        command: '',
+        error: err instanceof Error ? err.message : String(err)
+      }
+    }
+  })
 
   ipcMain.handle('rail:pick-local-repo-dir', async (_e, expectedRepo?: string) => {
     const res = mainWindow

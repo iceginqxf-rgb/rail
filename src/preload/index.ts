@@ -13,6 +13,8 @@ import type {
   DockState,
   FontSizePreference,
   GhShimStatus,
+  InstallAgentCliInput,
+  InstallAgentCliResult,
   IssueActivityPayload,
   LocalRepoValidation,
   MergePullRequestInput,
@@ -86,7 +88,8 @@ export interface RailApi {
   getGhShimStatus: () => Promise<GhShimStatus>
   installGhShim: () => Promise<GhShimStatus>
   uninstallGhShim: () => Promise<GhShimStatus>
-  getDispatchEnvironment: () => Promise<DispatchEnvironment>
+  getDispatchEnvironment: (forceRefresh?: boolean) => Promise<DispatchEnvironment>
+  installAgentCli: (input: InstallAgentCliInput) => Promise<InstallAgentCliResult>
   pickLocalRepoDir: (
     expectedRepo?: string
   ) => Promise<{ canceled: boolean; path?: string; validation?: LocalRepoValidation }>
@@ -173,7 +176,9 @@ const api: RailApi = {
   getGhShimStatus: () => ipcRenderer.invoke('rail:get-gh-shim-status'),
   installGhShim: () => ipcRenderer.invoke('rail:install-gh-shim'),
   uninstallGhShim: () => ipcRenderer.invoke('rail:uninstall-gh-shim'),
-  getDispatchEnvironment: () => ipcRenderer.invoke('rail:get-dispatch-env'),
+  getDispatchEnvironment: (forceRefresh) =>
+    ipcRenderer.invoke('rail:get-dispatch-env', forceRefresh),
+  installAgentCli: (input) => ipcRenderer.invoke('rail:install-agent-cli', input),
   pickLocalRepoDir: (expectedRepo) => ipcRenderer.invoke('rail:pick-local-repo-dir', expectedRepo),
   setRepoLocalPath: (repoNameWithOwner, localPath) =>
     ipcRenderer.invoke('rail:set-repo-local-path', repoNameWithOwner, localPath),

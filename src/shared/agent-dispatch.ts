@@ -13,6 +13,8 @@ export interface DispatchAgentSpec {
   provider: AgentProviderId
   binary: string
   promptDelivery: 'arg' | 'flag' | 'file' | 'clipboard'
+  installCommand: string
+  docsUrl: string
 }
 
 export interface DispatchTerminalSpec {
@@ -23,24 +25,86 @@ export interface DispatchTerminalSpec {
 }
 
 export const DISPATCH_AGENT_SPECS: readonly DispatchAgentSpec[] = [
-  { id: 'claude', label: 'Claude Code', provider: 'claude', binary: 'claude', promptDelivery: 'arg' },
-  { id: 'codex', label: 'Codex', provider: 'codex', binary: 'codex', promptDelivery: 'arg' },
+  {
+    id: 'claude',
+    label: 'Claude Code',
+    provider: 'claude',
+    binary: 'claude',
+    promptDelivery: 'arg',
+    installCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
+    docsUrl: 'https://docs.anthropic.com/en/docs/claude-code'
+  },
+  {
+    id: 'codex',
+    label: 'Codex',
+    provider: 'codex',
+    binary: 'codex',
+    promptDelivery: 'arg',
+    installCommand: 'npm install -g @openai/codex',
+    docsUrl: 'https://github.com/openai/codex'
+  },
   {
     id: 'droid',
     label: 'Factory Droid',
     provider: 'factory',
     binary: 'droid',
-    promptDelivery: 'clipboard'
+    promptDelivery: 'clipboard',
+    installCommand: 'curl -fsSL https://app.factory.ai/cli | sh',
+    docsUrl: 'https://docs.factory.ai/cli/getting-started/quickstart'
   },
-  { id: 'hermes', label: 'Hermes', provider: 'hermes', binary: 'hermes', promptDelivery: 'file' },
-  { id: 'amp', label: 'Amp', provider: 'amp', binary: 'amp', promptDelivery: 'clipboard' },
-  { id: 'gemini', label: 'Gemini CLI', provider: 'gemini', binary: 'gemini', promptDelivery: 'flag' },
+  {
+    id: 'hermes',
+    label: 'Hermes',
+    provider: 'hermes',
+    binary: 'hermes',
+    promptDelivery: 'file',
+    installCommand: 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash',
+    docsUrl: 'https://hermes-agent.nousresearch.com'
+  },
+  {
+    id: 'amp',
+    label: 'Amp',
+    provider: 'amp',
+    binary: 'amp',
+    promptDelivery: 'clipboard',
+    installCommand: 'curl -fsSL https://ampcode.com/install.sh | bash',
+    docsUrl: 'https://ampcode.com'
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini CLI',
+    provider: 'gemini',
+    binary: 'gemini',
+    promptDelivery: 'flag',
+    installCommand: 'npm install -g @google/gemini-cli',
+    docsUrl: 'https://github.com/google-gemini/gemini-cli'
+  },
   {
     id: 'opencode',
     label: 'OpenCode',
     provider: 'opencode',
     binary: 'opencode',
-    promptDelivery: 'flag'
+    promptDelivery: 'flag',
+    installCommand: 'curl -fsSL https://opencode.ai/install | bash',
+    docsUrl: 'https://opencode.ai'
+  },
+  {
+    id: 'agy',
+    label: 'Antigravity',
+    provider: 'antigravity',
+    binary: 'agy',
+    promptDelivery: 'flag',
+    installCommand: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    docsUrl: 'https://antigravity.google/docs/getting-started'
+  },
+  {
+    id: 'devin',
+    label: 'Devin CLI',
+    provider: 'devin',
+    binary: 'devin',
+    promptDelivery: 'file',
+    installCommand: 'curl -fsSL https://cli.devin.ai/install.sh | bash',
+    docsUrl: 'https://cli.devin.ai'
   }
 ] as const
 
@@ -63,7 +127,9 @@ export function isDispatchAgentCliId(v: unknown): v is DispatchAgentCliId {
     v === 'hermes' ||
     v === 'amp' ||
     v === 'gemini' ||
-    v === 'opencode'
+    v === 'opencode' ||
+    v === 'agy' ||
+    v === 'devin'
   )
 }
 
@@ -196,8 +262,14 @@ export function buildAgentLaunchLines(
         bare: binRef
       }
     case 'gemini':
+    case 'agy':
       return {
         withPrompt: `${binRef} -i "$(cat ${promptFileRef})"`,
+        bare: binRef
+      }
+    case 'devin':
+      return {
+        withPrompt: `${binRef} --prompt-file ${promptFileRef}`,
         bare: binRef
       }
     case 'opencode':
@@ -335,6 +407,33 @@ export function renderDispatchLauncherScript(opts: RenderLauncherScriptOptions):
 
   lines.push('exec "${SHELL:-/bin/zsh}" -l', '')
   return lines.join('\n')
+}
+
+/**
+ * Generates a macOS Bash 3.2-compatible standalone installer script that runs
+ * inside the target terminal without creating any git worktree or dispatching an issue.
+ */
+export function renderAgentInstallScript(opts: { agentCli: DispatchAgentCliId }): string {
+  const spec = getDispatchAgentSpec(opts.agentCli)
+  return [
+    '#!/bin/bash',
+    'export PATH="$HOME/.rail/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.npm-global/bin:$HOME/.opencode/bin:$HOME/.devin/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+    'cd "$HOME" || true',
+    '',
+    `printf "\\n=== Rail: Install %s (%s) ===\\n" ${shellSingleQuote(spec.label)} ${shellSingleQuote(spec.binary)}`,
+    `printf "Command: %s\\n\\n" ${shellSingleQuote(spec.installCommand)}`,
+    '',
+    spec.installCommand,
+    'INSTALL_EXIT=$?',
+    'if [ "$INSTALL_EXIT" -eq 0 ]; then',
+    `  printf "\\n[Rail] %s installation finished. Return to Rail to dispatch your issue.\\n" ${shellSingleQuote(spec.label)}`,
+    'else',
+    `  printf "\\n[Rail] %s installer exited with status %s.\\n" ${shellSingleQuote(spec.label)} "$INSTALL_EXIT"`,
+    'fi',
+    '',
+    'exec "${SHELL:-/bin/zsh}" -l',
+    ''
+  ].join('\n')
 }
 
 export function renderWarpLaunchConfigYaml(opts: {

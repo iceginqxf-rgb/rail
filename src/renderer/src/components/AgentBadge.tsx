@@ -121,14 +121,48 @@ function StatusDot({ status }: { status?: AgentSessionStatus | null }) {
   return null
 }
 
+function CornerStatusDot({
+  status,
+  className = ''
+}: {
+  status?: AgentSessionStatus | null
+  className?: string
+}) {
+  if (status === 'running') {
+    return (
+      <span
+        className={`pointer-events-none absolute -top-[3px] -right-[3px] flex h-[6px] w-[6px] ${className}`}
+      >
+        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#22C55E] opacity-75" />
+        <span className="relative inline-flex rounded-full h-[6px] w-[6px] bg-[#22C55E] ring-[1.5px] ring-[var(--bg-surface)]" />
+      </span>
+    )
+  }
+  if (status === 'review') {
+    return (
+      <span
+        className={`pointer-events-none absolute -top-[3px] -right-[3px] inline-flex rounded-full h-[6px] w-[6px] bg-[#E5A00D] ring-[1.5px] ring-[var(--bg-surface)] ${className}`}
+      />
+    )
+  }
+  return null
+}
+
 interface PillProps {
   session: AgentSession
   extraCount?: number
   variant: 'list' | 'board' | 'drawer' | 'activity'
+  iconOnly?: boolean
   onOpen?: (url: string) => void
 }
 
-export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: PillProps) {
+export function AgentSessionPill({
+  session,
+  extraCount = 0,
+  variant,
+  iconOnly = false,
+  onOpen
+}: PillProps) {
   const { t } = useI18n()
   const statusText =
     session.status === 'running'
@@ -142,14 +176,19 @@ export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: P
             : ''
   const suffix = statusText ? t('agent.statusSuffix', { status: statusText }) : ''
   const canOpen = Boolean(session.url && onOpen)
+  const displayTitle = formatAgentSessionTitle(session)
   const titleText =
     variant === 'activity'
       ? canOpen
-        ? t('agent.openSession', { label: formatAgentSessionTitle(session), suffix: '' })
-        : formatAgentSessionTitle(session)
-      : canOpen
-        ? t('agent.openSession', { label: session.label, suffix })
-        : `${session.label}${suffix}`
+        ? t('agent.openSession', { label: displayTitle, suffix: '' })
+        : displayTitle
+      : variant === 'list'
+        ? canOpen
+          ? t('agent.openSession', { label: displayTitle, suffix })
+          : `${displayTitle}${suffix}`
+        : canOpen
+          ? t('agent.openSession', { label: session.label, suffix })
+          : `${session.label}${suffix}`
 
   if (variant === 'drawer') {
     const labelText = formatAgentSessionTitle(session)
@@ -182,11 +221,40 @@ export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: P
   }
 
   const isActivity = variant === 'activity'
+  const isListIconOnly = variant === 'list' && iconOnly
+  const isListExpanded = variant === 'list' && !iconOnly
+
   const compactClass = isActivity
     ? 'shrink-0 inline-flex items-center gap-1 px-1.5 py-[2px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[10.5px] font-medium leading-none'
-    : 'shrink-0 inline-flex items-center gap-1 px-1.5 py-[2px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[10.5px] font-medium leading-none'
+    : isListIconOnly
+      ? 'shrink-0 inline-flex items-center gap-1 h-[20px] px-[5px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[10.5px] font-medium leading-none'
+      : 'shrink-0 inline-flex items-center gap-1 px-1.5 py-[2px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] text-[10.5px] font-medium leading-none'
 
-  const content = (
+  const content = isListIconOnly ? (
+    <>
+      <span className="relative inline-flex items-center justify-center">
+        <AgentProviderIcon provider={session.provider} size={12} />
+        <CornerStatusDot status={session.status} />
+      </span>
+      {extraCount > 0 && (
+        <span className="text-[9.5px] text-[var(--text-muted)] tabular-nums">+{extraCount}</span>
+      )}
+    </>
+  ) : isListExpanded ? (
+    <>
+      <span className="relative inline-flex items-center justify-center">
+        <AgentProviderIcon provider={session.provider} size={12} />
+        <CornerStatusDot status={session.status} className="agent-pill-corner-dot" />
+      </span>
+      <span className="agent-pill-inline-dot inline-flex items-center">
+        <StatusDot status={session.status} />
+      </span>
+      <span className="agent-pill-label">{session.label}</span>
+      {extraCount > 0 && (
+        <span className="text-[9.5px] text-[var(--text-muted)] tabular-nums">+{extraCount}</span>
+      )}
+    </>
+  ) : (
     <>
       <AgentProviderIcon provider={session.provider} size={isActivity ? 11 : 12} />
       {!isActivity && <StatusDot status={session.status} />}
@@ -201,12 +269,14 @@ export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: P
     return (
       <button
         type="button"
+        data-agent-pill={isListExpanded ? 'list' : undefined}
         onClick={(e) => {
           e.stopPropagation()
           onOpen?.(session.url!)
         }}
         className={`${compactClass} hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors`}
         title={titleText}
+        aria-label={titleText}
       >
         {content}
       </button>
@@ -214,7 +284,12 @@ export function AgentSessionPill({ session, extraCount = 0, variant, onOpen }: P
   }
 
   return (
-    <span className={compactClass} title={titleText}>
+    <span
+      data-agent-pill={isListExpanded ? 'list' : undefined}
+      className={compactClass}
+      title={titleText}
+      aria-label={titleText}
+    >
       {content}
     </span>
   )
@@ -225,11 +300,13 @@ export function AgentSessionBadges({
   sessions,
   variant,
   maxVisible = 2,
+  iconOnly = false,
   onOpen
 }: {
   sessions: AgentSession[]
   variant: 'list' | 'board' | 'activity'
   maxVisible?: number
+  iconOnly?: boolean
   onOpen?: (url: string) => void
 }) {
   const { visible, extraCount } = selectDisplayAgentBadges(sessions, maxVisible)
@@ -243,6 +320,7 @@ export function AgentSessionBadges({
           session={session}
           extraCount={idx === visible.length - 1 ? extraCount : 0}
           variant={variant}
+          iconOnly={iconOnly}
           onOpen={onOpen}
         />
       ))}

@@ -432,14 +432,6 @@ function registerIpc(): void {
     return { result, snapshot: syncEngine.getSnapshot() }
   })
 
-  ipcMain.handle('rail:cleanup-completed-worktrees', () => {
-    const result = cleanupCompletedWorktrees(db, { minAgeMs: 0 })
-    if (result.removedCount > 0) {
-      syncEngine.notifyAppearanceChanged()
-    }
-    return { result, snapshot: syncEngine.getSnapshot() }
-  })
-
   ipcMain.handle('rail:list-worktree-statuses', () => {
     return db.listIssueWorktrees().map((rec) => inspectWorktreeStatus(rec))
   })

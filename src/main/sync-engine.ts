@@ -1,6 +1,16 @@
 import { extractAgentSessions } from '../shared/agent-sessions'
 import { isCompletedStatus, normalizeStatusKey } from '../shared/helpers'
+import {
+  computeRateLimitBackoffUntil,
+  isRateLimitMessage,
+  METADATA_PROBE_INTERVAL_MS,
+  REPO_REFRESH_INTERVAL_MS,
+  selectProjectsToRefreshAfterProbe,
+  shouldRunFocusSync,
+  shouldRunOnDemandProjectSync
+} from '../shared/sync-policy'
 import type {
+  ActiveSyncContext,
   CreateIssueInput,
   CreateProjectInput,
   IssueActivityPayload,
@@ -46,13 +56,72 @@ export class RailSyncEngine {
   private db: RailDatabase
   private getResolvedTheme: () => 'light' | 'dark'
   private tokenCache = new Map<string, string>()
-  private syncing = false
+  private activeSyncCount = 0
+  private fullSyncInFlight: Promise<void> | null = null
+  private inFlightProjectSyncs = new Map<string, Promise<void>>()
+  private activeContext: ActiveSyncContext = { activeNav: 'project', projectId: null }
+  private lastProjectSyncedAt = new Map<string, number>()
+  private lastMetadataProbeAt = new Map<string, number>()
+  private lastRepoSyncAt = new Map<string, number>()
+  private lastScheduledSyncAt = 0
+  private rateLimitBackoffUntil = new Map<string, number>()
   private listeners = new Set<SyncListener>()
   private timer: ReturnType<typeof setInterval> | null = null
 
   constructor(db: RailDatabase, getResolvedTheme: () => 'light' | 'dark' = () => 'dark') {
     this.db = db
     this.getResolvedTheme = getResolvedTheme
+  }
+
+  private get isSyncing(): boolean {
+    return this.activeSyncCount > 0
+  }
+
+  private async runTracked<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeSyncCount += 1
+    this.emitSnapshot()
+    try {
+      return await fn()
+    } finally {
+      this.activeSyncCount = Math.max(0, this.activeSyncCount - 1)
+      this.emitSnapshot()
+    }
+  }
+
+  private isAccountBackedOff(login: string, nowMs = Date.now()): boolean {
+    const until = this.rateLimitBackoffUntil.get(login)
+    if (!until) return false
+    if (nowMs >= until) {
+      this.rateLimitBackoffUntil.delete(login)
+      return false
+    }
+    return true
+  }
+
+  private recordSyncError(login: string, err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err)
+    const isRateLimit =
+      (err instanceof GitHubGraphQLError && err.isRateLimit) || isRateLimitMessage(msg)
+    if (isRateLimit) {
+      const resetEpochSec = err instanceof GitHubGraphQLError ? err.rateLimitResetAt : null
+      this.rateLimitBackoffUntil.set(
+        login,
+        computeRateLimitBackoffUntil({ resetEpochSec, nowMs: Date.now() })
+      )
+    }
+    this.db.setAccountSyncState(login, null, msg)
+  }
+
+  private getInProgressProjectIds(): Set<string> {
+    const ids = new Set<string>()
+    for (const issue of this.db.listIssues()) {
+      if (issue.state === 'CLOSED') continue
+      const k = normalizeStatusKey(issue.statusName)
+      if (k === 'in_progress' || k === 'in_review') {
+        ids.add(issue.projectId)
+      }
+    }
+    return ids
   }
 
   onSnapshot(listener: SyncListener): () => void {
@@ -74,14 +143,14 @@ export class RailSyncEngine {
   }
 
   getSnapshot(): RailSnapshot {
-    return this.db.getSnapshot(this.syncing, this.getResolvedTheme())
+    return this.db.getSnapshot(this.isSyncing, this.getResolvedTheme())
   }
 
   startBackgroundSync(): void {
     this.stopBackgroundSync()
     const intervalSec = Math.max(10, this.db.getAppSettings().syncIntervalSec)
     this.timer = setInterval(() => {
-      void this.syncAll()
+      void this.syncScheduled({ reason: 'timer' })
     }, intervalSec * 1000)
   }
 
@@ -97,6 +166,24 @@ export class RailSyncEngine {
     this.db.setSetting('syncIntervalSec', String(clamped))
     this.startBackgroundSync()
     this.emitSnapshot()
+  }
+
+  setActiveContext(
+    context: ActiveSyncContext,
+    opts?: { triggerImmediateSync?: boolean }
+  ): void {
+    const prev = this.activeContext
+    this.activeContext = context
+
+    if (!opts?.triggerImmediateSync) return
+
+    if (context.activeNav === 'project' && context.projectId) {
+      if (shouldRunOnDemandProjectSync(this.lastProjectSyncedAt.get(context.projectId), Date.now())) {
+        void this.syncProject(context.projectId)
+      }
+    } else if (context.activeNav !== 'project' && prev.activeNav !== context.activeNav) {
+      void this.syncScheduled({ reason: 'nav_switch' })
+    }
   }
 
   private async resolveToken(login: string, forceRefresh = false): Promise<string | null> {
@@ -187,90 +274,230 @@ export class RailSyncEngine {
   }
 
   async syncAll(): Promise<void> {
-    if (this.syncing) return
-    this.syncing = true
-    this.emitSnapshot()
+    if (this.fullSyncInFlight) return this.fullSyncInFlight
+    this.rateLimitBackoffUntil.clear()
 
-    try {
+    this.fullSyncInFlight = this.runTracked(async () => {
       await this.flushOutbox()
-
       const accounts = this.db.listAccounts().filter((a) => a.enabled)
       await Promise.all(
-        accounts.map(async (acc) => {
-          try {
-            await this.syncAccount(acc.login, acc.nodeId)
-            this.db.setAccountSyncState(acc.login, new Date().toISOString(), null)
-          } catch (err) {
-            this.db.setAccountSyncState(
-              acc.login,
-              null,
-              err instanceof Error ? err.message : String(err)
-            )
-          }
-        })
+        accounts.map((acc) =>
+          this.probeAccountMetadata(acc.login, acc.nodeId, {
+            forceAll: true,
+            forceRepos: true
+          })
+        )
       )
-    } finally {
-      this.syncing = false
-      this.emitSnapshot()
-    }
+    }).finally(() => {
+      this.fullSyncInFlight = null
+    })
+
+    return this.fullSyncInFlight
   }
 
-  private async syncAccount(login: string, existingNodeId: string): Promise<void> {
-    await this.withToken(login, async (token) => {
-      if (!existingNodeId) {
-        const viewer = await fetchViewer(token)
-        this.db.upsertAccount({
-          login: viewer.login,
-          nodeId: viewer.id,
-          avatarUrl: viewer.avatarUrl,
-          source: this.db.getPatToken(login) ? 'pat' : 'gh'
-        })
+  async syncStartup(): Promise<void> {
+    await this.runTracked(async () => {
+      await this.flushOutbox()
+      const accounts = this.db.listAccounts().filter((a) => a.enabled)
+      await Promise.all(
+        accounts.map((acc) =>
+          this.probeAccountMetadata(acc.login, acc.nodeId, {
+            includeUncached: true,
+            forceRepos: true
+          })
+        )
+      )
+    })
+  }
+
+  async syncScheduled(opts?: { reason?: 'timer' | 'focus' | 'nav_switch' }): Promise<void> {
+    const reason = opts?.reason ?? 'timer'
+    const now = Date.now()
+    if (reason === 'focus' && !shouldRunFocusSync(this.lastScheduledSyncAt, now)) {
+      return
+    }
+    this.lastScheduledSyncAt = now
+
+    await this.runTracked(async () => {
+      await this.flushOutbox()
+      const accounts = this.db.listAccounts().filter((a) => a.enabled)
+
+      if (this.activeContext.activeNav === 'project' && this.activeContext.projectId) {
+        const activeProjectId = this.activeContext.projectId
+        await this.syncProjectInternal(activeProjectId, { skipFlush: true })
+
+        await Promise.all(
+          accounts.map(async (acc) => {
+            if (this.isAccountBackedOff(acc.login)) return
+            const lastProbe = this.lastMetadataProbeAt.get(acc.login) ?? 0
+            if (Date.now() - lastProbe >= METADATA_PROBE_INTERVAL_MS) {
+              await this.probeAccountMetadata(acc.login, acc.nodeId, {
+                skipActiveProjectId: activeProjectId
+              })
+            }
+          })
+        )
+        return
       }
 
-      const [projects, repos] = await Promise.all([
-        fetchViewerProjects(token),
-        fetchViewerRepos(token, login)
-      ])
-
-      this.db.replaceAccountProjects(login, projects)
-      this.db.replaceAccountRepos(login, repos)
+      const inProgressIds = this.getInProgressProjectIds()
+      const cachedProjects = this.db.listProjects()
 
       await Promise.all(
-        projects.map(async (p) => {
-          const items = await fetchProjectItems(
-            token,
-            login,
-            p.id,
-            p.statusFieldId,
-            p.priorityFieldId
-          )
-          this.db.replaceProjectIssues(p.id, items)
+        accounts.map(async (acc) => {
+          if (this.isAccountBackedOff(acc.login)) return
+          const lastProbe = this.lastMetadataProbeAt.get(acc.login) ?? 0
+          if (reason === 'nav_switch' || Date.now() - lastProbe >= 30_000) {
+            await this.probeAccountMetadata(acc.login, acc.nodeId, {})
+          } else {
+            const activeForAccount = cachedProjects
+              .filter(
+                (p) => p.accountLogin === acc.login && !p.closed && inProgressIds.has(p.id)
+              )
+              .map((p) => p.id)
+            for (const pid of activeForAccount) {
+              if (this.isAccountBackedOff(acc.login)) break
+              await this.syncProjectInternal(pid, { skipFlush: true })
+            }
+          }
         })
       )
     })
   }
 
-  async syncProject(projectId: string): Promise<void> {
-    const project = this.db.listProjects().find((p) => p.id === projectId)
-    if (!project) return
-    this.syncing = true
-    this.emitSnapshot()
-    try {
-      await this.flushOutbox()
-      await this.withToken(project.accountLogin, async (token) => {
-        const items = await fetchProjectItems(
-          token,
-          project.accountLogin,
-          project.id,
-          project.statusFieldId,
-          project.priorityFieldId
-        )
-        this.db.replaceProjectIssues(project.id, items)
-      })
-    } finally {
-      this.syncing = false
-      this.emitSnapshot()
+  private async probeAccountMetadata(
+    login: string,
+    existingNodeId: string,
+    opts: {
+      forceAll?: boolean
+      includeUncached?: boolean
+      forceRepos?: boolean
+      skipActiveProjectId?: string | null
     }
+  ): Promise<void> {
+    if (!opts.forceAll && this.isAccountBackedOff(login)) return
+
+    const cachedProjectsById = new Map(
+      this.db
+        .listProjects()
+        .filter((p) => p.accountLogin === login)
+        .map((p) => [p.id, { updatedAt: p.updatedAt, itemCount: p.itemCount }])
+    )
+
+    try {
+      await this.withToken(login, async (token) => {
+        if (!existingNodeId) {
+          const viewer = await fetchViewer(token)
+          this.db.upsertAccount({
+            login: viewer.login,
+            nodeId: viewer.id,
+            avatarUrl: viewer.avatarUrl,
+            source: this.db.getPatToken(login) ? 'pat' : 'gh'
+          })
+        }
+
+        const projects = await fetchViewerProjects(token)
+        const now = Date.now()
+        if (
+          opts.forceRepos ||
+          now - (this.lastRepoSyncAt.get(login) ?? 0) >= REPO_REFRESH_INTERVAL_MS
+        ) {
+          const repos = await fetchViewerRepos(token, login)
+          this.db.replaceAccountRepos(login, repos)
+          this.lastRepoSyncAt.set(login, Date.now())
+        }
+
+        this.db.replaceAccountProjects(login, projects)
+        this.lastMetadataProbeAt.set(login, Date.now())
+
+        const targetIds = selectProjectsToRefreshAfterProbe({
+          incomingProjects: projects,
+          cachedProjectsById,
+          activeContext: this.activeContext,
+          inProgressProjectIds: this.getInProgressProjectIds(),
+          forceAll: opts.forceAll,
+          includeUncached: opts.includeUncached
+        })
+
+        let anyFailed = false
+        for (const pid of targetIds) {
+          if (opts.skipActiveProjectId && pid === opts.skipActiveProjectId) continue
+          if (!opts.forceAll && this.isAccountBackedOff(login)) break
+          const ok = await this.syncProjectInternal(pid, {
+            skipFlush: true,
+            force: opts.forceAll
+          })
+          if (!ok) anyFailed = true
+        }
+
+        if (!anyFailed && !this.isAccountBackedOff(login)) {
+          this.db.setAccountSyncState(login, new Date().toISOString(), null)
+        }
+      })
+    } catch (err) {
+      this.recordSyncError(login, err)
+    }
+  }
+
+  async syncProject(
+    projectId: string,
+    opts?: { skipFlush?: boolean; force?: boolean }
+  ): Promise<void> {
+    await this.syncProjectInternal(projectId, opts)
+  }
+
+  private async syncProjectInternal(
+    projectId: string,
+    opts?: { skipFlush?: boolean; force?: boolean }
+  ): Promise<boolean> {
+    const existing = this.inFlightProjectSyncs.get(projectId)
+    if (existing) {
+      await existing
+      return !this.isAccountBackedOff(
+        this.db.listProjects().find((p) => p.id === projectId)?.accountLogin ?? ''
+      )
+    }
+
+    const project = this.db.listProjects().find((p) => p.id === projectId)
+    if (!project) return true
+
+    const account = this.db.listAccounts().find((a) => a.login === project.accountLogin)
+    if (account && !account.enabled) return true
+
+    if (!opts?.force && this.isAccountBackedOff(project.accountLogin)) {
+      return false
+    }
+
+    let succeeded = false
+    const promise = this.runTracked(async () => {
+      try {
+        if (!opts?.skipFlush) {
+          await this.flushOutbox()
+        }
+        await this.withToken(project.accountLogin, async (token) => {
+          const items = await fetchProjectItems(
+            token,
+            project.accountLogin,
+            project.id,
+            project.statusFieldId,
+            project.priorityFieldId
+          )
+          this.db.replaceProjectIssues(project.id, items)
+        })
+        this.lastProjectSyncedAt.set(project.id, Date.now())
+        this.db.setAccountSyncState(project.accountLogin, new Date().toISOString(), null)
+        succeeded = true
+      } catch (err) {
+        this.recordSyncError(project.accountLogin, err)
+        succeeded = false
+      }
+    }).finally(() => {
+      this.inFlightProjectSyncs.delete(projectId)
+    })
+
+    this.inFlightProjectSyncs.set(projectId, promise)
+    await promise
+    return succeeded
   }
 
   async loadIssueComments(accountLogin: string, issueId: string): Promise<IssueActivityPayload> {

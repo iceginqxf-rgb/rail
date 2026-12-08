@@ -366,3 +366,10 @@ export interface OutboxRecord {
   attempts: number
   lastError: string | null
 }
+
+export type SyncNavMode = 'all_active' | 'in_progress' | 'project'
+
+export interface ActiveSyncContext {
+  activeNav: SyncNavMode
+  projectId: string | null
+}

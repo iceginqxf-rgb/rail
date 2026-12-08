@@ -4,6 +4,7 @@ import {
   extractCommentAgentSessions,
   type CommitAttributionSignal
 } from '../shared/agent-sessions'
+import { isRateLimitMessage } from '../shared/sync-policy'
 import type {
   AgentSession,
   ProjectField,
@@ -20,10 +21,18 @@ const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql'
 
 export class GitHubGraphQLError extends Error {
   status: number
-  constructor(message: string, status = 200) {
+  isRateLimit: boolean
+  rateLimitResetAt: number | null
+  constructor(
+    message: string,
+    status = 200,
+    opts?: { isRateLimit?: boolean; rateLimitResetAt?: number | null }
+  ) {
     super(message)
     this.name = 'GitHubGraphQLError'
     this.status = status
+    this.isRateLimit = Boolean(opts?.isRateLimit)
+    this.rateLimitResetAt = opts?.rateLimitResetAt ?? null
   }
 }
 
@@ -47,13 +56,21 @@ async function graphqlRequest<T>(
         body: JSON.stringify({ query, variables })
       })
 
+      const resetHeader = res.headers.get('x-ratelimit-reset')
+      const parsedReset = resetHeader ? Number(resetHeader) : NaN
+      const rateLimitResetAt = Number.isFinite(parsedReset) ? parsedReset : null
+
       if (!res.ok) {
         if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
           await new Promise((r) => setTimeout(r, 600))
           continue
         }
         const text = await res.text().catch(() => '')
-        throw new GitHubGraphQLError(`GitHub API HTTP ${res.status}: ${text}`, res.status)
+        const isRateLimit = isRateLimitMessage(text, res.status)
+        throw new GitHubGraphQLError(`GitHub API HTTP ${res.status}: ${text}`, res.status, {
+          isRateLimit,
+          rateLimitResetAt
+        })
       }
 
       const json = (await res.json()) as {
@@ -62,7 +79,10 @@ async function graphqlRequest<T>(
       }
 
       if (json.errors && json.errors.length > 0) {
-        throw new GitHubGraphQLError(json.errors.map((e) => e.message).join('; '), res.status)
+        const msg = json.errors.map((e) => e.message).join('; ')
+        const isRateLimit =
+          json.errors.some((e) => e.type === 'RATE_LIMIT') || isRateLimitMessage(msg, res.status)
+        throw new GitHubGraphQLError(msg, res.status, { isRateLimit, rateLimitResetAt })
       }
 
       if (!json.data) {

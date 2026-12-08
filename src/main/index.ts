@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type {
+  ActiveSyncContext,
   CreateIssueInput,
   CreateProjectInput,
   DockAttachInput,
@@ -58,7 +59,7 @@ function createWindow(): void {
   })
 
   mainWindow.on('focus', () => {
-    void syncEngine.syncAll()
+    void syncEngine.syncScheduled({ reason: 'focus' })
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -94,6 +95,14 @@ function registerIpc(): void {
     await syncEngine.syncProject(projectId)
     return syncEngine.getSnapshot()
   })
+
+  ipcMain.handle(
+    'rail:set-active-context',
+    (_e, context: ActiveSyncContext, triggerImmediateSync?: boolean) => {
+      syncEngine.setActiveContext(context, { triggerImmediateSync })
+      return true
+    }
+  )
 
   ipcMain.handle('rail:load-comments', async (_e, accountLogin: string, issueId: string) => {
     return await syncEngine.loadIssueComments(accountLogin, issueId)
@@ -287,7 +296,7 @@ void app.whenReady().then(async () => {
   registerIpc()
   createWindow()
 
-  void syncEngine.initAccounts().then(() => syncEngine.syncAll())
+  void syncEngine.initAccounts().then(() => syncEngine.syncStartup())
   syncEngine.startBackgroundSync()
 
   app.on('activate', () => {

@@ -115,6 +115,9 @@ export function IssueContextMenu({
               } else if (res.needsForce) {
                 selectIssue(issue.projectItemId)
                 showToast(t('toast.worktreeDirtyWarning', { count: res.dirtyCount ?? 1 }))
+              } else if (res.error) {
+                selectIssue(issue.projectItemId)
+                showToast(t('toast.worktreeRemoveFailed', { error: res.error }))
               }
             })
             onClose()

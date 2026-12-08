@@ -537,29 +537,78 @@ export function cleanupIssueWorktree(opts: {
     }
   }
 
-  const status = inspectWorktreeStatus(record)
-  if (status.exists && status.dirtyCount > 0 && !force) {
-    return {
-      removed: false,
-      needsForce: true,
-      dirtyCount: status.dirtyCount
-    }
-  }
-
   if (existsSync(record.worktreePath)) {
-    if (existsSync(record.localRepoPath)) {
-      const args = force
-        ? ['worktree', 'remove', '--force', record.worktreePath]
-        : ['worktree', 'remove', record.worktreePath]
-      const res = runGit(record.localRepoPath, args, 15000)
+    if (!existsSync(record.localRepoPath)) {
+      if (!force) {
+        return {
+          removed: false,
+          error:
+            'Original repository directory was moved or deleted; cannot verify git status safely. Restore the repository or remove the folder manually.'
+        }
+      }
+      rmSync(record.worktreePath, { recursive: true, force: true })
+      if (existsSync(record.worktreePath)) {
+        return {
+          removed: false,
+          error: `Failed to remove worktree directory: ${record.worktreePath}`
+        }
+      }
+    } else if (!force) {
+      if (!existsSync(join(record.worktreePath, '.git'))) {
+        return {
+          removed: false,
+          error: 'Unable to verify git worktree status; refusing to remove worktree without force.'
+        }
+      }
+      const statusRes = runGit(record.worktreePath, ['status', '--porcelain'])
+      if (!statusRes.ok) {
+        return {
+          removed: false,
+          error:
+            statusRes.stderr ||
+            'Unable to verify git worktree status; refusing to remove worktree without force.'
+        }
+      }
+      const dirtyCount = statusRes.stdout
+        ? statusRes.stdout.split('\n').filter((line) => line.trim().length > 0).length
+        : 0
+      if (dirtyCount > 0) {
+        return {
+          removed: false,
+          needsForce: true,
+          dirtyCount
+        }
+      }
+
+      const res = runGit(record.localRepoPath, ['worktree', 'remove', record.worktreePath], 15000)
+      if (!res.ok || existsSync(record.worktreePath)) {
+        return {
+          removed: false,
+          error:
+            res.stderr ||
+            'Git refused to remove worktree; directory, branch, and record were preserved.'
+        }
+      }
+    } else {
+      const res = runGit(
+        record.localRepoPath,
+        ['worktree', 'remove', '--force', record.worktreePath],
+        15000
+      )
       if (!res.ok && existsSync(record.worktreePath)) {
         rmSync(record.worktreePath, { recursive: true, force: true })
         runGit(record.localRepoPath, ['worktree', 'prune'])
       }
-    } else {
-      rmSync(record.worktreePath, { recursive: true, force: true })
+      if (existsSync(record.worktreePath)) {
+        return {
+          removed: false,
+          error: res.stderr || `Failed to force remove worktree directory: ${record.worktreePath}`
+        }
+      }
     }
-  } else if (existsSync(record.localRepoPath)) {
+  }
+
+  if (existsSync(record.localRepoPath)) {
     runGit(record.localRepoPath, ['worktree', 'prune'])
   }
 

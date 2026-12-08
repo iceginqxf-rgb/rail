@@ -650,6 +650,10 @@ export const MESSAGES = {
     zh: 'Worktree 存在 {count} 处未提交改动，请在详情页或设置中确认强制清理',
     en: 'Worktree has {count} uncommitted changes — confirm force cleanup in Issue Details or Settings'
   },
+  'toast.worktreeRemoveFailed': {
+    zh: '无法清理 Worktree（目录与分支已保留）：{error}',
+    en: 'Could not remove worktree (files & branch preserved): {error}'
+  },
   'toast.repoBound': {
     zh: '已绑定本地仓库目录：{path}',
     en: 'Bound local clone: {path}'

@@ -216,4 +216,121 @@ describe('worktree-dispatch integration', () => {
     expect(readFileSync(res.launcherPath, 'utf8')).toContain(res.command)
     expect(existsSync(join(homeDir, '.rail', 'worktrees'))).toBe(false)
   })
+
+  it('refuses non-force removal when git worktree remove fails (e.g. locked worktree)', () => {
+    db.setRepoLocalPath('acme/sample-repo', repoDir)
+    const dispatchRes = dispatchIssueToAgent(
+      db,
+      {
+        repoNameWithOwner: 'acme/sample-repo',
+        issueId: 'I_17',
+        issueNumber: 17,
+        issueTitle: 'Locked worktree test',
+        issueUrl: 'https://github.com/acme/sample-repo/issues/17',
+        agentCli: 'claude',
+        terminalApp: 'terminal',
+        prompt: 'Work on #17'
+      },
+      { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+    )
+
+    git(repoDir, ['worktree', 'lock', dispatchRes.worktree.worktreePath])
+
+    const worktreesRoot = join(homeDir, '.rail', 'worktrees')
+    const dispatchDir = join(homeDir, '.rail', 'dispatch')
+    const refused = cleanupIssueWorktree({
+      record: dispatchRes.worktree,
+      force: false,
+      deleteBranch: true,
+      worktreesRoot,
+      dispatchDir
+    })
+
+    expect(refused.removed).toBe(false)
+    expect(refused.error).toBeTruthy()
+    expect(existsSync(dispatchRes.worktree.worktreePath)).toBe(true)
+    expect(existsSync(dispatchRes.launcherPath)).toBe(true)
+    expect(git(repoDir, ['branch', '--list', 'rail/issue-17'])).toContain('rail/issue-17')
+  })
+
+  it('refuses non-force removal when primary repo directory is missing or moved', () => {
+    db.setRepoLocalPath('acme/sample-repo', repoDir)
+    const dispatchRes = dispatchIssueToAgent(
+      db,
+      {
+        repoNameWithOwner: 'acme/sample-repo',
+        issueId: 'I_18',
+        issueNumber: 18,
+        issueTitle: 'Missing primary repo test',
+        issueUrl: 'https://github.com/acme/sample-repo/issues/18',
+        agentCli: 'claude',
+        terminalApp: 'terminal',
+        prompt: 'Work on #18'
+      },
+      { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+    )
+
+    const uncommittedFile = join(dispatchRes.worktree.worktreePath, 'uncommitted-notes.txt')
+    writeFileSync(uncommittedFile, 'must not lose this\n', 'utf8')
+    rmSync(repoDir, { recursive: true, force: true })
+
+    const worktreesRoot = join(homeDir, '.rail', 'worktrees')
+    const dispatchDir = join(homeDir, '.rail', 'dispatch')
+    const refused = cleanupIssueWorktree({
+      record: dispatchRes.worktree,
+      force: false,
+      worktreesRoot,
+      dispatchDir
+    })
+
+    expect(refused.removed).toBe(false)
+    expect(refused.error).toBeTruthy()
+    expect(existsSync(uncommittedFile)).toBe(true)
+    expect(existsSync(dispatchRes.launcherPath)).toBe(true)
+
+    const forced = cleanupIssueWorktree({
+      record: dispatchRes.worktree,
+      force: true,
+      worktreesRoot,
+      dispatchDir
+    })
+    expect(forced.removed).toBe(true)
+    expect(existsSync(dispatchRes.worktree.worktreePath)).toBe(false)
+  })
+
+  it('refuses non-force removal when git status fails inside corrupted worktree', () => {
+    db.setRepoLocalPath('acme/sample-repo', repoDir)
+    const dispatchRes = dispatchIssueToAgent(
+      db,
+      {
+        repoNameWithOwner: 'acme/sample-repo',
+        issueId: 'I_19',
+        issueNumber: 19,
+        issueTitle: 'Corrupted gitdir test',
+        issueUrl: 'https://github.com/acme/sample-repo/issues/19',
+        agentCli: 'claude',
+        terminalApp: 'terminal',
+        prompt: 'Work on #19'
+      },
+      { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+    )
+
+    const uncommittedFile = join(dispatchRes.worktree.worktreePath, 'wip-important.txt')
+    writeFileSync(uncommittedFile, 'keep me safe\n', 'utf8')
+    writeFileSync(join(dispatchRes.worktree.worktreePath, '.git'), 'gitdir: /nonexistent/gitdir\n', 'utf8')
+
+    const worktreesRoot = join(homeDir, '.rail', 'worktrees')
+    const dispatchDir = join(homeDir, '.rail', 'dispatch')
+    const refused = cleanupIssueWorktree({
+      record: dispatchRes.worktree,
+      force: false,
+      worktreesRoot,
+      dispatchDir
+    })
+
+    expect(refused.removed).toBe(false)
+    expect(refused.error).toBeTruthy()
+    expect(existsSync(uncommittedFile)).toBe(true)
+    expect(existsSync(dispatchRes.launcherPath)).toBe(true)
+  })
 })

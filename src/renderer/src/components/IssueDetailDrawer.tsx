@@ -147,6 +147,7 @@ export function IssueDetailDrawer({
   const [subIssuePopoverAnchor, setSubIssuePopoverAnchor] = useState<DOMRect | null>(null)
   const [wtBusy, setWtBusy] = useState(false)
   const [wtForceDirtyCount, setWtForceDirtyCount] = useState<number | null>(null)
+  const [wtError, setWtError] = useState<string | null>(null)
   const [wtDeleteBranch, setWtDeleteBranch] = useState(false)
   const hoverTimerRef = useRef<number | null>(null)
   const statusBtnRef = useRef<HTMLButtonElement>(null)
@@ -194,6 +195,7 @@ export function IssueDetailDrawer({
     setPrErrorById({})
     setWtBusy(false)
     setWtForceDirtyCount(null)
+    setWtError(null)
     setWtDeleteBranch(false)
     clearStatusHover()
   }, [issue.projectItemId, issue.title, issue.body])
@@ -325,6 +327,7 @@ export function IssueDetailDrawer({
   const handleCleanupWorktree = async (force = false): Promise<void> => {
     if (!issueWorktree) return
     setWtBusy(true)
+    setWtError(null)
     try {
       const res = await removeWorktree({
         repoNameWithOwner: issueWorktree.repoNameWithOwner,
@@ -334,9 +337,14 @@ export function IssueDetailDrawer({
       })
       if (res.removed) {
         setWtForceDirtyCount(null)
+        setWtError(null)
         showToast(t('toast.worktreeCleaned', { number: issueWorktree.issueNumber }))
       } else if (res.needsForce) {
         setWtForceDirtyCount(res.dirtyCount ?? 1)
+        setWtError(null)
+      } else if (res.error) {
+        setWtError(res.error)
+        showToast(t('toast.worktreeRemoveFailed', { error: res.error }))
       }
     } finally {
       setWtBusy(false)
@@ -815,6 +823,16 @@ export function IssueDetailDrawer({
                   {shouldHighlightCleanup && (
                     <div className="text-[length:var(--fs-xs)] text-emerald-600 dark:text-emerald-400">
                       {t('drawer.worktreeMergeReady')}
+                    </div>
+                  )}
+                  {wtForceDirtyCount !== null && (
+                    <div className="text-[length:var(--fs-xs)] leading-snug text-amber-600 dark:text-amber-400">
+                      {t('drawer.confirmForceHint', { count: wtForceDirtyCount })}
+                    </div>
+                  )}
+                  {wtError && (
+                    <div className="text-[length:var(--fs-xs)] leading-snug text-red-500 break-words">
+                      {wtError}
                     </div>
                   )}
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1876,6 +1894,12 @@ export function IssueDetailDrawer({
                   {wtForceDirtyCount !== null && (
                     <div className="text-[length:var(--fs-xs)] leading-snug text-amber-600 dark:text-amber-400">
                       {t('drawer.confirmForceHint', { count: wtForceDirtyCount })}
+                    </div>
+                  )}
+
+                  {wtError && (
+                    <div className="text-[length:var(--fs-xs)] leading-snug text-red-500 break-words">
+                      {wtError}
                     </div>
                   )}
 

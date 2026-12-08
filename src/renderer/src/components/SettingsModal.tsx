@@ -60,6 +60,7 @@ export function SettingsModal({
   const [railSkillStatus, setRailSkillStatus] = useState<RailSkillStatus | null>(null)
   const [railSkillBusy, setRailSkillBusy] = useState(false)
   const [wtForceByKey, setWtForceByKey] = useState<Record<string, number>>({})
+  const [wtErrorByKey, setWtErrorByKey] = useState<Record<string, string>>({})
   const [wtBusyKey, setWtBusyKey] = useState<string | null>(null)
 
   useEffect(() => {
@@ -988,6 +989,7 @@ export function SettingsModal({
                         const key = makeWorktreeKey(wt.repoNameWithOwner, wt.issueNumber)
                         const status = worktreeStatusByKey[key]
                         const dirtyForceCount = wtForceByKey[key]
+                        const wtError = wtErrorByKey[key]
                         const busy = wtBusyKey === key
                         return (
                           <div
@@ -1031,6 +1033,12 @@ export function SettingsModal({
                               </div>
                             )}
 
+                            {wtError && (
+                              <div className="text-[length:var(--fs-xs)] text-red-500 break-words">
+                                {wtError}
+                              </div>
+                            )}
+
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                               <button
                                 type="button"
@@ -1053,6 +1061,11 @@ export function SettingsModal({
                                 disabled={busy}
                                 onClick={() => {
                                   setWtBusyKey(key)
+                                  setWtErrorByKey((prev) => {
+                                    const next = { ...prev }
+                                    delete next[key]
+                                    return next
+                                  })
                                   void removeWorktree({
                                     repoNameWithOwner: wt.repoNameWithOwner,
                                     issueNumber: wt.issueNumber,
@@ -1065,6 +1078,11 @@ export function SettingsModal({
                                           delete next[key]
                                           return next
                                         })
+                                        setWtErrorByKey((prev) => {
+                                          const next = { ...prev }
+                                          delete next[key]
+                                          return next
+                                        })
                                         showToast(
                                           t('toast.worktreeCleaned', { number: wt.issueNumber })
                                         )
@@ -1073,6 +1091,14 @@ export function SettingsModal({
                                           ...prev,
                                           [key]: res.dirtyCount ?? 1
                                         }))
+                                      } else if (res.error) {
+                                        setWtErrorByKey((prev) => ({
+                                          ...prev,
+                                          [key]: res.error!
+                                        }))
+                                        showToast(
+                                          t('toast.worktreeRemoveFailed', { error: res.error })
+                                        )
                                       }
                                     })
                                     .finally(() => setWtBusyKey(null))

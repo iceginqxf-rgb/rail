@@ -1,4 +1,7 @@
 import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   buildAgentLaunchLines,
@@ -141,5 +144,69 @@ describe('agent-dispatch helpers', () => {
     })
     expect(term).toContain('tell application "Terminal"')
     expect(term).toContain('do script')
+  })
+
+  it('auto-applies macOS system proxy when unset and supports retry on install failure', () => {
+    const script = renderAgentInstallScript({ agentCli: 'droid' })
+    expect(script).toContain('apply_macos_system_proxy')
+    expect(script).toContain('scutil --proxy')
+    expect(script).toContain('no_proxy')
+    expect(script).toContain('[Enter/r] Retry  [q] Shell only:')
+
+    const fnStart = script.indexOf('apply_macos_system_proxy() {')
+    const fnEnd = script.indexOf('\nprintf "\\n=== Rail: Install')
+    expect(fnStart).toBeGreaterThan(-1)
+    expect(fnEnd).toBeGreaterThan(fnStart)
+    const proxyFn = script.slice(fnStart, fnEnd)
+
+    const tmp = mkdtempSync(join(tmpdir(), 'rail-proxy-test-'))
+    try {
+      const mockScutil = join(tmp, 'scutil')
+      writeFileSync(
+        mockScutil,
+        [
+          '#!/bin/sh',
+          'cat <<\'EOF\'',
+          '<dictionary> {',
+          '  HTTPEnable : 1',
+          '  HTTPPort : 18080',
+          '  HTTPProxy : 127.0.0.1',
+          '  HTTPSEnable : 1',
+          '  HTTPSPort : 18080',
+          '  HTTPSProxy : 127.0.0.1',
+          '}',
+          'EOF'
+        ].join('\n'),
+        { mode: 0o755 }
+      )
+
+      const appliedOut = execFileSync(
+        '/bin/bash',
+        [
+          '-c',
+          `${proxyFn}\napply_macos_system_proxy\nprintf "http=%s|https=%s|no=%s" "$http_proxy" "$https_proxy" "$no_proxy"`
+        ],
+        {
+          encoding: 'utf8',
+          env: { PATH: `${tmp}:/usr/bin:/bin` }
+        }
+      )
+      expect(appliedOut).toContain('http=http://127.0.0.1:18080|https=http://127.0.0.1:18080|no=localhost,127.0.0.1,::1')
+
+      const preservedOut = execFileSync(
+        '/bin/bash',
+        [
+          '-c',
+          `${proxyFn}\napply_macos_system_proxy\nprintf "http=%s|https=%s" "\${http_proxy:-}" "$https_proxy"`
+        ],
+        {
+          encoding: 'utf8',
+          env: { PATH: `${tmp}:/usr/bin:/bin`, https_proxy: 'http://127.0.0.1:19090' }
+        }
+      )
+      expect(preservedOut).toBe('http=|https=http://127.0.0.1:19090')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
   })
 })

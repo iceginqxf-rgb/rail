@@ -21,6 +21,7 @@ import type {
   ProjectWorkflowSyncStatus,
   RailComment,
   RailIssue,
+  RailSkillStatus,
   RailSnapshot,
   RemoveWorktreeInput,
   RemoveWorktreeResult,
@@ -88,6 +89,9 @@ export interface RailApi {
   getGhShimStatus: () => Promise<GhShimStatus>
   installGhShim: () => Promise<GhShimStatus>
   uninstallGhShim: () => Promise<GhShimStatus>
+  getRailSkillStatus: () => Promise<RailSkillStatus>
+  syncRailSkill: () => Promise<RailSkillStatus>
+  uninstallRailSkill: () => Promise<RailSkillStatus>
   getDispatchEnvironment: (forceRefresh?: boolean) => Promise<DispatchEnvironment>
   installAgentCli: (input: InstallAgentCliInput) => Promise<InstallAgentCliResult>
   pickLocalRepoDir: (
@@ -176,6 +180,9 @@ const api: RailApi = {
   getGhShimStatus: () => ipcRenderer.invoke('rail:get-gh-shim-status'),
   installGhShim: () => ipcRenderer.invoke('rail:install-gh-shim'),
   uninstallGhShim: () => ipcRenderer.invoke('rail:uninstall-gh-shim'),
+  getRailSkillStatus: () => ipcRenderer.invoke('rail:get-skill-status'),
+  syncRailSkill: () => ipcRenderer.invoke('rail:sync-skill'),
+  uninstallRailSkill: () => ipcRenderer.invoke('rail:uninstall-skill'),
   getDispatchEnvironment: (forceRefresh) =>
     ipcRenderer.invoke('rail:get-dispatch-env', forceRefresh),
   installAgentCli: (input) => ipcRenderer.invoke('rail:install-agent-cli', input),

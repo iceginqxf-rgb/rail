@@ -25,6 +25,7 @@ import type {
 } from '../shared/types'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
+import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
 import { RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
 import {
@@ -279,6 +280,25 @@ function registerIpc(): void {
   ipcMain.handle('rail:get-gh-shim-status', () => getGhShimStatus())
   ipcMain.handle('rail:install-gh-shim', () => installGhShim())
   ipcMain.handle('rail:uninstall-gh-shim', () => uninstallGhShim())
+
+  ipcMain.handle('rail:get-skill-status', () => {
+    const installedClis = detectDispatchEnvironment()
+      .agents.filter((a) => a.installed)
+      .map((a) => a.id)
+    return getRailSkillStatus({ installedClis })
+  })
+  ipcMain.handle('rail:sync-skill', () => {
+    const installedClis = detectDispatchEnvironment()
+      .agents.filter((a) => a.installed)
+      .map((a) => a.id)
+    return syncRailSkill({ installedClis })
+  })
+  ipcMain.handle('rail:uninstall-skill', () => {
+    const installedClis = detectDispatchEnvironment()
+      .agents.filter((a) => a.installed)
+      .map((a) => a.id)
+    return uninstallRailSkill({ installedClis })
+  })
 
   // ---- Issue Worktree & Coding Agent TUI Dispatch ----
   ipcMain.handle('rail:get-dispatch-env', (_e, forceRefresh?: boolean) =>

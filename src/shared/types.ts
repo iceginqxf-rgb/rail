@@ -216,6 +216,24 @@ export interface GhShimStatus {
   error?: string
 }
 
+export interface RailSkillTargetStatus {
+  id: string
+  label: string
+  path: string
+  linked: boolean
+  managed: boolean
+}
+
+export interface RailSkillStatus {
+  supported: boolean
+  bundledAvailable: boolean
+  installed: boolean
+  upToDate: boolean
+  canonicalPath: string
+  targets: RailSkillTargetStatus[]
+  error?: string
+}
+
 export interface RailIssue {
   projectItemId: string
   issueId: string

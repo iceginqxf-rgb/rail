@@ -12,6 +12,7 @@ import type {
   DispatchTerminalId,
   FontSizePreference,
   GhShimStatus,
+  RailSkillStatus,
   ThemePreference
 } from '../../../shared/types'
 import { useI18n, type LanguagePreference } from '../i18n'
@@ -56,6 +57,8 @@ export function SettingsModal({
   const [addingPat, setAddingPat] = useState(false)
   const [ghShimStatus, setGhShimStatus] = useState<GhShimStatus | null>(null)
   const [ghShimBusy, setGhShimBusy] = useState(false)
+  const [railSkillStatus, setRailSkillStatus] = useState<RailSkillStatus | null>(null)
+  const [railSkillBusy, setRailSkillBusy] = useState(false)
   const [wtForceByKey, setWtForceByKey] = useState<Record<string, number>>({})
   const [wtBusyKey, setWtBusyKey] = useState<string | null>(null)
 
@@ -66,6 +69,14 @@ export function SettingsModal({
       .getGhShimStatus()
       .then((st) => {
         if (!cancelled) setGhShimStatus(st)
+      })
+      .catch(() => {
+        // ignore if unsupported
+      })
+    void window.rail
+      .getRailSkillStatus()
+      .then((st) => {
+        if (!cancelled) setRailSkillStatus(st)
       })
       .catch(() => {
         // ignore if unsupported
@@ -96,6 +107,32 @@ export function SettingsModal({
       setGhShimStatus(next)
     } finally {
       setGhShimBusy(false)
+    }
+  }
+
+  const handleSyncRailSkill = async (): Promise<void> => {
+    setRailSkillBusy(true)
+    try {
+      const next = await window.rail.syncRailSkill()
+      setRailSkillStatus(next)
+      if (!next.error) {
+        showToast(t('toast.railSkillSynced'))
+      }
+    } finally {
+      setRailSkillBusy(false)
+    }
+  }
+
+  const handleUninstallRailSkill = async (): Promise<void> => {
+    setRailSkillBusy(true)
+    try {
+      const next = await window.rail.uninstallRailSkill()
+      setRailSkillStatus(next)
+      if (!next.error) {
+        showToast(t('toast.railSkillUninstalled'))
+      }
+    } finally {
+      setRailSkillBusy(false)
     }
   }
 
@@ -842,6 +879,87 @@ export function SettingsModal({
                       ))}
                     </select>
                   </div>
+
+                  {railSkillStatus?.supported && (
+                    <div
+                      className={`py-3.5 flex ${
+                        compact
+                          ? 'flex-col items-stretch gap-2.5'
+                          : 'py-4 items-center justify-between gap-4'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
+                          {t('settings.railSkillTitle')}
+                        </div>
+                        <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
+                          {t('settings.railSkillDesc')}
+                        </div>
+                        {railSkillStatus.targets.length > 0 && (
+                          <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] mt-1 truncate">
+                            {t('settings.railSkillTargetsHint', {
+                              linked: railSkillStatus.targets.filter((tg) => tg.linked).length,
+                              total: railSkillStatus.targets.length,
+                              targets: railSkillStatus.targets
+                                .filter((tg) => tg.linked)
+                                .map((tg) => tg.label)
+                                .join(' · ') || '—'
+                            })}
+                          </div>
+                        )}
+                        {railSkillStatus.error && (
+                          <div className="text-[length:var(--fs-xs)] text-red-500 mt-1">
+                            {railSkillStatus.error}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {railSkillStatus.upToDate ? (
+                          <>
+                            <span className="px-1.5 py-[2px] rounded-[5px] bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[10.5px] font-medium">
+                              {t('settings.railSkillSyncedBadge')}
+                            </span>
+                            {railSkillStatus.targets.some((tg) => tg.managed) && (
+                              <button
+                                type="button"
+                                disabled={railSkillBusy}
+                                onClick={() => void handleUninstallRailSkill()}
+                                className="h-[28px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] disabled:opacity-50 transition-colors"
+                              >
+                                {t('settings.railSkillUninstallBtn')}
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={railSkillBusy || !railSkillStatus.bundledAvailable}
+                              onClick={() => void handleSyncRailSkill()}
+                              className="h-[28px] px-2.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium disabled:opacity-50 transition-colors"
+                            >
+                              {railSkillBusy
+                                ? t('settings.railSkillWorking')
+                                : railSkillStatus.installed
+                                  ? t('settings.railSkillUpdateBtn')
+                                  : t('settings.railSkillSyncBtn')}
+                            </button>
+                            {railSkillStatus.targets.some((tg) => tg.managed) && (
+                              <button
+                                type="button"
+                                disabled={railSkillBusy}
+                                onClick={() => void handleUninstallRailSkill()}
+                                className="h-[28px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] disabled:opacity-50 transition-colors"
+                              >
+                                {t('settings.railSkillUninstallBtn')}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Active Isolated Worktrees */}

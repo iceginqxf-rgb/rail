@@ -634,6 +634,14 @@ export const MESSAGES = {
     zh: '{agent} 已安装可用，现在可以直接派发',
     en: '{agent} is now installed and ready to dispatch'
   },
+  'toast.railSkillSynced': {
+    zh: '已同步 rail-kanban 技能至本机 Agent 目录',
+    en: 'Synced rail-kanban skill to local Agent directories'
+  },
+  'toast.railSkillUninstalled': {
+    zh: '已卸载 Rail 托管的 rail-kanban 技能链接',
+    en: 'Removed Rail-managed rail-kanban skill links'
+  },
   'toast.worktreeCleaned': {
     zh: '已清理 #{number} 的隔离 Worktree',
     en: 'Cleaned up worktree for #{number}'
@@ -699,8 +707,8 @@ export const MESSAGES = {
   },
   'dispatch.installConfirmTitle': { zh: '安装 {agent}', en: 'Install {agent}' },
   'dispatch.installConfirmDesc': {
-    zh: '将在 {terminal} 中打开独立终端执行官方安装命令。此操作仅安装 CLI，不会创建 Worktree 或派发当前任务。',
-    en: 'Opens a separate tab in {terminal} to run the official installer. This only installs the CLI and will not create a worktree or dispatch this issue.'
+    zh: '将在 {terminal} 中打开独立终端执行官方安装命令，并自动同步内置 rail-kanban 技能。此操作仅安装 CLI，不会创建 Worktree 或派发当前任务。',
+    en: 'Opens a separate tab in {terminal} to run the official installer and automatically syncs the built-in rail-kanban skill. This will not create a worktree or dispatch this issue.'
   },
   'dispatch.installCommandLabel': { zh: '官方安装命令', en: 'Official install command' },
   'dispatch.installCopyCmd': { zh: '复制命令', en: 'Copy' },
@@ -770,6 +778,23 @@ export const MESSAGES = {
     zh: '支持 Ghostty、iTerm2、Warp 与 macOS Terminal',
     en: 'Supports Ghostty, iTerm2, Warp, and macOS Terminal'
   },
+  'settings.railSkillTitle': {
+    zh: 'rail-kanban Agent 技能',
+    en: 'Built-in rail-kanban Skill'
+  },
+  'settings.railSkillDesc': {
+    zh: '自动同步内置 rail-kanban 技能到 ~/.agents/skills 及已安装 Agent CLI 的技能目录，让派发的 Agent 按看板流程建分支、更新徽章并提 PR。',
+    en: 'Syncs the bundled rail-kanban skill to ~/.agents/skills and detected Agent CLI skill directories so dispatched agents follow your board workflow.'
+  },
+  'settings.railSkillTargetsHint': {
+    zh: '已连接 {linked}/{total} 个目录：{targets}',
+    en: 'Linked {linked}/{total} directories: {targets}'
+  },
+  'settings.railSkillSyncBtn': { zh: '一键同步', en: 'Sync skill' },
+  'settings.railSkillUpdateBtn': { zh: '更新同步', en: 'Update sync' },
+  'settings.railSkillSyncedBadge': { zh: '已同步', en: 'Synced' },
+  'settings.railSkillUninstallBtn': { zh: '卸载', en: 'Uninstall' },
+  'settings.railSkillWorking': { zh: '同步中...', en: 'Syncing...' },
   'settings.autoDetectOption': { zh: '自动选择已安装', en: 'Auto-detect installed' },
   'settings.worktreesSectionTitle': {
     zh: '活跃隔离 Worktree（~/.rail/worktrees）',

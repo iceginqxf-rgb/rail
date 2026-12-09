@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import {
+  checkWorktreeSafeForAutoCleanup,
   cleanupCompletedWorktrees,
   cleanupIssueWorktree,
   DEFAULT_AUTO_CLEANUP_GRACE_MS,
@@ -13,6 +14,9 @@ import {
   ensureIssueWorktree,
   inspectWorktreeStatus,
   installAgentCli,
+  preflightIssueWorktree,
+  setWorktreeLockState,
+  syncWorktreeLocksForIssues,
   validateLocalGitRepo
 } from '../src/main/worktree-dispatch'
 import type { RailIssue } from '../src/shared/types'
@@ -484,5 +488,221 @@ describe('worktree-dispatch integration', () => {
     expect(mergeGc.removedNumbers).toEqual([23])
     expect(existsSync(wt23.worktreePath)).toBe(false)
     expect(db.listIssueWorktrees().map((w) => w.issueNumber).sort()).toEqual([21, 22, 24])
+  })
+
+  it('protects locked or ahead worktrees on manual cleanup and computes ahead/behind preflight status', () => {
+    const bareRemote = join(tmpRoot, 'remote-guard.git')
+    execFileSync('git', ['init', '--bare', bareRemote], { encoding: 'utf8' })
+    git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
+    git(repoDir, ['push', '-u', 'origin', 'main'])
+
+    db.setRepoLocalPath('acme/guard-repo', repoDir)
+    const dispatchRes = dispatchIssueToAgent(
+      db,
+      {
+        repoNameWithOwner: 'acme/guard-repo',
+        issueId: 'I_31',
+        issueNumber: 31,
+        issueTitle: 'Dependency guard',
+        issueUrl: 'https://github.com/acme/guard-repo/issues/31',
+        agentCli: 'claude',
+        terminalApp: 'terminal',
+        prompt: 'Implement guard'
+      },
+      { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+    )
+
+    // Create a local unpushed commit without tracking upstream -> aheadCount should be 1
+    writeFileSync(join(dispatchRes.worktree.worktreePath, 'local.txt'), 'unpushed\n', 'utf8')
+    git(dispatchRes.worktree.worktreePath, ['add', 'local.txt'])
+    git(dispatchRes.worktree.worktreePath, ['commit', '-m', 'Local commit'])
+
+    // Advance origin/main by 1 commit -> behindCount should be 1 when inspected with fetchOrigin
+    const pusherDir = join(tmpRoot, 'pusher')
+    execFileSync('git', ['clone', bareRemote, pusherDir], { encoding: 'utf8' })
+    git(pusherDir, ['config', 'user.email', 'test@example.com'])
+    git(pusherDir, ['config', 'user.name', 'Test User'])
+    writeFileSync(join(pusherDir, 'upstream.txt'), 'upstream\n', 'utf8')
+    git(pusherDir, ['add', 'upstream.txt'])
+    git(pusherDir, ['commit', '-m', 'Upstream commit'])
+    git(pusherDir, ['push', 'origin', 'main'])
+
+    const inspected = inspectWorktreeStatus(dispatchRes.worktree, { fetchOrigin: true })
+    expect(inspected.aheadCount).toBe(1)
+    expect(inspected.behindCount).toBe(1)
+    expect(inspected.baseRef).toBe('origin/main')
+    expect(inspected.locked).toBe(false)
+
+    // Non-force manual cleanup refuses removal due to unpushed commit (aheadCount > 0)
+    const worktreesRoot = join(homeDir, '.rail', 'worktrees')
+    const dispatchDir = join(homeDir, '.rail', 'dispatch')
+    const refusedAhead = cleanupIssueWorktree({
+      record: dispatchRes.worktree,
+      force: false,
+      worktreesRoot,
+      dispatchDir
+    })
+    expect(refusedAhead.removed).toBe(false)
+    expect(refusedAhead.needsForce).toBe(true)
+    expect(refusedAhead.aheadCount).toBe(1)
+
+    // Freeze / lock worktree -> git porcelain shows locked and auto-cleanup skips
+    const lockRes = setWorktreeLockState(dispatchRes.worktree, true, 'manual')
+    expect(lockRes.ok).toBe(true)
+    expect(lockRes.locked).toBe(true)
+    db.setIssueWorktreeLock('acme/guard-repo', 31, true, 'manual')
+    const lockedRecord = db.getIssueWorktree('acme/guard-repo', 31)!
+    expect(inspectWorktreeStatus(lockedRecord).locked).toBe(true)
+
+    const autoCheck = checkWorktreeSafeForAutoCleanup(lockedRecord, {
+      worktreesRoot,
+      minAgeMs: 0,
+      nowMs: Date.now() + 10_000
+    })
+    expect(autoCheck.safe).toBe(false)
+    expect(autoCheck.reason).toBe('locked')
+
+    const refusedLocked = cleanupIssueWorktree({
+      record: lockedRecord,
+      force: false,
+      worktreesRoot,
+      dispatchDir
+    })
+    expect(refusedLocked.removed).toBe(false)
+    expect(refusedLocked.needsForce).toBe(true)
+    expect(refusedLocked.isLocked).toBe(true)
+
+    // Force remove unlocks and removes cleanly
+    const forced = cleanupIssueWorktree({
+      record: lockedRecord,
+      force: true,
+      deleteBranch: true,
+      worktreesRoot,
+      dispatchDir
+    })
+    expect(forced.removed).toBe(true)
+    expect(existsSync(lockedRecord.worktreePath)).toBe(false)
+  })
+
+  it('auto-locks blocked worktrees via syncWorktreeLocksForIssues, preserves manual locks, and populates preflight', () => {
+    const bareRemote = join(tmpRoot, 'remote-dep.git')
+    execFileSync('git', ['init', '--bare', bareRemote], { encoding: 'utf8' })
+    git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
+    git(repoDir, ['push', '-u', 'origin', 'main'])
+
+    db.upsertAccount({
+      login: 'alice',
+      nodeId: 'U_1',
+      avatarUrl: '',
+      source: 'gh'
+    })
+    db.replaceAccountProjects('alice', [
+      {
+        id: 'PVT_1',
+        number: 1,
+        title: 'Sample',
+        shortDescription: '',
+        url: 'https://github.com/users/alice/projects/1',
+        closed: false,
+        statusFieldId: null,
+        priorityFieldId: null,
+        updatedAt: '2026-12-08T00:00:00Z',
+        fields: []
+      }
+    ])
+
+    const makeIssue = (num: number, opts?: Partial<RailIssue>): RailIssue => ({
+      projectItemId: `PVTI_${num}`,
+      issueId: `I_${num}`,
+      projectId: 'PVT_1',
+      accountLogin: 'alice',
+      repoId: 'R_1',
+      repoNameWithOwner: 'acme/dep-repo',
+      number: num,
+      title: `Issue ${num}`,
+      body: '',
+      url: `https://github.com/acme/dep-repo/issues/${num}`,
+      state: 'OPEN',
+      stateReason: null,
+      statusOptionId: null,
+      statusName: 'In Progress',
+      priorityOptionId: null,
+      priorityName: null,
+      parentIssueId: null,
+      subIssuesTotal: 0,
+      subIssuesCompleted: 0,
+      commentsCount: 0,
+      labelsJson: '[]',
+      assigneesJson: '[]',
+      agentSessionsJson: '[]',
+      blockedByJson: '[]',
+      updatedAt: '2026-12-08T00:00:00Z',
+      pendingSync: false,
+      ...opts
+    })
+
+    const blockerOpen = makeIssue(50)
+    const blockedIssue = makeIssue(51, {
+      blockedByJson: JSON.stringify([
+        {
+          id: 'I_50',
+          number: 50,
+          title: 'Prerequisite task',
+          state: 'OPEN',
+          url: 'https://github.com/acme/dep-repo/issues/50',
+          repoNameWithOwner: 'acme/dep-repo'
+        }
+      ]),
+      agentSessionsJson: JSON.stringify([
+        { provider: 'claude', label: 'Claude', status: 'running', source: 'comment' }
+      ])
+    })
+    const manualLockedIssue = makeIssue(52)
+
+    db.replaceProjectIssues('PVT_1', [blockerOpen, blockedIssue, manualLockedIssue])
+    db.setRepoLocalPath('acme/dep-repo', repoDir)
+
+    for (const iss of [blockedIssue, manualLockedIssue]) {
+      dispatchIssueToAgent(
+        db,
+        {
+          repoNameWithOwner: iss.repoNameWithOwner,
+          issueId: iss.issueId,
+          issueNumber: iss.number,
+          issueTitle: iss.title,
+          issueUrl: iss.url,
+          agentCli: 'claude',
+          terminalApp: 'terminal',
+          prompt: `Work #${iss.number}`
+        },
+        { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+      )
+    }
+
+    // Apply manual lock on #52
+    const wt52 = db.getIssueWorktree('acme/dep-repo', 52)!
+    setWorktreeLockState(wt52, true, 'manual')
+    db.setIssueWorktreeLock('acme/dep-repo', 52, true, 'manual')
+
+    // First sync locks #51 automatically due to open blocker #50
+    const pass1 = syncWorktreeLocksForIssues(db, db.listIssues())
+    expect(pass1.lockedNumbers).toEqual([51])
+    expect(db.getIssueWorktree('acme/dep-repo', 51)?.locked).toBe(true)
+    expect(db.getIssueWorktree('acme/dep-repo', 51)?.lockReason).toBe('Blocked by #50')
+
+    // Preflight on #51 reports locked state + running session count
+    const pre = preflightIssueWorktree(db, 'acme/dep-repo', 51, { fetchOrigin: false })
+    expect(pre.exists).toBe(true)
+    expect(pre.locked).toBe(true)
+    expect(pre.lockReason).toBe('Blocked by #50')
+    expect(pre.runningSessionsCount).toBe(1)
+
+    // Close blocker #50 locally -> second sync auto-unlocks #51, while keeping manual lock #52
+    const blockerClosed = makeIssue(50, { state: 'CLOSED', statusName: 'Done' })
+    db.replaceProjectIssues('PVT_1', [blockerClosed, blockedIssue, manualLockedIssue])
+    const pass2 = syncWorktreeLocksForIssues(db, db.listIssues())
+    expect(pass2.unlockedNumbers).toEqual([51])
+    expect(db.getIssueWorktree('acme/dep-repo', 51)?.locked).toBe(false)
+    expect(db.getIssueWorktree('acme/dep-repo', 52)?.locked).toBe(true)
   })
 })

@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { getOpenBlockers, parseBlockedBy } from '../src/shared/helpers'
+import type { RailIssue } from '../src/shared/types'
 import {
   buildIssueBranchName,
   buildIssueWorktreePath,
@@ -201,5 +203,82 @@ describe('agent-dispatch helpers', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }
+  })
+
+  it('enriches reused worktree prompts with resume/rebase guidance in zh-CN and en-US', () => {
+    const issue = {
+      number: 31,
+      title: 'Dependency guard',
+      repoNameWithOwner: 'acme/rail',
+      url: 'https://github.com/acme/rail/issues/31'
+    }
+    const en = formatDispatchPrompt(issue, 'en-US', {
+      branchName: 'rail/issue-31',
+      resumeContext: {
+        reused: true,
+        behindCount: 3,
+        aheadCount: 1,
+        dirtyCount: 2,
+        baseRef: 'origin/main'
+      }
+    })
+    expect(en).toContain('Resuming existing isolated git worktree')
+    expect(en).toContain('3 commit(s) behind `origin/main`')
+    expect(en).toContain('2 uncommitted change(s)')
+
+    const zh = formatDispatchPrompt(issue, 'zh-CN', {
+      branchName: 'rail/issue-31',
+      resumeContext: {
+        reused: true,
+        behindCount: 2,
+        aheadCount: 0,
+        dirtyCount: 1,
+        baseRef: 'origin/main'
+      }
+    })
+    expect(zh).toContain('正在恢复已有隔离 git worktree')
+    expect(zh).toContain('落后 `origin/main` 共 2 个提交')
+    expect(zh).toContain('1 项未提交修改')
+  })
+
+  it('parses blockedByJson and filters resolved blockers using local issue statuses', () => {
+    const issue = {
+      blockedByJson: JSON.stringify([
+        {
+          id: 'I_1',
+          number: 1,
+          title: 'Remote open, local Done',
+          state: 'OPEN',
+          url: 'https://github.com/acme/rail/issues/1',
+          repoNameWithOwner: 'acme/rail'
+        },
+        {
+          id: 'I_2',
+          number: 2,
+          title: 'Still open',
+          state: 'OPEN',
+          url: 'https://github.com/acme/rail/issues/2',
+          repoNameWithOwner: 'acme/rail'
+        },
+        {
+          id: 'I_3',
+          number: 3,
+          title: 'Already closed remotely',
+          state: 'CLOSED',
+          url: 'https://github.com/acme/rail/issues/3',
+          repoNameWithOwner: 'acme/rail'
+        }
+      ])
+    }
+
+    expect(parseBlockedBy(issue)).toHaveLength(3)
+
+    const localIssues = [
+      { issueId: 'I_1', state: 'OPEN', statusName: 'Done' },
+      { issueId: 'I_2', state: 'OPEN', statusName: 'In Progress' }
+    ] as RailIssue[]
+
+    const open = getOpenBlockers(issue, localIssues)
+    expect(open.map((b) => b.number)).toEqual([2])
   })
 })

@@ -1,4 +1,4 @@
-import type { RailIssue } from './types'
+import type { IssueBlockerRef, RailIssue } from './types'
 
 export {
   AGENT_PROVIDER_META,
@@ -89,6 +89,48 @@ export function buildIssueTreeForProject(issues: RailIssue[]): {
   })
 
   return { topLevel, childrenByParent }
+}
+
+export function parseBlockedBy(issue: Pick<RailIssue, 'blockedByJson'>): IssueBlockerRef[] {
+  if (!issue.blockedByJson) return []
+  try {
+    const parsed = JSON.parse(issue.blockedByJson)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (b): b is IssueBlockerRef =>
+        Boolean(b && typeof b === 'object' && typeof b.id === 'string' && typeof b.number === 'number')
+    )
+  } catch {
+    return []
+  }
+}
+
+export function getOpenBlockers(
+  issue: Pick<RailIssue, 'blockedByJson'>,
+  allIssues?: RailIssue[]
+): IssueBlockerRef[] {
+  const blockers = parseBlockedBy(issue)
+  if (blockers.length === 0) return []
+  const liveById = allIssues ? new Map(allIssues.map((i) => [i.issueId, i])) : null
+  const result: IssueBlockerRef[] = []
+  for (const blocker of blockers) {
+    const live = liveById?.get(blocker.id)
+    if (live) {
+      if (live.state === 'CLOSED' || isCompletedStatus(live.statusName)) {
+        continue
+      }
+      result.push({
+        ...blocker,
+        title: live.title || blocker.title,
+        state: live.state,
+        url: live.url || blocker.url,
+        repoNameWithOwner: live.repoNameWithOwner || blocker.repoNameWithOwner
+      })
+    } else if (blocker.state === 'OPEN') {
+      result.push(blocker)
+    }
+  }
+  return result
 }
 
 export function statusSortRank(statusName: string): number {

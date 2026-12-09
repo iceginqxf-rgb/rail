@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
   Copy,
   Download,
@@ -8,8 +9,10 @@ import {
   FolderGit2,
   GitBranch,
   Loader2,
+  Lock,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   Terminal,
   X
 } from 'lucide-react'
@@ -21,13 +24,16 @@ import {
   DISPATCH_TERMINAL_SPECS,
   formatDispatchPrompt,
   makeWorktreeKey,
-  normalizeRepoKey
+  normalizeRepoKey,
+  type DispatchResumeContext
 } from '../../../shared/agent-dispatch'
+import { getOpenBlockers, parseCachedAgentSessions } from '../../../shared/helpers'
 import type {
   DispatchAgentCliId,
   DispatchAgentCliInfo,
   DispatchTerminalId,
-  LocalRepoValidation
+  LocalRepoValidation,
+  WorktreePreflightResult
 } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -44,8 +50,10 @@ export function DispatchAgentModal({
     dispatchModalIssue: issue,
     dispatchEnv,
     closeDispatchModal,
+    openDispatchModal,
     loadDispatchEnv,
     pickAndBindLocalRepo,
+    preflightWorktree,
     dispatchIssue,
     installAgentCli,
     showToast
@@ -67,6 +75,9 @@ export function DispatchAgentModal({
   const [installError, setInstallError] = useState<string | null>(null)
   const [refreshingEnv, setRefreshingEnv] = useState(false)
   const [copiedInstallCmd, setCopiedInstallCmd] = useState(false)
+  const [overrideBlockerGuard, setOverrideBlockerGuard] = useState(false)
+  const [preflight, setPreflight] = useState<WorktreePreflightResult | null>(null)
+  const [preflightLoading, setPreflightLoading] = useState(false)
   const initializedForItemRef = useRef<string | null>(null)
 
   const repoKey = issue ? normalizeRepoKey(issue.repoNameWithOwner) : ''
@@ -90,6 +101,40 @@ export function DispatchAgentModal({
         ? `~/.rail/worktrees/${buildIssueBranchName(issue.number)}`
         : '')
 
+  const openBlockers = useMemo(
+    () => (issue ? getOpenBlockers(issue, snapshot?.issues ?? []) : []),
+    [issue, snapshot?.issues]
+  )
+  const firstOpenBlocker = openBlockers[0] ?? null
+  const firstMatchedBlockerIssue = useMemo(() => {
+    if (!firstOpenBlocker || !snapshot) return null
+    return (
+      snapshot.issues.find(
+        (candidate) =>
+          candidate.issueId === firstOpenBlocker.id ||
+          (firstOpenBlocker.repoNameWithOwner &&
+            candidate.repoNameWithOwner === firstOpenBlocker.repoNameWithOwner &&
+            candidate.number === firstOpenBlocker.number)
+      ) ?? null
+    )
+  }, [firstOpenBlocker, snapshot])
+
+  const hasRunningCachedSession = useMemo(
+    () => (issue ? parseCachedAgentSessions(issue).some((s) => s.status === 'running') : false),
+    [issue]
+  )
+
+  const resumeContext = useMemo<DispatchResumeContext | undefined>(() => {
+    if (!existingWorktree) return undefined
+    return {
+      reused: true,
+      behindCount: preflight?.behindCount,
+      aheadCount: preflight?.aheadCount,
+      dirtyCount: preflight?.dirtyCount,
+      baseRef: preflight?.baseRef
+    }
+  }, [existingWorktree, preflight])
+
   // Initialize defaults when modal opens for a given issue
   useEffect(() => {
     if (!issue) {
@@ -98,6 +143,9 @@ export function DispatchAgentModal({
       setInstallingAgentId(null)
       setInstallError(null)
       setCopiedInstallCmd(false)
+      setOverrideBlockerGuard(false)
+      setPreflight(null)
+      setPreflightLoading(false)
       return
     }
     initializedForItemRef.current = null
@@ -111,14 +159,40 @@ export function DispatchAgentModal({
     setInstallingAgentId(null)
     setInstallError(null)
     setCopiedInstallCmd(false)
+    setOverrideBlockerGuard(false)
+    setPreflight(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issue?.projectItemId])
 
-  // Update default prompt on language change unless user edited it
+  // Run worktree preflight when reusing an existing worktree
+  useEffect(() => {
+    if (!issue || !existingWorktree || !issue.repoNameWithOwner || issue.number <= 0) {
+      setPreflight(null)
+      setPreflightLoading(false)
+      return
+    }
+    let cancelled = false
+    setPreflightLoading(true)
+    void preflightWorktree(issue.repoNameWithOwner, issue.number, true)
+      .then((res) => {
+        if (!cancelled) setPreflight(res)
+      })
+      .catch(() => {
+        if (!cancelled) setPreflight(null)
+      })
+      .finally(() => {
+        if (!cancelled) setPreflightLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [issue?.projectItemId, issue?.repoNameWithOwner, issue?.number, existingWorktree?.worktreePath, preflightWorktree])
+
+  // Update default prompt on language / preflight change unless user edited it
   useEffect(() => {
     if (!issue || promptDirty) return
-    setPrompt(formatDispatchPrompt(issue, resolvedLanguage, { branchName }))
-  }, [issue, resolvedLanguage, branchName, promptDirty])
+    setPrompt(formatDispatchPrompt(issue, resolvedLanguage, { branchName, resumeContext }))
+  }, [issue, resolvedLanguage, branchName, resumeContext, promptDirty])
 
   // Select best available Agent CLI & Terminal once env is loaded for this modal open
   useEffect(() => {
@@ -277,11 +351,13 @@ export function DispatchAgentModal({
     }
   }
 
+  const blockedByDependency = openBlockers.length > 0 && !overrideBlockerGuard
   const canSubmit =
     Boolean(issue.repoNameWithOwner) &&
     issue.number > 0 &&
     Boolean(boundLocalPath) &&
     prompt.trim().length > 0 &&
+    !blockedByDependency &&
     !submitting
 
   const handleSubmit = async (e?: React.FormEvent): Promise<void> => {
@@ -396,6 +472,65 @@ export function DispatchAgentModal({
             </div>
           ) : null}
 
+          {/* Dependency Guard Banner */}
+          {openBlockers.length > 0 && (
+            <div className="p-3 rounded-[8px] bg-amber-500/10 border border-amber-500/30 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <ShieldAlert className="w-4 h-4 text-[#E5A00D] shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-[length:var(--fs-meta)] font-semibold text-amber-700 dark:text-amber-300">
+                      {t('dispatch.blockerGuardTitle', { count: openBlockers.length })}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {openBlockers.map((b) => (
+                        <span
+                          key={b.id}
+                          className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded bg-[var(--bg-elevated)] border border-amber-500/25 text-[11px] text-[var(--text-primary)] max-w-full"
+                        >
+                          <span className="font-medium tabular-nums text-[var(--text-id)] shrink-0">
+                            #{b.number}
+                          </span>
+                          <span className="truncate max-w-[240px]">{b.title}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                {firstOpenBlocker && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (firstMatchedBlockerIssue) {
+                        openDispatchModal(firstMatchedBlockerIssue)
+                      } else if (firstOpenBlocker.url) {
+                        void window.rail.openExternal(firstOpenBlocker.url)
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded-[6px] bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-[length:var(--fs-xs)] font-medium text-amber-800 dark:text-amber-200 shrink-0 transition-colors"
+                  >
+                    <span>
+                      {firstMatchedBlockerIssue
+                        ? t('dispatch.dispatchBlockerInstead', { number: firstOpenBlocker.number })
+                        : t('dispatch.openBlockerGithub', { number: firstOpenBlocker.number })}
+                    </span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <label className="flex items-center gap-2 text-[length:var(--fs-xs)] text-[var(--text-secondary)] cursor-pointer select-none pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={overrideBlockerGuard}
+                  onChange={(e) => setOverrideBlockerGuard(e.target.checked)}
+                  className="accent-[var(--accent)] w-3.5 h-3.5"
+                />
+                <span>{t('dispatch.blockerOverrideLabel')}</span>
+              </label>
+            </div>
+          )}
+
           {/* 1. Local Repo Binding */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -464,14 +599,56 @@ export function DispatchAgentModal({
                 {existingWorktree ? t('dispatch.worktreeReused') : t('dispatch.worktreeNew')}
               </span>
             </div>
-            <div className="px-2.5 py-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
-              <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)]">
-                <GitBranch className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                <span className="truncate">{branchName}</span>
+            <div className="px-2.5 py-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)] min-w-0">
+                  <GitBranch className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  <span className="truncate">{branchName}</span>
+                </div>
+                {existingWorktree && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {preflightLoading && (
+                      <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)]" />
+                    )}
+                    {(preflight?.locked ?? existingWorktree.locked) && (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                        title={(preflight?.lockReason ?? existingWorktree.lockReason) ?? undefined}
+                      >
+                        <Lock className="w-2.5 h-2.5" />
+                        <span>{t('drawer.worktreeLocked')}</span>
+                      </span>
+                    )}
+                    {preflight && preflight.dirtyCount > 0 && (
+                      <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-[#E5A00D] tabular-nums">
+                        {t('drawer.worktreeDirty', { count: preflight.dirtyCount })}
+                      </span>
+                    )}
+                    {preflight && preflight.aheadCount > 0 && (
+                      <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-sky-500/12 text-sky-600 dark:text-sky-400 tabular-nums">
+                        ↑{preflight.aheadCount}
+                      </span>
+                    )}
+                    {preflight && preflight.behindCount > 0 && (
+                      <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400 tabular-nums">
+                        {t('dispatch.preflightBehind', {
+                          count: preflight.behindCount,
+                          base: preflight.baseRef ?? 'origin/main'
+                        })}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="text-[length:var(--fs-xs)] font-mono text-[var(--text-muted)] truncate pl-5">
                 {worktreePreviewPath}
               </div>
+              {((preflight && preflight.runningSessionsCount > 0) || hasRunningCachedSession) && (
+                <div className="flex items-center gap-1.5 pl-5 text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>{t('dispatch.activeSessionWarning')}</span>
+                </div>
+              )}
             </div>
             <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
               {t('dispatch.worktreeSafeHint')}
@@ -602,7 +779,9 @@ export function DispatchAgentModal({
                 <button
                   type="button"
                   onClick={() => {
-                    setPrompt(formatDispatchPrompt(issue, resolvedLanguage, { branchName }))
+                    setPrompt(
+                      formatDispatchPrompt(issue, resolvedLanguage, { branchName, resumeContext })
+                    )
                     setPromptDirty(false)
                   }}
                   className="inline-flex items-center gap-1 text-[length:var(--fs-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -633,7 +812,11 @@ export function DispatchAgentModal({
         {/* Footer */}
         <div className="shrink-0 px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)]/60 flex items-center justify-between gap-3 select-none">
           <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate">
-            {!boundLocalPath ? t('dispatch.bindFirstHint') : t('dispatch.pasteInTuiHint')}
+            {blockedByDependency
+              ? t('dispatch.blockerBlockedHint')
+              : !boundLocalPath
+                ? t('dispatch.bindFirstHint')
+                : t('dispatch.pasteInTuiHint')}
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button

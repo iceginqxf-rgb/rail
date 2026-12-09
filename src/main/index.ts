@@ -14,6 +14,7 @@ import type {
   DockState,
   FontSizePreference,
   InstallAgentCliInput,
+  MarkPullRequestReadyInput,
   MergePullRequestInput,
   RemoveWorktreeInput,
   SetupWorkflowSyncInput,
@@ -21,7 +22,8 @@ import type {
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
   UpdateIssuePriorityInput,
-  UpdateIssueStatusInput
+  UpdateIssueStatusInput,
+  WorktreeLockInput
 } from '../shared/types'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
@@ -37,6 +39,8 @@ import {
   inspectWorktreeStatus,
   installAgentCli,
   launchTerminalTab,
+  preflightIssueWorktree,
+  setWorktreeLockState,
   validateLocalGitRepo
 } from './worktree-dispatch'
 
@@ -136,27 +140,34 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:merge-pr', async (_e, input: MergePullRequestInput) => {
-    const payload = await syncEngine.mergePullRequest(input)
+    const { activity, affectedIssueIds } = await syncEngine.mergePullRequest(input)
     try {
       if (db.getAppSettings().autoCleanupWorktrees) {
-        const gc = cleanupCompletedWorktrees(db, { targetIssueId: input.issueId, minAgeMs: 0 })
-        if (gc.removedCount > 0) {
+        const cleanedNumbers: number[] = []
+        for (const targetIssueId of affectedIssueIds) {
+          const gc = cleanupCompletedWorktrees(db, { targetIssueId, minAgeMs: 0 })
+          cleanedNumbers.push(...gc.removedNumbers)
+        }
+        if (cleanedNumbers.length > 0) {
           syncEngine.notifyAppearanceChanged()
-          notifyWorktreesAutoCleaned(gc.removedNumbers)
+          notifyWorktreesAutoCleaned(Array.from(new Set(cleanedNumbers)))
         }
       }
     } catch {
       // non-fatal: merge already succeeded
     }
-    return payload
+    return { activity, snapshot: syncEngine.getSnapshot() }
   })
 
-  ipcMain.handle(
-    'rail:mark-pr-ready',
-    async (_e, accountLogin: string, issueId: string, pullRequestId: string) => {
-      return await syncEngine.markPullRequestReady(accountLogin, issueId, pullRequestId)
-    }
-  )
+  ipcMain.handle('rail:mark-pr-ready', async (_e, input: MarkPullRequestReadyInput) => {
+    const activity = await syncEngine.markPullRequestReady(input)
+    return { activity, snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle('rail:sync-pull-requests', async (_e, projectId?: string | null) => {
+    await syncEngine.syncPullRequests(projectId)
+    return syncEngine.getSnapshot()
+  })
 
   ipcMain.handle('rail:update-status', (_e, input: UpdateIssueStatusInput) => {
     syncEngine.updateIssueStatus(input)
@@ -435,6 +446,35 @@ function registerIpc(): void {
   ipcMain.handle('rail:list-worktree-statuses', () => {
     return db.listIssueWorktrees().map((rec) => inspectWorktreeStatus(rec))
   })
+
+  ipcMain.handle('rail:set-worktree-lock', (_e, input: WorktreeLockInput) => {
+    const record = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)
+    if (!record) {
+      throw new Error('Worktree record not found')
+    }
+    const lockRes = setWorktreeLockState(record, input.locked, input.reason)
+    if (!lockRes.ok) {
+      throw new Error(lockRes.error || 'Failed to update worktree lock state')
+    }
+    db.setIssueWorktreeLock(
+      input.repoNameWithOwner,
+      input.issueNumber,
+      lockRes.locked,
+      lockRes.lockReason
+    )
+    const updated = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber) ?? record
+    syncEngine.notifyAppearanceChanged()
+    return { status: inspectWorktreeStatus(updated), snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle(
+    'rail:preflight-worktree',
+    (_e, repoNameWithOwner: string, issueNumber: number, fetchOrigin?: boolean) => {
+      return preflightIssueWorktree(db, repoNameWithOwner, issueNumber, {
+        fetchOrigin: Boolean(fetchOrigin)
+      })
+    }
+  )
 
   ipcMain.handle('rail:remove-worktree', (_e, input: RemoveWorktreeInput) => {
     const record = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)

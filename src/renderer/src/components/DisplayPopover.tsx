@@ -112,7 +112,8 @@ const DISPLAY_PROPERTY_CHIPS: Array<{ key: keyof DisplayProperties; labelKey: Me
   { key: 'repo', labelKey: 'header.propRepo' },
   { key: 'comments', labelKey: 'header.propComments' },
   { key: 'updated', labelKey: 'header.propUpdated' },
-  { key: 'amp', labelKey: 'header.propAgent' }
+  { key: 'amp', labelKey: 'header.propAgent' },
+  { key: 'pullRequests', labelKey: 'header.propPullRequests' }
 ]
 
 export function DisplayPopover({

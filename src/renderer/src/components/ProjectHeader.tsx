@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Box,
   ExternalLink,
+  GitPullRequest,
   Layers,
   ListFilter,
   PanelRight,
@@ -75,6 +76,23 @@ export function ProjectHeader({
   const isFavorited = project ? favorites.includes(project.id) : false
   const hasActiveFilter = filters.length > 0
 
+  const projectRepos = new Set<string>()
+  if (project?.defaultRepoNameWithOwner) projectRepos.add(project.defaultRepoNameWithOwner)
+  const projectIssueIds = new Set<string>()
+  for (const iss of issues) {
+    projectIssueIds.add(iss.issueId)
+    if (iss.repoNameWithOwner) projectRepos.add(iss.repoNameWithOwner)
+  }
+  const projectOpenPrCount = (snapshot?.pullRequests ?? []).filter(
+    (pr) =>
+      pr.state === 'OPEN' &&
+      (projectRepos.has(pr.repoNameWithOwner) ||
+        pr.closingIssues.some((ci) => projectIssueIds.has(ci.id)))
+  ).length
+  const globalOpenPrCount = (snapshot?.pullRequests ?? []).filter(
+    (pr) => pr.state === 'OPEN'
+  ).length
+
   return (
     <header className="shrink-0 bg-[var(--bg-canvas)] select-none z-20">
       {/* Tier 1: Breadcrumb + primary actions */}
@@ -119,6 +137,14 @@ export function ProjectHeader({
             <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
               <Layers className="w-3.5 h-3.5 text-[var(--text-primary)]" />
               <span>{t('sidebar.allActive')}</span>
+            </span>
+          ) : activeNav === 'pull_requests' ? (
+            <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
+              <GitPullRequest className="w-3.5 h-3.5 text-[var(--text-primary)]" />
+              <span>{t('sidebar.pullRequests')}</span>
+              <span className="px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums">
+                {globalOpenPrCount}
+              </span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
@@ -197,7 +223,28 @@ export function ProjectHeader({
               >
                 {t('header.issues')}
               </button>
+              <button
+                onClick={() => setActiveTab('prs')}
+                className={`inline-flex items-center gap-1.5 h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
+                  compact ? 'px-2.5' : 'px-3'
+                } ${
+                  activeTab === 'prs'
+                    ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
+                    : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <span>{t('header.prs')}</span>
+                {projectOpenPrCount > 0 && (
+                  <span className="px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums">
+                    {projectOpenPrCount}
+                  </span>
+                )}
+              </button>
             </>
+          ) : activeNav === 'pull_requests' ? (
+            <span className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full text-[length:var(--fs-ui)] bg-[var(--bg-active-nav)] text-[var(--text-primary)] font-medium">
+              <span>{t('header.reviewQueue')}</span>
+            </span>
           ) : (
             <span className="inline-flex items-center h-[28px] px-3 rounded-full text-[length:var(--fs-ui)] bg-[var(--bg-active-nav)] text-[var(--text-primary)] font-medium">
               {t('header.issues')}
@@ -207,7 +254,7 @@ export function ProjectHeader({
 
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Structured Filter menu & Display popover (only on Issues view) */}
-          {(activeTab === 'issues' || activeNav !== 'project') && (
+          {(activeTab === 'issues' || (activeNav !== 'project' && activeNav !== 'pull_requests')) && (
             <>
               <div className="relative">
                 <button
@@ -281,7 +328,7 @@ export function ProjectHeader({
       </div>
 
       {/* Linear-style structured active Filter Pills Bar */}
-      {(activeTab === 'issues' || activeNav !== 'project') && (
+      {(activeTab === 'issues' || (activeNav !== 'project' && activeNav !== 'pull_requests')) && (
         <FilterBar
           issues={issues}
           statusOptions={statusOptions}

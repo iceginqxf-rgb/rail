@@ -22,9 +22,11 @@ import type {
   OutboxRecord,
   ProjectField,
   ProjectFieldOption,
+  PullRequestClosingIssueRef,
   RailComment,
   RailIssue,
   RailProject,
+  RailPullRequest,
   RailSnapshot,
   RepoSummary,
   ThemePreference
@@ -84,6 +86,17 @@ export class RailDatabase {
           ])
         }
       }
+    }
+    if (!columns.some((c) => c.name === 'blocked_by_json')) {
+      this.db.run("ALTER TABLE issues ADD COLUMN blocked_by_json TEXT NOT NULL DEFAULT '[]'")
+    }
+
+    const wtColumns = this.queryAll<{ name: string }>('PRAGMA table_info(issue_worktrees)')
+    if (!wtColumns.some((c) => c.name === 'locked')) {
+      this.db.run('ALTER TABLE issue_worktrees ADD COLUMN locked INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!wtColumns.some((c) => c.name === 'lock_reason')) {
+      this.db.run('ALTER TABLE issue_worktrees ADD COLUMN lock_reason TEXT')
     }
   }
 
@@ -148,6 +161,7 @@ export class RailDatabase {
         labels_json TEXT NOT NULL DEFAULT '[]',
         assignees_json TEXT NOT NULL DEFAULT '[]',
         agent_sessions_json TEXT NOT NULL DEFAULT '[]',
+        blocked_by_json TEXT NOT NULL DEFAULT '[]',
         updated_at TEXT NOT NULL DEFAULT '',
         pending_sync INTEGER NOT NULL DEFAULT 0
       );
@@ -203,7 +217,37 @@ export class RailDatabase {
         terminal_app TEXT NOT NULL DEFAULT 'terminal',
         created_at TEXT NOT NULL,
         last_dispatched_at TEXT NOT NULL,
+        locked INTEGER NOT NULL DEFAULT 0,
+        lock_reason TEXT,
         PRIMARY KEY (repo_name, issue_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS pull_requests (
+        id TEXT PRIMARY KEY,
+        account_login TEXT NOT NULL,
+        repo_name TEXT NOT NULL,
+        number INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'OPEN',
+        is_draft INTEGER NOT NULL DEFAULT 0,
+        mergeable TEXT NOT NULL DEFAULT 'UNKNOWN',
+        merge_state_status TEXT,
+        head_ref_name TEXT NOT NULL DEFAULT '',
+        base_ref_name TEXT NOT NULL DEFAULT '',
+        additions INTEGER NOT NULL DEFAULT 0,
+        deletions INTEGER NOT NULL DEFAULT 0,
+        changed_files INTEGER NOT NULL DEFAULT 0,
+        review_decision TEXT,
+        checks_state TEXT,
+        author_login TEXT NOT NULL DEFAULT '',
+        author_avatar_url TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        merged_at TEXT,
+        closing_issues_json TEXT NOT NULL DEFAULT '[]',
+        agent_sessions_json TEXT NOT NULL DEFAULT '[]'
       );
 
       CREATE INDEX IF NOT EXISTS idx_issues_project ON issues(project_id);
@@ -211,6 +255,8 @@ export class RailDatabase {
       CREATE INDEX IF NOT EXISTS idx_comments_issue_id ON comments(issue_id);
       CREATE INDEX IF NOT EXISTS idx_project_fields_project ON project_fields(project_id);
       CREATE INDEX IF NOT EXISTS idx_repos_account ON repos(account_login);
+      CREATE INDEX IF NOT EXISTS idx_prs_repo ON pull_requests(repo_name);
+      CREATE INDEX IF NOT EXISTS idx_prs_state_updated ON pull_requests(state, updated_at DESC);
     `)
   }
 
@@ -635,14 +681,15 @@ export class RailDatabase {
           ? mergeAgentSessions(incomingSessions, prev.sessions)
           : incomingSessions
       const sessionsJson = JSON.stringify(finalSessions)
+      const blockedByJson = issue.blockedByJson ?? '[]'
       this.db.run(
         `INSERT INTO issues(
           project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
           number, title, body, url, state, state_reason,
           status_option_id, status_name, priority_option_id, priority_name,
           parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-          labels_json, assignees_json, agent_sessions_json, updated_at, pending_sync
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          labels_json, assignees_json, agent_sessions_json, blocked_by_json, updated_at, pending_sync
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(project_item_id) DO UPDATE SET
           issue_id = excluded.issue_id,
           repo_id = excluded.repo_id,
@@ -664,6 +711,7 @@ export class RailDatabase {
           labels_json = excluded.labels_json,
           assignees_json = excluded.assignees_json,
           agent_sessions_json = excluded.agent_sessions_json,
+          blocked_by_json = excluded.blocked_by_json,
           updated_at = excluded.updated_at,
           pending_sync = 0
         WHERE issues.pending_sync = 0`,
@@ -691,6 +739,7 @@ export class RailDatabase {
           issue.labelsJson,
           issue.assigneesJson,
           sessionsJson,
+          blockedByJson,
           issue.updatedAt,
           0
         ]
@@ -741,6 +790,7 @@ export class RailDatabase {
       labels_json: string
       assignees_json: string
       agent_sessions_json: string
+      blocked_by_json: string
       updated_at: string
       pending_sync: number
     }>('SELECT * FROM issues ORDER BY updated_at DESC, number DESC')
@@ -769,6 +819,7 @@ export class RailDatabase {
       labelsJson: r.labels_json,
       assigneesJson: r.assignees_json,
       agentSessionsJson: r.agent_sessions_json ?? '[]',
+      blockedByJson: r.blocked_by_json ?? '[]',
       updatedAt: r.updated_at,
       pendingSync: r.pending_sync === 1
     }))
@@ -866,14 +917,15 @@ export class RailDatabase {
   optimisticInsertIssue(issue: RailIssue): void {
     const sessionsJson =
       issue.agentSessionsJson ?? JSON.stringify(extractAgentSessions(issue.body ?? ''))
+    const blockedByJson = issue.blockedByJson ?? '[]'
     this.db.run(
       `INSERT INTO issues(
         project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
         number, title, body, url, state, state_reason,
         status_option_id, status_name, priority_option_id, priority_name,
         parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-        labels_json, assignees_json, agent_sessions_json, updated_at, pending_sync
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        labels_json, assignees_json, agent_sessions_json, blocked_by_json, updated_at, pending_sync
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       [
         issue.projectItemId,
         issue.issueId,
@@ -898,6 +950,7 @@ export class RailDatabase {
         issue.labelsJson,
         issue.assigneesJson,
         sessionsJson,
+        blockedByJson,
         issue.updatedAt
       ]
     )
@@ -913,6 +966,7 @@ export class RailDatabase {
   finalizeCreatedIssue(tempProjectItemId: string, realIssue: RailIssue): void {
     const sessionsJson =
       realIssue.agentSessionsJson ?? JSON.stringify(extractAgentSessions(realIssue.body ?? ''))
+    const blockedByJson = realIssue.blockedByJson ?? '[]'
     this.db.run('DELETE FROM issues WHERE project_item_id = ?', [tempProjectItemId])
     this.db.run(
       `INSERT INTO issues(
@@ -920,13 +974,14 @@ export class RailDatabase {
         number, title, body, url, state, state_reason,
         status_option_id, status_name, priority_option_id, priority_name,
         parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-        labels_json, assignees_json, agent_sessions_json, updated_at, pending_sync
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        labels_json, assignees_json, agent_sessions_json, blocked_by_json, updated_at, pending_sync
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(project_item_id) DO UPDATE SET
         issue_id = excluded.issue_id,
         number = excluded.number,
         url = excluded.url,
         agent_sessions_json = excluded.agent_sessions_json,
+        blocked_by_json = excluded.blocked_by_json,
         pending_sync = 0`,
       [
         realIssue.projectItemId,
@@ -952,6 +1007,7 @@ export class RailDatabase {
         realIssue.labelsJson,
         realIssue.assigneesJson,
         sessionsJson,
+        blockedByJson,
         realIssue.updatedAt
       ]
     )
@@ -1137,11 +1193,14 @@ export class RailDatabase {
   upsertIssueWorktree(record: IssueWorktreeRecord): void {
     const repoKey = normalizeRepoKey(record.repoNameWithOwner)
     if (!repoKey) return
+    const lockedInt = record.locked ? 1 : 0
+    const lockReason = record.locked ? (record.lockReason ?? null) : null
     this.db.run(
       `INSERT INTO issue_worktrees(
         repo_name, issue_number, issue_id, local_repo_path, worktree_path,
-        branch_name, agent_cli, terminal_app, created_at, last_dispatched_at
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        branch_name, agent_cli, terminal_app, created_at, last_dispatched_at,
+        locked, lock_reason
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(repo_name, issue_number) DO UPDATE SET
         issue_id = excluded.issue_id,
         local_repo_path = excluded.local_repo_path,
@@ -1149,7 +1208,9 @@ export class RailDatabase {
         branch_name = excluded.branch_name,
         agent_cli = excluded.agent_cli,
         terminal_app = excluded.terminal_app,
-        last_dispatched_at = excluded.last_dispatched_at`,
+        last_dispatched_at = excluded.last_dispatched_at,
+        locked = CASE WHEN issue_worktrees.locked = 1 THEN 1 ELSE excluded.locked END,
+        lock_reason = CASE WHEN issue_worktrees.locked = 1 THEN issue_worktrees.lock_reason ELSE excluded.lock_reason END`,
       [
         repoKey,
         record.issueNumber,
@@ -1160,8 +1221,25 @@ export class RailDatabase {
         record.agentCli,
         record.terminalApp,
         record.createdAt,
-        record.lastDispatchedAt
+        record.lastDispatchedAt,
+        lockedInt,
+        lockReason
       ]
+    )
+    this.schedulePersist()
+  }
+
+  setIssueWorktreeLock(
+    repoNameWithOwner: string,
+    issueNumber: number,
+    locked: boolean,
+    reason?: string | null
+  ): void {
+    const repoKey = normalizeRepoKey(repoNameWithOwner)
+    if (!repoKey) return
+    this.db.run(
+      'UPDATE issue_worktrees SET locked = ?, lock_reason = ? WHERE repo_name = ? AND issue_number = ?',
+      [locked ? 1 : 0, locked ? (reason?.trim() || null) : null, repoKey, issueNumber]
     )
     this.schedulePersist()
   }
@@ -1180,6 +1258,8 @@ export class RailDatabase {
       terminal_app: string
       created_at: string
       last_dispatched_at: string
+      locked: number
+      lock_reason: string | null
     }>('SELECT * FROM issue_worktrees WHERE repo_name = ? AND issue_number = ?', [
       repoKey,
       issueNumber
@@ -1195,7 +1275,9 @@ export class RailDatabase {
       agentCli: isDispatchAgentCliId(r.agent_cli) ? r.agent_cli : 'claude',
       terminalApp: isDispatchTerminalId(r.terminal_app) ? r.terminal_app : 'terminal',
       createdAt: r.created_at,
-      lastDispatchedAt: r.last_dispatched_at
+      lastDispatchedAt: r.last_dispatched_at,
+      locked: r.locked === 1,
+      lockReason: r.lock_reason ?? null
     }
   }
 
@@ -1221,6 +1303,8 @@ export class RailDatabase {
       terminal_app: string
       created_at: string
       last_dispatched_at: string
+      locked: number
+      lock_reason: string | null
     }>('SELECT * FROM issue_worktrees ORDER BY last_dispatched_at DESC')
 
     return rows.map((r) => ({
@@ -1233,8 +1317,184 @@ export class RailDatabase {
       agentCli: isDispatchAgentCliId(r.agent_cli) ? r.agent_cli : 'claude',
       terminalApp: isDispatchTerminalId(r.terminal_app) ? r.terminal_app : 'terminal',
       createdAt: r.created_at,
-      lastDispatchedAt: r.last_dispatched_at
+      lastDispatchedAt: r.last_dispatched_at,
+      locked: r.locked === 1,
+      lockReason: r.lock_reason ?? null
     }))
+  }
+
+  // ---- Pull Requests ----
+  replaceRepoPullRequests(
+    accountLogin: string,
+    repoNameWithOwner: string,
+    prs: RailPullRequest[]
+  ): void {
+    const repoKey = normalizeRepoKey(repoNameWithOwner)
+    if (!repoKey) return
+    this.db.run('DELETE FROM pull_requests WHERE LOWER(repo_name) = ?', [repoKey])
+    for (const pr of prs) {
+      this.upsertPullRequest({ ...pr, accountLogin })
+    }
+    this.schedulePersist()
+  }
+
+  upsertPullRequest(pr: RailPullRequest): void {
+    this.db.run(
+      `INSERT INTO pull_requests(
+        id, account_login, repo_name, number, title, body, url, state, is_draft,
+        mergeable, merge_state_status, head_ref_name, base_ref_name,
+        additions, deletions, changed_files, review_decision, checks_state,
+        author_login, author_avatar_url, created_at, updated_at, merged_at,
+        closing_issues_json, agent_sessions_json
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        account_login = excluded.account_login,
+        repo_name = excluded.repo_name,
+        number = excluded.number,
+        title = excluded.title,
+        body = excluded.body,
+        url = excluded.url,
+        state = excluded.state,
+        is_draft = excluded.is_draft,
+        mergeable = excluded.mergeable,
+        merge_state_status = excluded.merge_state_status,
+        head_ref_name = excluded.head_ref_name,
+        base_ref_name = excluded.base_ref_name,
+        additions = excluded.additions,
+        deletions = excluded.deletions,
+        changed_files = excluded.changed_files,
+        review_decision = excluded.review_decision,
+        checks_state = excluded.checks_state,
+        author_login = excluded.author_login,
+        author_avatar_url = excluded.author_avatar_url,
+        created_at = excluded.created_at,
+        updated_at = excluded.updated_at,
+        merged_at = excluded.merged_at,
+        closing_issues_json = excluded.closing_issues_json,
+        agent_sessions_json = excluded.agent_sessions_json`,
+      [
+        pr.id,
+        pr.accountLogin,
+        pr.repoNameWithOwner,
+        pr.number,
+        pr.title,
+        pr.body ?? '',
+        pr.url,
+        pr.state,
+        pr.isDraft ? 1 : 0,
+        pr.mergeable,
+        pr.mergeStateStatus,
+        pr.headRefName,
+        pr.baseRefName,
+        pr.additions,
+        pr.deletions,
+        pr.changedFiles,
+        pr.reviewDecision,
+        pr.checksState,
+        pr.authorLogin,
+        pr.authorAvatarUrl,
+        pr.createdAt,
+        pr.updatedAt,
+        pr.mergedAt,
+        JSON.stringify(pr.closingIssues ?? []),
+        JSON.stringify(pr.agentSessions ?? [])
+      ]
+    )
+    this.schedulePersist()
+  }
+
+  updatePullRequestState(
+    prId: string,
+    patch: Partial<Pick<RailPullRequest, 'state' | 'isDraft' | 'mergedAt'>>
+  ): void {
+    const existing = this.queryOne<{
+      state: 'OPEN' | 'CLOSED' | 'MERGED'
+      is_draft: number
+      merged_at: string | null
+    }>('SELECT state, is_draft, merged_at FROM pull_requests WHERE id = ?', [prId])
+    if (!existing) return
+    const nextState = patch.state ?? existing.state
+    const nextDraft = patch.isDraft !== undefined ? (patch.isDraft ? 1 : 0) : existing.is_draft
+    const nextMergedAt = patch.mergedAt !== undefined ? patch.mergedAt : existing.merged_at
+    this.db.run(
+      'UPDATE pull_requests SET state = ?, is_draft = ?, merged_at = ?, updated_at = ? WHERE id = ?',
+      [nextState, nextDraft, nextMergedAt, new Date().toISOString(), prId]
+    )
+    this.schedulePersist()
+  }
+
+  listPullRequests(): RailPullRequest[] {
+    const rows = this.queryAll<{
+      id: string
+      account_login: string
+      repo_name: string
+      number: number
+      title: string
+      body: string
+      url: string
+      state: 'OPEN' | 'CLOSED' | 'MERGED'
+      is_draft: number
+      mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+      merge_state_status: string | null
+      head_ref_name: string
+      base_ref_name: string
+      additions: number
+      deletions: number
+      changed_files: number
+      review_decision: string | null
+      checks_state: RailPullRequest['checksState']
+      author_login: string
+      author_avatar_url: string
+      created_at: string
+      updated_at: string
+      merged_at: string | null
+      closing_issues_json: string
+      agent_sessions_json: string
+    }>('SELECT * FROM pull_requests ORDER BY updated_at DESC, number DESC')
+
+    return rows.map((r) => {
+      let closingIssues: PullRequestClosingIssueRef[] = []
+      let agentSessions: AgentSession[] = []
+      try {
+        const parsed = JSON.parse(r.closing_issues_json || '[]')
+        if (Array.isArray(parsed)) closingIssues = parsed
+      } catch {
+        closingIssues = []
+      }
+      try {
+        const parsed = JSON.parse(r.agent_sessions_json || '[]')
+        if (Array.isArray(parsed)) agentSessions = parsed
+      } catch {
+        agentSessions = []
+      }
+      return {
+        id: r.id,
+        accountLogin: r.account_login,
+        repoNameWithOwner: r.repo_name,
+        number: Number(r.number),
+        title: r.title,
+        body: r.body ?? '',
+        url: r.url,
+        state: r.state,
+        isDraft: r.is_draft === 1,
+        mergeable: r.mergeable,
+        mergeStateStatus: r.merge_state_status,
+        headRefName: r.head_ref_name,
+        baseRefName: r.base_ref_name,
+        additions: Number(r.additions) || 0,
+        deletions: Number(r.deletions) || 0,
+        changedFiles: Number(r.changed_files) || 0,
+        reviewDecision: r.review_decision,
+        checksState: r.checks_state,
+        authorLogin: r.author_login,
+        authorAvatarUrl: r.author_avatar_url,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        mergedAt: r.merged_at,
+        closingIssues,
+        agentSessions
+      }
+    })
   }
 
   // ---- Outbox ----
@@ -1312,6 +1572,7 @@ export class RailDatabase {
       repos: this.listRepos(),
       repoLocalPaths: this.listRepoLocalPaths(),
       worktrees: this.listIssueWorktrees(),
+      pullRequests: this.listPullRequests(),
       syncStatus: {
         syncing,
         lastSyncAt,

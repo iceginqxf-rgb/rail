@@ -271,4 +271,135 @@ github.com
     expect(reloaded.listRepoLocalPaths()).toEqual({})
     reloaded.close()
   })
+
+  it('persists pullRequests, blockedByJson, and worktree locks across SQLite reload', async () => {
+    db.upsertAccount({
+      login: 'alice',
+      nodeId: 'U_1',
+      avatarUrl: '',
+      source: 'gh',
+      enabled: true
+    })
+    db.replaceAccountProjects('alice', [
+      {
+        id: 'PVT_1',
+        number: 1,
+        title: 'Demo',
+        shortDescription: '',
+        url: 'https://github.com/users/alice/projects/1',
+        closed: false,
+        statusFieldId: null,
+        priorityFieldId: null,
+        updatedAt: '2026-12-08T00:00:00Z',
+        fields: []
+      }
+    ])
+
+    const blockers = [
+      {
+        id: 'I_9',
+        number: 9,
+        title: 'Prereq',
+        state: 'OPEN' as const,
+        url: 'https://github.com/acme/app/issues/9',
+        repoNameWithOwner: 'acme/app'
+      }
+    ]
+    db.replaceProjectIssues('PVT_1', [
+      {
+        projectItemId: 'PVTI_10',
+        issueId: 'I_10',
+        projectId: 'PVT_1',
+        accountLogin: 'alice',
+        repoId: 'R_1',
+        repoNameWithOwner: 'acme/app',
+        number: 10,
+        title: 'Dependent issue',
+        body: '',
+        url: 'https://github.com/acme/app/issues/10',
+        state: 'OPEN',
+        stateReason: null,
+        statusOptionId: null,
+        statusName: 'Todo',
+        priorityOptionId: null,
+        priorityName: null,
+        parentIssueId: null,
+        subIssuesTotal: 0,
+        subIssuesCompleted: 0,
+        commentsCount: 0,
+        labelsJson: '[]',
+        assigneesJson: '[]',
+        blockedByJson: JSON.stringify(blockers),
+        updatedAt: '2026-12-08T00:00:00Z',
+        pendingSync: false
+      }
+    ])
+
+    db.upsertIssueWorktree({
+      repoNameWithOwner: 'acme/app',
+      issueNumber: 10,
+      issueId: 'I_10',
+      localRepoPath: '/tmp/acme-app',
+      worktreePath: '/tmp/.rail/worktrees/acme--app/issue-10',
+      branchName: 'rail/issue-10',
+      agentCli: 'claude',
+      terminalApp: 'terminal',
+      createdAt: '2026-12-08T00:00:00Z',
+      lastDispatchedAt: '2026-12-08T00:01:00Z'
+    })
+    db.setIssueWorktreeLock('acme/app', 10, true, 'Blocked by #9')
+
+    db.replaceRepoPullRequests('alice', 'acme/app', [
+      {
+        id: 'PR_100',
+        accountLogin: 'alice',
+        repoNameWithOwner: 'acme/app',
+        number: 100,
+        title: 'Implement #10',
+        body: 'Closes #10',
+        url: 'https://github.com/acme/app/pull/100',
+        state: 'OPEN',
+        isDraft: true,
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+        headRefName: 'rail/issue-10',
+        baseRefName: 'main',
+        additions: 42,
+        deletions: 7,
+        changedFiles: 3,
+        reviewDecision: null,
+        checksState: 'PENDING',
+        authorLogin: 'alice',
+        authorAvatarUrl: '',
+        createdAt: '2026-12-08T00:00:00Z',
+        updatedAt: '2026-12-08T01:00:00Z',
+        mergedAt: null,
+        closingIssues: [
+          {
+            id: 'I_10',
+            number: 10,
+            title: 'Dependent issue',
+            state: 'OPEN',
+            url: 'https://github.com/acme/app/issues/10',
+            repoNameWithOwner: 'acme/app'
+          }
+        ]
+      }
+    ])
+    db.updatePullRequestState('PR_100', { isDraft: false })
+    db.flush()
+    db.close()
+
+    const reloaded = new RailDatabase(dbPath)
+    await reloaded.init()
+    const snap = reloaded.getSnapshot(false)
+    expect(snap.issues[0].blockedByJson).toBe(JSON.stringify(blockers))
+    expect(snap.worktrees[0].locked).toBe(true)
+    expect(snap.worktrees[0].lockReason).toBe('Blocked by #9')
+    expect(snap.pullRequests).toHaveLength(1)
+    expect(snap.pullRequests[0].number).toBe(100)
+    expect(snap.pullRequests[0].isDraft).toBe(false)
+    expect(snap.pullRequests[0].closingIssues[0].number).toBe(10)
+    reloaded.close()
+  })
 })

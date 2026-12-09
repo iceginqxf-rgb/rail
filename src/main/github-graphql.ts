@@ -7,12 +7,15 @@ import {
 import { isRateLimitMessage } from '../shared/sync-policy'
 import type {
   AgentSession,
+  IssueBlockerRef,
   ProjectField,
   ProjectFieldOption,
+  PullRequestClosingIssueRef,
   PullRequestMergeMethod,
   RailComment,
   RailIssue,
   RailLinkedPR,
+  RailPullRequest,
   RailTimelineEvent,
   RepoSummary
 } from '../shared/types'
@@ -309,6 +312,16 @@ export async function fetchProjectItems(
                 } | null
               } | null>
             } | null
+            blockedBy?: {
+              nodes?: Array<{
+                id?: string
+                number?: number
+                title?: string
+                state?: 'OPEN' | 'CLOSED'
+                url?: string
+                repository?: { nameWithOwner?: string | null } | null
+              } | null>
+            } | null
             labels?: { nodes: Array<{ name: string; color: string } | null> }
             assignees?: { nodes: Array<{ login: string; avatarUrl: string } | null> }
           } | null
@@ -342,6 +355,18 @@ export async function fetchProjectItems(
                               }
                             }
                           }
+                        }
+                      }
+                    }
+                    blockedBy(first: 15) {
+                      nodes {
+                        id
+                        number
+                        title
+                        state
+                        url
+                        repository {
+                          nameWithOwner
                         }
                       }
                     }`
@@ -505,6 +530,16 @@ export async function fetchProjectItems(
         botLogins,
         commits: prCommits
       })
+      const blockedBy: IssueBlockerRef[] = (c.blockedBy?.nodes ?? [])
+        .filter((b): b is NonNullable<typeof b> => Boolean(b && b.id && typeof b.number === 'number'))
+        .map((b) => ({
+          id: b.id!,
+          number: Number(b.number),
+          title: b.title ?? '',
+          state: b.state ?? 'OPEN',
+          url: b.url ?? '',
+          repoNameWithOwner: b.repository?.nameWithOwner ?? c.repository?.nameWithOwner ?? ''
+        }))
 
       issues.push({
         projectItemId: item.id,
@@ -530,6 +565,7 @@ export async function fetchProjectItems(
         labelsJson: JSON.stringify(labels),
         assigneesJson: JSON.stringify(assignees),
         agentSessionsJson: JSON.stringify(agentSessions),
+        blockedByJson: JSON.stringify(blockedBy),
         updatedAt: c.updatedAt ?? item.updatedAt,
         pendingSync: false
       })
@@ -1649,4 +1685,195 @@ export async function markPullRequestReady(token: string, pullRequestId: string)
     }`,
     { pullRequestId }
   )
+}
+
+export async function fetchRepoPullRequests(
+  token: string,
+  accountLogin: string,
+  repoNameWithOwner: string
+): Promise<RailPullRequest[]> {
+  const parts = repoNameWithOwner.trim().split('/')
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return []
+  const [owner, name] = parts
+
+  interface RepoPrResponse {
+    repository: {
+      pullRequests?: {
+        nodes?: Array<{
+          id: string
+          number: number
+          title: string
+          body?: string | null
+          url: string
+          state: 'OPEN' | 'CLOSED' | 'MERGED'
+          isDraft: boolean
+          mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+          mergeStateStatus?: string | null
+          headRefName: string
+          baseRefName: string
+          additions: number
+          deletions: number
+          changedFiles: number
+          reviewDecision?: string | null
+          createdAt: string
+          updatedAt: string
+          mergedAt?: string | null
+          author?: { login?: string | null; avatarUrl?: string | null } | null
+          closingIssuesReferences?: {
+            nodes?: Array<{
+              id: string
+              number: number
+              title: string
+              state: 'OPEN' | 'CLOSED'
+              url: string
+              repository?: { nameWithOwner?: string | null } | null
+            } | null>
+          } | null
+          commits?: {
+            nodes?: Array<{
+              commit?: {
+                message?: string | null
+                author?: {
+                  email?: string | null
+                  name?: string | null
+                  user?: { login?: string | null } | null
+                } | null
+                statusCheckRollup?: {
+                  state?: RailPullRequest['checksState']
+                } | null
+              } | null
+            } | null>
+          } | null
+        } | null>
+      } | null
+    } | null
+  }
+
+  const data = await graphqlRequest<RepoPrResponse>(
+    token,
+    `query($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) {
+        pullRequests(first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
+          nodes {
+            id
+            number
+            title
+            body
+            url
+            state
+            isDraft
+            mergeable
+            mergeStateStatus
+            headRefName
+            baseRefName
+            additions
+            deletions
+            changedFiles
+            reviewDecision
+            createdAt
+            updatedAt
+            mergedAt
+            author {
+              login
+              avatarUrl
+            }
+            closingIssuesReferences(first: 15) {
+              nodes {
+                id
+                number
+                title
+                state
+                url
+                repository {
+                  nameWithOwner
+                }
+              }
+            }
+            commits(last: 1) {
+              nodes {
+                commit {
+                  message
+                  author {
+                    email
+                    name
+                    user {
+                      login
+                    }
+                  }
+                  statusCheckRollup {
+                    state
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }`,
+    { owner, name }
+  )
+
+  const nodes = data.repository?.pullRequests?.nodes ?? []
+  const out: RailPullRequest[] = []
+  for (const pr of nodes) {
+    if (!pr || !pr.id) continue
+    const lastCommit = pr.commits?.nodes?.[0]?.commit
+    const checksState = lastCommit?.statusCheckRollup?.state ?? null
+    const commits: CommitAttributionSignal[] = lastCommit
+      ? [
+          {
+            message: lastCommit.message,
+            authorEmail: lastCommit.author?.email,
+            authorName: lastCommit.author?.name,
+            authorLogin: lastCommit.author?.user?.login
+          }
+        ]
+      : []
+    const agentSessions = extractAgentSessionsFromSignals({
+      chunks: pr.body ? [pr.body] : [],
+      botLogins: [pr.author?.login],
+      commits
+    })
+    const closingIssues: PullRequestClosingIssueRef[] = (
+      pr.closingIssuesReferences?.nodes ?? []
+    )
+      .filter((ci): ci is NonNullable<typeof ci> => Boolean(ci && ci.id))
+      .map((ci) => ({
+        id: ci.id,
+        number: Number(ci.number),
+        title: ci.title,
+        state: ci.state,
+        url: ci.url,
+        repoNameWithOwner: ci.repository?.nameWithOwner ?? repoNameWithOwner
+      }))
+
+    out.push({
+      id: pr.id,
+      accountLogin,
+      repoNameWithOwner,
+      number: Number(pr.number),
+      title: pr.title,
+      body: pr.body ?? '',
+      url: pr.url,
+      state: pr.state,
+      isDraft: Boolean(pr.isDraft),
+      mergeable: pr.mergeable ?? 'UNKNOWN',
+      mergeStateStatus: pr.mergeStateStatus ?? null,
+      headRefName: pr.headRefName ?? '',
+      baseRefName: pr.baseRefName ?? '',
+      additions: Number(pr.additions) || 0,
+      deletions: Number(pr.deletions) || 0,
+      changedFiles: Number(pr.changedFiles) || 0,
+      reviewDecision: pr.reviewDecision ?? null,
+      checksState,
+      authorLogin: pr.author?.login ?? 'github',
+      authorAvatarUrl: pr.author?.avatarUrl ?? '',
+      createdAt: pr.createdAt,
+      updatedAt: pr.updatedAt,
+      mergedAt: pr.mergedAt ?? null,
+      closingIssues,
+      agentSessions
+    })
+  }
+  return out
 }

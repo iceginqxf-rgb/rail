@@ -15,6 +15,7 @@ import { ProjectHeader } from './components/ProjectHeader'
 import { ProjectActivity } from './components/ProjectActivity'
 import { ProjectOverview } from './components/ProjectOverview'
 import { ProjectPropertiesPanel } from './components/ProjectPropertiesPanel'
+import { PullRequestListView } from './components/PullRequestListView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { useI18n } from './i18n'
@@ -203,10 +204,17 @@ export function App(): React.ReactElement {
       if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault()
         openCreateIssueModal()
-      } else if (e.key.toLowerCase() === 'v' && !e.metaKey && !e.ctrlKey) {
+      } else if (
+        e.key.toLowerCase() === 'v' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        activeNav !== 'pull_requests'
+      ) {
         e.preventDefault()
         setViewLayout(viewLayout === 'board' ? 'list' : 'board')
-        if (activeTab === 'overview' || activeTab === 'activity') setActiveTab('issues')
+        if (activeTab === 'overview' || activeTab === 'activity' || activeTab === 'prs') {
+          setActiveTab('issues')
+        }
       } else if (
         e.key.toLowerCase() === 'f' &&
         !e.metaKey &&
@@ -217,7 +225,7 @@ export function App(): React.ReactElement {
         !createProjectOpen &&
         !settingsOpen &&
         !commandPaletteOpen &&
-        (activeTab === 'issues' || activeNav !== 'project')
+        (activeTab === 'issues' || (activeNav !== 'project' && activeNav !== 'pull_requests'))
       ) {
         e.preventDefault()
         setFilterMenuOpen(!filterMenuOpen)
@@ -439,7 +447,9 @@ export function App(): React.ReactElement {
 
               <div className="flex-1 min-h-0 flex overflow-hidden relative">
                 <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-                  {activeNav === 'project' && !project ? (
+                  {activeNav === 'pull_requests' ? (
+                    <PullRequestListView mode="global" compact={compact} />
+                  ) : activeNav === 'project' && !project ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6 text-center">
                       <p className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                         {t('app.loadingProjects')}
@@ -452,6 +462,8 @@ export function App(): React.ReactElement {
                     <ProjectOverview project={project} issues={baseIssues} compact={compact} />
                   ) : activeNav === 'project' && project && activeTab === 'activity' ? (
                     <ProjectActivity project={project} issues={baseIssues} compact={compact} />
+                  ) : activeNav === 'project' && project && activeTab === 'prs' ? (
+                    <PullRequestListView mode="project" project={project} compact={compact} />
                   ) : viewLayout === 'board' ? (
                     <IssueBoardView
                       project={project}

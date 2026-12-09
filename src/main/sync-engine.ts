@@ -14,6 +14,7 @@ import type {
   CreateIssueInput,
   CreateProjectInput,
   IssueActivityPayload,
+  MarkPullRequestReadyInput,
   MergePullRequestInput,
   ProjectWorkflowSyncStatus,
   RailComment,
@@ -36,6 +37,7 @@ import {
   createProject,
   fetchIssueDetails,
   fetchProjectItems,
+  fetchRepoPullRequests,
   fetchUserNodeId,
   fetchViewer,
   fetchViewerProjects,
@@ -49,6 +51,9 @@ import {
   updateProjectItemSingleSelect
 } from './github-graphql'
 import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
+import { syncWorktreeLocksForIssues } from './worktree-dispatch'
+
+const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
 
 export type SyncListener = (snapshot: RailSnapshot) => void
 
@@ -63,6 +68,7 @@ export class RailSyncEngine {
   private lastProjectSyncedAt = new Map<string, number>()
   private lastMetadataProbeAt = new Map<string, number>()
   private lastRepoSyncAt = new Map<string, number>()
+  private lastRepoPrSyncedAt = new Map<string, number>()
   private lastScheduledSyncAt = 0
   private rateLimitBackoffUntil = new Map<string, number>()
   private dirtyProjectIds = new Set<string>()
@@ -182,6 +188,8 @@ export class RailSyncEngine {
       if (shouldRunOnDemandProjectSync(this.lastProjectSyncedAt.get(context.projectId), Date.now())) {
         void this.syncProject(context.projectId)
       }
+    } else if (context.activeNav === 'pull_requests' && prev.activeNav !== 'pull_requests') {
+      void this.syncPullRequests(null)
     } else if (context.activeNav !== 'project' && prev.activeNav !== context.activeNav) {
       void this.syncScheduled({ reason: 'nav_switch' })
     }
@@ -500,6 +508,36 @@ export class RailSyncEngine {
             project.priorityFieldId
           )
           this.db.replaceProjectIssues(project.id, items)
+          try {
+            syncWorktreeLocksForIssues(this.db, items)
+          } catch {
+            // non-fatal: local git worktree lock sync must not fail project sync
+          }
+
+          const repoNames = new Set<string>()
+          if (project.defaultRepoNameWithOwner) {
+            repoNames.add(project.defaultRepoNameWithOwner)
+          }
+          for (const item of items) {
+            if (item.repoNameWithOwner) {
+              repoNames.add(item.repoNameWithOwner)
+            }
+          }
+          const reposToRefresh = Array.from(repoNames).slice(0, 4)
+          for (const repoName of reposToRefresh) {
+            const cacheKey = `${project.accountLogin}:${repoName.toLowerCase()}`
+            const lastPrAt = this.lastRepoPrSyncedAt.get(cacheKey) ?? 0
+            if (!opts?.force && Date.now() - lastPrAt < REPO_PR_REFRESH_INTERVAL_MS) {
+              continue
+            }
+            try {
+              const prs = await fetchRepoPullRequests(token, project.accountLogin, repoName)
+              this.db.replaceRepoPullRequests(project.accountLogin, repoName, prs)
+              this.lastRepoPrSyncedAt.set(cacheKey, Date.now())
+            } catch {
+              // non-fatal: PR listing failure must not abort project sync
+            }
+          }
         })
         this.dirtyProjectIds.delete(projectId)
         this.lastProjectSyncedAt.set(project.id, Date.now())
@@ -535,37 +573,125 @@ export class RailSyncEngine {
     }
   }
 
-  async mergePullRequest(input: MergePullRequestInput): Promise<IssueActivityPayload> {
-    await this.withToken(input.accountLogin, (token) =>
+  async syncPullRequests(projectId?: string | null): Promise<void> {
+    await this.runTracked(async () => {
+      const targetRepos = new Map<string, { accountLogin: string; repoName: string }>()
+      const projects = this.db.listProjects().filter((p) => !p.closed)
+      const scopedProjects = projectId ? projects.filter((p) => p.id === projectId) : projects
+      const issues = this.db.listIssues()
+
+      for (const proj of scopedProjects) {
+        if (proj.defaultRepoNameWithOwner) {
+          const key = `${proj.accountLogin}:${proj.defaultRepoNameWithOwner.toLowerCase()}`
+          targetRepos.set(key, {
+            accountLogin: proj.accountLogin,
+            repoName: proj.defaultRepoNameWithOwner
+          })
+        }
+      }
+      for (const issue of issues) {
+        if (projectId && issue.projectId !== projectId) continue
+        if (!issue.repoNameWithOwner) continue
+        const key = `${issue.accountLogin}:${issue.repoNameWithOwner.toLowerCase()}`
+        if (!targetRepos.has(key)) {
+          targetRepos.set(key, {
+            accountLogin: issue.accountLogin,
+            repoName: issue.repoNameWithOwner
+          })
+        }
+      }
+
+      for (const [cacheKey, entry] of targetRepos.entries()) {
+        if (this.isAccountBackedOff(entry.accountLogin)) continue
+        try {
+          await this.withToken(entry.accountLogin, async (token) => {
+            const prs = await fetchRepoPullRequests(token, entry.accountLogin, entry.repoName)
+            this.db.replaceRepoPullRequests(entry.accountLogin, entry.repoName, prs)
+            this.lastRepoPrSyncedAt.set(cacheKey, Date.now())
+          })
+        } catch (err) {
+          this.recordSyncError(entry.accountLogin, err)
+        }
+      }
+    })
+  }
+
+  async mergePullRequest(input: MergePullRequestInput): Promise<{
+    activity: IssueActivityPayload | null
+    affectedIssueIds: string[]
+  }> {
+    const mergeRes = await this.withToken(input.accountLogin, (token) =>
       mergePullRequest(token, input.pullRequestId, input.mergeMethod)
     )
 
-    // Instant local Done transition (doesn't wait for GitHub Actions workflow lag)
-    const project = this.db.listProjects().find((p) => p.id === input.projectId)
-    const issue = this.db
-      .listIssues()
-      .find((i) => i.projectId === input.projectId && i.issueId === input.issueId)
-    if (project && issue && !isCompletedStatus(issue.statusName)) {
-      const statusField = this.db
-        .listProjectFields()
-        .find(
+    const mergedAt = mergeRes.mergedAt ?? new Date().toISOString()
+    this.db.updatePullRequestState(input.pullRequestId, {
+      state: 'MERGED',
+      isDraft: false,
+      mergedAt
+    })
+
+    const cachedPr = this.db.listPullRequests().find((p) => p.id === input.pullRequestId)
+    const targetIssueIds = new Set<string>()
+    if (input.issueId) targetIssueIds.add(input.issueId)
+    for (const ci of cachedPr?.closingIssues ?? []) {
+      targetIssueIds.add(ci.id)
+    }
+
+    const allProjects = this.db.listProjects()
+    const allFields = this.db.listProjectFields()
+    const allIssues = this.db.listIssues()
+
+    for (const targetIssueId of targetIssueIds) {
+      const matchingIssues = allIssues.filter(
+        (i) =>
+          i.issueId === targetIssueId &&
+          (!input.projectId || i.projectId === input.projectId)
+      )
+      for (const issue of matchingIssues) {
+        const project = allProjects.find((p) => p.id === issue.projectId)
+        if (!project || isCompletedStatus(issue.statusName)) continue
+        const statusField = allFields.find(
           (f) => f.projectId === project.id && f.name.trim().toLowerCase() === 'status'
         )
-      const doneOpt = statusField?.options.find((opt) => normalizeStatusKey(opt.name) === 'done')
-      if (doneOpt) {
-        this.updateIssueStatus({
-          projectId: project.id,
-          projectItemId: issue.projectItemId,
-          issueId: issue.issueId,
-          statusOptionId: doneOpt.id,
-          statusName: doneOpt.name
-        })
+        const doneOpt = statusField?.options.find((opt) => normalizeStatusKey(opt.name) === 'done')
+        if (doneOpt) {
+          this.updateIssueStatus({
+            projectId: project.id,
+            projectItemId: issue.projectItemId,
+            issueId: issue.issueId,
+            statusOptionId: doneOpt.id,
+            statusName: doneOpt.name
+          })
+        }
       }
     }
 
-    const refreshed = await this.loadIssueComments(input.accountLogin, input.issueId)
-    void this.syncProject(input.projectId)
-    return refreshed
+    // Auto-unlock worktrees whose blockers were just merged
+    try {
+      syncWorktreeLocksForIssues(this.db, this.db.listIssues())
+    } catch {
+      // non-fatal
+    }
+
+    const activity = input.issueId
+      ? await this.loadIssueComments(input.accountLogin, input.issueId)
+      : null
+
+    if (cachedPr?.repoNameWithOwner) {
+      const cacheKey = `${input.accountLogin}:${cachedPr.repoNameWithOwner.toLowerCase()}`
+      void this.withToken(input.accountLogin, async (token) => {
+        const prs = await fetchRepoPullRequests(token, input.accountLogin, cachedPr.repoNameWithOwner)
+        this.db.replaceRepoPullRequests(input.accountLogin, cachedPr.repoNameWithOwner, prs)
+        this.lastRepoPrSyncedAt.set(cacheKey, Date.now())
+        this.emitSnapshot()
+      }).catch(() => {})
+    }
+    if (input.projectId) {
+      void this.syncProject(input.projectId)
+    }
+
+    return { activity, affectedIssueIds: Array.from(targetIssueIds) }
   }
 
   async checkProjectWorkflowSync(projectId: string): Promise<ProjectWorkflowSyncStatus> {
@@ -615,12 +741,17 @@ export class RailSyncEngine {
   }
 
   async markPullRequestReady(
-    accountLogin: string,
-    issueId: string,
-    pullRequestId: string
-  ): Promise<IssueActivityPayload> {
-    await this.withToken(accountLogin, (token) => markPullRequestReady(token, pullRequestId))
-    return await this.loadIssueComments(accountLogin, issueId)
+    input: MarkPullRequestReadyInput
+  ): Promise<IssueActivityPayload | null> {
+    await this.withToken(input.accountLogin, (token) =>
+      markPullRequestReady(token, input.pullRequestId)
+    )
+    this.db.updatePullRequestState(input.pullRequestId, { isDraft: false })
+    this.emitSnapshot()
+    if (input.issueId) {
+      return await this.loadIssueComments(input.accountLogin, input.issueId)
+    }
+    return null
   }
 
   // ---- Optimistic Mutations + Outbox ----

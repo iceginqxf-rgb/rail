@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
+  GitPullRequest,
   Layers,
   Pin,
   Plus,
@@ -72,6 +73,7 @@ export function Sidebar({
     const k = normalizeStatusKey(i.statusName)
     return k === 'in_progress' || k === 'in_review'
   }).length
+  const openPrCount = (snapshot.pullRequests ?? []).filter((pr) => pr.state === 'OPEN').length
 
   return (
     <aside
@@ -175,6 +177,32 @@ export function Sidebar({
             </span>
             <span className="text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
               {inProgressCount}
+            </span>
+          </button>
+
+          <button
+            onClick={() => {
+              setActiveNav('pull_requests')
+              closeIfOverlay()
+            }}
+            className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[length:var(--fs-ui)] font-medium transition-colors ${
+              activeNav === 'pull_requests'
+                ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <GitPullRequest
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  activeNav === 'pull_requests'
+                    ? 'text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              />
+              <span className="truncate">{t('sidebar.pullRequests')}</span>
+            </span>
+            <span className="text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
+              {openPrCount}
             </span>
           </button>
         </div>

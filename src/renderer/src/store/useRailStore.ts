@@ -23,11 +23,13 @@ import type {
   InstallAgentCliInput,
   InstallAgentCliResult,
   LocalRepoValidation,
+  MarkPullRequestReadyInput,
   MergePullRequestInput,
   ProjectWorkflowSyncStatus,
   RailComment,
   RailIssue,
   RailLinkedPR,
+  RailPullRequest,
   RailSnapshot,
   RailTimelineEvent,
   RemoveWorktreeInput,
@@ -39,6 +41,8 @@ import type {
   UpdateIssueContentInput,
   UpdateIssuePriorityInput,
   UpdateIssueStatusInput,
+  WorktreeLockInput,
+  WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../../../shared/types'
 import {
@@ -47,8 +51,8 @@ import {
   type LanguagePreference
 } from '../i18n'
 
-export type NavMode = 'project' | 'all_active' | 'in_progress'
-export type ActiveTab = 'overview' | 'activity' | 'issues'
+export type NavMode = 'project' | 'all_active' | 'in_progress' | 'pull_requests'
+export type ActiveTab = 'overview' | 'activity' | 'issues' | 'prs'
 export type ViewLayout = 'list' | 'board'
 export type GroupingMode = 'status' | 'priority' | 'assignee' | 'agent' | 'repo' | 'none'
 export type OrderingMode = 'priority' | 'updated' | 'number'
@@ -75,6 +79,7 @@ export interface DisplayProperties {
   comments: boolean
   updated: boolean
   amp: boolean
+  pullRequests: boolean
 }
 
 const DISPLAY_PREFS_KEY = 'rail.display.v3'
@@ -105,7 +110,8 @@ const DEFAULT_DISPLAY_PROPERTIES: DisplayProperties = {
   repo: false,
   comments: false,
   updated: true,
-  amp: true
+  amp: true,
+  pullRequests: true
 }
 
 interface StoredActivityData {
@@ -318,6 +324,9 @@ interface RailState {
     issueId: string,
     pullRequestId: string
   ) => Promise<void>
+  mergePrFromList: (pr: RailPullRequest, mergeMethod: MergePullRequestInput['mergeMethod']) => Promise<void>
+  markPrReadyFromList: (pr: RailPullRequest) => Promise<void>
+  syncPullRequests: (projectId?: string | null) => Promise<void>
   createIssue: (input: CreateIssueInput) => Promise<void>
   addComment: (accountLogin: string, issueId: string, body: string) => Promise<void>
   createProject: (input: CreateProjectInput) => Promise<{ projectId: string; url: string }>
@@ -375,6 +384,12 @@ interface RailState {
   setDispatchPrefs: (prefs: DispatchPreferencesInput) => Promise<void>
   dispatchIssue: (input: DispatchIssueInput) => Promise<DispatchIssueResult>
   refreshWorktreeStatuses: () => Promise<void>
+  setWorktreeLock: (input: WorktreeLockInput) => Promise<WorktreeRuntimeStatus>
+  preflightWorktree: (
+    repoNameWithOwner: string,
+    issueNumber: number,
+    fetchOrigin?: boolean
+  ) => Promise<WorktreePreflightResult>
   removeWorktree: (input: RemoveWorktreeInput) => Promise<RemoveWorktreeResult>
   cleanupCompletedWorktrees: () => Promise<BatchCleanupWorktreesResult>
   openWorktreePath: (
@@ -646,21 +661,60 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   mergePullRequest: async (input) => {
-    const payload = await window.rail.mergePullRequest(input)
-    set((s) => ({
-      commentsByIssueId: { ...s.commentsByIssueId, [input.issueId]: payload.comments },
-      timelineByIssueId: { ...s.timelineByIssueId, [input.issueId]: payload.events },
-      linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [input.issueId]: payload.linkedPrs }
-    }))
+    const res = await window.rail.mergePullRequest(input)
+    get().setSnapshot(res.snapshot)
+    const activity = res.activity
+    const issueId = input.issueId
+    if (activity && issueId) {
+      set((s) => ({
+        commentsByIssueId: { ...s.commentsByIssueId, [issueId]: activity.comments },
+        timelineByIssueId: { ...s.timelineByIssueId, [issueId]: activity.events },
+        linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: activity.linkedPrs }
+      }))
+    }
   },
 
   markPullRequestReady: async (accountLogin, issueId, pullRequestId) => {
-    const payload = await window.rail.markPullRequestReady(accountLogin, issueId, pullRequestId)
-    set((s) => ({
-      commentsByIssueId: { ...s.commentsByIssueId, [issueId]: payload.comments },
-      timelineByIssueId: { ...s.timelineByIssueId, [issueId]: payload.events },
-      linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: payload.linkedPrs }
-    }))
+    const res = await window.rail.markPullRequestReady({ accountLogin, issueId, pullRequestId })
+    get().setSnapshot(res.snapshot)
+    const activity = res.activity
+    if (activity) {
+      set((s) => ({
+        commentsByIssueId: { ...s.commentsByIssueId, [issueId]: activity.comments },
+        timelineByIssueId: { ...s.timelineByIssueId, [issueId]: activity.events },
+        linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: activity.linkedPrs }
+      }))
+    }
+  },
+
+  mergePrFromList: async (pr, mergeMethod) => {
+    const firstIssueId = pr.closingIssues[0]?.id ?? null
+    const matchingIssue = firstIssueId
+      ? get().snapshot?.issues.find((i) => i.issueId === firstIssueId)
+      : null
+    const res = await window.rail.mergePullRequest({
+      accountLogin: pr.accountLogin,
+      projectId: matchingIssue?.projectId ?? null,
+      issueId: firstIssueId,
+      pullRequestId: pr.id,
+      mergeMethod
+    })
+    get().setSnapshot(res.snapshot)
+  },
+
+  markPrReadyFromList: async (pr) => {
+    const firstIssueId = pr.closingIssues[0]?.id ?? null
+    const res = await window.rail.markPullRequestReady({
+      accountLogin: pr.accountLogin,
+      pullRequestId: pr.id,
+      issueId: firstIssueId
+    })
+    get().setSnapshot(res.snapshot)
+  },
+
+  syncPullRequests: async (projectId) => {
+    const snap = await window.rail.syncPullRequests(projectId)
+    get().setSnapshot(snap)
   },
 
   updateStatus: async (input) => {
@@ -985,6 +1039,20 @@ export const useRailStore = create<RailState>((set, get) => ({
       next[makeWorktreeKey(item.repoNameWithOwner, item.issueNumber)] = item
     }
     set({ worktreeStatusByKey: next })
+  },
+
+  setWorktreeLock: async (input) => {
+    const res = await window.rail.setWorktreeLock(input)
+    get().setSnapshot(res.snapshot)
+    const key = makeWorktreeKey(res.status.repoNameWithOwner, res.status.issueNumber)
+    set((s) => ({
+      worktreeStatusByKey: { ...s.worktreeStatusByKey, [key]: res.status }
+    }))
+    return res.status
+  },
+
+  preflightWorktree: async (repoNameWithOwner, issueNumber, fetchOrigin = true) => {
+    return await window.rail.preflightWorktree(repoNameWithOwner, issueNumber, fetchOrigin)
   },
 
   removeWorktree: async (input) => {

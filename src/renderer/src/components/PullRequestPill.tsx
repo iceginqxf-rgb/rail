@@ -361,7 +361,7 @@ export function PullRequestPill({
             onMouseLeave={scheduleHoverClose}
             onClick={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
-            className="rounded-[10px] bg-[var(--bg-popover)] shadow-[var(--shadow-popover)] p-3 space-y-2.5 select-text"
+            className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-3 space-y-2.5 select-text"
           >
             {prs.map((pr, idx) => {
               const busy = busyPrId === pr.id
@@ -486,7 +486,7 @@ export function PullRequestPill({
                             <ChevronDown className="w-3 h-3" />
                           </button>
                           {menuOpen && (
-                            <div className="absolute right-0 top-full mt-1 w-28 rounded-[8px] bg-[var(--bg-popover)] shadow-[var(--shadow-popover)] py-1 z-[90]">
+                            <div className="absolute right-0 top-full mt-1 w-28 rounded-[8px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] py-1 z-[90]">
                               {(['MERGE', 'SQUASH', 'REBASE'] as PullRequestMergeMethod[]).map(
                                 (m) => (
                                   <button

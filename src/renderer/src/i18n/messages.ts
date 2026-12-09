@@ -905,14 +905,14 @@ export const MESSAGES = {
   'prs.closesIssuesCount': { zh: '关联 {count} 个 Issue', en: 'Closes {count} issue(s)' },
   'prs.hasConflict': { zh: '存在合并冲突', en: 'Merge conflict' },
   'prs.readyToMerge': { zh: '等待合入', en: 'Ready to merge' },
-  'prs.filterOpen': { zh: '待合入 / Open', en: 'Open' },
-  'prs.filterDraft': { zh: '草稿 / Draft', en: 'Draft' },
+  'prs.filterOpen': { zh: '待合入', en: 'Open' },
+  'prs.filterDraft': { zh: '草稿', en: 'Draft' },
   'prs.filterMerged': { zh: '已合并', en: 'Merged' },
   'prs.filterAll': { zh: '全部', en: 'All' },
   'prs.allRepos': { zh: '所有仓库', en: 'All repositories' },
   'prs.searchPlaceholder': {
-    zh: '搜索 PR #编号、标题、分支或 Issue...',
-    en: 'Search PR #number, title, branch, or issue...'
+    zh: '搜索 PR、分支或 #编号...',
+    en: 'Filter PRs, branch, #...'
   },
   'prs.refresh': { zh: '刷新 PR', en: 'Refresh' },
   'prs.emptyTitle': { zh: '当前视图暂无 Pull Request', en: 'No pull requests match this view' },

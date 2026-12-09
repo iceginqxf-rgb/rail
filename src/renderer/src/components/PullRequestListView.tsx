@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  X,
   XCircle
 } from 'lucide-react'
 import type {
@@ -64,6 +65,8 @@ export function PullRequestListView({
   const [filterMode, setFilterMode] = useState<PrFilterMode>('open')
   const [repoFilter, setRepoFilter] = useState<string>('ALL')
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [expandedPrIds, setExpandedPrIds] = useState<Record<string, boolean>>({})
   const [busyPrId, setBusyPrId] = useState<string | null>(null)
   const [errorByPrId, setErrorByPrId] = useState<Record<string, string>>({})
@@ -238,47 +241,51 @@ export function PullRequestListView({
     }
   }
 
-  const paddingX = compact ? 'px-3.5' : 'px-6'
+  const paddingX = compact ? 'px-3' : 'px-5'
+  const showSearchInput = searchOpen || searchQuery.length > 0
 
   return (
     <div
       className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)]"
       onMouseDown={() => setOpenMethodMenuPrId(null)}
     >
-      {/* Toolbar */}
+      {/* Seamless toolbar aligned with ProjectHeader */}
       <div
-        className={`${paddingX} py-2.5 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5 bg-[var(--bg-canvas)] shrink-0`}
+        className={`${paddingX} py-1.5 flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-canvas)] shrink-0`}
       >
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
           {(
             [
-              { id: 'open', label: `${t('prs.filterOpen')} (${counts.open})` },
-              { id: 'draft', label: `${t('prs.filterDraft')} (${counts.draft})` },
-              { id: 'merged', label: `${t('prs.filterMerged')} (${counts.merged})` },
-              { id: 'all', label: `${t('prs.filterAll')} (${counts.all})` }
-            ] as Array<{ id: PrFilterMode; label: string }>
+              { id: 'open', label: t('prs.filterOpen'), count: counts.open },
+              { id: 'draft', label: t('prs.filterDraft'), count: counts.draft },
+              { id: 'merged', label: t('prs.filterMerged'), count: counts.merged },
+              { id: 'all', label: t('prs.filterAll'), count: counts.all }
+            ] as Array<{ id: PrFilterMode; label: string; count: number }>
           ).map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setFilterMode(tab.id)}
-              className={`h-[26px] px-2.5 rounded-[6px] text-[length:var(--fs-meta)] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 h-[28px] px-2.5 rounded-full text-[length:var(--fs-meta)] font-medium transition-colors ${
                 filterMode === tab.id
                   ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums">
+                {tab.count}
+              </span>
             </button>
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {mode === 'global' && availableRepos.length > 1 && (
             <select
               value={repoFilter}
               onChange={(e) => setRepoFilter(e.target.value)}
-              className="h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-xs)] text-[var(--text-secondary)] outline-none max-w-[190px]"
+              className="h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-secondary)] outline-none max-w-[180px]"
             >
               <option value="ALL">{t('prs.allRepos')}</option>
               {availableRepos.map((repo) => (
@@ -289,33 +296,70 @@ export function PullRequestListView({
             </select>
           )}
 
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t('prs.searchPlaceholder')}
-              className={`h-[26px] pl-7 pr-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[length:var(--fs-meta)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none ${
-                compact ? 'w-[140px]' : 'w-[200px]'
+          {showSearchInput ? (
+            <div
+              className={`h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] flex items-center gap-1.5 transition-colors ${
+                compact ? 'w-[150px]' : 'w-[210px]'
               }`}
-            />
-          </div>
+            >
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <input
+                ref={searchInputRef}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setSearchQuery('')
+                    setSearchOpen(false)
+                  }
+                }}
+                onBlur={() => {
+                  if (!searchQuery.trim()) setSearchOpen(false)
+                }}
+                placeholder={t('prs.searchPlaceholder')}
+                className="min-w-0 flex-1 bg-transparent text-[length:var(--fs-meta)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+              />
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setSearchQuery('')
+                  setSearchOpen(false)
+                }}
+                className="w-4 h-4 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+                title={t('common.clear')}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(true)
+                requestAnimationFrame(() => searchInputRef.current?.focus())
+              }}
+              className="inline-flex items-center justify-center w-[28px] h-[28px] rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+              title={t('prs.searchPlaceholder')}
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           <button
             type="button"
             disabled={refreshing || isSyncing}
             onClick={() => void handleRefresh()}
-            className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors"
+            className="inline-flex items-center justify-center w-[28px] h-[28px] rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors"
             title={t('prs.refresh')}
           >
-            <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
-            {!compact && <span>{t('prs.refresh')}</span>}
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
       {/* PR List */}
-      <div className={`flex-1 min-h-0 overflow-y-auto ${paddingX} py-4 space-y-5`}>
+      <div className={`flex-1 min-h-0 overflow-y-auto ${paddingX} pt-2 pb-5 space-y-5`}>
         {groupedSections.length === 0 ? (
           <div className="h-[220px] flex flex-col items-center justify-center text-center gap-2 text-[var(--text-muted)]">
             <GitPullRequest className="w-7 h-7 opacity-35" />
@@ -353,7 +397,7 @@ export function PullRequestListView({
                   return (
                     <div
                       key={pr.id}
-                      className="rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] px-3.5 py-3 space-y-2 transition-colors"
+                      className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] hover:ring-1 hover:ring-[var(--border-strong)] px-3.5 py-3 space-y-2 transition-all"
                     >
                       <div
                         className={
@@ -576,7 +620,7 @@ export function PullRequestListView({
                                 <ChevronDown className="w-3 h-3" />
                               </button>
                               {menuOpen && (
-                                <div className="absolute right-0 top-full mt-1 w-32 rounded-[8px] bg-[var(--bg-popover)] shadow-[var(--shadow-popover)] py-1 z-30">
+                                <div className="absolute right-0 top-full mt-1 w-32 rounded-[8px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] py-1 z-30">
                                   {(['MERGE', 'SQUASH', 'REBASE'] as PullRequestMergeMethod[]).map(
                                     (m) => (
                                       <button

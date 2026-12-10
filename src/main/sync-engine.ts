@@ -437,8 +437,11 @@ export class RailSyncEngine {
     }).sort((a, b) => {
       const first = this.projectState(a)
       const second = this.projectState(b)
-      const pending = Number(this.projectHasPendingWork(b)) - Number(this.projectHasPendingWork(a))
-      return pending || second.changeAt - first.changeAt || second.openedAt - first.openedAt || a.id.localeCompare(b.id)
+      const firstPending = this.projectHasPendingWork(a)
+      const secondPending = this.projectHasPendingWork(b)
+      if (firstPending !== secondPending) return firstPending ? -1 : 1
+      const retryOrder = firstPending ? this.overviewRetryAt(a) - this.overviewRetryAt(b) : 0
+      return retryOrder || second.changeAt - first.changeAt || second.openedAt - first.openedAt || a.id.localeCompare(b.id)
     })
     for (const project of projects.slice(0, OVERVIEW_BATCH_SIZE)) {
       if (!this.isOverview() || !this.isOnline()) break
@@ -489,6 +492,17 @@ export class RailSyncEngine {
       const state = this.repoState(project.accountLogin, repo)
       return !state.updatedAt || needsRefresh(state)
     })
+  }
+
+  private overviewRetryAt(project: RailProject): number {
+    const board = this.projectState(project).board
+    // An unread board gets its own turn even if another project attempted a shared repo.
+    if (!board.updatedAt || needsRefresh(board)) return board.failed ? board.attemptedAt ?? 0 : 0
+
+    return Math.max(0, ...this.projectRepos(project).map((repo) => {
+      const part = this.repoState(project.accountLogin, repo)
+      return part.failed ? part.attemptedAt ?? 0 : 0
+    }))
   }
 
   private projectNeedsRefresh(project: RailProject, now: number): boolean {

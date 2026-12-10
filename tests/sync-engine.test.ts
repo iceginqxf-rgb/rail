@@ -539,9 +539,35 @@ describe('Rail desktop refresh entry points', () => {
     clock++
     boardResponse = null
     await engine.syncScheduled()
-    expect(detailCalls().slice(0, 2)).toEqual(['board:C', 'board:D'])
+    expect(detailCalls().slice(0, 2)).toEqual(['board:D', 'board:C'])
     expect(detailCalls()).toHaveLength(3)
     expect(calls.filter((call) => call === 'probe:alice')).toHaveLength(1)
+  })
+
+  it.each(['board', 'pr'] as const)('gives unattempted overview changes a turn before retrying %s failures', async (part) => {
+    seed(['A', 'B', 'C', 'D'])
+    changes = ['A', 'B', 'C', 'D'].map((id, index) => ({ id, updatedAt: iso(clock - index - 1) }))
+    const partCalls = () => calls.filter((call) => call.startsWith(part + ':'))
+    const request = (id: string) => part === 'board' ? `board:${id}` : `pr:alice/${id.toLowerCase()}`
+    if (part === 'board') boardResponse = async (id) => id === 'D' ? undefined : boardError()
+    else prResponse = (repo) => repo === 'alice/d' ? undefined : boardError()
+
+    engine.setActiveContext({ activeNav: 'all_active', projectId: 'A' })
+    await engine.syncScheduled()
+    expect(partCalls()).toEqual(['A', 'B', 'C'].map(request))
+
+    clock += REFRESH_FRESHNESS_MS
+    calls.length = 0
+    await engine.syncScheduled()
+    expect(partCalls()).toEqual(['D', 'A', 'B'].map(request))
+    expect(calls.filter((call) => call === 'board:D')).toHaveLength(1)
+    expect(calls.filter((call) => call === 'pr:alice/d')).toHaveLength(1)
+    expect(db.listIssues().some((issue) => issue.projectId === 'D')).toBe(true)
+
+    clock += REFRESH_FRESHNESS_MS
+    calls.length = 0
+    await engine.syncScheduled()
+    expect(partCalls()).toEqual(['C', 'A', 'B'].map(request))
   })
 
   it('skips young successful details unless the visible overview detects a newer change', async () => {

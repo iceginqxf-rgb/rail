@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react'
-import { Bot, ExternalLink, Link2 } from 'lucide-react'
+import { Bot, ExternalLink, Link2, Terminal, Trash2 } from 'lucide-react'
+import { makeWorktreeKey } from '../../../shared/agent-dispatch'
 import { formatIssueAgentPrompt, formatIssueUrl } from '../../../shared/issue-copy'
 import type { RailIssue } from '../../../shared/types'
 import { useI18n } from '../i18n'
@@ -32,12 +33,21 @@ export function IssueContextMenu({
   onClose: () => void
 }): React.ReactElement {
   const { t, resolvedLanguage: lang } = useI18n()
-  const { showToast } = useRailStore()
+  const { snapshot, showToast, openDispatchModal, removeWorktree, selectIssue } = useRailStore()
   const menuRef = useRef<HTMLDivElement>(null)
 
   const issueUrl = formatIssueUrl(issue)
-  const width = 204
-  const estimatedHeight = issueUrl ? 124 : 84
+  const hasWorktree = Boolean(
+    issue.repoNameWithOwner &&
+      issue.number > 0 &&
+      snapshot?.worktrees.some(
+        (w) =>
+          makeWorktreeKey(w.repoNameWithOwner, w.issueNumber) ===
+          makeWorktreeKey(issue.repoNameWithOwner, issue.number)
+      )
+  )
+  const width = 224
+  const estimatedHeight = (issueUrl ? 156 : 116) + (hasWorktree ? 34 : 0)
   const left = Math.max(10, Math.min(position.x, window.innerWidth - width - 10))
   const top = Math.max(10, Math.min(position.y, window.innerHeight - estimatedHeight - 10))
 
@@ -83,6 +93,47 @@ export function IssueContextMenu({
       <button
         type="button"
         onClick={() => {
+          openDispatchModal(issue)
+          onClose()
+        }}
+        className={rowClass}
+      >
+        <Terminal className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+        <span className="truncate">{t('contextMenu.dispatchAgent')}</span>
+      </button>
+
+      {hasWorktree && (
+        <button
+          type="button"
+          onClick={() => {
+            void removeWorktree({
+              repoNameWithOwner: issue.repoNameWithOwner,
+              issueNumber: issue.number
+            }).then((res) => {
+              if (res.removed) {
+                showToast(t('toast.worktreeCleaned', { number: issue.number }))
+              } else if (res.needsForce) {
+                selectIssue(issue.projectItemId)
+                showToast(t('toast.worktreeDirtyWarning', { count: res.dirtyCount ?? 1 }))
+              } else if (res.error) {
+                selectIssue(issue.projectItemId)
+                showToast(t('toast.worktreeRemoveFailed', { error: res.error }))
+              }
+            })
+            onClose()
+          }}
+          className={rowClass}
+        >
+          <Trash2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+          <span className="truncate">{t('contextMenu.cleanupWorktree')}</span>
+        </button>
+      )}
+
+      <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+      <button
+        type="button"
+        onClick={() => {
           void copyText(formatIssueAgentPrompt(issue, lang)).then(() =>
             showToast(t('toast.copiedForAgent'))
           )
@@ -90,7 +141,7 @@ export function IssueContextMenu({
         }}
         className={rowClass}
       >
-        <Bot className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+        <Bot className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
         <span className="truncate">{t('contextMenu.copyForAgent')}</span>
       </button>
 

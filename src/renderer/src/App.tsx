@@ -6,6 +6,7 @@ import type { FontSizePreference } from '../../shared/types'
 import { CommandPalette } from './components/CommandPalette'
 import { CreateIssueModal } from './components/CreateIssueModal'
 import { CreateProjectModal } from './components/CreateProjectModal'
+import { DispatchAgentModal } from './components/DispatchAgentModal'
 import { DockPopover } from './components/DockPopover'
 import { IssueBoardView } from './components/IssueBoardView'
 import { IssueDetailDrawer } from './components/IssueDetailDrawer'
@@ -49,6 +50,8 @@ export function App(): React.ReactElement {
     openCreateIssueModal,
     setCommandPaletteOpen,
     setFontSize,
+    refreshWorktreeStatuses,
+    showToast,
     toastMessage
   } = useRailStore()
 
@@ -73,6 +76,15 @@ export function App(): React.ReactElement {
 
   // Apply resolved Light/Dark theme, font size, and language to <html>
   const { resolvedLanguage, t } = useI18n()
+
+  useEffect(() => {
+    return window.rail.onWorktreesAutoCleaned((nums) => {
+      if (nums.length === 0) return
+      const issues = nums.map((n) => `#${n}`).join(', ')
+      showToast(t('toast.worktreesAutoCleaned', { count: nums.length, issues }))
+      void refreshWorktreeStatuses()
+    })
+  }, [refreshWorktreeStatuses, showToast, t])
   const resolvedTheme = snapshot?.settings.resolvedTheme ?? 'dark'
   const fontSize = snapshot?.settings.fontSize ?? 'md'
 
@@ -480,8 +492,9 @@ export function App(): React.ReactElement {
       <CreateProjectModal />
       <CommandPalette />
       <SettingsModal compact={compact} />
+      <DispatchAgentModal compact={compact} />
       {toastMessage && (
-        <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">
+        <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">
           <Check className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
           <span>{toastMessage}</span>
         </div>

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { makeWorktreeKey } from '../../../shared/agent-dispatch'
 import type {
   CompletedIssuesWindow,
   FilterField,
@@ -7,25 +8,38 @@ import type {
   SortDirection
 } from '../../../shared/issue-filters'
 import type {
+  BatchCleanupWorktreesResult,
   CreateIssueInput,
   CreateProjectInput,
+  DispatchEnvironment,
+  DispatchIssueInput,
+  DispatchIssueResult,
+  DispatchPreferencesInput,
+  DispatchTerminalId,
   DockAttachInput,
   DockOptionsInput,
   DockState,
   FontSizePreference,
+  InstallAgentCliInput,
+  InstallAgentCliResult,
+  LocalRepoValidation,
   MergePullRequestInput,
   ProjectWorkflowSyncStatus,
   RailComment,
+  RailIssue,
   RailLinkedPR,
   RailSnapshot,
   RailTimelineEvent,
+  RemoveWorktreeInput,
+  RemoveWorktreeResult,
   RunningAppInfo,
   SetupWorkflowSyncInput,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
   UpdateIssuePriorityInput,
-  UpdateIssueStatusInput
+  UpdateIssueStatusInput,
+  WorktreeRuntimeStatus
 } from '../../../shared/types'
 import {
   loadLanguagePreference,
@@ -240,6 +254,9 @@ interface RailState {
   workflowSyncBusyByProjectId: Record<string, 'checking' | 'setting_up' | undefined>
   workflowSyncErrorByProjectId: Record<string, string | null>
   toastMessage: string | null
+  dispatchModalIssue: RailIssue | null
+  dispatchEnv: DispatchEnvironment | null
+  worktreeStatusByKey: Record<string, WorktreeRuntimeStatus>
 
   // Modals
   createIssueOpen: boolean
@@ -343,6 +360,28 @@ interface RailState {
   setSettingsOpen: (open: boolean) => void
   setCommandPaletteOpen: (open: boolean) => void
   showToast: (message: string) => void
+
+  loadDispatchEnv: (forceRefresh?: boolean) => Promise<DispatchEnvironment>
+  installAgentCli: (input: InstallAgentCliInput) => Promise<InstallAgentCliResult>
+  openDispatchModal: (issue: RailIssue) => void
+  closeDispatchModal: () => void
+  pickAndBindLocalRepo: (
+    repoNameWithOwner: string
+  ) => Promise<{ canceled: boolean; validation?: LocalRepoValidation }>
+  setRepoLocalPath: (
+    repoNameWithOwner: string,
+    localPath: string | null
+  ) => Promise<LocalRepoValidation | undefined>
+  setDispatchPrefs: (prefs: DispatchPreferencesInput) => Promise<void>
+  dispatchIssue: (input: DispatchIssueInput) => Promise<DispatchIssueResult>
+  refreshWorktreeStatuses: () => Promise<void>
+  removeWorktree: (input: RemoveWorktreeInput) => Promise<RemoveWorktreeResult>
+  cleanupCompletedWorktrees: () => Promise<BatchCleanupWorktreesResult>
+  openWorktreePath: (
+    worktreePath: string,
+    action: 'finder' | 'terminal',
+    terminalApp?: DispatchTerminalId
+  ) => Promise<boolean>
 }
 
 let toastTimer: number | null = null
@@ -381,6 +420,9 @@ export const useRailStore = create<RailState>((set, get) => ({
   workflowSyncBusyByProjectId: {},
   workflowSyncErrorByProjectId: {},
   toastMessage: null,
+  dispatchModalIssue: null,
+  dispatchEnv: null,
+  worktreeStatusByKey: {},
 
   createIssueOpen: false,
   createIssueDefaultStatus: null,
@@ -883,5 +925,92 @@ export const useRailStore = create<RailState>((set, get) => ({
 
   setCreateProjectOpen: (createProjectOpen) => set({ createProjectOpen }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
-  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen })
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+
+  loadDispatchEnv: async (forceRefresh) => {
+    const env = await window.rail.getDispatchEnvironment(forceRefresh)
+    set({ dispatchEnv: env })
+    return env
+  },
+
+  installAgentCli: async (input) => {
+    return await window.rail.installAgentCli(input)
+  },
+
+  openDispatchModal: (issue) => {
+    set({ dispatchModalIssue: issue })
+    void get().loadDispatchEnv()
+  },
+
+  closeDispatchModal: () => set({ dispatchModalIssue: null }),
+
+  pickAndBindLocalRepo: async (repoNameWithOwner) => {
+    const picked = await window.rail.pickLocalRepoDir(repoNameWithOwner)
+    if (picked.canceled || !picked.path) {
+      return { canceled: true }
+    }
+    if (!picked.validation?.valid) {
+      return { canceled: false, validation: picked.validation }
+    }
+    const res = await window.rail.setRepoLocalPath(repoNameWithOwner, picked.path)
+    get().setSnapshot(res.snapshot)
+    return { canceled: false, validation: res.validation ?? picked.validation }
+  },
+
+  setRepoLocalPath: async (repoNameWithOwner, localPath) => {
+    const res = await window.rail.setRepoLocalPath(repoNameWithOwner, localPath)
+    get().setSnapshot(res.snapshot)
+    return res.validation
+  },
+
+  setDispatchPrefs: async (prefs) => {
+    const snap = await window.rail.setDispatchPreferences(prefs)
+    get().setSnapshot(snap)
+  },
+
+  dispatchIssue: async (input) => {
+    const res = await window.rail.dispatchIssue(input)
+    get().setSnapshot(res.snapshot)
+    const key = makeWorktreeKey(res.result.worktree.repoNameWithOwner, res.result.worktree.issueNumber)
+    set((s) => ({
+      worktreeStatusByKey: { ...s.worktreeStatusByKey, [key]: res.result.worktree }
+    }))
+    return res.result
+  },
+
+  refreshWorktreeStatuses: async () => {
+    const list = await window.rail.listWorktreeStatuses()
+    const next: Record<string, WorktreeRuntimeStatus> = {}
+    for (const item of list) {
+      next[makeWorktreeKey(item.repoNameWithOwner, item.issueNumber)] = item
+    }
+    set({ worktreeStatusByKey: next })
+  },
+
+  removeWorktree: async (input) => {
+    const res = await window.rail.removeWorktree(input)
+    get().setSnapshot(res.snapshot)
+    if (res.result.removed) {
+      const key = makeWorktreeKey(input.repoNameWithOwner, input.issueNumber)
+      set((s) => {
+        const next = { ...s.worktreeStatusByKey }
+        delete next[key]
+        return { worktreeStatusByKey: next }
+      })
+    } else {
+      void get().refreshWorktreeStatuses()
+    }
+    return res.result
+  },
+
+  cleanupCompletedWorktrees: async () => {
+    const res = await window.rail.cleanupCompletedWorktrees()
+    get().setSnapshot(res.snapshot)
+    await get().refreshWorktreeStatuses()
+    return res.result
+  },
+
+  openWorktreePath: async (worktreePath, action, terminalApp) => {
+    return await window.rail.openWorktreePath(worktreePath, action, terminalApp)
+  }
 }))

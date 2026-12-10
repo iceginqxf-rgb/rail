@@ -10,6 +10,8 @@ import {
   ChevronUp,
   ExternalLink,
   FolderGit2,
+  FolderOpen,
+  GitBranch,
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
@@ -21,9 +23,12 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Tag,
+  Terminal,
+  Trash2,
   UserPlus,
   X
 } from 'lucide-react'
+import { makeWorktreeKey } from '../../../shared/agent-dispatch'
 import {
   extractAgentSessionsFromSignals,
   extractCommentAgentSessions,
@@ -96,6 +101,12 @@ export function IssueDetailDrawer({
     addComment,
     mergePullRequest,
     markPullRequestReady,
+    openDispatchModal,
+    refreshWorktreeStatuses,
+    removeWorktree,
+    openWorktreePath,
+    worktreeStatusByKey,
+    showToast,
     commentsByIssueId,
     timelineByIssueId,
     linkedPrsByIssueId,
@@ -134,6 +145,10 @@ export function IssueDetailDrawer({
     anchorRect: DOMRect
   } | null>(null)
   const [subIssuePopoverAnchor, setSubIssuePopoverAnchor] = useState<DOMRect | null>(null)
+  const [wtBusy, setWtBusy] = useState(false)
+  const [wtForceCleanup, setWtForceCleanup] = useState(false)
+  const [wtError, setWtError] = useState<string | null>(null)
+  const [wtDeleteBranch, setWtDeleteBranch] = useState(false)
   const hoverTimerRef = useRef<number | null>(null)
   const statusBtnRef = useRef<HTMLButtonElement>(null)
   const assigneeBtnRef = useRef<HTMLButtonElement>(null)
@@ -178,6 +193,10 @@ export function IssueDetailDrawer({
     setOpenMergeMenuPrId(null)
     setPrBusyId(null)
     setPrErrorById({})
+    setWtBusy(false)
+    setWtForceCleanup(false)
+    setWtError(null)
+    setWtDeleteBranch(false)
     clearStatusHover()
   }, [issue.projectItemId, issue.title, issue.body])
 
@@ -278,6 +297,59 @@ export function IssueDetailDrawer({
   const timelineEvents = timelineByIssueId[issue.issueId] ?? []
   const linkedPrs = linkedPrsByIssueId[issue.issueId] ?? []
   const isLoadingComments = loadingCommentsFor === issue.issueId
+
+  const worktreeKey =
+    issue.repoNameWithOwner && issue.number > 0
+      ? makeWorktreeKey(issue.repoNameWithOwner, issue.number)
+      : ''
+  const issueWorktree = useMemo(() => {
+    if (!worktreeKey) return null
+    return (
+      snapshot?.worktrees.find(
+        (w) => makeWorktreeKey(w.repoNameWithOwner, w.issueNumber) === worktreeKey
+      ) ?? null
+    )
+  }, [snapshot?.worktrees, worktreeKey])
+  const issueWorktreeStatus = worktreeKey ? worktreeStatusByKey[worktreeKey] ?? null : null
+
+  useEffect(() => {
+    if (issueWorktree) {
+      void refreshWorktreeStatuses()
+    }
+  }, [issueWorktree?.worktreePath, refreshWorktreeStatuses])
+
+  const shouldHighlightCleanup =
+    Boolean(issueWorktree) &&
+    (issue.state === 'CLOSED' ||
+      isCompletedStatus(issue.statusName) ||
+      linkedPrs.some((pr) => pr.state === 'MERGED'))
+
+  const handleCleanupWorktree = async (force = false): Promise<void> => {
+    if (!issueWorktree) return
+    setWtBusy(true)
+    setWtError(null)
+    try {
+      const res = await removeWorktree({
+        repoNameWithOwner: issueWorktree.repoNameWithOwner,
+        issueNumber: issueWorktree.issueNumber,
+        force,
+        deleteBranch: wtDeleteBranch
+      })
+      if (res.removed) {
+        setWtForceCleanup(false)
+        setWtError(null)
+        showToast(t('toast.worktreeCleaned', { number: issueWorktree.issueNumber }))
+      } else if (res.needsForce) {
+        setWtForceCleanup(true)
+        setWtError(null)
+      } else if (res.error) {
+        setWtError(res.error)
+        showToast(t('toast.worktreeRemoveFailed', { error: res.error }))
+      }
+    } finally {
+      setWtBusy(false)
+    }
+  }
 
   const handleMergePr = async (prId: string, method: PullRequestMergeMethod): Promise<void> => {
     setOpenMergeMenuPrId(null)
@@ -437,7 +509,7 @@ export function IssueDetailDrawer({
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
       {/* Linear Secondary Page Top Breadcrumb Bar (full ancestor path) */}
       <header
-        className={`h-[46px] shrink-0 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-canvas)] select-none ${
+        className={`h-[46px] shrink-0 flex items-center justify-between bg-[var(--bg-canvas)] select-none ${
           compact ? 'px-3 gap-2' : 'px-5 gap-3'
         }`}
       >
@@ -501,6 +573,19 @@ export function IssueDetailDrawer({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {issue.repoNameWithOwner && issue.number > 0 && (
+            <button
+              type="button"
+              onClick={() => openDispatchModal(issue)}
+              className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] transition-colors mr-1"
+              title={t('drawer.dispatchTooltip')}
+            >
+              <Terminal className="w-3 h-3 text-[var(--accent-text)] shrink-0" />
+              {!compact && <span>{t('drawer.dispatchBtn')}</span>}
+              {issueWorktree && <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />}
+            </button>
+          )}
+
           {!compact && currentIdx >= 0 && (
             <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums mr-1">
               {currentIdx + 1} / {navList.length}
@@ -534,6 +619,7 @@ export function IssueDetailDrawer({
           </button>
         </div>
       </header>
+      <div className="rail-hairline-divider" />
 
       {/* Main 2-column body */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
@@ -708,6 +794,84 @@ export function IssueDetailDrawer({
                       <span>{l.name}</span>
                     </span>
                   ))}
+                </div>
+              )}
+              {/* Compact-mode isolated worktree card */}
+              {compact && issueWorktree && (
+                <div className="mt-2 p-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] min-w-0">
+                      <GitBranch className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                      <span className="font-mono truncate">{issueWorktree.branchName}</span>
+                    </span>
+                    <span
+                      className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium shrink-0 ${
+                        issueWorktreeStatus && !issueWorktreeStatus.exists
+                          ? 'bg-red-500/12 text-red-500'
+                          : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
+                            ? 'bg-amber-500/12 text-[#E5A00D]'
+                            : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {issueWorktreeStatus && !issueWorktreeStatus.exists
+                        ? t('drawer.worktreeMissing')
+                        : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
+                          ? t('drawer.worktreeDirty', { count: issueWorktreeStatus.dirtyCount })
+                          : t('drawer.worktreeClean')}
+                    </span>
+                  </div>
+                  {shouldHighlightCleanup && (
+                    <div className="text-[length:var(--fs-xs)] text-emerald-600 dark:text-emerald-400">
+                      {t('drawer.worktreeMergeReady')}
+                    </div>
+                  )}
+                  {wtForceCleanup && (
+                    <div className="text-[length:var(--fs-xs)] leading-snug text-amber-600 dark:text-amber-400">
+                      {t('drawer.confirmForceHint')}
+                    </div>
+                  )}
+                  {wtError && (
+                    <div className="text-[length:var(--fs-xs)] leading-snug text-red-500 break-words">
+                      {wtError}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void openWorktreePath(issueWorktree.worktreePath, 'terminal')}
+                      className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)]"
+                    >
+                      <Terminal className="w-3 h-3" />
+                      <span>{t('drawer.openWorktreeTerminal')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openWorktreePath(issueWorktree.worktreePath, 'finder')}
+                      className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)]"
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                      <span>{t('drawer.openWorktreeFinder')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={wtBusy}
+                      onClick={() => void handleCleanupWorktree(wtForceCleanup)}
+                      className={`inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] border text-[length:var(--fs-xs)] font-medium disabled:opacity-50 ${
+                        wtForceCleanup
+                          ? 'bg-red-500/12 border-red-500/30 text-red-500'
+                          : shouldHighlightCleanup
+                            ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>
+                        {wtForceCleanup
+                          ? t('drawer.forceCleanupWorktree')
+                          : t('drawer.cleanupWorktree')}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -901,7 +1065,7 @@ export function IssueDetailDrawer({
                           />
                           <button
                             type="submit"
-                            className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium"
+                            className="h-[32px] px-3 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium"
                           >
                             {t('common.create')}
                           </button>
@@ -956,7 +1120,7 @@ export function IssueDetailDrawer({
                     </button>
                     <button
                       onClick={handleSaveBody}
-                      className="h-[28px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-ui)] font-medium"
+                      className="h-[28px] px-3.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-ui)] font-medium"
                     >
                       {t('common.save')}
                     </button>
@@ -1009,7 +1173,7 @@ export function IssueDetailDrawer({
                     />
                     <button
                       type="submit"
-                      className="h-[32px] px-3 rounded-[7px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium"
+                      className="h-[32px] px-3 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium"
                     >
                       {t('common.create')}
                     </button>
@@ -1124,7 +1288,7 @@ export function IssueDetailDrawer({
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void handleMarkPrReady(pr.id)}
-                                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-[length:var(--fs-meta)] font-semibold disabled:opacity-50 transition-colors"
+                                  className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-semibold disabled:opacity-50 transition-colors"
                                 >
                                   {busy && <Loader2 className="w-3 h-3 animate-spin" />}
                                   <span>{t('drawer.readyForReview')}</span>
@@ -1497,7 +1661,7 @@ export function IssueDetailDrawer({
                   <button
                     type="submit"
                     disabled={!commentDraft.trim()}
-                    className="w-[26px] h-[26px] rounded-full bg-[var(--bg-active-nav)] hover:bg-[var(--accent)] hover:text-white disabled:opacity-35 flex items-center justify-center text-[var(--text-primary)] transition-colors"
+                    className="w-[26px] h-[26px] rounded-full bg-[var(--bg-active-nav)] hover:bg-[var(--btn-primary-bg)] hover:text-[var(--btn-primary-text)] disabled:opacity-35 flex items-center justify-center text-[var(--text-primary)] transition-colors"
                     title={t('drawer.sendComment')}
                   >
                     <ArrowUp className="w-3.5 h-3.5" />
@@ -1684,6 +1848,111 @@ export function IssueDetailDrawer({
                 )}
               </div>
             </section>
+
+            {/* Isolated Worktree */}
+            {issueWorktree && (
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
+                    {t('drawer.worktreeTitle')}
+                  </span>
+                  <span
+                    className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium ${
+                      issueWorktreeStatus && !issueWorktreeStatus.exists
+                        ? 'bg-red-500/12 text-red-500'
+                        : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
+                          ? 'bg-amber-500/12 text-[#E5A00D]'
+                          : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {issueWorktreeStatus && !issueWorktreeStatus.exists
+                      ? t('drawer.worktreeMissing')
+                      : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
+                        ? t('drawer.worktreeDirty', { count: issueWorktreeStatus.dirtyCount })
+                        : t('drawer.worktreeClean')}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2">
+                  <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)] min-w-0">
+                    <GitBranch className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                    <span className="truncate">{issueWorktree.branchName}</span>
+                  </div>
+                  <div
+                    className="text-[length:var(--fs-xs)] font-mono text-[var(--text-muted)] truncate"
+                    title={issueWorktree.worktreePath}
+                  >
+                    {issueWorktree.worktreePath}
+                  </div>
+
+                  {shouldHighlightCleanup && (
+                    <div className="text-[length:var(--fs-xs)] leading-snug text-emerald-600 dark:text-emerald-400">
+                      {t('drawer.worktreeMergeReady')}
+                    </div>
+                  )}
+
+                  {wtForceCleanup && (
+                    <div className="text-[length:var(--fs-xs)] leading-snug text-amber-600 dark:text-amber-400">
+                      {t('drawer.confirmForceHint')}
+                    </div>
+                  )}
+
+                  {wtError && (
+                    <div className="text-[length:var(--fs-xs)] leading-snug text-red-500 break-words">
+                      {wtError}
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-1.5 text-[length:var(--fs-xs)] text-[var(--text-secondary)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={wtDeleteBranch}
+                      onChange={(e) => setWtDeleteBranch(e.target.checked)}
+                      className="accent-[var(--accent)] w-3 h-3"
+                    />
+                    <span>{t('drawer.deleteBranchLabel')}</span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void openWorktreePath(issueWorktree.worktreePath, 'terminal')}
+                      className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)] transition-colors"
+                    >
+                      <Terminal className="w-3 h-3" />
+                      <span>{t('drawer.openWorktreeTerminal')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openWorktreePath(issueWorktree.worktreePath, 'finder')}
+                      className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)] transition-colors"
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                      <span>{t('drawer.openWorktreeFinder')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={wtBusy}
+                      onClick={() => void handleCleanupWorktree(wtForceCleanup)}
+                      className={`inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] border text-[length:var(--fs-xs)] font-medium disabled:opacity-50 transition-colors ${
+                        wtForceCleanup
+                          ? 'bg-red-500/12 border-red-500/35 text-red-500 hover:bg-red-500/20'
+                          : shouldHighlightCleanup
+                            ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>
+                        {wtForceCleanup
+                          ? t('drawer.forceCleanupWorktree')
+                          : t('drawer.cleanupWorktree')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {/* Linked Pull Requests summary */}
             {linkedPrs.length > 0 && (

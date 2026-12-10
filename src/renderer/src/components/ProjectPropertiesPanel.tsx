@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Box, Calendar, ExternalLink, KeyRound, Plus, RefreshCw } from 'lucide-react'
+import { Box, Calendar, ExternalLink, FolderOpen, KeyRound, Plus, RefreshCw, X } from 'lucide-react'
+import { compressHomePath, normalizeRepoKey } from '../../../shared/agent-dispatch'
 import { buildIssueTreeForProject, isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
 import type {
   IssueAssignee,
@@ -52,7 +53,10 @@ export function ProjectPropertiesPanel({
     workflowSyncBusyByProjectId,
     workflowSyncErrorByProjectId,
     checkProjectWorkflowSync,
-    setupProjectWorkflowSync
+    setupProjectWorkflowSync,
+    pickAndBindLocalRepo,
+    setRepoLocalPath,
+    showToast
   } = useRailStore()
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
@@ -85,6 +89,9 @@ export function ProjectPropertiesPanel({
   const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
   const accRepos = repos.filter((r) => r.accountLogin === project.accountLogin)
   const updates = projectUpdates[project.id] ?? []
+  const boundLocalPath = project.defaultRepoNameWithOwner
+    ? snapshot?.repoLocalPaths?.[normalizeRepoKey(project.defaultRepoNameWithOwner)] ?? null
+    : null
 
   const stats = useMemo(() => {
     const scope = issues.length
@@ -298,6 +305,70 @@ export function ProjectPropertiesPanel({
               </select>
             </div>
 
+            {project.defaultRepoNameWithOwner && (
+              <div className="grid grid-cols-[82px_1fr] items-center gap-2">
+                <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
+                  {t('properties.localDir')}
+                </span>
+                <div className="flex items-center gap-1 min-w-0">
+                  {boundLocalPath ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!project.defaultRepoNameWithOwner) return
+                          void pickAndBindLocalRepo(project.defaultRepoNameWithOwner).then((res) => {
+                            if (!res.canceled && res.validation?.repoRoot) {
+                              showToast(
+                                t('toast.repoBound', {
+                                  path: compressHomePath(res.validation.repoRoot)
+                                })
+                              )
+                            }
+                          })
+                        }}
+                        className="flex-1 min-w-0 h-[24px] px-2 -ml-1 rounded-md hover:bg-[var(--bg-hover)] text-left text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)] truncate transition-colors"
+                        title={`${boundLocalPath} (${t('properties.changeLocalDir')})`}
+                      >
+                        {boundLocalPath}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!project.defaultRepoNameWithOwner) return
+                          void setRepoLocalPath(project.defaultRepoNameWithOwner, null)
+                        }}
+                        className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+                        title={t('properties.clearLocalDir')}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!project.defaultRepoNameWithOwner) return
+                        void pickAndBindLocalRepo(project.defaultRepoNameWithOwner).then((res) => {
+                          if (!res.canceled && res.validation?.repoRoot) {
+                            showToast(
+                              t('toast.repoBound', {
+                                path: compressHomePath(res.validation.repoRoot)
+                              })
+                            )
+                          }
+                        })
+                      }}
+                      className="inline-flex items-center gap-1.5 h-[24px] px-2 -ml-1 rounded-md hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                    >
+                      <FolderOpen className="w-3 h-3 text-[var(--text-muted)]" />
+                      <span>{t('properties.bindLocalDir')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
               <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
                 {t('properties.github')}
@@ -397,7 +468,7 @@ export function ProjectPropertiesPanel({
                         type="button"
                         disabled={wfSettingUp}
                         onClick={() => void handleSetupWorkflow(customPat)}
-                        className="h-[22px] px-2.5 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[length:var(--fs-meta)] font-medium transition-colors"
+                        className="h-[22px] px-2.5 rounded-full bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium transition-colors"
                       >
                         {t('properties.autoSyncApply')}
                       </button>
@@ -506,7 +577,7 @@ export function ProjectPropertiesPanel({
 
               <div>
                 <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
-                  <span className="w-1.5 h-1.5 rounded-xs bg-[#5E6AD2]" />
+                  <span className="w-1.5 h-1.5 rounded-xs bg-[var(--accent)]" />
                   <span>{t('properties.completedMetric')}</span>
                 </div>
                 <div className="text-[length:var(--fs-title)] font-semibold tracking-[-0.02em] tabular-nums text-[var(--text-primary)] mt-0.5 pl-3">
@@ -565,7 +636,7 @@ export function ProjectPropertiesPanel({
                 <path
                   d={`M0,76 Q20,75 34,${activeEndY}`}
                   fill="none"
-                  stroke="#5E6AD2"
+                  stroke="var(--accent)"
                   strokeWidth="1.5"
                 />
                 {/* Vertical progress highlight at current day */}
@@ -574,12 +645,12 @@ export function ProjectPropertiesPanel({
                   y1="76"
                   x2="34"
                   y2={Math.min(activeEndY, startedEndY) - 6}
-                  stroke="#5E6AD2"
+                  stroke="var(--accent)"
                   strokeWidth="2.6"
                   strokeLinecap="round"
                 />
                 <circle cx="34" cy={startedEndY} r="2.6" fill="#E5A00D" />
-                <circle cx="34" cy={activeEndY} r="2.6" fill="#5E6AD2" />
+                <circle cx="34" cy={activeEndY} r="2.6" fill="var(--accent)" />
               </svg>
 
               <div className="flex items-center justify-between text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums">

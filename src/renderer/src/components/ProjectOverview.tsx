@@ -217,7 +217,7 @@ export function ProjectOverview({
                 </button>
                 <button
                   onClick={saveDescription}
-                  className="px-3 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[length:var(--fs-meta)] font-medium"
+                  className="px-3 py-1 rounded-md bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium"
                 >
                   {t('overview.saveDesc')}
                 </button>

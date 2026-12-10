@@ -18,7 +18,7 @@ import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { RailLogo } from './RailLogo'
 
-const PROJECT_COLORS = ['#E5A00D', '#5E6AD2', '#22A06B', '#E5484D', '#3E63DD', '#F76B15']
+const PROJECT_COLORS = ['#E5A00D', '#3E63DD', '#22A06B', '#E5484D', '#4B6E9B', '#F76B15']
 
 function projectBadgeColor(id: string): string {
   let hash = 0
@@ -330,46 +330,52 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Single-row clean Linear-style footer */}
-      <div className="h-[34px] pt-2 mt-1 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1">
-        <button
-          onClick={() => {
-            closeIfOverlay()
-            setSettingsOpen(true)
-          }}
-          className="flex items-center gap-2 px-2 py-1 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-        >
-          <Settings className="w-3.5 h-3.5" />
-          <span>{t('sidebar.settings')}</span>
-        </button>
-
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => void toggleAlwaysOnTop()}
-            className={`p-1.5 rounded-md transition-colors ${
-              settings.alwaysOnTop
-                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-            }`}
-            title={settings.alwaysOnTop ? t('sidebar.unpinOnTop') : t('sidebar.pinOnTop')}
-          >
-            <Pin className="w-3.5 h-3.5" />
-          </button>
-
+      {/* Single-row clean Linear-style footer with soft fade mask */}
+      <div className="relative shrink-0 pt-2 mt-1">
+        <div
+          className="pointer-events-none absolute -top-4 left-0 right-0 h-4"
+          style={{ background: 'var(--sidebar-footer-fade)' }}
+        />
+        <div className="h-[32px] flex items-center justify-between gap-1">
           <button
             onClick={() => {
               closeIfOverlay()
-              void toggleCompactWidth()
+              setSettingsOpen(true)
             }}
-            className={`p-1.5 rounded-md transition-colors ${
-              settings.compactMode
-                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-            }`}
-            title={t('sidebar.toggleCompact')}
+            className="flex items-center gap-2 px-2 py-1 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           >
-            <Columns2 className="w-3.5 h-3.5" />
+            <Settings className="w-3.5 h-3.5" />
+            <span>{t('sidebar.settings')}</span>
           </button>
+
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => void toggleAlwaysOnTop()}
+              className={`p-1.5 rounded-md transition-colors ${
+                settings.alwaysOnTop
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title={settings.alwaysOnTop ? t('sidebar.unpinOnTop') : t('sidebar.pinOnTop')}
+            >
+              <Pin className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              onClick={() => {
+                closeIfOverlay()
+                void toggleCompactWidth()
+              }}
+              className={`p-1.5 rounded-md transition-colors ${
+                settings.compactMode
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title={t('sidebar.toggleCompact')}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
     </aside>

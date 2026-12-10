@@ -32,8 +32,8 @@ export function RailLogo({
         </linearGradient>
 
         <radialGradient id={glowGradId} cx="32%" cy="22%" r="70%">
-          <stop offset="0%" stopColor="#5e6ad2" stopOpacity="0.24" />
-          <stop offset="100%" stopColor="#5e6ad2" stopOpacity="0" />
+          <stop offset="0%" stopColor="#3e63dd" stopOpacity="0.26" />
+          <stop offset="100%" stopColor="#3e63dd" stopOpacity="0" />
         </radialGradient>
 
         <linearGradient id={rimGradId} x1="120" y1="0" x2="120" y2="240" gradientUnits="userSpaceOnUse">
@@ -43,9 +43,9 @@ export function RailLogo({
         </linearGradient>
 
         <linearGradient id={indigoGradId} x1="48" y1="48" x2="192" y2="192" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#dfe0ff" />
-          <stop offset="45%" stopColor="#bdc2ff" />
-          <stop offset="100%" stopColor="#5e6ad2" />
+          <stop offset="0%" stopColor="#eef3ff" />
+          <stop offset="45%" stopColor="#a5b8f5" />
+          <stop offset="100%" stopColor="#3e63dd" />
         </linearGradient>
 
         <linearGradient id={titaniumGradId} x1="60" y1="180" x2="180" y2="60" gradientUnits="userSpaceOnUse">

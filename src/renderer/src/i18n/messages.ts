@@ -615,11 +615,229 @@ export const MESSAGES = {
   'agent.statusSuffix': { zh: '（{status}）', en: ' ({status})' },
 
   // Context Menu & Toast
+  'contextMenu.dispatchAgent': { zh: '派发到 Agent TUI...', en: 'Dispatch to Agent TUI...' },
+  'contextMenu.cleanupWorktree': { zh: '清理隔离 Worktree', en: 'Clean up Worktree' },
   'contextMenu.copyLink': { zh: '复制链接', en: 'Copy link' },
   'contextMenu.copyForAgent': { zh: '复制给 Agent', en: 'Copy for Agent' },
   'contextMenu.openInGithub': { zh: '在 GitHub 中打开', en: 'Open in GitHub' },
   'toast.copiedLink': { zh: '已复制任务链接', en: 'Copied issue link' },
-  'toast.copiedForAgent': { zh: '已复制给 Agent', en: 'Copied prompt for Agent' }
+  'toast.copiedForAgent': { zh: '已复制给 Agent', en: 'Copied prompt for Agent' },
+  'toast.dispatchedToAgent': {
+    zh: '已在 {terminal} 为 #{number} 打开 {agent}',
+    en: 'Opened {agent} for #{number} in {terminal}'
+  },
+  'toast.agentInstallStarted': {
+    zh: '已在 {terminal} 启动 {agent} 安装',
+    en: 'Started installing {agent} in {terminal}'
+  },
+  'toast.agentInstalledDetected': {
+    zh: '{agent} 已安装可用，现在可以直接派发',
+    en: '{agent} is now installed and ready to dispatch'
+  },
+  'toast.railSkillSynced': {
+    zh: '已同步 rail-kanban 技能至本机 Agent 目录',
+    en: 'Synced rail-kanban skill to local Agent directories'
+  },
+  'toast.railSkillUninstalled': {
+    zh: '已卸载 Rail 托管的 rail-kanban 技能链接',
+    en: 'Removed Rail-managed rail-kanban skill links'
+  },
+  'toast.worktreeCleaned': {
+    zh: '已清理 #{number} 的隔离 Worktree',
+    en: 'Cleaned up worktree for #{number}'
+  },
+  'toast.worktreeDirtyWarning': {
+    zh: 'Worktree 存在 {count} 处未提交改动，请在详情页或设置中确认强制清理',
+    en: 'Worktree has {count} uncommitted changes — confirm force cleanup in Issue Details or Settings'
+  },
+  'toast.worktreeRemoveFailed': {
+    zh: '无法清理 Worktree（目录与分支已保留）：{error}',
+    en: 'Could not remove worktree (files & branch preserved): {error}'
+  },
+  'toast.worktreesAutoCleaned': {
+    zh: '已自动清理 {count} 个已完结的干净 Worktree（{issues}）',
+    en: 'Auto-cleaned {count} completed clean worktree(s) ({issues})'
+  },
+  'toast.worktreesBatchCleaned': {
+    zh: '已清理 {removed} 个已完结 Worktree',
+    en: 'Cleaned {removed} completed worktree(s)'
+  },
+  'toast.worktreesBatchPartial': {
+    zh: '已清理 {removed} 个，跳过 {skipped} 个（存在未提交或未推送改动）',
+    en: 'Cleaned {removed}, skipped {skipped} with uncommitted or unpushed changes'
+  },
+  'toast.worktreesBatchNone': {
+    zh: '没有可安全清理的已完结 Worktree（跳过 {skipped} 个有未提交或未推送改动）',
+    en: 'No clean completed worktrees to remove (skipped {skipped} with uncommitted or unpushed changes)'
+  },
+  'toast.repoBound': {
+    zh: '已绑定本地仓库目录：{path}',
+    en: 'Bound local clone: {path}'
+  },
+
+  // Project Properties Local Repo
+  'properties.localDir': { zh: '本地目录', en: 'Local dir' },
+  'properties.bindLocalDir': { zh: '绑定本地目录...', en: 'Bind local clone...' },
+  'properties.changeLocalDir': { zh: '更换本地目录', en: 'Change local clone' },
+  'properties.clearLocalDir': { zh: '解除本地目录绑定', en: 'Unbind local clone' },
+
+  // Dispatch Modal & Worktree Lifecycle
+  'dispatch.title': { zh: '派发到 Coding Agent TUI', en: 'Dispatch to Agent TUI' },
+  'dispatch.closeTitle': { zh: '关闭派发弹窗', en: 'Close dispatch modal' },
+  'dispatch.localRepoLabel': { zh: '本地 Git 仓库', en: 'Local Git repository' },
+  'dispatch.localRepoUnbound': {
+    zh: '选择本机已 clone 的 {repo} 根目录（只需绑定一次；不限当前分支，不会改动该目录文件）。',
+    en: 'Select your local {repo} clone folder (bound once; current branch & uncommitted files stay untouched).'
+  },
+  'dispatch.bindDirBtn': { zh: '绑定仓库目录...', en: 'Bind repo folder...' },
+  'dispatch.changeDirBtn': { zh: '更换', en: 'Change' },
+  'dispatch.remoteMismatch': {
+    zh: '警告：所选目录 origin 指向 {remote}，与 {repo} 不一致，但仍可继续使用。',
+    en: 'Warning: origin remote points to {remote} instead of {repo}, you can still proceed.'
+  },
+  'dispatch.invalidGitRepo': {
+    zh: '所选目录不是有效的 Git 仓库：{err}',
+    en: 'Selected folder is not a valid git repository: {err}'
+  },
+  'dispatch.worktreeLabel': { zh: '隔离 Worktree', en: 'Isolated worktree' },
+  'dispatch.worktreeReused': { zh: '复用已有 Worktree', en: 'Reusing worktree' },
+  'dispatch.worktreeNew': { zh: '新建隔离 Worktree', en: 'New isolated worktree' },
+  'dispatch.worktreeSafeHint': {
+    zh: '自动基于默认分支（如 origin/main）创建独立工作区，不会切换或修改主目录的分支与文件。',
+    en: 'Branches cleanly from the default branch (e.g. origin/main) in an isolated folder without touching your main clone.'
+  },
+  'dispatch.bindFirstHint': {
+    zh: '请先在上方绑定本地仓库目录',
+    en: 'Bind a local repository folder above to dispatch'
+  },
+  'dispatch.agentLabel': { zh: '目标 Agent CLI', en: 'Target Agent CLI' },
+  'dispatch.refreshEnvBtn': { zh: '重新检测', en: 'Refresh' },
+  'dispatch.notInstalledDoubleClick': {
+    zh: '{binary}（未安装，双击安装）',
+    en: '{binary} (not installed — double-click to install)'
+  },
+  'dispatch.agentNotFound': {
+    zh: '当前 PATH 未检测到 {binary}，可双击上方卡片或点击右侧按钮先安装。',
+    en: '{binary} was not found in PATH. Double-click the card above or click Install first.'
+  },
+  'dispatch.installBtn': { zh: '安装 {agent}', en: 'Install {agent}' },
+  'dispatch.installingWatchHint': {
+    zh: '正在等待 {agent} 安装完成，装好后将自动变为可用...',
+    en: 'Waiting for {agent} installation to finish — status will update automatically...'
+  },
+  'dispatch.installConfirmTitle': { zh: '安装 {agent}', en: 'Install {agent}' },
+  'dispatch.installConfirmDesc': {
+    zh: '将在 {terminal} 中打开独立终端执行官方安装命令，并自动同步内置 rail-kanban 技能。此操作仅安装 CLI，不会创建 Worktree 或派发当前任务。',
+    en: 'Opens a separate tab in {terminal} to run the official installer and automatically syncs the built-in rail-kanban skill. This will not create a worktree or dispatch this issue.'
+  },
+  'dispatch.installCommandLabel': { zh: '官方安装命令', en: 'Official install command' },
+  'dispatch.installCopyCmd': { zh: '复制命令', en: 'Copy' },
+  'dispatch.installCopiedCmd': { zh: '已复制', en: 'Copied' },
+  'dispatch.installDocsLink': { zh: '查看官方文档', en: 'Official docs' },
+  'dispatch.installConfirmBtn': { zh: '在 {terminal} 中安装', en: 'Install in {terminal}' },
+  'dispatch.terminalLabel': { zh: '目标终端', en: 'Target terminal' },
+  'dispatch.notInstalled': { zh: '未安装', en: 'Not found' },
+  'dispatch.promptLabel': { zh: 'rail-kanban 初始提示词', en: 'rail-kanban Prompt' },
+  'dispatch.resetPrompt': { zh: '重置默认', en: 'Reset' },
+  'dispatch.pasteInTuiHint': {
+    zh: '提示词已自动复制，进 TUI 选好模型后 ⌘V 粘贴 · ⌘↵ 派发',
+    en: 'Prompt copied to clipboard — pick model in TUI, then ⌘V · ⌘↵'
+  },
+  'dispatch.submitBtn': { zh: '派发到 {agent}', en: 'Dispatch to {agent}' },
+  'dispatch.submittingBtn': { zh: '正在创建 Worktree...', en: 'Preparing worktree...' },
+  'dispatch.issueMissingRepo': {
+    zh: '此任务缺少所属 GitHub 仓库信息，无法创建 worktree。',
+    en: 'This issue has no GitHub repository metadata.'
+  },
+  'dispatch.issueDraftNumber': {
+    zh: '任务正在同步编号中，请稍候再派发。',
+    en: 'Issue number is still syncing; please wait a moment.'
+  },
+
+  // Issue Detail Drawer Dispatch & Worktree Card
+  'drawer.dispatchBtn': { zh: '派发', en: 'Dispatch' },
+  'drawer.dispatchTooltip': {
+    zh: '派发到本地 Coding Agent TUI（隔离 Worktree）',
+    en: 'Dispatch to local Coding Agent TUI (isolated worktree)'
+  },
+  'drawer.worktreeTitle': { zh: '隔离 Worktree', en: 'Isolated Worktree' },
+  'drawer.worktreeClean': { zh: '工作区干净', en: 'Clean' },
+  'drawer.worktreeDirty': { zh: '{count} 项未提交改动', en: '{count} uncommitted' },
+  'drawer.worktreeMissing': { zh: '本地目录已缺失', en: 'Directory missing' },
+  'drawer.worktreeMergeReady': {
+    zh: '清理前请检查工作树中的改动。',
+    en: 'Review worktree changes before cleanup.'
+  },
+  'drawer.openWorktreeTerminal': { zh: '终端', en: 'Terminal' },
+  'drawer.openWorktreeFinder': { zh: '访达', en: 'Finder' },
+  'drawer.cleanupWorktree': { zh: '清理', en: 'Clean up' },
+  'drawer.forceCleanupWorktree': { zh: '强制清理', en: 'Force remove' },
+  'drawer.deleteBranchLabel': { zh: '同时删除本地分支', en: 'Also delete local branch' },
+  'drawer.confirmForceHint': {
+    zh: '此工作树有本地改动或未合入的提交。强制清理会丢弃未提交的改动。',
+    en: 'This worktree has local changes or unmerged commits. Force cleanup discards uncommitted changes.'
+  },
+
+  // Settings Dispatch Tab
+  'settings.tabDispatch': { zh: 'Agent 派发', en: 'Agent Dispatch' },
+  'settings.reposLocalLabel': { zh: '本地克隆目录', en: 'Local clone' },
+  'settings.reposLocalUnbound': { zh: '未绑定', en: 'Not bound' },
+  'settings.reposBindBtn': { zh: '绑定目录', en: 'Bind' },
+  'settings.dispatchTitle': { zh: 'Agent TUI 派发与隔离 Worktree', en: 'Agent TUI Dispatch & Worktrees' },
+  'settings.dispatchDesc': {
+    zh: '配置默认 Agent CLI、终端应用，以及清理 ~/.rail/worktrees 隔离工作区。',
+    en: 'Configure default agent CLI, terminal app, and manage isolated ~/.rail/worktrees.'
+  },
+  'settings.defaultAgentTitle': { zh: '默认 Coding Agent CLI', en: 'Default Coding Agent CLI' },
+  'settings.defaultAgentDesc': {
+    zh: '一键派发时默认选中的本机终端 Agent',
+    en: 'Pre-selected CLI when dispatching an issue'
+  },
+  'settings.defaultTerminalTitle': { zh: '默认终端应用', en: 'Default Terminal App' },
+  'settings.defaultTerminalDesc': {
+    zh: '支持 Ghostty、iTerm2、Warp 与 macOS Terminal',
+    en: 'Supports Ghostty, iTerm2, Warp, and macOS Terminal'
+  },
+  'settings.autoCleanupTitle': {
+    zh: '自动清理已完结 Worktree',
+    en: 'Auto-clean completed worktrees'
+  },
+  'settings.autoCleanupDesc': {
+    zh: 'PR 合并或任务完结后，自动回收完全干净且无未推送提交的隔离 Worktree（非强制，有未提交改动自动保留）。',
+    en: 'Automatically removes isolated worktrees after PR merge or issue completion only when clean with zero unpushed commits.'
+  },
+  'settings.cleanupCompletedBtn': {
+    zh: '清理已完结 ({count})',
+    en: 'Clean completed ({count})'
+  },
+  'settings.worktreeCompletedBadge': { zh: '已完结', en: 'Completed' },
+  'settings.railSkillTitle': {
+    zh: 'rail-kanban Agent 技能',
+    en: 'Built-in rail-kanban Skill'
+  },
+  'settings.railSkillDesc': {
+    zh: '自动同步内置 rail-kanban 技能到 ~/.agents/skills 及已安装 Agent CLI 的技能目录，让派发的 Agent 按看板流程建分支、更新徽章并提 PR。',
+    en: 'Syncs the bundled rail-kanban skill to ~/.agents/skills and detected Agent CLI skill directories so dispatched agents follow your board workflow.'
+  },
+  'settings.railSkillTargetsHint': {
+    zh: '已连接 {linked}/{total} 个目录：{targets}',
+    en: 'Linked {linked}/{total} directories: {targets}'
+  },
+  'settings.railSkillSyncBtn': { zh: '一键同步', en: 'Sync skill' },
+  'settings.railSkillUpdateBtn': { zh: '更新同步', en: 'Update sync' },
+  'settings.railSkillSyncedBadge': { zh: '已同步', en: 'Synced' },
+  'settings.railSkillUninstallBtn': { zh: '卸载', en: 'Uninstall' },
+  'settings.railSkillWorking': { zh: '同步中...', en: 'Syncing...' },
+  'settings.autoDetectOption': { zh: '自动选择已安装', en: 'Auto-detect installed' },
+  'settings.worktreesSectionTitle': {
+    zh: '活跃隔离 Worktree（~/.rail/worktrees）',
+    en: 'Active Isolated Worktrees (~/.rail/worktrees)'
+  },
+  'settings.worktreesEmpty': {
+    zh: '当前没有派发创建的隔离 Worktree。在任意任务上右键或点击「派发」即可自动创建。',
+    en: 'No active worktrees yet. Right-click any issue or click Dispatch to create one.'
+  },
+  'settings.worktreeRefresh': { zh: '刷新状态', en: 'Refresh status' }
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

@@ -79,7 +79,7 @@ export function FilterBar({
   if (filters.length === 0) return null
 
   return (
-    <div className="min-h-[38px] px-4 py-1.5 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] select-none">
+    <div className="min-h-[38px] px-4 py-1.5 flex items-center justify-between gap-2 bg-[var(--bg-canvas)] select-none">
       <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
         {filters.map((cond) => {
           const isNeg = cond.operator === 'is_not'

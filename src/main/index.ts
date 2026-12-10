@@ -1,15 +1,21 @@
-import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
 import type {
   ActiveSyncContext,
   CreateIssueInput,
   CreateProjectInput,
+  DispatchIssueInput,
+  DispatchPreferencesInput,
+  DispatchTerminalId,
   DockAttachInput,
   DockOptionsInput,
   DockState,
   FontSizePreference,
+  InstallAgentCliInput,
   MergePullRequestInput,
+  RemoveWorktreeInput,
   SetupWorkflowSyncInput,
   ThemePreference,
   UpdateIssueAssigneesInput,
@@ -19,13 +25,34 @@ import type {
 } from '../shared/types'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
+import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
 import { RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
+import {
+  cleanupCompletedWorktrees,
+  DEFAULT_AUTO_CLEANUP_GRACE_MS,
+  detectDispatchEnvironment,
+  dispatchIssueToAgent,
+  inspectWorktreeStatus,
+  removeRecordedIssueWorktree,
+  installAgentCli,
+  launchTerminalTab,
+  validateLocalGitRepo
+} from './worktree-dispatch'
 
 let mainWindow: BrowserWindow | null = null
 let db: RailDatabase
 let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
+let autoGcInProgress = false
+let lastAutoGcAt = 0
+const AUTO_GC_THROTTLE_MS = 60_000
+
+function notifyWorktreesAutoCleaned(numbers: number[]): void {
+  if (numbers.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('rail:worktrees-auto-cleaned', numbers)
+  }
+}
 
 const getResolvedTheme = (): 'light' | 'dark' =>
   nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
@@ -109,7 +136,19 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:merge-pr', async (_e, input: MergePullRequestInput) => {
-    return await syncEngine.mergePullRequest(input)
+    const payload = await syncEngine.mergePullRequest(input)
+    try {
+      if (db.getAppSettings().autoCleanupWorktrees) {
+        const gc = cleanupCompletedWorktrees(db, { targetIssueId: input.issueId, minAgeMs: 0 })
+        if (gc.removedCount > 0) {
+          syncEngine.notifyAppearanceChanged()
+          notifyWorktreesAutoCleaned(gc.removedNumbers)
+        }
+      }
+    } catch {
+      // non-fatal: merge already succeeded
+    }
+    return payload
   })
 
   ipcMain.handle(
@@ -264,6 +303,182 @@ function registerIpc(): void {
   ipcMain.handle('rail:get-gh-shim-status', () => getGhShimStatus())
   ipcMain.handle('rail:install-gh-shim', () => installGhShim())
   ipcMain.handle('rail:uninstall-gh-shim', () => uninstallGhShim())
+
+  ipcMain.handle('rail:get-skill-status', () => {
+    const installedClis = detectDispatchEnvironment()
+      .agents.filter((a) => a.installed)
+      .map((a) => a.id)
+    return getRailSkillStatus({ installedClis })
+  })
+  ipcMain.handle('rail:sync-skill', () => {
+    const installedClis = detectDispatchEnvironment()
+      .agents.filter((a) => a.installed)
+      .map((a) => a.id)
+    return syncRailSkill({ installedClis })
+  })
+  ipcMain.handle('rail:uninstall-skill', () => {
+    const installedClis = detectDispatchEnvironment()
+      .agents.filter((a) => a.installed)
+      .map((a) => a.id)
+    return uninstallRailSkill({ installedClis })
+  })
+
+  // ---- Issue Worktree & Coding Agent TUI Dispatch ----
+  ipcMain.handle('rail:get-dispatch-env', (_e, forceRefresh?: boolean) =>
+    detectDispatchEnvironment({ forceRefresh: Boolean(forceRefresh) })
+  )
+
+  ipcMain.handle('rail:install-agent-cli', (_e, input: InstallAgentCliInput) => {
+    try {
+      if (!input || !isDispatchAgentCliId(input.agentCli)) {
+        return {
+          ok: false,
+          launcherPath: '',
+          command: '',
+          error: 'Unsupported Agent CLI'
+        }
+      }
+      const env = detectDispatchEnvironment()
+      const requestedTerminal = isDispatchTerminalId(input.terminalApp)
+        ? input.terminalApp
+        : 'terminal'
+      const isRequestedInstalled = env.terminals.some(
+        (tm) => tm.id === requestedTerminal && tm.installed
+      )
+      const targetTerminal: DispatchTerminalId = isRequestedInstalled
+        ? requestedTerminal
+        : (env.terminals.find((tm) => tm.installed)?.id ?? 'terminal')
+      return installAgentCli({
+        agentCli: input.agentCli,
+        terminalApp: targetTerminal
+      })
+    } catch (err) {
+      return {
+        ok: false,
+        launcherPath: '',
+        command: '',
+        error: err instanceof Error ? err.message : String(err)
+      }
+    }
+  })
+
+  ipcMain.handle('rail:pick-local-repo-dir', async (_e, expectedRepo?: string) => {
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, {
+          properties: ['openDirectory']
+        })
+      : await dialog.showOpenDialog({
+          properties: ['openDirectory']
+        })
+    if (res.canceled || res.filePaths.length === 0) {
+      return { canceled: true }
+    }
+    const chosenPath = res.filePaths[0]
+    const validation = validateLocalGitRepo(chosenPath, expectedRepo)
+    return {
+      canceled: false,
+      path: validation.repoRoot ?? chosenPath,
+      validation
+    }
+  })
+
+  ipcMain.handle(
+    'rail:set-repo-local-path',
+    (_e, repoNameWithOwner: string, localPath: string | null) => {
+      if (!localPath || !localPath.trim()) {
+        db.setRepoLocalPath(repoNameWithOwner, null)
+        syncEngine.notifyAppearanceChanged()
+        return { snapshot: syncEngine.getSnapshot() }
+      }
+      const validation = validateLocalGitRepo(localPath, repoNameWithOwner)
+      if (!validation.valid || !validation.repoRoot) {
+        return { snapshot: syncEngine.getSnapshot(), validation }
+      }
+      db.setRepoLocalPath(repoNameWithOwner, validation.repoRoot)
+      syncEngine.notifyAppearanceChanged()
+      return { snapshot: syncEngine.getSnapshot(), validation }
+    }
+  )
+
+  ipcMain.handle('rail:set-dispatch-prefs', (_e, prefs: DispatchPreferencesInput) => {
+    if (prefs.preferredAgentCli !== undefined) {
+      db.setSetting(
+        'preferredAgentCli',
+        prefs.preferredAgentCli && isDispatchAgentCliId(prefs.preferredAgentCli)
+          ? prefs.preferredAgentCli
+          : ''
+      )
+    }
+    if (prefs.preferredTerminal !== undefined) {
+      db.setSetting(
+        'preferredTerminal',
+        prefs.preferredTerminal && isDispatchTerminalId(prefs.preferredTerminal)
+          ? prefs.preferredTerminal
+          : ''
+      )
+    }
+    if (prefs.autoCleanupWorktrees !== undefined) {
+      db.setSetting('autoCleanupWorktrees', prefs.autoCleanupWorktrees ? 'true' : 'false')
+    }
+    syncEngine.notifyAppearanceChanged()
+    return syncEngine.getSnapshot()
+  })
+
+  ipcMain.handle('rail:dispatch-issue', (_e, input: DispatchIssueInput) => {
+    const result = dispatchIssueToAgent(db, input, {
+      copyToClipboard: (text) => clipboard.writeText(text)
+    })
+    syncEngine.notifyAppearanceChanged()
+    return { result, snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle('rail:list-worktree-statuses', () => {
+    return db.listIssueWorktrees().map((rec) => inspectWorktreeStatus(rec))
+  })
+
+  ipcMain.handle('rail:remove-worktree', (_e, input: RemoveWorktreeInput) => {
+    const result = removeRecordedIssueWorktree(db, input)
+    if (result.removed) {
+      syncEngine.notifyAppearanceChanged()
+    }
+    return { result, snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle('rail:cleanup-completed-worktrees', () => {
+    const result = cleanupCompletedWorktrees(db, { minAgeMs: 0 })
+    if (result.removedCount > 0) {
+      syncEngine.notifyAppearanceChanged()
+    }
+    return { result, snapshot: syncEngine.getSnapshot() }
+  })
+
+  ipcMain.handle(
+    'rail:open-worktree-path',
+    (_e, worktreePath: string, action: 'finder' | 'terminal', terminalApp?: DispatchTerminalId) => {
+      if (!worktreePath || !existsSync(worktreePath)) {
+        return false
+      }
+      if (action === 'finder') {
+        shell.showItemInFolder(worktreePath)
+        return true
+      }
+      const env = detectDispatchEnvironment()
+      const preferred = db.getAppSettings().preferredTerminal
+      const targetTerm: DispatchTerminalId =
+        terminalApp && isDispatchTerminalId(terminalApp)
+          ? terminalApp
+          : preferred && env.terminals.some((t) => t.id === preferred && t.installed)
+            ? preferred
+            : (env.terminals.find((t) => t.installed)?.id ?? 'terminal')
+      launchTerminalTab({
+        terminalApp: targetTerm,
+        worktreePath,
+        command: `cd ${shellSingleQuote(worktreePath)} && exec "\${SHELL:-/bin/zsh}" -l`,
+        tabTitle: 'Rail Worktree'
+      })
+      return true
+    }
+  )
 }
 
 void app.whenReady().then(async () => {
@@ -278,6 +493,31 @@ void app.whenReady().then(async () => {
   syncEngine.onSnapshot((snapshot) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('rail:sync-updated', snapshot)
+    }
+    if (
+      !snapshot.syncStatus.syncing &&
+      snapshot.settings.autoCleanupWorktrees &&
+      snapshot.worktrees.length > 0 &&
+      !autoGcInProgress &&
+      Date.now() - lastAutoGcAt >= AUTO_GC_THROTTLE_MS
+    ) {
+      autoGcInProgress = true
+      lastAutoGcAt = Date.now()
+      setTimeout(() => {
+        try {
+          const gc = cleanupCompletedWorktrees(db, {
+            minAgeMs: DEFAULT_AUTO_CLEANUP_GRACE_MS
+          })
+          if (gc.removedCount > 0) {
+            syncEngine.notifyAppearanceChanged()
+            notifyWorktreesAutoCleaned(gc.removedNumbers)
+          }
+        } catch {
+          // non-fatal background GC
+        } finally {
+          autoGcInProgress = false
+        }
+      }, 0)
     }
   })
 

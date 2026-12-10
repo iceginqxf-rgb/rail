@@ -7,10 +7,18 @@ import {
   extractAgentSessionsFromSignals,
   mergeAgentSessions
 } from '../shared/agent-sessions'
+import {
+  isDispatchAgentCliId,
+  isDispatchTerminalId,
+  normalizeRepoKey
+} from '../shared/agent-dispatch'
 import type {
   AgentSession,
+  DispatchAgentCliId,
+  DispatchTerminalId,
   FontSizePreference,
   GitHubAccount,
+  IssueWorktreeRecord,
   OutboxRecord,
   ProjectField,
   ProjectFieldOption,
@@ -178,6 +186,26 @@ export class RailDatabase {
         value TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS repo_bindings (
+        repo_name TEXT PRIMARY KEY,
+        local_path TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS issue_worktrees (
+        repo_name TEXT NOT NULL,
+        issue_number INTEGER NOT NULL,
+        issue_id TEXT NOT NULL DEFAULT '',
+        local_repo_path TEXT NOT NULL,
+        worktree_path TEXT NOT NULL,
+        branch_name TEXT NOT NULL,
+        agent_cli TEXT NOT NULL DEFAULT 'claude',
+        terminal_app TEXT NOT NULL DEFAULT 'terminal',
+        created_at TEXT NOT NULL,
+        last_dispatched_at TEXT NOT NULL,
+        PRIMARY KEY (repo_name, issue_number)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_issues_project ON issues(project_id);
       CREATE INDEX IF NOT EXISTS idx_issues_issue_id ON issues(issue_id);
       CREATE INDEX IF NOT EXISTS idx_comments_issue_id ON comments(issue_id);
@@ -267,6 +295,16 @@ export class RailDatabase {
       favoriteProjectIds = []
     }
 
+    const rawPreferredAgent = this.getSetting('preferredAgentCli', '')
+    const preferredAgentCli: DispatchAgentCliId | null = isDispatchAgentCliId(rawPreferredAgent)
+      ? rawPreferredAgent
+      : null
+
+    const rawPreferredTerminal = this.getSetting('preferredTerminal', '')
+    const preferredTerminal: DispatchTerminalId | null = isDispatchTerminalId(rawPreferredTerminal)
+      ? rawPreferredTerminal
+      : null
+
     return {
       syncIntervalSec: Number(this.getSetting('syncIntervalSec', '25')) || 25,
       alwaysOnTop: this.getSetting('alwaysOnTop', 'false') === 'true',
@@ -274,7 +312,10 @@ export class RailDatabase {
       theme,
       resolvedTheme,
       fontSize,
-      favoriteProjectIds
+      favoriteProjectIds,
+      preferredAgentCli,
+      preferredTerminal,
+      autoCleanupWorktrees: this.getSetting('autoCleanupWorktrees', 'true') !== 'false'
     }
   }
 
@@ -1052,6 +1093,150 @@ export class RailDatabase {
     }))
   }
 
+  // ---- Repo Local Bindings & Issue Worktrees ----
+  setRepoLocalPath(repoNameWithOwner: string, localPath: string | null): void {
+    const key = normalizeRepoKey(repoNameWithOwner)
+    if (!key) return
+    const trimmed = localPath?.trim() ?? ''
+    if (!trimmed) {
+      this.db.run('DELETE FROM repo_bindings WHERE repo_name = ?', [key])
+    } else {
+      this.db.run(
+        `INSERT INTO repo_bindings(repo_name, local_path, updated_at)
+         VALUES(?, ?, ?)
+         ON CONFLICT(repo_name) DO UPDATE SET
+           local_path = excluded.local_path,
+           updated_at = excluded.updated_at`,
+        [key, trimmed, new Date().toISOString()]
+      )
+    }
+    this.schedulePersist()
+  }
+
+  getRepoLocalPath(repoNameWithOwner: string): string | null {
+    const key = normalizeRepoKey(repoNameWithOwner)
+    if (!key) return null
+    const row = this.queryOne<{ local_path: string }>(
+      'SELECT local_path FROM repo_bindings WHERE repo_name = ?',
+      [key]
+    )
+    return row?.local_path ?? null
+  }
+
+  listRepoLocalPaths(): Record<string, string> {
+    const rows = this.queryAll<{ repo_name: string; local_path: string }>(
+      'SELECT repo_name, local_path FROM repo_bindings ORDER BY repo_name ASC'
+    )
+    const map: Record<string, string> = {}
+    for (const r of rows) {
+      map[r.repo_name] = r.local_path
+    }
+    return map
+  }
+
+  upsertIssueWorktree(record: IssueWorktreeRecord): void {
+    const repoKey = normalizeRepoKey(record.repoNameWithOwner)
+    if (!repoKey) return
+    this.db.run(
+      `INSERT INTO issue_worktrees(
+        repo_name, issue_number, issue_id, local_repo_path, worktree_path,
+        branch_name, agent_cli, terminal_app, created_at, last_dispatched_at
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(repo_name, issue_number) DO UPDATE SET
+        issue_id = excluded.issue_id,
+        local_repo_path = excluded.local_repo_path,
+        worktree_path = excluded.worktree_path,
+        branch_name = excluded.branch_name,
+        agent_cli = excluded.agent_cli,
+        terminal_app = excluded.terminal_app,
+        last_dispatched_at = excluded.last_dispatched_at`,
+      [
+        repoKey,
+        record.issueNumber,
+        record.issueId,
+        record.localRepoPath,
+        record.worktreePath,
+        record.branchName,
+        record.agentCli,
+        record.terminalApp,
+        record.createdAt,
+        record.lastDispatchedAt
+      ]
+    )
+    this.schedulePersist()
+  }
+
+  getIssueWorktree(repoNameWithOwner: string, issueNumber: number): IssueWorktreeRecord | null {
+    const repoKey = normalizeRepoKey(repoNameWithOwner)
+    if (!repoKey) return null
+    const r = this.queryOne<{
+      repo_name: string
+      issue_number: number
+      issue_id: string
+      local_repo_path: string
+      worktree_path: string
+      branch_name: string
+      agent_cli: string
+      terminal_app: string
+      created_at: string
+      last_dispatched_at: string
+    }>('SELECT * FROM issue_worktrees WHERE repo_name = ? AND issue_number = ?', [
+      repoKey,
+      issueNumber
+    ])
+    if (!r) return null
+    return {
+      repoNameWithOwner: r.repo_name,
+      issueNumber: Number(r.issue_number),
+      issueId: r.issue_id,
+      localRepoPath: r.local_repo_path,
+      worktreePath: r.worktree_path,
+      branchName: r.branch_name,
+      agentCli: isDispatchAgentCliId(r.agent_cli) ? r.agent_cli : 'claude',
+      terminalApp: isDispatchTerminalId(r.terminal_app) ? r.terminal_app : 'terminal',
+      createdAt: r.created_at,
+      lastDispatchedAt: r.last_dispatched_at
+    }
+  }
+
+  removeIssueWorktree(repoNameWithOwner: string, issueNumber: number): void {
+    const repoKey = normalizeRepoKey(repoNameWithOwner)
+    if (!repoKey) return
+    this.db.run('DELETE FROM issue_worktrees WHERE repo_name = ? AND issue_number = ?', [
+      repoKey,
+      issueNumber
+    ])
+    this.schedulePersist()
+  }
+
+  listIssueWorktrees(): IssueWorktreeRecord[] {
+    const rows = this.queryAll<{
+      repo_name: string
+      issue_number: number
+      issue_id: string
+      local_repo_path: string
+      worktree_path: string
+      branch_name: string
+      agent_cli: string
+      terminal_app: string
+      created_at: string
+      last_dispatched_at: string
+    }>('SELECT * FROM issue_worktrees ORDER BY last_dispatched_at DESC')
+
+    return rows.map((r) => ({
+      repoNameWithOwner: r.repo_name,
+      issueNumber: Number(r.issue_number),
+      issueId: r.issue_id,
+      localRepoPath: r.local_repo_path,
+      worktreePath: r.worktree_path,
+      branchName: r.branch_name,
+      agentCli: isDispatchAgentCliId(r.agent_cli) ? r.agent_cli : 'claude',
+      terminalApp: isDispatchTerminalId(r.terminal_app) ? r.terminal_app : 'terminal',
+      createdAt: r.created_at,
+      lastDispatchedAt: r.last_dispatched_at
+    }))
+  }
+
   // ---- Outbox ----
   enqueueOutbox(
     accountLogin: string,
@@ -1125,6 +1310,8 @@ export class RailDatabase {
       fields: this.listProjectFields(),
       issues: this.listIssues(),
       repos: this.listRepos(),
+      repoLocalPaths: this.listRepoLocalPaths(),
+      worktrees: this.listIssueWorktrees(),
       syncStatus: {
         syncing,
         lastSyncAt,

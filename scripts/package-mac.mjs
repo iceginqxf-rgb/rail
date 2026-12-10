@@ -138,6 +138,17 @@ function assembleAppBundle() {
     chmodSync(bundledNativeDockBin, 0o755)
   }
 
+  const railSkillSrc = join(rootDir, 'skills/rail-kanban')
+  const bundledRailSkillDest = join(appDir, 'resources/skills/rail-kanban')
+  if (existsSync(railSkillSrc)) {
+    mkdirSync(dirname(bundledRailSkillDest), { recursive: true })
+    cpSync(railSkillSrc, bundledRailSkillDest, { recursive: true })
+    const bootstrapScript = join(bundledRailSkillDest, 'scripts/bootstrap-project.sh')
+    if (existsSync(bootstrapScript)) {
+      chmodSync(bootstrapScript, 0o755)
+    }
+  }
+
   // Copy only runtime sql.js assets (resolve realpath to dereference pnpm symlinks)
   const sqlJsSrc = realpathSync(join(rootDir, 'node_modules/sql.js'))
   const sqlJsDest = join(appDir, 'node_modules/sql.js')

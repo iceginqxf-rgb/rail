@@ -228,7 +228,7 @@ export function FilterMenu({
       {
         value: 'done',
         label: t('agent.done'),
-        icon: <span className="w-2 h-2 rounded-full bg-[#5E6AD2] shrink-0" />
+        icon: <span className="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0" />
       }
     ]
 
@@ -426,7 +426,7 @@ export function FilterMenu({
     <div
       ref={menuRef}
       onClick={(e) => e.stopPropagation()}
-      className={`absolute ${anchorClassName} w-[252px] rounded-[11px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] border border-[var(--border-subtle)] overflow-hidden z-50 select-none`}
+      className={`absolute ${anchorClassName} w-[252px] rounded-[11px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden z-50 select-none`}
     >
       {/* Top input row */}
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--border-subtle)]">

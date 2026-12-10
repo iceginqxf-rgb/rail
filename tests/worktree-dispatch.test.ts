@@ -359,6 +359,31 @@ describe('worktree-dispatch integration', () => {
     }
   })
 
+  it('preserves both kinds of cleanup when process inspection emits a warning', () => {
+    const result = dispatch(28)
+    const commands = vi.mocked(execFileSync)
+    const run = commands.getMockImplementation()!
+    commands.mockImplementation((command, args, options) => {
+      if (command.endsWith('lsof')) {
+        expect(args).toContain('-Fp')
+        throw Object.assign(new Error('Process inspection incomplete'), {
+          status: 1, stdout: '', stderr: 'lsof: warning: inaccessible path'
+        })
+      }
+      return run(command, args, options)
+    })
+    try {
+      for (const force of [false, true]) {
+        expect(requestRemoval(28, force)).toMatchObject({
+          removed: false, error: 'Could not verify worktree occupancy'
+        })
+        expectPreserved(result)
+      }
+    } finally {
+      commands.mockImplementation(run)
+    }
+  })
+
   it('auto-cleans only integrated worktrees and preserves their branches', () => {
     // Configure a real local bare remote so we can test pushed vs unpushed commits accurately
     const bareRemote = join(tmpRoot, 'origin.git')

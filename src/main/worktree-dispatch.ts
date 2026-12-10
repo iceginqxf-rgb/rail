@@ -737,8 +737,9 @@ function releaseDispatchReservation(reservationPath: string, tokenPath?: string)
 
 function worktreeOccupancy(worktreePath: string): 'idle' | 'busy' | 'unknown' {
   try {
+    // Field output keeps diagnostics enabled. lsof -t implicitly suppresses warnings.
     const output = execFileSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof', [
-      '-nP', '-t', '+D', normFsPath(worktreePath)
+      '-nP', '-Fp', '+D', normFsPath(worktreePath)
     ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
     return output.trim() ? 'busy' : 'unknown'
   } catch (error) {

@@ -146,7 +146,7 @@ export function IssueDetailDrawer({
   } | null>(null)
   const [subIssuePopoverAnchor, setSubIssuePopoverAnchor] = useState<DOMRect | null>(null)
   const [wtBusy, setWtBusy] = useState(false)
-  const [wtForceDirtyCount, setWtForceDirtyCount] = useState<number | null>(null)
+  const [wtForceCleanup, setWtForceCleanup] = useState(false)
   const [wtError, setWtError] = useState<string | null>(null)
   const [wtDeleteBranch, setWtDeleteBranch] = useState(false)
   const hoverTimerRef = useRef<number | null>(null)
@@ -194,7 +194,7 @@ export function IssueDetailDrawer({
     setPrBusyId(null)
     setPrErrorById({})
     setWtBusy(false)
-    setWtForceDirtyCount(null)
+    setWtForceCleanup(false)
     setWtError(null)
     setWtDeleteBranch(false)
     clearStatusHover()
@@ -336,11 +336,11 @@ export function IssueDetailDrawer({
         deleteBranch: wtDeleteBranch
       })
       if (res.removed) {
-        setWtForceDirtyCount(null)
+        setWtForceCleanup(false)
         setWtError(null)
         showToast(t('toast.worktreeCleaned', { number: issueWorktree.issueNumber }))
       } else if (res.needsForce) {
-        setWtForceDirtyCount(res.dirtyCount ?? 1)
+        setWtForceCleanup(true)
         setWtError(null)
       } else if (res.error) {
         setWtError(res.error)
@@ -825,9 +825,9 @@ export function IssueDetailDrawer({
                       {t('drawer.worktreeMergeReady')}
                     </div>
                   )}
-                  {wtForceDirtyCount !== null && (
+                  {wtForceCleanup && (
                     <div className="text-[length:var(--fs-xs)] leading-snug text-amber-600 dark:text-amber-400">
-                      {t('drawer.confirmForceHint', { count: wtForceDirtyCount })}
+                      {t('drawer.confirmForceHint')}
                     </div>
                   )}
                   {wtError && (
@@ -855,9 +855,9 @@ export function IssueDetailDrawer({
                     <button
                       type="button"
                       disabled={wtBusy}
-                      onClick={() => void handleCleanupWorktree(wtForceDirtyCount !== null)}
+                      onClick={() => void handleCleanupWorktree(wtForceCleanup)}
                       className={`inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] border text-[length:var(--fs-xs)] font-medium disabled:opacity-50 ${
-                        wtForceDirtyCount !== null
+                        wtForceCleanup
                           ? 'bg-red-500/12 border-red-500/30 text-red-500'
                           : shouldHighlightCleanup
                             ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
@@ -866,7 +866,7 @@ export function IssueDetailDrawer({
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>
-                        {wtForceDirtyCount !== null
+                        {wtForceCleanup
                           ? t('drawer.forceCleanupWorktree')
                           : t('drawer.cleanupWorktree')}
                       </span>
@@ -1891,9 +1891,9 @@ export function IssueDetailDrawer({
                     </div>
                   )}
 
-                  {wtForceDirtyCount !== null && (
+                  {wtForceCleanup && (
                     <div className="text-[length:var(--fs-xs)] leading-snug text-amber-600 dark:text-amber-400">
-                      {t('drawer.confirmForceHint', { count: wtForceDirtyCount })}
+                      {t('drawer.confirmForceHint')}
                     </div>
                   )}
 
@@ -1933,9 +1933,9 @@ export function IssueDetailDrawer({
                     <button
                       type="button"
                       disabled={wtBusy}
-                      onClick={() => void handleCleanupWorktree(wtForceDirtyCount !== null)}
+                      onClick={() => void handleCleanupWorktree(wtForceCleanup)}
                       className={`inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] border text-[length:var(--fs-xs)] font-medium disabled:opacity-50 transition-colors ${
-                        wtForceDirtyCount !== null
+                        wtForceCleanup
                           ? 'bg-red-500/12 border-red-500/35 text-red-500 hover:bg-red-500/20'
                           : shouldHighlightCleanup
                             ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
@@ -1944,7 +1944,7 @@ export function IssueDetailDrawer({
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>
-                        {wtForceDirtyCount !== null
+                        {wtForceCleanup
                           ? t('drawer.forceCleanupWorktree')
                           : t('drawer.cleanupWorktree')}
                       </span>

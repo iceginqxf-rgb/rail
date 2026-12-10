@@ -160,7 +160,7 @@ export interface IssueWorktreeRecord {
 export interface WorktreeRuntimeStatus extends IssueWorktreeRecord {
   exists: boolean
   dirtyCount: number
-  aheadCount: number
+  aheadCount: number | null
   currentBranch: string | null
 }
 
@@ -196,6 +196,7 @@ export interface RemoveWorktreeResult {
   removed: boolean
   needsForce?: boolean
   dirtyCount?: number
+  aheadCount?: number
   deletedBranch?: boolean
   error?: string
 }

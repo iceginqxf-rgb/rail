@@ -30,11 +30,11 @@ import { RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
 import {
   cleanupCompletedWorktrees,
-  cleanupIssueWorktree,
   DEFAULT_AUTO_CLEANUP_GRACE_MS,
   detectDispatchEnvironment,
   dispatchIssueToAgent,
   inspectWorktreeStatus,
+  removeRecordedIssueWorktree,
   installAgentCli,
   launchTerminalTab,
   validateLocalGitRepo
@@ -437,20 +437,8 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:remove-worktree', (_e, input: RemoveWorktreeInput) => {
-    const record = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)
-    if (!record) {
-      return {
-        result: { removed: false, error: 'Worktree record not found' },
-        snapshot: syncEngine.getSnapshot()
-      }
-    }
-    const result = cleanupIssueWorktree({
-      record,
-      force: input.force,
-      deleteBranch: input.deleteBranch
-    })
+    const result = removeRecordedIssueWorktree(db, input)
     if (result.removed) {
-      db.removeIssueWorktree(input.repoNameWithOwner, input.issueNumber)
       syncEngine.notifyAppearanceChanged()
     }
     return { result, snapshot: syncEngine.getSnapshot() }

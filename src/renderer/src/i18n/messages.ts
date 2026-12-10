@@ -765,8 +765,8 @@ export const MESSAGES = {
   'drawer.worktreeDirty': { zh: '{count} 项未提交改动', en: '{count} uncommitted' },
   'drawer.worktreeMissing': { zh: '本地目录已缺失', en: 'Directory missing' },
   'drawer.worktreeMergeReady': {
-    zh: '关联 PR 已合并或任务已完成，可一键清理此 Worktree。',
-    en: 'PR merged or issue done — ready to clean up this worktree.'
+    zh: '清理前请检查工作树中的改动。',
+    en: 'Review worktree changes before cleanup.'
   },
   'drawer.openWorktreeTerminal': { zh: '终端', en: 'Terminal' },
   'drawer.openWorktreeFinder': { zh: '访达', en: 'Finder' },
@@ -774,8 +774,8 @@ export const MESSAGES = {
   'drawer.forceCleanupWorktree': { zh: '强制清理', en: 'Force remove' },
   'drawer.deleteBranchLabel': { zh: '同时删除本地分支', en: 'Also delete local branch' },
   'drawer.confirmForceHint': {
-    zh: '存在 {count} 处未提交改动，点击「强制清理」将丢弃这些改动。',
-    en: '{count} uncommitted changes detected. Force remove will discard them.'
+    zh: '此工作树有本地改动或未合入的提交。强制清理会丢弃未提交的改动。',
+    en: 'This worktree has local changes or unmerged commits. Force cleanup discards uncommitted changes.'
   },
 
   // Settings Dispatch Tab

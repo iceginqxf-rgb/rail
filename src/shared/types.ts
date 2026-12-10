@@ -543,7 +543,18 @@ export interface DockOptionsInput {
   autoHideWithTarget?: boolean
 }
 
+export type RefreshPartResult = 'updated' | 'cached' | 'failed' | 'deferred'
+
+export interface ProjectRefreshResult {
+  board: RefreshPartResult
+  pullRequests: RefreshPartResult
+  retryAt: number | null
+  waitReason: 'quota' | 'throttled' | 'retry-after' | 'offline' | null
+}
+
 export interface SyncStatus {
+  refreshingProjectIds?: string[]
+  projectRefreshResults?: Record<string, ProjectRefreshResult>
   syncing: boolean
   lastSyncAt: string | null
   pendingOutbox: number
@@ -561,7 +572,6 @@ export interface RailSnapshot {
   pullRequests: RailPullRequest[]
   syncStatus: SyncStatus
   settings: {
-    syncIntervalSec: number
     alwaysOnTop: boolean
     compactMode: boolean
     theme: ThemePreference

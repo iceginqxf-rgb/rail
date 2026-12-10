@@ -43,7 +43,7 @@ export function App(): React.ReactElement {
     setSnapshot,
     initDock,
     setDockState,
-    syncAll,
+    syncProject,
     setActiveTab,
     setViewLayout,
     setFilterMenuOpen,
@@ -160,7 +160,7 @@ export function App(): React.ReactElement {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
         e.preventDefault()
-        void syncAll()
+        if (activeNav === 'project' && selectedProjectId) void syncProject(selectedProjectId)
         return
       }
 
@@ -254,7 +254,8 @@ export function App(): React.ReactElement {
     setViewLayout,
     settingsOpen,
     sidebarCollapsed,
-    syncAll,
+    syncProject,
+    selectedProjectId,
     viewLayout
   ])
 
@@ -336,7 +337,21 @@ export function App(): React.ReactElement {
     return accounts.find((a) => a.enabled) ?? accounts[0] ?? null
   }, [snapshot?.accounts, project])
 
-  const syncing = snapshot?.syncStatus.syncing ?? false
+  const refreshProjectId = activeNav === 'project' ? project?.id : undefined
+  const refreshing = Boolean(refreshProjectId && snapshot?.syncStatus.refreshingProjectIds?.includes(refreshProjectId))
+  const lastRefresh = refreshProjectId ? snapshot?.syncStatus.projectRefreshResults?.[refreshProjectId] : undefined
+  const refreshStatus = lastRefresh && t('refresh.result', {
+    board: t(`refresh.part.${lastRefresh.board}`),
+    pullRequests: t(`refresh.part.${lastRefresh.pullRequests}`)
+  })
+  const refreshWait = lastRefresh?.waitReason && (lastRefresh.retryAt
+    ? t(`refresh.wait.${lastRefresh.waitReason}`, {
+        time: new Date(lastRefresh.retryAt).toLocaleTimeString(resolvedLanguage, { hour: 'numeric', minute: '2-digit' })
+      })
+    : t(`refresh.wait.${lastRefresh.waitReason}`))
+  const refreshNeedsAttention = lastRefresh && [lastRefresh.board, lastRefresh.pullRequests]
+    .some((part) => part === 'failed' || part === 'deferred')
+
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[var(--bg-shell)] text-[var(--text-primary)] overflow-hidden">
@@ -384,14 +399,25 @@ export function App(): React.ReactElement {
 
           <div className="flex items-center gap-1 shrink-0 no-drag">
             <DockPopover compact={compact} />
-            <button
-              onClick={() => void syncAll()}
-              className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-              title={t('app.syncTooltip')}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--accent)]' : ''}`} />
-              {!compact && <span>{syncing ? t('common.syncing') : t('common.sync')}</span>}
-            </button>
+            {refreshProjectId && (
+              <>
+                {!compact && !refreshing && refreshNeedsAttention && (
+                  <span role="status" className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate" title={refreshWait || undefined}>
+                    {refreshStatus}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void syncProject(refreshProjectId)}
+                  className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                  title={[t('refresh.project'), refreshStatus, refreshWait].filter(Boolean).join(' · ')}
+                  aria-label={t('refresh.project')}
+                  aria-busy={refreshing}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-[var(--accent)]' : ''}`} />
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>

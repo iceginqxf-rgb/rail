@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -11,8 +11,10 @@ import {
   SHIM_MARKER_END,
   SHIM_MARKER_START,
   uninstallGhShim,
+  updateInstalledGhShim,
   upsertShellRcBlock
 } from '../src/main/gh-shim'
+import { consumeLocalCompletionHints, type LocalCompletionHint } from '../src/main/local-completion-hints'
 
 function makeCleanEnv(overrides: Record<string, string> = {}): Record<string, string> {
   const base: Record<string, string> = {
@@ -62,6 +64,13 @@ describe('gh-shim shell rc helpers', () => {
       expect(readFileSync(join(fakeHome, '.zshrc'), 'utf8')).toContain('export FOO=1')
       expect(readFileSync(join(fakeHome, '.zshrc'), 'utf8')).toContain(SHIM_MARKER_START)
 
+      const installedPath = join(fakeHome, '.rail', 'bin', 'gh')
+      const rcBeforeUpgrade = readFileSync(join(fakeHome, '.zshrc'), 'utf8')
+      writeFileSync(installedPath, '#!/bin/bash\n# rail-gh-shim-version: 1\nexit 0\n')
+      updateInstalledGhShim(fakeHome)
+      expect(getGhShimStatus(fakeHome).upToDate).toBe(true)
+      expect(readFileSync(join(fakeHome, '.zshrc'), 'utf8')).toBe(rcBeforeUpgrade)
+
       const afterUninstall = uninstallGhShim(fakeHome)
       expect(afterUninstall.installed).toBe(false)
       expect(afterUninstall.shellConfigured).toBe(false)
@@ -101,6 +110,7 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 fs.writeFileSync(${JSON.stringify(argsOutPath)}, JSON.stringify({ args, files }));
+process.exit(Number(process.env.TEST_GH_EXIT || 0));
 `,
       { mode: 0o755 }
     )
@@ -118,10 +128,12 @@ fs.writeFileSync(${JSON.stringify(argsOutPath)}, JSON.stringify({ args, files })
   function runShim(
     args: string[],
     envOverrides: Record<string, string> = {},
-    stdinText?: string
+    stdinText?: string,
+    cwd = dir
   ): { args: string[]; files: Record<string, string> } {
     execFileSync(shimPath, args, {
-      env: makeCleanEnv(envOverrides),
+      env: makeCleanEnv({ HOME: dir, ...envOverrides }),
+      cwd,
       input: stdinText
     })
     return JSON.parse(readFileSync(argsOutPath, 'utf8')) as {
@@ -129,6 +141,50 @@ fs.writeFileSync(${JSON.stringify(argsOutPath)}, JSON.stringify({ args, files })
       files: Record<string, string>
     }
   }
+
+  it('uses only successful scoped writes to record consumable, content-free hints', () => {
+    const directory = join(dir, '.rail', 'refresh-hints')
+    runShim(['issue', 'comment', '42', '--repo', 'acme/Rail', '--body', 'private issue text'])
+    runShim(['pr', 'merge', 'https://github.com/acme/Other/pull/5', '--squash'])
+    runShim(['pr', 'create', '--repo=acme/rail', '--title', 'private title', '--body', 'private PR text'], {
+      FACTORY_SESSION_ID: 'local-session'
+    })
+    expect(() => runShim(['pr', 'merge', '5', '-R', 'acme/unrelated'], { TEST_GH_EXIT: '1' })).toThrow()
+    runShim(['pr', 'list', '-R', 'acme/unrelated'])
+    runShim(['pr', 'create', '--repo', 'acme/unrelated', '--dry-run'])
+    runShim(['issue', 'close', '9', '--repo=acme/unrelated'], { RAIL_GH_SHIM_BYPASS: '1' })
+    runShim(['pr', 'merge', 'https://github.com/acme/mismatch/pull/5', '-R', 'acme/unrelated'])
+    const files = readdirSync(directory)
+    expect(files).toHaveLength(3)
+    expect(files.map((file) => readFileSync(join(directory, file), 'utf8')).join('')).not.toMatch(/private|local-session|unrelated/)
+    expect(() => consumeLocalCompletionHints(() => { throw new Error('Persistence failed') }, dir)).toThrow('Persistence failed')
+    expect(readdirSync(directory)).toHaveLength(3)
+    const collected: LocalCompletionHint[] = []
+    consumeLocalCompletionHints((hints) => collected.push(...hints), dir)
+    expect(collected).toEqual(expect.arrayContaining([
+      { kind: 'issue', repo: 'acme/rail', number: 42 },
+      { kind: 'pr-merge', repo: 'acme/other', number: 5 },
+      { kind: 'pr', repo: 'acme/rail', number: null }
+    ]))
+    expect(readdirSync(directory)).toEqual([])
+  })
+
+  it('infers the only GitHub remote and skips a clone with ambiguous remotes', () => {
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { stdio: 'pipe' })
+    git('init')
+    git('remote', 'add', 'origin', 'git@github.com:acme/rail.git')
+    runShim(['issue', 'close', '42'])
+    git('remote', 'add', 'upstream', 'https://github.com/other/upstream.git')
+    runShim(['issue', 'close', '71'])
+    runShim(['issue', 'close', '9', '-R', 'other/upstream'])
+    const collected: LocalCompletionHint[] = []
+    consumeLocalCompletionHints((hints) => collected.push(...hints), dir)
+    expect(collected).toHaveLength(2)
+    expect(collected).toEqual(expect.arrayContaining([
+      { kind: 'issue', repo: 'acme/rail', number: 42 },
+      { kind: 'issue', repo: 'other/upstream', number: 9 }
+    ]))
+  })
 
   it('injects factory attribution with session into gh issue comment', () => {
     const res = runShim(['issue', 'comment', '42', '--body', 'Verification finished'], {

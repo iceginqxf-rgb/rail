@@ -48,7 +48,6 @@ export function SettingsModal({
     setProjectDefaultRepo,
     addPatAccount,
     removeAccount,
-    setSyncInterval,
     setTheme,
     setFontSize,
     dispatchEnv,
@@ -423,35 +422,6 @@ export function SettingsModal({
                         </button>
                       ))}
                     </div>
-                  </div>
-
-                  <div
-                    className={`py-3.5 flex ${
-                      compact
-                        ? 'flex-col items-stretch gap-2'
-                        : 'py-4 items-center justify-between gap-4'
-                    }`}
-                  >
-                    <div>
-                      <div className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
-                        {t('settings.syncFreqTitle')}
-                      </div>
-                      <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
-                        {t('settings.syncFreqDesc')}
-                      </div>
-                    </div>
-                    <select
-                      value={settings.syncIntervalSec}
-                      onChange={(e) => void setSyncInterval(Number(e.target.value))}
-                      className={`h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
-                        compact ? 'w-full' : 'w-[140px]'
-                      }`}
-                    >
-                      <option value={15}>{t('settings.sync15s')}</option>
-                      <option value={25}>{t('settings.sync25s')}</option>
-                      <option value={45}>{t('settings.sync45s')}</option>
-                      <option value={60}>{t('settings.sync60s')}</option>
-                    </select>
                   </div>
 
                   {ghShimStatus?.supported && (

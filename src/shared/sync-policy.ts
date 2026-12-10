@@ -1,106 +1,35 @@
-import type { ActiveSyncContext } from './types'
-
-export const FOCUS_SYNC_COOLDOWN_MS = 10_000
-export const PROJECT_SELECT_COOLDOWN_MS = 3_000
-export const METADATA_PROBE_INTERVAL_MS = 150_000
-export const REPO_REFRESH_INTERVAL_MS = 15 * 60_000
+export const RECENT_PROJECT_MS = 24 * 60 * 60_000
+export const REFRESH_FRESHNESS_MS = 10 * 60_000
+export const MANUAL_REFRESH_COOLDOWN_MS = 10_000
+export const OVERVIEW_BATCH_SIZE = 3
+export const HISTORY_BATCH_SIZE = 2
 export const RATE_LIMIT_DEFAULT_BACKOFF_MS = 120_000
-export const RATE_LIMIT_MAX_BACKOFF_MS = 15 * 60_000
 
 export function isRateLimitMessage(message: string, status?: number): boolean {
-  if (status === 429) return true
-  return /rate limit|secondary rate limit|abuse detection/i.test(message)
+  return status === 429 || /rate limit|abuse detection/i.test(message)
 }
 
-export function computeRateLimitBackoffUntil(params: {
-  resetEpochSec?: number | null
-  nowMs: number
-}): number {
-  const { resetEpochSec, nowMs } = params
-  if (
-    typeof resetEpochSec === 'number' &&
-    Number.isFinite(resetEpochSec) &&
-    resetEpochSec * 1000 > nowMs
-  ) {
-    return Math.min(nowMs + RATE_LIMIT_MAX_BACKOFF_MS, resetEpochSec * 1000 + 2_000)
+export function retryAfterDeadline(value: string | null, now: number): number | null {
+  if (!value) return null
+  const seconds = /^\d+$/.test(value) ? Number(value) : NaN
+  const asTime = Number.isFinite(seconds) ? now + seconds * 1000 : Date.parse(value)
+  return Number.isFinite(asTime) && asTime > now ? asTime : null
+}
+
+export function isRecentProject(openedAt: number, changedAt: number, now: number): boolean {
+  const latest = Math.max(openedAt, changedAt)
+  return latest > 0 && now - latest <= RECENT_PROJECT_MS
+}
+
+export function historyWindow(now: number): { hour: 9 | 18; day: string; startsAt: number } | null {
+  const date = new Date(now)
+  const hour = date.getHours()
+  if ((hour !== 9 && hour !== 18) || date.getMinutes() >= 5) return null
+  date.setMinutes(0, 0, 0)
+  return {
+    hour,
+    day: [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+      .map((part) => String(part).padStart(2, '0')).join('-'),
+    startsAt: date.getTime()
   }
-  return nowMs + RATE_LIMIT_DEFAULT_BACKOFF_MS
-}
-
-export function shouldRunFocusSync(
-  lastSyncAtMs: number,
-  nowMs: number,
-  cooldownMs = FOCUS_SYNC_COOLDOWN_MS
-): boolean {
-  return lastSyncAtMs <= 0 || nowMs - lastSyncAtMs >= cooldownMs
-}
-
-export function shouldRunOnDemandProjectSync(
-  lastProjectSyncAtMs: number | undefined,
-  nowMs: number,
-  cooldownMs = PROJECT_SELECT_COOLDOWN_MS
-): boolean {
-  return !lastProjectSyncAtMs || nowMs - lastProjectSyncAtMs >= cooldownMs
-}
-
-export interface ProbeProjectSummary {
-  id: string
-  updatedAt: string
-  closed: boolean
-}
-
-export interface CachedProjectSummary {
-  updatedAt: string
-  itemCount: number
-}
-
-export function selectProjectsToRefreshAfterProbe(params: {
-  incomingProjects: ProbeProjectSummary[]
-  cachedProjectsById: Map<string, CachedProjectSummary>
-  activeContext: ActiveSyncContext
-  inProgressProjectIds: Set<string>
-  forceAll?: boolean
-  includeUncached?: boolean
-}): string[] {
-  const {
-    incomingProjects,
-    cachedProjectsById,
-    activeContext,
-    inProgressProjectIds,
-    forceAll = false,
-    includeUncached = false
-  } = params
-
-  const selected: ProbeProjectSummary[] = []
-  const seen = new Set<string>()
-
-  for (const p of incomingProjects) {
-    if (seen.has(p.id)) continue
-    const cached = cachedProjectsById.get(p.id)
-    const isActiveProject =
-      activeContext.activeNav === 'project' && activeContext.projectId === p.id
-    const shouldInclude =
-      forceAll ||
-      isActiveProject ||
-      !cached ||
-      (includeUncached && cached.itemCount === 0 && !p.closed) ||
-      cached.updatedAt !== p.updatedAt ||
-      (activeContext.activeNav !== 'project' && !p.closed && inProgressProjectIds.has(p.id))
-
-    if (shouldInclude) {
-      seen.add(p.id)
-      selected.push(p)
-    }
-  }
-
-  selected.sort((a, b) => {
-    const aActive = activeContext.projectId === a.id ? 0 : 1
-    const bActive = activeContext.projectId === b.id ? 0 : 1
-    if (aActive !== bActive) return aActive - bActive
-    const aClosed = a.closed ? 1 : 0
-    const bClosed = b.closed ? 1 : 0
-    return aClosed - bClosed
-  })
-
-  return selected.map((p) => p.id)
 }

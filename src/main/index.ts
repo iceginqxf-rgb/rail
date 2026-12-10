@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, net, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
@@ -26,7 +26,7 @@ import type {
   WorktreeLockInput
 } from '../shared/types'
 import { RailDatabase } from './db'
-import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
+import { getGhShimStatus, installGhShim, uninstallGhShim, updateInstalledGhShim } from './gh-shim'
 import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
 import { mergePullRequestAndCleanup, RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
@@ -86,7 +86,7 @@ function createWindow(): void {
   })
 
   mainWindow.on('focus', () => {
-    void syncEngine.syncScheduled({ reason: 'focus' })
+    void syncEngine.syncScheduled().catch(() => {})
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -113,23 +113,15 @@ function createWindow(): void {
 function registerIpc(): void {
   ipcMain.handle('rail:get-snapshot', () => syncEngine.getSnapshot())
 
-  ipcMain.handle('rail:sync-all', async () => {
-    await syncEngine.syncAll()
-    return syncEngine.getSnapshot()
-  })
-
   ipcMain.handle('rail:sync-project', async (_e, projectId: string) => {
-    await syncEngine.syncProject(projectId)
-    return syncEngine.getSnapshot()
+    const result = await syncEngine.syncSelectedProject(projectId)
+    return { result, snapshot: syncEngine.getSnapshot() }
   })
 
-  ipcMain.handle(
-    'rail:set-active-context',
-    (_e, context: ActiveSyncContext, triggerImmediateSync?: boolean) => {
-      syncEngine.setActiveContext(context, { triggerImmediateSync })
-      return true
-    }
-  )
+  ipcMain.handle('rail:set-active-context', (_e, context: ActiveSyncContext) => {
+    syncEngine.setActiveContext(context)
+    return true
+  })
 
   ipcMain.handle('rail:load-comments', async (_e, accountLogin: string, issueId: string) => {
     return await syncEngine.loadIssueComments(accountLogin, issueId)
@@ -147,11 +139,6 @@ function registerIpc(): void {
   ipcMain.handle('rail:mark-pr-ready', async (_e, input: MarkPullRequestReadyInput) => {
     const activity = await syncEngine.markPullRequestReady(input)
     return { activity, snapshot: syncEngine.getSnapshot() }
-  })
-
-  ipcMain.handle('rail:sync-pull-requests', async (_e, projectId?: string | null) => {
-    await syncEngine.syncPullRequests(projectId)
-    return syncEngine.getSnapshot()
   })
 
   ipcMain.handle('rail:update-status', (_e, input: UpdateIssueStatusInput) => {
@@ -192,7 +179,7 @@ function registerIpc(): void {
   ipcMain.handle('rail:set-account-enabled', async (_e, login: string, enabled: boolean) => {
     db.setAccountEnabled(login, enabled)
     if (enabled) {
-      await syncEngine.syncAll()
+      await syncEngine.syncAccountCatalog(login)
     }
     return syncEngine.getSnapshot()
   })
@@ -225,11 +212,6 @@ function registerIpc(): void {
 
   ipcMain.handle('rail:remove-account', (_e, login: string) => {
     db.removeAccount(login)
-    return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle('rail:set-sync-interval', (_e, sec: number) => {
-    syncEngine.setSyncIntervalSec(sec)
     return syncEngine.getSnapshot()
   })
 
@@ -506,7 +488,10 @@ void app.whenReady().then(async () => {
   const initialTheme = db.getAppSettings().theme
   nativeTheme.themeSource = initialTheme
 
-  syncEngine = new RailSyncEngine(db, getResolvedTheme)
+  syncEngine = new RailSyncEngine(db, getResolvedTheme, {
+    isOnline: () => net.isOnline(),
+    isOverviewVisible: () => Boolean(mainWindow?.isVisible() && !mainWindow.isMinimized())
+  })
   syncEngine.onSnapshot((snapshot) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('rail:sync-updated', snapshot)
@@ -525,10 +510,11 @@ void app.whenReady().then(async () => {
     }
   }
 
+  updateInstalledGhShim()
   registerIpc()
   createWindow()
 
-  void syncEngine.initAccounts().then(() => syncEngine.syncStartup())
+  void syncEngine.initAccounts().then(() => syncEngine.syncStartup()).catch(() => {})
   syncEngine.startBackgroundSync()
 
   app.on('activate', () => {

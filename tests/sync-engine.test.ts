@@ -5,38 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import { fetchProjectItems } from '../src/main/github-graphql'
 import { RailSyncEngine } from '../src/main/sync-engine'
-import {
-  FOCUS_SYNC_COOLDOWN_MS,
-  METADATA_PROBE_INTERVAL_MS,
-  PROJECT_SELECT_COOLDOWN_MS
-} from '../src/shared/sync-policy'
-
-interface GraphQLCall {
-  kind: 'viewer' | 'projects' | 'repos' | 'items' | 'other'
-  projectId?: string
-}
-
-function makeRemoteProject(id: string, number: number, updatedAt: string, closed = false) {
-  return {
-    id,
-    number,
-    title: `Project ${id}`,
-    shortDescription: '',
-    url: `https://github.com/users/alice/projects/${number}`,
-    closed,
-    updatedAt,
-    fields: {
-      nodes: [
-        {
-          id: `FLD_STATUS_${id}`,
-          name: 'Status',
-          dataType: 'SINGLE_SELECT',
-          options: [{ id: `OPT_TODO_${id}`, name: 'Todo', color: 'GRAY', description: '' }]
-        }
-      ]
-    }
-  }
-}
+import { MANUAL_REFRESH_COOLDOWN_MS, RECENT_PROJECT_MS, REFRESH_FRESHNESS_MS } from '../src/shared/sync-policy'
+import type { LocalCompletionHint } from '../src/main/local-completion-hints'
 
 function makeRemoteItem(projectId: string, issueNumber: number, title: string) {
   return {
@@ -65,258 +35,350 @@ function makeRemoteItem(projectId: string, issueNumber: number, title: string) {
   }
 }
 
-describe('RailSyncEngine two-tier adaptive sync', () => {
-  let tmpDir: string
+describe('Rail desktop refresh entry points', () => {
+  let root: string
   let db: RailDatabase
   let engine: RailSyncEngine
-  let nowMs: number
-  let calls: GraphQLCall[]
-  let remoteProjects: ReturnType<typeof makeRemoteProject>[]
-  let remoteItemsByProject: Record<string, ReturnType<typeof makeRemoteItem>[]>
-  let nextItemsErrorByProject: Record<string, { status: number; body: string; headers?: Record<string, string> } | null>
-  let nextProbeRateLimit: { resetSec: number } | null
+  let clock: number
+  let online: boolean
+  let visible: boolean
+  let changes: Array<{ id: string; updatedAt: string }>
+  let hints: LocalCompletionHint[]
+  let calls: string[]
+  let boardResponse: ((id: string) => Promise<Response | undefined>) | null
+  let prFailure: string | null
+
+  const time = (hour: number, minute = 0, day = 10) =>
+    new Date(2026, 11, day, hour, minute).getTime()
+  const iso = (value: number) => new Date(value).toISOString()
+
+  function newEngine() {
+    return new RailSyncEngine(db, () => 'light', {
+      now: () => clock,
+      isOnline: () => online,
+      isOverviewVisible: () => visible,
+      readHints: () => hints.splice(0)
+    })
+  }
+
+  function seed(ids: string[], updatedAt = iso(clock - RECENT_PROJECT_MS - 60_000), login = 'alice') {
+    db.upsertAccount({ login, nodeId: `USER_${login}`, source: 'pat', patToken: `test-${login}`, enabled: true })
+    db.replaceAccountProjects(login, ids.map((id, index) => ({
+      id, number: index + 1, title: id, shortDescription: '', closed: false,
+      url: `https://github.com/users/${login}/projects/${index + 1}`,
+      statusFieldId: null, priorityFieldId: null, updatedAt, fields: []
+    })))
+    for (const id of ids) db.setProjectDefaultRepo(id, `REPO_${id}`, `${login}/${id.toLowerCase()}`)
+  }
+
+  function detailCalls() {
+    return calls.filter((call) => call.startsWith('board:'))
+  }
+
+  function enter(id: string) {
+    engine.setActiveContext({ activeNav: 'project', projectId: id })
+    return engine.syncSelectedProject(id)
+  }
+
+  function boardError(): Response {
+    return Response.json({ message: 'Board unavailable' }, { status: 400 })
+  }
 
   beforeEach(async () => {
-    tmpDir = mkdtempSync(join(tmpdir(), 'rail-sync-engine-'))
-    db = new RailDatabase(join(tmpDir, 'rail.db'))
+    root = mkdtempSync(join(tmpdir(), 'rail-refresh-'))
+    db = new RailDatabase(join(root, 'rail.db'))
     await db.init()
-
-    db.upsertAccount({
-      login: 'alice',
-      nodeId: 'U_alice',
-      avatarUrl: 'https://example.com/a.png',
-      source: 'pat',
-      patToken: 'pat_test_token',
-      enabled: true
-    })
-
-    nowMs = 1_700_000_000_000
-    vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
-
+    clock = time(8)
+    online = true
+    visible = true
+    changes = []
+    hints = []
     calls = []
-    remoteProjects = [
-      makeRemoteProject('PVT_A', 1, '2026-12-08T00:00:00Z'),
-      makeRemoteProject('PVT_B', 2, '2026-12-08T00:00:00Z'),
-      makeRemoteProject('PVT_C', 3, '2026-12-08T00:00:00Z')
-    ]
-    remoteItemsByProject = {
-      PVT_A: [makeRemoteItem('PVT_A', 1, 'Alpha task')],
-      PVT_B: [makeRemoteItem('PVT_B', 1, 'Beta task')],
-      PVT_C: [makeRemoteItem('PVT_C', 1, 'Gamma task')]
-    }
-    nextItemsErrorByProject = {}
-    nextProbeRateLimit = null
+    boardResponse = null
+    prFailure = null
+    engine = newEngine()
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_url: string, init?: RequestInit) => {
-        const parsed = JSON.parse(String(init?.body ?? '{}')) as {
-          query?: string
-          variables?: Record<string, unknown>
-        }
-        const query = parsed.query ?? ''
-
-        if (query.includes('projectsV2(first: 50')) {
-          calls.push({ kind: 'projects' })
-          if (nextProbeRateLimit) {
-            const reset = String(nextProbeRateLimit.resetSec)
-            nextProbeRateLimit = null
-            return new Response(
-              JSON.stringify({
-                errors: [{ type: 'RATE_LIMIT', message: 'API rate limit already exceeded' }]
-              }),
-              {
-                status: 403,
-                headers: { 'content-type': 'application/json', 'x-ratelimit-reset': reset }
-              }
-            )
-          }
-          return new Response(
-            JSON.stringify({ data: { viewer: { projectsV2: { nodes: remoteProjects } } } }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        }
-
-        if (query.includes('repositories(first: 100')) {
-          calls.push({ kind: 'repos' })
-          return new Response(
-            JSON.stringify({ data: { viewer: { repositories: { nodes: [] } } } }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        }
-
-        if (query.includes('node(id: $projectId)')) {
-          const projectId = String(parsed.variables?.projectId ?? '')
-          calls.push({ kind: 'items', projectId })
-          const errSpec = nextItemsErrorByProject[projectId]
-          if (errSpec) {
-            nextItemsErrorByProject[projectId] = null
-            return new Response(errSpec.body, {
-              status: errSpec.status,
-              headers: { 'content-type': 'application/json', ...(errSpec.headers ?? {}) }
-            })
-          }
-          const nodes = remoteItemsByProject[projectId] ?? []
-          return new Response(
-            JSON.stringify({
-              data: {
-                node: {
-                  items: {
-                    pageInfo: { hasNextPage: false, endCursor: null },
-                    nodes
-                  }
-                }
-              }
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        }
-
-        calls.push({ kind: 'other' })
-        return new Response(JSON.stringify({ data: {} }), { status: 200 })
-      })
-    )
-
-    engine = new RailSyncEngine(db, () => 'dark')
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const { query, variables } = JSON.parse(String(init.body)) as {
+        query: string; variables: { projectId?: string; owner?: string; name?: string }
+      }
+      const login = new Headers(init.headers).get('authorization')?.replace('bearer test-', '')
+      if (query.includes('nodes { id updatedAt }')) {
+        calls.push(`probe:${login}`)
+        return Response.json({ data: { viewer: { projectsV2: { nodes: changes } } } })
+      }
+      if (query.includes('projectsV2(first: 50')) {
+        calls.push(`catalog:${login}`)
+        return Response.json({ data: { viewer: { projectsV2: { nodes: [] } } } })
+      }
+      if (query.includes('node(id: $projectId)')) {
+        const id = variables.projectId!
+        calls.push(`board:${id}`)
+        const error = await boardResponse?.(id)
+        if (error) return error
+        const item = makeRemoteItem(id, 1, 'Cached issue')
+        item.content.repository.nameWithOwner = `${login}/${id.toLowerCase()}`
+        return Response.json({ data: { node: { items: {
+          pageInfo: { hasNextPage: false }, nodes: [item]
+        } } } })
+      }
+      if (query.includes('pullRequests(first: 30')) {
+        const repo = `${variables.owner}/${variables.name}`
+        calls.push(`pr:${repo}`)
+        if (repo === prFailure) return Response.json({ message: 'PR unavailable' }, { status: 400 })
+        return Response.json({ data: { repository: { pullRequests: { nodes: [] } } } })
+      }
+      if (query.includes('repositories(first: 100')) {
+        calls.push(`repos:${login}`)
+        return Response.json({ data: { viewer: { repositories: { nodes: [] } } } })
+      }
+      throw new Error('Unexpected request in refresh fixture')
+    }))
   })
 
   afterEach(() => {
-    engine.stopBackgroundSync()
-    db.close()
-    rmSync(tmpDir, { recursive: true, force: true })
     vi.unstubAllGlobals()
-    vi.restoreAllMocks()
+    db.close()
+    rmSync(root, { recursive: true, force: true })
   })
 
-  it('Tier 1: timer sync polls only the active project and respects window focus cooldown', async () => {
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+  it('joins the entry and manual callers with the same failure and applies the exact cooldown', async () => {
+    seed(['A'])
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    boardResponse = async () => { await waiting; return boardError() }
+    const first = enter('A')
+    const second = engine.syncSelectedProject('A')
+    expect(first).toBe(second)
+    release()
+    const result = await first
+    expect(await second).toBe(result)
+    expect(result).toMatchObject({ board: 'failed', pullRequests: 'updated' })
+    expect(calls).toEqual(['board:A', 'pr:alice/a'])
+
+    clock += MANUAL_REFRESH_COOLDOWN_MS - 1
+    expect(await engine.syncSelectedProject('A')).toBe(result)
+    expect(calls).toHaveLength(2)
+
+    clock++
+    boardResponse = null
+    expect(await engine.syncSelectedProject('A')).toMatchObject({ board: 'updated', pullRequests: 'cached' })
+    expect(calls).toEqual(['board:A', 'pr:alice/a', 'board:A'])
+  })
+
+  it('reports PR failure separately and retries just the failed repository', async () => {
+    seed(['A'])
+    db.setProjectDefaultRepo('A', 'SECONDARY', 'alice/secondary')
+    prFailure = 'alice/a'
+    expect(await enter('A')).toMatchObject({ board: 'updated', pullRequests: 'failed' })
+    expect(calls).toContain('pr:alice/secondary')
+    expect(db.listIssueRepoLinks()).toHaveLength(1)
+    calls.length = 0
+    clock += MANUAL_REFRESH_COOLDOWN_MS
+    prFailure = null
+    expect(await engine.syncSelectedProject('A')).toMatchObject({ board: 'cached', pullRequests: 'updated' })
+    expect(calls).toEqual(['pr:alice/a'])
+  })
+
+  it('loads once on entry and keeps the global PR view and background ticks cache-only', async () => {
+    seed(['A', 'B'])
     await engine.syncStartup()
-
-    calls = []
-    nowMs += 25_000
-    await engine.syncScheduled({ reason: 'timer' })
-
-    expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
-
-    // Immediate window focus within 10s cooldown triggers zero requests
-    calls = []
-    nowMs += FOCUS_SYNC_COOLDOWN_MS - 1_000
-    await engine.syncScheduled({ reason: 'focus' })
     expect(calls).toEqual([])
-
-    // Focus after cooldown polls only active project PVT_A
-    nowMs += 1_000
-    await engine.syncScheduled({ reason: 'focus' })
-    expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
-  })
-
-  it('Tier 2: clicking an inactive project triggers immediate on-demand refresh with duplicate-click cooldown', async () => {
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
-    await engine.syncStartup()
-
-    // Update remote PVT_B before user clicks it
-    remoteItemsByProject.PVT_B = [makeRemoteItem('PVT_B', 2, 'Fresh inactive item')]
-    calls = []
-    nowMs += PROJECT_SELECT_COOLDOWN_MS + 500
-
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_B' }, { triggerImmediateSync: true })
-
-    await vi.waitFor(() => {
-      expect(db.listIssues().some((i) => i.title === 'Fresh inactive item')).toBe(true)
-    })
-    expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_B' }])
-
-    // Switching away and right back within 3s cooldown does not re-fetch PVT_B
-    calls = []
-    nowMs += 500
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_B' }, { triggerImmediateSync: true })
-    await Promise.resolve()
-    expect(calls).toEqual([])
-  })
-
-  it('Tier 1 lightweight probe detects external updatedAt changes without touching unchanged projects', async () => {
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
-    await engine.syncStartup()
-
-    // External update to PVT_B only; PVT_C stays unchanged
-    remoteProjects = [
-      makeRemoteProject('PVT_A', 1, '2026-12-08T00:00:00Z'),
-      makeRemoteProject('PVT_B', 2, '2026-12-08T02:00:00Z'),
-      makeRemoteProject('PVT_C', 3, '2026-12-08T00:00:00Z')
-    ]
-    remoteItemsByProject.PVT_B = [makeRemoteItem('PVT_B', 9, 'Changed externally')]
-
-    calls = []
-    nowMs += METADATA_PROBE_INTERVAL_MS
-    await engine.syncScheduled({ reason: 'timer' })
-
-    expect(calls).toEqual([
-      { kind: 'items', projectId: 'PVT_A' },
-      { kind: 'projects' },
-      { kind: 'items', projectId: 'PVT_B' }
-    ])
-    expect(db.listIssues().some((i) => i.title === 'Changed externally')).toBe(true)
-  })
-
-  it('backs off until x-ratelimit-reset on GraphQL rate-limit errors and allows manual syncAll override', async () => {
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
-    await engine.syncStartup()
-
-    const resetEpochSec = Math.floor(nowMs / 1000) + 60
-    nextItemsErrorByProject.PVT_A = {
-      status: 403,
-      body: 'API rate limit already exceeded',
-      headers: { 'x-ratelimit-reset': String(resetEpochSec) }
+    expect(await enter('A')).toMatchObject({ board: 'updated', pullRequests: 'updated' })
+    calls.length = 0
+    for (let i = 0; i < 3; i++) {
+      clock += REFRESH_FRESHNESS_MS
+      engine.setActiveContext({ activeNav: 'project', projectId: 'A' })
+      await engine.syncScheduled()
     }
-
-    await engine.syncScheduled({ reason: 'timer' })
-    expect(db.listAccounts()[0].syncError).toContain('rate limit')
-
-    // Subsequent timer ticks while backed off make zero GraphQL calls
-    calls = []
-    nowMs += 30_000
-    await engine.syncScheduled({ reason: 'timer' })
+    expect(await engine.syncSelectedProject('B')).toBeNull()
+    engine.setActiveContext({ activeNav: 'pull_requests', projectId: 'A' })
+    await engine.syncScheduled()
     expect(calls).toEqual([])
-
-    // Explicit manual syncAll clears backoff and succeeds
-    calls = []
-    await engine.syncAll()
-    expect(calls.some((c) => c.kind === 'projects')).toBe(true)
-    expect(db.listAccounts()[0].syncError).toBeNull()
+    expect(db.listIssues()).toHaveLength(1)
   })
 
-  it('retries failed background project syncs on the next probe via dirtyProjectIds', async () => {
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
-    await engine.syncStartup()
+  it('uses a bounded overview, retains failure and overflow, and prioritizes changes over stale successes', async () => {
+    seed(['A', 'B', 'C', 'D', 'E', 'F'])
+    changes = ['C', 'E', 'B', 'D'].map((id, index) => ({ id, updatedAt: iso(clock - index - 1) }))
+    boardResponse = async (id) => id === 'C' ? boardError() : undefined
+    engine.setActiveContext({ activeNav: 'all_active', projectId: 'A' })
+    await engine.syncScheduled()
+    expect(detailCalls()).toEqual(['board:C', 'board:E', 'board:B'])
+    expect(calls[0]).toBe('probe:alice')
+    expect(calls.some((call) => call.startsWith('repos:'))).toBe(false)
 
-    // PVT_B changes updatedAt, but its items fetch transiently fails (non-rate-limit 500)
-    remoteProjects = [
-      makeRemoteProject('PVT_A', 1, '2026-12-08T00:00:00Z'),
-      makeRemoteProject('PVT_B', 2, '2026-12-08T03:00:00Z'),
-      makeRemoteProject('PVT_C', 3, '2026-12-08T00:00:00Z')
-    ]
-    nextItemsErrorByProject.PVT_B = { status: 500, body: 'Temporary server error' }
-    remoteItemsByProject.PVT_B = [makeRemoteItem('PVT_B', 11, 'Recovered after retry')]
+    clock += REFRESH_FRESHNESS_MS - 1
+    calls.length = 0
+    await engine.syncScheduled()
+    expect(calls).toEqual([])
 
-    nowMs += METADATA_PROBE_INTERVAL_MS
-    await engine.syncScheduled({ reason: 'timer' })
-    expect(db.listIssues().some((i) => i.title === 'Recovered after retry')).toBe(false)
+    clock++
+    boardResponse = null
+    await engine.syncScheduled()
+    expect(detailCalls().slice(0, 2)).toEqual(['board:C', 'board:D'])
+    expect(detailCalls()).toHaveLength(3)
+    expect(calls.filter((call) => call === 'probe:alice')).toHaveLength(1)
+  })
 
-    // Next probe: updatedAt did not change again, yet PVT_B is retried because it was marked dirty
-    calls = []
-    nowMs += METADATA_PROBE_INTERVAL_MS
-    await engine.syncScheduled({ reason: 'timer' })
+  it('skips young successful details unless the visible overview detects a newer change', async () => {
+    seed(['A', 'B'], iso(clock - 100))
+    await enter('A')
+    await enter('B')
+    calls.length = 0
+    changes = [{ id: 'B', updatedAt: iso(clock + 1) }]
+    clock++
+    visible = false
+    engine.setActiveContext({ activeNav: 'in_progress', projectId: 'B' })
+    await engine.syncScheduled()
+    expect(calls).toEqual([])
+    visible = true
+    await engine.syncScheduled()
+    expect(calls).toEqual(['probe:alice', 'board:B', 'pr:alice/b'])
+  })
 
-    expect(calls).toEqual([
-      { kind: 'items', projectId: 'PVT_A' },
-      { kind: 'projects' },
-      { kind: 'items', projectId: 'PVT_B' }
-    ])
-    expect(db.listIssues().some((i) => i.title === 'Recovered after retry')).toBe(true)
+  it('runs history only in the two live windows and rotates past repeatedly failed work', async () => {
+    clock = time(8, 59)
+    engine = newEngine()
+    seed(['A', 'B', 'C', 'D', 'E'])
+    boardResponse = async (id) => id === 'A' ? boardError() : undefined
+    await engine.syncScheduled()
+    expect(calls).toEqual([])
+    clock = time(9)
+    await engine.syncScheduled()
+    expect(detailCalls()).toEqual(['board:A', 'board:B'])
+    clock = time(9, 4)
+    await engine.syncScheduled()
+    expect(detailCalls()).toHaveLength(2)
+    clock = time(18)
+    await engine.syncScheduled()
+    expect(detailCalls()).toEqual(['board:A', 'board:B', 'board:C', 'board:D'])
+    clock = time(9, 0, 11)
+    await engine.syncScheduled()
+    expect(detailCalls()[4]).toBe('board:E')
+    const afterNextDay = detailCalls()
+    clock = time(9, 1, 10)
+    await engine.syncScheduled()
+    expect(detailCalls()).toEqual(afterNextDay)
+  })
+
+  it('stops starting history jobs once its local window ends', async () => {
+    clock = time(8, 59)
+    engine = newEngine()
+    seed(['A', 'B'])
+    boardResponse = async () => { clock = time(9, 6); return undefined }
+    clock = time(9)
+    await engine.syncScheduled()
+    expect(detailCalls()).toEqual(['board:A'])
+  })
+
+  it('does not replay an offline or closed history window', async () => {
+    clock = time(8, 58)
+    engine = newEngine()
+    seed(['A', 'B'])
+    clock = time(9, 1)
+    online = false
+    await engine.syncScheduled()
+    clock = time(9, 2)
+    online = true
+    await engine.syncScheduled()
+    expect(calls).toEqual([])
+    clock = time(18, 2)
+    engine = newEngine()
+    await engine.syncScheduled()
+    clock = time(18, 8)
+    await engine.syncScheduled()
+    expect(calls).toEqual([])
+  })
+
+  it.each(['retry-after', 'quota'] as const)('honors a 40 minute %s for all refresh triggers', async (reason) => {
+    clock = time(8, 30)
+    engine = newEngine()
+    seed(['A', 'B'])
+    const deadline = clock + 40 * 60_000
+    const headers: Record<string, string> = reason === 'quota'
+      ? { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(deadline / 1000) }
+      : { 'retry-after': '2400', 'x-ratelimit-remaining': '4000', 'x-ratelimit-reset': String((deadline + 1000) / 1000) }
+    boardResponse = async () => Response.json({ message: 'rate limit exceeded' }, { status: 403, headers })
+    expect(await enter('A')).toMatchObject({ board: 'deferred', pullRequests: 'deferred', retryAt: deadline })
+    calls.length = 0
+    clock = time(9)
+    await engine.syncScheduled() // History slot begins while the account is still waiting.
+    engine.setActiveContext({ activeNav: 'all_active', projectId: 'A' })
+    await engine.syncScheduled()
+    expect(await enter('A')).toMatchObject({ retryAt: deadline })
+    hints.push({ kind: 'pr-merge', repo: 'alice/a', number: 1 })
+    await engine.syncScheduled()
+    clock = deadline - 1
+    await engine.syncScheduled()
+    expect(calls).toEqual([])
+
+    clock = deadline
+    boardResponse = null
+    await engine.syncScheduled()
+    expect(calls).toEqual(['board:A', 'pr:alice/a'])
+  })
+
+  it('sets the account gate before another project request can start', async () => {
+    seed(['A', 'B'])
+    seed(['C'], undefined, 'other')
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    boardResponse = async (id) => {
+      if (id !== 'A') return undefined
+      await waiting
+      return Response.json({ message: 'Slow down' }, { status: 429, headers: { 'retry-after': '2400' } })
+    }
+    const slow = engine.syncProject('A')
+    const sameAccount = engine.syncProject('B')
+    const otherAccount = engine.syncProject('C')
+    expect(await otherAccount).toMatchObject({ board: 'updated', pullRequests: 'updated' })
+    release()
+    expect(await slow).toMatchObject({ waitReason: 'throttled' })
+    expect(await sameAccount).toMatchObject({ board: 'deferred', pullRequests: 'deferred' })
+    expect(calls).toEqual(expect.arrayContaining(['board:A', 'board:C', 'pr:other/c']))
+    expect(calls).not.toContain('board:B')
+  })
+
+  it('retains one follow-up for a burst during fetch and limits refresh to the affected repository', async () => {
+    seed(['A', 'B'])
+    let release!: () => void
+    let started!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    const startedFetching = new Promise<void>((resolve) => { started = resolve })
+    boardResponse = async () => { started(); await waiting; return undefined }
+    const first = enter('A')
+    await startedFetching
+
+    hints.push(
+      { kind: 'pr-merge', repo: 'alice/a', number: 2 },
+      { kind: 'pr-merge', repo: 'alice/a', number: 3 },
+      { kind: 'pr', repo: 'someone/other', number: 1 }
+    )
+    await engine.syncScheduled()
+    hints.push({ kind: 'pr-merge', repo: 'alice/a', number: 4 })
+    await engine.syncScheduled()
+    expect(calls).toEqual(['board:A'])
+    release()
+    await first
+    calls.length = 0
+    await engine.syncScheduled()
+    // The first board fetch could not acknowledge the newer hint. The PR
+    // request started afterwards and already satisfied its invalidation.
+    expect(calls).toEqual(['board:A'])
+    await engine.syncScheduled()
+    expect(calls).toEqual(['board:A'])
+
+    calls.length = 0
+    online = false
+    hints.push({ kind: 'pr', repo: 'alice/a', number: 5 }, { kind: 'pr', repo: 'alice/b', number: 7 })
+    await engine.syncScheduled()
+    expect(calls).toEqual([])
+    online = true
+    await engine.syncScheduled()
+    expect(calls).toEqual(['pr:alice/a'])
   })
 })
-
 
 it('retains dependency evidence when PR attribution falls back and treats incomplete evidence as unknown', async () => {
   const withDependency = (number: number, hasNextPage: boolean) => {

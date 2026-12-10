@@ -2,18 +2,21 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
   accessSync
 } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import type { GhShimStatus } from '../shared/types'
 
-export const RAIL_GH_SHIM_VERSION = 1
+export const RAIL_GH_SHIM_VERSION = 2
 export const SHIM_MARKER_START = '# >>> rail-gh-shim >>>'
 export const SHIM_MARKER_END = '# <<< rail-gh-shim <<<'
 const SHIM_VERSION_HEADER = `# rail-gh-shim-version: ${RAIL_GH_SHIM_VERSION}`
@@ -228,6 +231,107 @@ for arg in "$@"; do
   esac
 done
 
+# Completion hints contain only an operation kind, a GitHub repo slug and
+# an optional issue number. The original command output is never captured.
+github_repo_slug() {
+  local value="$1"
+  case "$value" in
+    https://github.com/*) value="\${value#https://github.com/}" ;;
+    git@github.com:*) value="\${value#git@github.com:}" ;;
+    ssh://git@github.com/*) value="\${value#ssh://git@github.com/}" ;;
+    github.com/*) value="\${value#github.com/}" ;;
+  esac
+  value="\${value%/}"
+  value="\${value%.git}"
+  if [[ "$value" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    printf '%s' "$value"
+  fi
+}
+
+emit_refresh_hint() (
+  local kind="" repo="" target="" target_repo="" normalized="" number="-"
+  local position=0 flag="" argument explicit=""
+  case "$cmd1:$cmd2" in
+    issue:create|issue:comment|issue:edit|issue:close|issue:reopen|issue:delete) kind="issue" ;;
+    pr:merge) kind="pr-merge" ;;
+    pr:create|pr:comment|pr:edit|pr:close|pr:reopen|pr:ready|pr:review|pr:update-branch) kind="pr" ;;
+    *) return ;;
+  esac
+  for argument in "$@"; do
+    if [ -n "$flag" ]; then
+      if [ "$flag" = "repo" ]; then explicit="$argument"; fi
+      flag=""
+      continue
+    fi
+    case "$argument" in
+      --) break ;;
+      --help|-h|--web|-w|--dry-run|--hostname|--hostname=*) return ;;
+      --auto|--disable-auto)
+        if [ "$kind" = "pr-merge" ]; then kind="pr"; fi
+        ;;
+      -R|--repo) flag="repo" ;;
+      --repo=*) explicit="\${argument#--repo=}" ;;
+      -R?*) explicit="\${argument#-R}" ;;
+      -b|--body|-F|--body-file|-t|--title|-a|--assignee|-l|--label|-m|--milestone|-p|--project|--reason|--comment|-c|-B|--base|-H|--head|--author-email|--subject|--match-head-commit)
+        flag="value" ;;
+      -*) ;;
+      *)
+        position=$((position + 1))
+        if [ "$position" -eq 3 ]; then target="$argument"; fi
+        ;;
+    esac
+  done
+
+  if [[ "$target" =~ ^https://github[.]com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([0-9]{1,10})/?$ ]]; then
+    target_repo="\${BASH_REMATCH[1]}"
+    number="\${BASH_REMATCH[3]}"
+  elif [[ "$target" =~ ^[0-9]{1,10}$ ]]; then
+    number="$target"
+  fi
+  if [ "$kind" = "issue" ] && [ "$cmd2" != "create" ] && [ "$number" = "-" ]; then return; fi
+  if [ -n "$explicit" ]; then
+    repo="$(github_repo_slug "$explicit")"
+    if [ -n "$target_repo" ]; then
+      [ "$(printf '%s' "$repo" | LC_ALL=C tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$target_repo" | LC_ALL=C tr '[:upper:]' '[:lower:]')" ] || return
+    fi
+  elif [ -n "$target_repo" ]; then
+    repo="$target_repo"
+  elif [ -n "\${GH_REPO:-}" ]; then
+    repo="$(github_repo_slug "$GH_REPO")"
+  else
+    # An unqualified gh command in a clone with several remotes may use
+    # a configured default other than origin. Do not guess in that case.
+    if [ -n "\${GH_HOST:-}" ] && [ "$GH_HOST" != "github.com" ]; then return; fi
+    local remote
+    remote="$(git remote 2>/dev/null)" || return
+    if ! [[ "$remote" =~ ^[A-Za-z0-9_.-]+$ ]]; then return; fi
+    normalized="$(git config --get "remote.$remote.url" 2>/dev/null)" || return
+    case "$normalized" in
+      https://github.com/*|git@github.com:*|ssh://git@github.com/*) repo="$(github_repo_slug "$normalized")" ;;
+      *) return ;;
+    esac
+  fi
+  [ -n "$repo" ] || return
+  umask 077
+  local directory="$HOME/.rail/refresh-hints"
+  mkdir -p "$directory" || return
+  [ ! -L "$directory" ] || return
+  local temp
+  temp="$(mktemp "$directory/.hint.XXXXXX")" || return
+  if printf '%s\t%s\t%s\n' "$kind" "$repo" "$number" > "$temp"; then
+    mv -f "$temp" "$directory/hint-\${temp##*.}" || rm -f "$temp"
+  else
+    rm -f "$temp"
+  fi
+)
+
+run_gh_and_hint() {
+  "$REAL_GH" "$@"
+  local result=$?
+  if [ "$result" -eq 0 ]; then emit_refresh_hint "$@" >/dev/null 2>&1 || true; fi
+  return "$result"
+}
+
 STATUS=""
 TARGET_MODE=""
 case "$cmd1:$cmd2" in
@@ -242,6 +346,10 @@ case "$cmd1:$cmd2" in
   issue:close)
     STATUS="done"
     TARGET_MODE="comment"
+    ;;
+  pr:merge|pr:close|pr:reopen|pr:ready|pr:review|pr:update-branch|issue:reopen|issue:delete)
+    run_gh_and_hint "$@"
+    exit $?
     ;;
   *)
     exec "$REAL_GH" "$@"
@@ -415,7 +523,8 @@ detect_agent() {
 }
 
 if ! detect_agent || [ -z "$PROVIDER" ]; then
-  exec "$REAL_GH" "$@"
+  run_gh_and_hint "$@"
+  exit $?
 fi
 
 SESSION_ID="$(printf '%s' "$SESSION_ID" | LC_ALL=C tr -cd 'A-Za-z0-9_.:-')"
@@ -566,18 +675,20 @@ done
 
 if [ "$MODIFIED" -eq 0 ]; then
   cleanup_tmp
-  exec "$REAL_GH" "$@"
+  run_gh_and_hint "$@"
+  exit $?
 fi
 
 if [ "\${#TMP_FILES[@]}" -gt 0 ]; then
   trap cleanup_tmp EXIT INT TERM
-  "$REAL_GH" "\${NEW_ARGS[@]}"
+  run_gh_and_hint "\${NEW_ARGS[@]}"
   rc=$?
   cleanup_tmp
   exit "$rc"
 fi
 
-exec "$REAL_GH" "\${NEW_ARGS[@]}"
+run_gh_and_hint "\${NEW_ARGS[@]}"
+exit $?
 `
 }
 
@@ -636,6 +747,27 @@ export function getGhShimStatus(homeDir = homedir()): GhShimStatus {
     realGhPath,
     shellConfigured,
     configuredFiles
+  }
+}
+
+export function updateInstalledGhShim(homeDir = homedir()): void {
+  if (!isRailGhShimSupported()) return
+  const { shimDir, shimPath } = getGhShimPaths(homeDir)
+  const temporary = join(shimDir, `.gh-${randomUUID()}`)
+  try {
+    if (!lstatSync(shimDir).isDirectory() || !lstatSync(shimPath).isFile()) return
+    const current = readFileSync(shimPath, 'utf8')
+    if (!current.startsWith('#!/bin/bash\n# rail-gh-shim-version: 1\n')) return
+    const realGhPath = resolveRealGhPath([], shimDir)
+    if (!realGhPath) return
+    writeFileSync(temporary, renderGhShimScript(realGhPath), { encoding: 'utf8', mode: 0o755, flag: 'wx' })
+    try {
+      renameSync(temporary, shimPath)
+    } finally {
+      if (existsSync(temporary)) unlinkSync(temporary)
+    }
+  } catch {
+    // An unavailable or user-managed shim does not prevent cached use of Rail.
   }
 }
 

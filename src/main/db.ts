@@ -365,7 +365,6 @@ export class RailDatabase {
       : null
 
     return {
-      syncIntervalSec: Number(this.getSetting('syncIntervalSec', '25')) || 25,
       alwaysOnTop: this.getSetting('alwaysOnTop', 'false') === 'true',
       compactMode: this.getSetting('compactMode', 'false') === 'true',
       theme,
@@ -511,7 +510,8 @@ export class RailDatabase {
       priorityFieldId: string | null
       updatedAt: string
       fields: ProjectField[]
-    }>
+    }>,
+    preserveMissing = false
   ): void {
     const existingDefaults = new Map<string, { repoId: string | null; repoName: string | null }>()
     for (const row of this.queryAll<{
@@ -529,7 +529,7 @@ export class RailDatabase {
 
     const incomingIds = new Set(projects.map((p) => p.id))
     for (const oldId of existingDefaults.keys()) {
-      if (!incomingIds.has(oldId)) {
+      if (!preserveMissing && !incomingIds.has(oldId)) {
         this.db.run('DELETE FROM projects WHERE id = ?', [oldId])
         this.db.run('DELETE FROM project_fields WHERE project_id = ?', [oldId])
         this.db.run('DELETE FROM issues WHERE project_id = ? AND pending_sync = 0', [oldId])
@@ -776,6 +776,18 @@ export class RailDatabase {
     }
 
     this.schedulePersist()
+  }
+
+  listIssueRepoLinks(): Array<{ projectId: string; repoNameWithOwner: string; number: number; issueId: string; accountLogin: string }> {
+    return this.queryAll<{ project_id: string; repo_name: string; number: number; issue_id: string; account_login: string }>(
+      'SELECT project_id, repo_name, number, issue_id, account_login FROM issues'
+    ).map((issue) => ({
+      projectId: issue.project_id,
+      repoNameWithOwner: issue.repo_name,
+      number: Number(issue.number),
+      issueId: issue.issue_id,
+      accountLogin: issue.account_login
+    }))
   }
 
   listIssues(): RailIssue[] {

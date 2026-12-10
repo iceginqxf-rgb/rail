@@ -32,6 +32,7 @@ import type {
   RailLinkedPR,
   RailPullRequest,
   RailSnapshot,
+  ProjectRefreshResult,
   RailTimelineEvent,
   RemoveWorktreeInput,
   RemoveWorktreeResult,
@@ -276,8 +277,7 @@ interface RailState {
   // Actions
   setSnapshot: (snapshot: RailSnapshot) => void
   init: () => Promise<void>
-  syncAll: () => Promise<void>
-  syncProject: (projectId: string) => Promise<void>
+  syncProject: (projectId: string) => Promise<ProjectRefreshResult | null>
   setActiveNav: (nav: NavMode) => void
   selectProject: (projectId: string | null) => void
   selectIssue: (projectItemId: string | null) => void
@@ -327,7 +327,6 @@ interface RailState {
   ) => Promise<void>
   mergePrFromList: (pr: RailPullRequest, mergeMethod: MergePullRequestInput['mergeMethod']) => Promise<void>
   markPrReadyFromList: (pr: RailPullRequest) => Promise<void>
-  syncPullRequests: (projectId?: string | null) => Promise<void>
   createIssue: (input: CreateIssueInput) => Promise<void>
   addComment: (accountLogin: string, issueId: string, body: string) => Promise<void>
   createProject: (input: CreateProjectInput) => Promise<{ projectId: string; url: string }>
@@ -348,7 +347,6 @@ interface RailState {
   ) => Promise<ProjectWorkflowSyncStatus | null>
   addPatAccount: (token: string) => Promise<void>
   removeAccount: (login: string) => Promise<void>
-  setSyncInterval: (sec: number) => Promise<void>
   setTheme: (theme: ThemePreference) => Promise<void>
   setFontSize: (fontSize: FontSizePreference) => Promise<void>
   setLanguage: (language: LanguagePreference) => void
@@ -458,7 +456,7 @@ export const useRailStore = create<RailState>((set, get) => ({
     })
     const { activeNav, selectedProjectId } = get()
     if (selectedProjectId !== prevProjectId) {
-      void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId }, false)
+      void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId })
     }
   },
 
@@ -466,17 +464,14 @@ export const useRailStore = create<RailState>((set, get) => ({
     const snap = await window.rail.getSnapshot()
     get().setSnapshot(snap)
     const { activeNav, selectedProjectId } = get()
-    void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId }, false)
+    void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId })
   },
 
-  syncAll: async () => {
-    const snap = await window.rail.syncAll()
-    get().setSnapshot(snap)
-  },
 
   syncProject: async (projectId) => {
-    const snap = await window.rail.syncProject(projectId)
-    get().setSnapshot(snap)
+    const { result, snapshot } = await window.rail.syncProject(projectId)
+    get().setSnapshot(snapshot)
+    return result
   },
 
   setActiveNav: (activeNav) => {
@@ -487,10 +482,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       filterMenuOpen: false,
       activeTab: activeNav === 'project' ? get().activeTab : 'issues'
     })
-    void window.rail.setActiveContext(
-      { activeNav, projectId: get().selectedProjectId },
-      true
-    )
+    void window.rail.setActiveContext({ activeNav, projectId: get().selectedProjectId })
   },
 
   selectProject: (projectId) => {
@@ -501,7 +493,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       filters: [],
       filterMenuOpen: false
     })
-    void window.rail.setActiveContext({ activeNav: 'project', projectId }, true)
+    void window.rail.setActiveContext({ activeNav: 'project', projectId })
   },
 
   selectIssue: (projectItemId) => {
@@ -719,10 +711,6 @@ export const useRailStore = create<RailState>((set, get) => ({
     get().setSnapshot(res.snapshot)
   },
 
-  syncPullRequests: async (projectId) => {
-    const snap = await window.rail.syncPullRequests(projectId)
-    get().setSnapshot(snap)
-  },
 
   updateStatus: async (input) => {
     const snap = await window.rail.updateStatus(input)
@@ -873,10 +861,6 @@ export const useRailStore = create<RailState>((set, get) => ({
     get().setSnapshot(snap)
   },
 
-  setSyncInterval: async (sec) => {
-    const snap = await window.rail.setSyncInterval(sec)
-    get().setSnapshot(snap)
-  },
 
   setTheme: async (theme) => {
     const snap = await window.rail.setTheme(theme)

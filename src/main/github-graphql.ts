@@ -7,12 +7,15 @@ import {
 import { isRateLimitMessage } from '../shared/sync-policy'
 import type {
   AgentSession,
+  IssueBlockerRef,
   ProjectField,
   ProjectFieldOption,
+  PullRequestClosingIssueRef,
   PullRequestMergeMethod,
   RailComment,
   RailIssue,
   RailLinkedPR,
+  RailPullRequest,
   RailTimelineEvent,
   RepoSummary
 } from '../shared/types'
@@ -39,11 +42,12 @@ export class GitHubGraphQLError extends Error {
 async function graphqlRequest<T>(
   token: string,
   query: string,
-  variables: Record<string, unknown> = {}
+  variables: Record<string, unknown> = {},
+  maxAttempts = 2
 ): Promise<T> {
   let lastError: unknown = null
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       const res = await fetch(GITHUB_GRAPHQL_URL, {
         method: 'POST',
@@ -61,7 +65,7 @@ async function graphqlRequest<T>(
       const rateLimitResetAt = Number.isFinite(parsedReset) ? parsedReset : null
 
       if (!res.ok) {
-        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < maxAttempts) {
           await new Promise((r) => setTimeout(r, 600))
           continue
         }
@@ -94,7 +98,7 @@ async function graphqlRequest<T>(
       lastError = err
       const msg = err instanceof Error ? err.message : String(err)
       const isTransient =
-        attempt === 0 &&
+        attempt + 1 < maxAttempts &&
         !(err instanceof GitHubGraphQLError) &&
         (/ECONNRESET|ETIMEDOUT|fetch failed|network|socket/i.test(msg) || true)
       if (isTransient) {
@@ -309,6 +313,17 @@ export async function fetchProjectItems(
                 } | null
               } | null>
             } | null
+            blockedBy?: {
+              pageInfo?: { hasNextPage: boolean }
+              nodes?: Array<{
+                id?: string
+                number?: number
+                title?: string
+                state?: 'OPEN' | 'CLOSED'
+                url?: string
+                repository?: { nameWithOwner?: string | null } | null
+              } | null>
+            } | null
             labels?: { nodes: Array<{ name: string; color: string } | null> }
             assignees?: { nodes: Array<{ login: string; avatarUrl: string } | null> }
           } | null
@@ -317,12 +332,7 @@ export async function fetchProjectItems(
     } | null
   }
 
-  let useExtendedPrQuery = true
-
-  while (hasNextPage) {
-    let data: ProjectItemsResponse
-    const prAttributionSelection = useExtendedPrQuery
-      ? `closedByPullRequestsReferences(first: 5) {
+  const prAttributionSelection = `closedByPullRequestsReferences(first: 5) {
                       nodes {
                         url
                         body
@@ -345,8 +355,28 @@ export async function fetchProjectItems(
                         }
                       }
                     }`
-      : ''
+  const dependencySelection = `blockedBy(first: 100) {
+                      pageInfo { hasNextPage }
+                      nodes {
+                        id
+                        number
+                        title
+                        state
+                        url
+                        repository {
+                          nameWithOwner
+                        }
+                      }
+                    }`
+  const optionalSelections = [
+    `${prAttributionSelection}
+${dependencySelection}`,
+    dependencySelection,
+    ''
+  ]
+  let selectionIndex = 0
 
+  while (hasNextPage) {
     const buildQuery = (extraPrSelection: string): string => `query($projectId: ID!, $cursor: String) {
         node(id: $projectId) {
           ... on ProjectV2 {
@@ -427,21 +457,21 @@ export async function fetchProjectItems(
         }
       }`
 
-    try {
-      data = await graphqlRequest<ProjectItemsResponse>(
-        token,
-        buildQuery(prAttributionSelection),
-        { projectId, cursor }
-      )
-    } catch (err) {
-      const isSchemaFallbackCandidate =
-        err instanceof GitHubGraphQLError && !err.isRateLimit && err.status === 200
-      if (!useExtendedPrQuery || !isSchemaFallbackCandidate) throw err
-      useExtendedPrQuery = false
-      data = await graphqlRequest<ProjectItemsResponse>(token, buildQuery(''), {
-        projectId,
-        cursor
-      })
+    let data: ProjectItemsResponse
+    for (;;) {
+      try {
+        data = await graphqlRequest<ProjectItemsResponse>(
+          token,
+          buildQuery(optionalSelections[selectionIndex]),
+          { projectId, cursor }
+        )
+        break
+      } catch (err) {
+        const isSchemaFallbackCandidate =
+          err instanceof GitHubGraphQLError && !err.isRateLimit && err.status === 200
+        if (!isSchemaFallbackCandidate || selectionIndex === optionalSelections.length - 1) throw err
+        selectionIndex++
+      }
     }
 
     const items = data.node?.items
@@ -505,6 +535,16 @@ export async function fetchProjectItems(
         botLogins,
         commits: prCommits
       })
+      const blockedBy: IssueBlockerRef[] = (c.blockedBy?.nodes ?? [])
+        .filter((b): b is NonNullable<typeof b> => Boolean(b && b.id && typeof b.number === 'number'))
+        .map((b) => ({
+          id: b.id!,
+          number: Number(b.number),
+          title: b.title ?? '',
+          state: b.state ?? 'OPEN',
+          url: b.url ?? '',
+          repoNameWithOwner: b.repository?.nameWithOwner ?? c.repository?.nameWithOwner ?? ''
+        }))
 
       issues.push({
         projectItemId: item.id,
@@ -530,6 +570,12 @@ export async function fetchProjectItems(
         labelsJson: JSON.stringify(labels),
         assigneesJson: JSON.stringify(assignees),
         agentSessionsJson: JSON.stringify(agentSessions),
+        blockedByJson: JSON.stringify(
+          Array.isArray(c.blockedBy?.nodes) && c.blockedBy.nodes.length === blockedBy.length &&
+            c.blockedBy.pageInfo?.hasNextPage === false
+            ? blockedBy
+            : null
+        ),
         updatedAt: c.updatedAt ?? item.updatedAt,
         pendingSync: false
       })
@@ -562,6 +608,7 @@ interface RawTimelineNode {
     mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
     mergeStateStatus?: string | null
     headRefName?: string
+    headRefOid?: string
     baseRefName?: string
     additions?: number
     deletions?: number
@@ -923,6 +970,7 @@ export async function fetchIssueDetails(
                       mergeable
                       mergeStateStatus
                       headRefName
+                      headRefOid
                       baseRefName
                       additions
                       deletions
@@ -954,6 +1002,7 @@ export async function fetchIssueDetails(
                       state
                       isDraft
                       headRefName
+                      headRefOid
                       baseRefName
                       additions
                       deletions
@@ -1085,6 +1134,7 @@ export async function fetchIssueDetails(
           mergeable: src.mergeable ?? 'UNKNOWN',
           mergeStateStatus: src.mergeStateStatus ?? null,
           headRefName: src.headRefName ?? '',
+          headRefOid: src.headRefOid ?? null,
           baseRefName: src.baseRefName ?? '',
           additions: src.additions ?? 0,
           deletions: src.deletions ?? 0,
@@ -1609,31 +1659,98 @@ export async function addIssueComment(
   }
 }
 
+interface PullRequestMergeReceipt {
+  id: string
+  state: string
+  merged: boolean
+  mergedAt: string | null
+  headRefOid: string
+}
+
 export async function mergePullRequest(
   token: string,
   pullRequestId: string,
-  mergeMethod: PullRequestMergeMethod
-): Promise<{ state: string; mergedAt: string | null }> {
+  mergeMethod: PullRequestMergeMethod,
+  expectedHeadOid: string
+): Promise<PullRequestMergeReceipt | null> {
   const data = await graphqlRequest<{
-    mergePullRequest: {
-      pullRequest: {
-        state: string
-        mergedAt: string | null
-      }
-    }
+    mergePullRequest: { pullRequest: PullRequestMergeReceipt | null } | null
   }>(
     token,
-    `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
-      mergePullRequest(input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }) {
-        pullRequest {
-          state
-          mergedAt
-        }
+    `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!, $expectedHeadOid: GitObjectID!) {
+      mergePullRequest(input: {
+        pullRequestId: $pullRequestId, mergeMethod: $mergeMethod, expectedHeadOid: $expectedHeadOid
+      }) {
+        pullRequest { id state merged mergedAt headRefOid }
       }
     }`,
-    { pullRequestId, mergeMethod }
+    { pullRequestId, mergeMethod, expectedHeadOid },
+    1
   )
-  return data.mergePullRequest.pullRequest
+  return data.mergePullRequest?.pullRequest ?? null
+}
+
+export async function fetchIssuesClosedByMerge(
+  token: string,
+  expected: PullRequestMergeReceipt
+): Promise<string[]> {
+  const data = await graphqlRequest<{
+    node?: (PullRequestMergeReceipt & {
+      baseRefName?: string
+      repository?: { id: string; defaultBranchRef?: { name: string } | null }
+      mergeCommit?: { oid: string } | null
+      closingIssuesReferences?: { nodes?: Array<{
+        id: string
+        state: string
+        closedAt: string | null
+        timelineItems?: { nodes?: Array<{
+          createdAt: string
+          closer?: { id?: string; oid?: string; repository?: { id: string } } | null
+        } | null> }
+      } | null> }
+    }) | null
+  }>(token, `query($pullRequestId: ID!) {
+    node(id: $pullRequestId) {
+      ... on PullRequest {
+        id state merged mergedAt headRefOid baseRefName
+        repository { id defaultBranchRef { name } }
+        mergeCommit { oid }
+        closingIssuesReferences(first: 15) {
+          nodes {
+            id state closedAt
+            timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+              nodes {
+                ... on ClosedEvent {
+                  createdAt
+                  closer {
+                    ... on PullRequest { id }
+                    ... on Commit { oid repository { id } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }`, { pullRequestId: expected.id })
+
+  const pr = data.node
+  const defaultBranch = pr?.repository?.defaultBranchRef?.name
+  if (!pr?.merged || pr.state !== 'MERGED' || pr.id !== expected.id ||
+      pr.mergedAt !== expected.mergedAt || pr.headRefOid !== expected.headRefOid ||
+      !defaultBranch || pr.baseRefName !== defaultBranch) return []
+
+  return (pr.closingIssuesReferences?.nodes ?? []).flatMap((issue) => {
+    const event = issue?.timelineItems?.nodes?.[0]
+    const closer = event?.closer
+    if (!issue?.id || issue.state !== 'CLOSED' || !issue.closedAt ||
+        event?.createdAt !== issue.closedAt || !closer) return []
+    const closedByMerge = closer.id === pr.id ||
+      (pr.mergeCommit?.oid && closer.oid === pr.mergeCommit.oid &&
+        closer.repository?.id === pr.repository?.id)
+    return closedByMerge ? [issue.id] : []
+  })
 }
 
 export async function markPullRequestReady(token: string, pullRequestId: string): Promise<void> {
@@ -1649,4 +1766,198 @@ export async function markPullRequestReady(token: string, pullRequestId: string)
     }`,
     { pullRequestId }
   )
+}
+
+export async function fetchRepoPullRequests(
+  token: string,
+  accountLogin: string,
+  repoNameWithOwner: string
+): Promise<RailPullRequest[]> {
+  const parts = repoNameWithOwner.trim().split('/')
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return []
+  const [owner, name] = parts
+
+  interface RepoPrResponse {
+    repository: {
+      pullRequests?: {
+        nodes?: Array<{
+          id: string
+          number: number
+          title: string
+          body?: string | null
+          url: string
+          state: 'OPEN' | 'CLOSED' | 'MERGED'
+          isDraft: boolean
+          mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+          mergeStateStatus?: string | null
+          headRefName: string
+          headRefOid?: string
+          baseRefName: string
+          additions: number
+          deletions: number
+          changedFiles: number
+          reviewDecision?: string | null
+          createdAt: string
+          updatedAt: string
+          mergedAt?: string | null
+          author?: { login?: string | null; avatarUrl?: string | null } | null
+          closingIssuesReferences?: {
+            nodes?: Array<{
+              id: string
+              number: number
+              title: string
+              state: 'OPEN' | 'CLOSED'
+              url: string
+              repository?: { nameWithOwner?: string | null } | null
+            } | null>
+          } | null
+          commits?: {
+            nodes?: Array<{
+              commit?: {
+                message?: string | null
+                author?: {
+                  email?: string | null
+                  name?: string | null
+                  user?: { login?: string | null } | null
+                } | null
+                statusCheckRollup?: {
+                  state?: RailPullRequest['checksState']
+                } | null
+              } | null
+            } | null>
+          } | null
+        } | null>
+      } | null
+    } | null
+  }
+
+  const data = await graphqlRequest<RepoPrResponse>(
+    token,
+    `query($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) {
+        pullRequests(first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
+          nodes {
+            id
+            number
+            title
+            body
+            url
+            state
+            isDraft
+            mergeable
+            mergeStateStatus
+            headRefName
+            headRefOid
+            baseRefName
+            additions
+            deletions
+            changedFiles
+            reviewDecision
+            createdAt
+            updatedAt
+            mergedAt
+            author {
+              login
+              avatarUrl
+            }
+            closingIssuesReferences(first: 15) {
+              nodes {
+                id
+                number
+                title
+                state
+                url
+                repository {
+                  nameWithOwner
+                }
+              }
+            }
+            commits(last: 1) {
+              nodes {
+                commit {
+                  message
+                  author {
+                    email
+                    name
+                    user {
+                      login
+                    }
+                  }
+                  statusCheckRollup {
+                    state
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }`,
+    { owner, name }
+  )
+
+  const nodes = data.repository?.pullRequests?.nodes ?? []
+  const out: RailPullRequest[] = []
+  for (const pr of nodes) {
+    if (!pr || !pr.id) continue
+    const lastCommit = pr.commits?.nodes?.[0]?.commit
+    const checksState = lastCommit?.statusCheckRollup?.state ?? null
+    const commits: CommitAttributionSignal[] = lastCommit
+      ? [
+          {
+            message: lastCommit.message,
+            authorEmail: lastCommit.author?.email,
+            authorName: lastCommit.author?.name,
+            authorLogin: lastCommit.author?.user?.login
+          }
+        ]
+      : []
+    const agentSessions = extractAgentSessionsFromSignals({
+      chunks: pr.body ? [pr.body] : [],
+      botLogins: [pr.author?.login],
+      commits
+    })
+    const closingIssues: PullRequestClosingIssueRef[] = (
+      pr.closingIssuesReferences?.nodes ?? []
+    )
+      .filter((ci): ci is NonNullable<typeof ci> => Boolean(ci && ci.id))
+      .map((ci) => ({
+        id: ci.id,
+        number: Number(ci.number),
+        title: ci.title,
+        state: ci.state,
+        url: ci.url,
+        repoNameWithOwner: ci.repository?.nameWithOwner ?? repoNameWithOwner
+      }))
+
+    out.push({
+      id: pr.id,
+      accountLogin,
+      repoNameWithOwner,
+      number: Number(pr.number),
+      title: pr.title,
+      body: pr.body ?? '',
+      url: pr.url,
+      state: pr.state,
+      isDraft: Boolean(pr.isDraft),
+      mergeable: pr.mergeable ?? 'UNKNOWN',
+      mergeStateStatus: pr.mergeStateStatus ?? null,
+      headRefName: pr.headRefName ?? '',
+      headRefOid: pr.headRefOid ?? null,
+      baseRefName: pr.baseRefName ?? '',
+      additions: Number(pr.additions) || 0,
+      deletions: Number(pr.deletions) || 0,
+      changedFiles: Number(pr.changedFiles) || 0,
+      reviewDecision: pr.reviewDecision ?? null,
+      checksState,
+      authorLogin: pr.author?.login ?? 'github',
+      authorAvatarUrl: pr.author?.avatarUrl ?? '',
+      createdAt: pr.createdAt,
+      updatedAt: pr.updatedAt,
+      mergedAt: pr.mergedAt ?? null,
+      closingIssues,
+      agentSessions
+    })
+  }
+  return out
 }

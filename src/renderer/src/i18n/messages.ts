@@ -35,6 +35,7 @@ export const MESSAGES = {
   // Sidebar
   'sidebar.allActive': { zh: '所有活跃任务', en: 'All active' },
   'sidebar.inProgressReview': { zh: '进行中 / 待验收', en: 'Active / Review' },
+  'sidebar.pullRequests': { zh: 'Pull Requests', en: 'Pull Requests' },
   'sidebar.favorites': { zh: '收藏', en: 'Favorites' },
   'sidebar.projects': { zh: '项目', en: 'Projects' },
   'sidebar.newProject': { zh: '新建', en: 'New' },
@@ -62,6 +63,8 @@ export const MESSAGES = {
   'header.overview': { zh: '概览', en: 'Overview' },
   'header.activity': { zh: '动态', en: 'Activity' },
   'header.issues': { zh: '任务', en: 'Issues' },
+  'header.prs': { zh: 'PRs', en: 'PRs' },
+  'header.reviewQueue': { zh: '待审 PR 队列', en: 'Review queue' },
   'header.openProjectInGithub': { zh: '在 GitHub 中打开项目', en: 'Open Project in GitHub' },
   'header.favorite': { zh: '加入收藏', en: 'Add to Favorites' },
   'header.unfavorite': { zh: '取消收藏', en: 'Remove from Favorites' },
@@ -121,6 +124,7 @@ export const MESSAGES = {
   'header.propComments': { zh: '评论', en: 'Comments' },
   'header.propUpdated': { zh: '更新时间', en: 'Updated' },
   'header.propAgent': { zh: 'Agent', en: 'Agent' },
+  'header.propPullRequests': { zh: 'PR', en: 'PRs' },
   'filter.addFilter': { zh: '添加筛选条件...', en: 'Add Filter...' },
   'filter.fieldStatus': { zh: '状态', en: 'Status' },
   'filter.fieldPriority': { zh: '优先级', en: 'Priority' },
@@ -654,6 +658,14 @@ export const MESSAGES = {
     zh: '无法清理 Worktree（目录与分支已保留）：{error}',
     en: 'Could not remove worktree (files & branch preserved): {error}'
   },
+  'toast.worktreeLocked': {
+    zh: '已冻结 #{number} 的 Worktree（禁止被自动或误删）',
+    en: 'Frozen worktree for #{number} (protected from removal)'
+  },
+  'toast.worktreeUnlocked': {
+    zh: '已取消 #{number} 的手动冻结',
+    en: 'Cleared the manual hold on worktree #{number}'
+  },
   'toast.worktreesAutoCleaned': {
     zh: '已自动清理 {count} 个已完结的干净 Worktree（{issues}）',
     en: 'Auto-cleaned {count} completed clean worktree(s) ({issues})'
@@ -753,8 +765,40 @@ export const MESSAGES = {
     zh: '任务正在同步编号中，请稍候再派发。',
     en: 'Issue number is still syncing; please wait a moment.'
   },
+  'dispatch.blockerGuardTitle': {
+    zh: '检测到 {count} 个未完成的前置依赖',
+    en: '{count} open prerequisite issue(s) blocking this task'
+  },
+  'dispatch.dispatchBlockerInstead': {
+    zh: '改为派发 #{number}',
+    en: 'Dispatch #{number} instead'
+  },
+  'dispatch.openBlockerGithub': {
+    zh: '查看 #{number}',
+    en: 'Open #{number}'
+  },
+  'dispatch.blockerOverrideLabel': {
+    zh: '我已确认前置依赖尚未完成，仍强制继续派发此任务',
+    en: 'I understand open blockers exist — dispatch anyway'
+  },
+  'dispatch.blockerBlockedHint': {
+    zh: '存在未完成前置依赖；请先解决或勾选强制继续',
+    en: 'Blocked by open prerequisite(s); resolve first or confirm override'
+  },
+  'dispatch.preflightBehind': {
+    zh: '落后 {base} {count} 次提交',
+    en: '{count} behind {base}'
+  },
+  'dispatch.activeSessionWarning': {
+    zh: '检测到该任务当前仍有活跃运行中的 Agent 会话，重复派发前请确认避免冲突。',
+    en: 'An active Agent session appears to be running for this issue — verify before opening another.'
+  },
 
   // Issue Detail Drawer Dispatch & Worktree Card
+  'list.blockedByShort': { zh: '阻塞 #{number}', en: 'Blocked #{number}' },
+  'drawer.blockedByLabel': { zh: '前置依赖', en: 'Blocked by' },
+  'drawer.blockerOpen': { zh: '未完成', en: 'Open' },
+  'drawer.blockerDone': { zh: '已完结', en: 'Done' },
   'drawer.dispatchBtn': { zh: '派发', en: 'Dispatch' },
   'drawer.dispatchTooltip': {
     zh: '派发到本地 Coding Agent TUI（隔离 Worktree）',
@@ -773,9 +817,33 @@ export const MESSAGES = {
   'drawer.cleanupWorktree': { zh: '清理', en: 'Clean up' },
   'drawer.forceCleanupWorktree': { zh: '强制清理', en: 'Force remove' },
   'drawer.deleteBranchLabel': { zh: '同时删除本地分支', en: 'Also delete local branch' },
+  'drawer.confirmReviewedHead': {
+    zh: '你已审核 PR #{number} 的这个提交并确认合并吗？\n{oid}',
+    en: 'Confirm you reviewed this commit for PR #{number} and want to merge it.\n{oid}'
+  },
   'drawer.confirmForceHint': {
     zh: '此工作树有本地改动或未合入的提交。强制清理会丢弃未提交的改动。',
     en: 'This worktree has local changes or unmerged commits. Force cleanup discards uncommitted changes.'
+  },
+  'drawer.worktreeLockPending': { zh: '等待 Git 冻结', en: 'Git lock pending' },
+  'dispatch.dependenciesUnavailable': {
+    zh: '本地同步中缺少完整的依赖状态。请刷新项目后再派发。',
+    en: 'The local sync is missing dependency state. Refresh the project before dispatch.'
+  },
+  'drawer.worktreeLocked': { zh: '已冻结', en: 'Frozen' },
+  'drawer.freezeWorktree': { zh: '冻结保护', en: 'Freeze' },
+  'drawer.unfreezeWorktree': { zh: '解冻', en: 'Unfreeze' },
+  'drawer.worktreeAheadHint': { zh: '有 {count} 个未推送本地提交', en: '{count} unpushed local commit(s)' },
+  'drawer.worktreeBehindHint': {
+    zh: '落后 {base} {count} 个提交',
+    en: '{count} commit(s) behind {base}'
+  },
+  'drawer.confirmForceDirty': { zh: '{count} 项未提交改动', en: '{count} uncommitted changes' },
+  'drawer.confirmForceAhead': { zh: '{count} 个未合入提交', en: '{count} unmerged commits' },
+  'drawer.confirmForceLocked': { zh: 'Worktree 已冻结保护', en: 'worktree is frozen' },
+  'drawer.confirmForceLead': {
+    zh: '需强制清理（{reasons}）。再次点击「强制清理」将丢弃并移除。',
+    en: 'Force remove required ({reasons}). Click "Force remove" to confirm.'
   },
 
   // Settings Dispatch Tab
@@ -803,8 +871,8 @@ export const MESSAGES = {
     en: 'Auto-clean completed worktrees'
   },
   'settings.autoCleanupDesc': {
-    zh: 'PR 合并或任务完结后，自动回收完全干净且无未推送提交的隔离 Worktree（非强制，有未提交改动自动保留）。',
-    en: 'Automatically removes isolated worktrees after PR merge or issue completion only when clean with zero unpushed commits.'
+    zh: 'Rail 合并 PR 并确认它关闭了 Issue 后，仅清理已合入默认分支、干净且空闲的 Worktree。',
+    en: 'After Rail confirms that a PR merge closed its issue, remove the worktree only if it is integrated into the default branch, clean, and idle.'
   },
   'settings.cleanupCompletedBtn': {
     zh: '清理已完结 ({count})',
@@ -837,7 +905,50 @@ export const MESSAGES = {
     zh: '当前没有派发创建的隔离 Worktree。在任意任务上右键或点击「派发」即可自动创建。',
     en: 'No active worktrees yet. Right-click any issue or click Dispatch to create one.'
   },
-  'settings.worktreeRefresh': { zh: '刷新状态', en: 'Refresh status' }
+  'settings.worktreeRefresh': { zh: '刷新状态', en: 'Refresh status' },
+
+  // Pull Requests (Pills, Project Tab & Global Review Queue)
+  'prs.checksPass': { zh: 'Checks 通过', en: 'Checks passed' },
+  'prs.checksFail': { zh: 'Checks 失败', en: 'Checks failed' },
+  'prs.checksPending': { zh: 'Checks 运行中', en: 'Checks pending' },
+  'prs.closesIssuesCount': { zh: '关联 {count} 个 Issue', en: 'Closes {count} issue(s)' },
+  'prs.hasConflict': { zh: '存在合并冲突', en: 'Merge conflict' },
+  'prs.readyToMerge': { zh: '等待合入', en: 'Ready to merge' },
+  'prs.filterOpen': { zh: '待合入', en: 'Open' },
+  'prs.filterDraft': { zh: '草稿', en: 'Draft' },
+  'prs.filterMerged': { zh: '已合并', en: 'Merged' },
+  'prs.filterAll': { zh: '全部', en: 'All' },
+  'prs.allRepos': { zh: '所有仓库', en: 'All repositories' },
+  'prs.searchPlaceholder': {
+    zh: '搜索 PR、分支或 #编号...',
+    en: 'Filter PRs, branch, #...'
+  },
+  'prs.refresh': { zh: '刷新 PR', en: 'Refresh' },
+  'prs.emptyTitle': { zh: '当前视图暂无 Pull Request', en: 'No pull requests match this view' },
+  'prs.emptyGlobalDesc': {
+    zh: '来自已关联仓库的 Open / Draft / Merged PR 会自动聚合到这里的统一审阅队列。',
+    en: 'Open, draft, and merged pull requests across your synced repositories appear here.'
+  },
+  'prs.emptyProjectDesc': {
+    zh: '此项目关联仓库下暂未检测到符合当前筛选条件的 PR。',
+    en: 'No pull requests in this project match the current filter.'
+  },
+  'prs.groupReady': { zh: '待合入 (Ready to Merge)', en: 'Ready to Merge' },
+  'prs.groupDraft': { zh: '草稿 (Draft)', en: 'Draft' },
+  'prs.groupMerged': { zh: '已合并 (Merged)', en: 'Merged' },
+  'prs.groupClosed': { zh: '已关闭 (Closed)', en: 'Closed' },
+  'prs.filesChanged': { zh: '{count} 文件', en: '{count} files' },
+  'prs.approved': { zh: '已批准', en: 'Approved' },
+  'prs.changesRequested': { zh: '需修改', en: 'Changes requested' },
+  'prs.closesLabel': { zh: '关联关闭：', en: 'Closes:' },
+  'prs.toggleDetails': { zh: '展开/收起 PR 正文说明', en: 'Toggle PR description' },
+  'prs.detailsBtn': { zh: '详情', en: 'Details' },
+  'prs.groupByStatus': { zh: '按状态', en: 'By status' },
+  'prs.groupByProject': { zh: '按项目', en: 'By project' },
+  'prs.hideBots': { zh: '隐藏 Bot', en: 'Hide bots' },
+  'prs.unassignedProject': { zh: '未归属项目', en: 'No linked project' },
+  'prs.noLinkedIssue': { zh: '未关联 Issue', en: 'No linked issue' },
+  'prs.jumpToProjectTooltip': { zh: '跳转到项目「{project}」的 PR 列表', en: 'Open project "{project}" PRs' }
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

@@ -18,13 +18,16 @@ import {
   GitPullRequestClosed,
   Link2,
   Loader2,
+  Lock,
   Pencil,
   Plus,
   RotateCcw,
+  ShieldAlert,
   SlidersHorizontal,
   Tag,
   Terminal,
   Trash2,
+  Unlock,
   UserPlus,
   X
 } from 'lucide-react'
@@ -34,7 +37,13 @@ import {
   extractCommentAgentSessions,
   mergeAgentSessions
 } from '../../../shared/agent-sessions'
-import { isCompletedStatus, parseCachedAgentSessions } from '../../../shared/helpers'
+import {
+  getOpenBlockers,
+  isCompletedStatus,
+  isPullRequestHeadOid,
+  parseBlockedBy,
+  parseCachedAgentSessions
+} from '../../../shared/helpers'
 import { stripMarkdownHtmlComments } from '../../../shared/markdown'
 import type {
   IssueAssignee,
@@ -43,6 +52,7 @@ import type {
   PullRequestMergeMethod,
   RailComment,
   RailIssue,
+  RailLinkedPR,
   RailProject,
   RailTimelineEvent
 } from '../../../shared/types'
@@ -92,6 +102,7 @@ export function IssueDetailDrawer({
   const { resolvedLanguage, t } = useI18n()
   const {
     snapshot,
+    selectProject,
     selectIssue,
     updateStatus,
     updatePriority,
@@ -103,6 +114,7 @@ export function IssueDetailDrawer({
     markPullRequestReady,
     openDispatchModal,
     refreshWorktreeStatuses,
+    setWorktreeLock,
     removeWorktree,
     openWorktreePath,
     worktreeStatusByKey,
@@ -146,7 +158,12 @@ export function IssueDetailDrawer({
   } | null>(null)
   const [subIssuePopoverAnchor, setSubIssuePopoverAnchor] = useState<DOMRect | null>(null)
   const [wtBusy, setWtBusy] = useState(false)
-  const [wtForceCleanup, setWtForceCleanup] = useState(false)
+  const [wtLockBusy, setWtLockBusy] = useState(false)
+  const [wtForcePrompt, setWtForcePrompt] = useState<{
+    dirtyCount: number
+    aheadCount: number
+    isLocked: boolean
+  } | null>(null)
   const [wtError, setWtError] = useState<string | null>(null)
   const [wtDeleteBranch, setWtDeleteBranch] = useState(false)
   const hoverTimerRef = useRef<number | null>(null)
@@ -194,7 +211,8 @@ export function IssueDetailDrawer({
     setPrBusyId(null)
     setPrErrorById({})
     setWtBusy(false)
-    setWtForceCleanup(false)
+    setWtLockBusy(false)
+    setWtForcePrompt(null)
     setWtError(null)
     setWtDeleteBranch(false)
     clearStatusHover()
@@ -316,13 +334,83 @@ export function IssueDetailDrawer({
     if (issueWorktree) {
       void refreshWorktreeStatuses()
     }
-  }, [issueWorktree?.worktreePath, refreshWorktreeStatuses])
+  }, [snapshot?.worktrees, refreshWorktreeStatuses])
 
   const shouldHighlightCleanup =
     Boolean(issueWorktree) &&
     (issue.state === 'CLOSED' ||
       isCompletedStatus(issue.statusName) ||
       linkedPrs.some((pr) => pr.state === 'MERGED'))
+
+  const blockedByRefs = useMemo(() => parseBlockedBy(issue), [issue])
+  const openBlockers = useMemo(
+    () => getOpenBlockers(issue, snapshot?.issues ?? []),
+    [issue, snapshot?.issues]
+  )
+  const openBlockerIds = useMemo(
+    () => new Set(openBlockers.map((b) => b.id)),
+    [openBlockers]
+  )
+  const isWorktreeLocked = Boolean(issueWorktreeStatus?.locked ?? (issueWorktree?.locked || issueWorktree?.blockerReason))
+  const isManuallyLocked = Boolean(issueWorktreeStatus?.manualLocked ?? issueWorktree?.locked)
+  const worktreeLockReason = issueWorktreeStatus?.lockReason ?? issueWorktree?.lockReason ?? issueWorktree?.blockerReason ?? null
+
+  const formatForceReasons = (prompt: {
+    dirtyCount: number
+    aheadCount: number
+    isLocked: boolean
+  }): string => {
+    const parts: string[] = []
+    if (prompt.dirtyCount > 0) parts.push(t('drawer.confirmForceDirty', { count: prompt.dirtyCount }))
+    if (prompt.aheadCount > 0) parts.push(t('drawer.confirmForceAhead', { count: prompt.aheadCount }))
+    if (prompt.isLocked) parts.push(t('drawer.confirmForceLocked'))
+    if (parts.length === 0) parts.push(t('drawer.confirmForceLocked'))
+    return t('drawer.confirmForceLead', { reasons: parts.join(' · ') })
+  }
+
+  const handleOpenBlocker = (ref: (typeof blockedByRefs)[number]): void => {
+    const matched = snapshot?.issues.find(
+      (candidate) =>
+        candidate.issueId === ref.id ||
+        (ref.repoNameWithOwner &&
+          candidate.repoNameWithOwner === ref.repoNameWithOwner &&
+          candidate.number === ref.number)
+    )
+    if (matched) {
+      if (matched.projectId !== project.id) {
+        selectProject(matched.projectId)
+      }
+      selectIssue(matched.projectItemId)
+      return
+    }
+    if (ref.url) {
+      void window.rail.openExternal(ref.url)
+    }
+  }
+
+  const handleToggleWorktreeLock = async (): Promise<void> => {
+    if (!issueWorktree) return
+    setWtLockBusy(true)
+    setWtError(null)
+    try {
+      await setWorktreeLock({
+        repoNameWithOwner: issueWorktree.repoNameWithOwner,
+        issueNumber: issueWorktree.issueNumber,
+        locked: !isManuallyLocked,
+        reason: !isManuallyLocked ? 'manual' : null
+      })
+      setWtForcePrompt(null)
+      showToast(
+        !isManuallyLocked
+          ? t('toast.worktreeLocked', { number: issueWorktree.issueNumber })
+          : t('toast.worktreeUnlocked', { number: issueWorktree.issueNumber })
+      )
+    } catch (err) {
+      setWtError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setWtLockBusy(false)
+    }
+  }
 
   const handleCleanupWorktree = async (force = false): Promise<void> => {
     if (!issueWorktree) return
@@ -336,11 +424,15 @@ export function IssueDetailDrawer({
         deleteBranch: wtDeleteBranch
       })
       if (res.removed) {
-        setWtForceCleanup(false)
+        setWtForcePrompt(null)
         setWtError(null)
         showToast(t('toast.worktreeCleaned', { number: issueWorktree.issueNumber }))
       } else if (res.needsForce) {
-        setWtForceCleanup(true)
+        setWtForcePrompt({
+          dirtyCount: res.dirtyCount ?? 0,
+          aheadCount: res.aheadCount ?? 0,
+          isLocked: Boolean(res.isLocked)
+        })
         setWtError(null)
       } else if (res.error) {
         setWtError(res.error)
@@ -351,7 +443,10 @@ export function IssueDetailDrawer({
     }
   }
 
-  const handleMergePr = async (prId: string, method: PullRequestMergeMethod): Promise<void> => {
+  const handleMergePr = async (pr: RailLinkedPR, method: PullRequestMergeMethod): Promise<void> => {
+    const { id: prId, headRefOid } = pr
+    if (!isPullRequestHeadOid(headRefOid) ||
+        !window.confirm(t('drawer.confirmReviewedHead', { number: pr.number, oid: headRefOid }))) return
     setOpenMergeMenuPrId(null)
     setPrBusyId(prId)
     setPrErrorById((prev) => {
@@ -365,6 +460,7 @@ export function IssueDetailDrawer({
         projectId: project.id,
         issueId: issue.issueId,
         pullRequestId: prId,
+        expectedHeadOid: headRefOid,
         mergeMethod: method
       })
     } catch (err) {
@@ -796,6 +892,26 @@ export function IssueDetailDrawer({
                   ))}
                 </div>
               )}
+              {/* Compact-mode blocked-by warning strip */}
+              {compact && openBlockers.length > 0 && (
+                <div className="mt-2 p-2 rounded-[8px] bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[length:var(--fs-xs)] font-medium text-amber-600 dark:text-amber-400">
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('drawer.blockedByLabel')}</span>
+                  </span>
+                  {openBlockers.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => handleOpenBlocker(b)}
+                      className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-elevated)] border border-amber-500/30 text-[11px] font-medium text-[var(--text-primary)] hover:underline"
+                    >
+                      <span className="tabular-nums text-[var(--text-id)]">#{b.number}</span>
+                      <span className="truncate max-w-[160px]">{b.title}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               {/* Compact-mode isolated worktree card */}
               {compact && issueWorktree && (
                 <div className="mt-2 p-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2">
@@ -804,30 +920,51 @@ export function IssueDetailDrawer({
                       <GitBranch className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
                       <span className="font-mono truncate">{issueWorktree.branchName}</span>
                     </span>
-                    <span
-                      className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium shrink-0 ${
-                        issueWorktreeStatus && !issueWorktreeStatus.exists
-                          ? 'bg-red-500/12 text-red-500'
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isWorktreeLocked && (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                          title={worktreeLockReason ?? undefined}
+                        >
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>{t(issueWorktreeStatus?.nativeLocked ? 'drawer.worktreeLocked' : 'drawer.worktreeLockPending')}</span>
+                        </span>
+                      )}
+                      {issueWorktreeStatus && (issueWorktreeStatus.aheadCount ?? 0) > 0 && (
+                        <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-sky-500/12 text-sky-600 dark:text-sky-400 tabular-nums">
+                          ↑{issueWorktreeStatus.aheadCount}
+                        </span>
+                      )}
+                      {issueWorktreeStatus && issueWorktreeStatus.behindCount > 0 && (
+                        <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400 tabular-nums">
+                          ↓{issueWorktreeStatus.behindCount}
+                        </span>
+                      )}
+                      <span
+                        className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium ${
+                          issueWorktreeStatus && !issueWorktreeStatus.exists
+                            ? 'bg-red-500/12 text-red-500'
+                            : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
+                              ? 'bg-amber-500/12 text-[#E5A00D]'
+                              : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {issueWorktreeStatus && !issueWorktreeStatus.exists
+                          ? t('drawer.worktreeMissing')
                           : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
-                            ? 'bg-amber-500/12 text-[#E5A00D]'
-                            : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                      }`}
-                    >
-                      {issueWorktreeStatus && !issueWorktreeStatus.exists
-                        ? t('drawer.worktreeMissing')
-                        : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
-                          ? t('drawer.worktreeDirty', { count: issueWorktreeStatus.dirtyCount })
-                          : t('drawer.worktreeClean')}
-                    </span>
+                            ? t('drawer.worktreeDirty', { count: issueWorktreeStatus.dirtyCount })
+                            : t('drawer.worktreeClean')}
+                      </span>
+                    </div>
                   </div>
                   {shouldHighlightCleanup && (
                     <div className="text-[length:var(--fs-xs)] text-emerald-600 dark:text-emerald-400">
                       {t('drawer.worktreeMergeReady')}
                     </div>
                   )}
-                  {wtForceCleanup && (
+                  {wtForcePrompt && (
                     <div className="text-[length:var(--fs-xs)] leading-snug text-amber-600 dark:text-amber-400">
-                      {t('drawer.confirmForceHint')}
+                      {formatForceReasons(wtForcePrompt)}
                     </div>
                   )}
                   {wtError && (
@@ -854,10 +991,25 @@ export function IssueDetailDrawer({
                     </button>
                     <button
                       type="button"
+                      disabled={wtLockBusy}
+                      onClick={() => void handleToggleWorktreeLock()}
+                      className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                    >
+                      {isManuallyLocked ? (
+                        <Unlock className="w-3 h-3" />
+                      ) : (
+                        <Lock className="w-3 h-3" />
+                      )}
+                      <span>
+                        {isManuallyLocked ? t('drawer.unfreezeWorktree') : t('drawer.freezeWorktree')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       disabled={wtBusy}
-                      onClick={() => void handleCleanupWorktree(wtForceCleanup)}
+                      onClick={() => void handleCleanupWorktree(wtForcePrompt !== null)}
                       className={`inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] border text-[length:var(--fs-xs)] font-medium disabled:opacity-50 ${
-                        wtForceCleanup
+                        wtForcePrompt !== null
                           ? 'bg-red-500/12 border-red-500/30 text-red-500'
                           : shouldHighlightCleanup
                             ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
@@ -866,7 +1018,7 @@ export function IssueDetailDrawer({
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>
-                        {wtForceCleanup
+                        {wtForcePrompt !== null
                           ? t('drawer.forceCleanupWorktree')
                           : t('drawer.cleanupWorktree')}
                       </span>
@@ -1301,8 +1453,8 @@ export function IssueDetailDrawer({
                               >
                                 <button
                                   type="button"
-                                  disabled={busy || hasConflict}
-                                  onClick={() => void handleMergePr(pr.id, selectedMethod)}
+                                  disabled={busy || hasConflict || !isPullRequestHeadOid(pr.headRefOid)}
+                                  onClick={() => void handleMergePr(pr, selectedMethod)}
                                   className="inline-flex items-center gap-1.5 h-[26px] pl-2.5 pr-2 rounded-l-[6px] bg-[#2EA043] hover:bg-[#3FB950] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] text-white text-[length:var(--fs-meta)] font-semibold disabled:opacity-45 transition-colors"
                                   title={
                                     hasConflict
@@ -1322,7 +1474,7 @@ export function IssueDetailDrawer({
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={busy}
+                                  disabled={busy || !isPullRequestHeadOid(pr.headRefOid)}
                                   onClick={() =>
                                     setOpenMergeMenuPrId((cur) => (cur === pr.id ? null : pr.id))
                                   }
@@ -1849,6 +2001,54 @@ export function IssueDetailDrawer({
               </div>
             </section>
 
+            {/* Blocked by */}
+            {blockedByRefs.length > 0 && (
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
+                    {t('drawer.blockedByLabel')}
+                  </span>
+                  {openBlockers.length > 0 && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                      <ShieldAlert className="w-2.5 h-2.5" />
+                      <span>{openBlockers.length}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  {blockedByRefs.map((ref) => {
+                    const isOpenBlocker = openBlockerIds.has(ref.id)
+                    return (
+                      <button
+                        key={ref.id}
+                        type="button"
+                        onClick={() => handleOpenBlocker(ref)}
+                        className="w-full h-[28px] px-2 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
+                        title={ref.title}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              isOpenBlocker ? 'bg-[#E5A00D]' : 'bg-[#22C55E]'
+                            }`}
+                          />
+                          <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-id)] tabular-nums shrink-0">
+                            #{ref.number}
+                          </span>
+                          <span className="text-[length:var(--fs-meta)] text-[var(--text-secondary)] truncate">
+                            {ref.title}
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                          {isOpenBlocker ? t('drawer.blockerOpen') : t('drawer.blockerDone')}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Isolated Worktree */}
             {issueWorktree && (
               <section className="space-y-2.5">
@@ -1856,27 +2056,66 @@ export function IssueDetailDrawer({
                   <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
                     {t('drawer.worktreeTitle')}
                   </span>
-                  <span
-                    className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium ${
-                      issueWorktreeStatus && !issueWorktreeStatus.exists
-                        ? 'bg-red-500/12 text-red-500'
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isWorktreeLocked && (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                        title={worktreeLockReason ?? undefined}
+                      >
+                        <Lock className="w-2.5 h-2.5" />
+                        <span>{t(issueWorktreeStatus?.nativeLocked ? 'drawer.worktreeLocked' : 'drawer.worktreeLockPending')}</span>
+                      </span>
+                    )}
+                    <span
+                      className={`px-1.5 py-[1px] rounded-full text-[10px] font-medium ${
+                        issueWorktreeStatus && !issueWorktreeStatus.exists
+                          ? 'bg-red-500/12 text-red-500'
+                          : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
+                            ? 'bg-amber-500/12 text-[#E5A00D]'
+                            : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {issueWorktreeStatus && !issueWorktreeStatus.exists
+                        ? t('drawer.worktreeMissing')
                         : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
-                          ? 'bg-amber-500/12 text-[#E5A00D]'
-                          : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                    }`}
-                  >
-                    {issueWorktreeStatus && !issueWorktreeStatus.exists
-                      ? t('drawer.worktreeMissing')
-                      : issueWorktreeStatus && issueWorktreeStatus.dirtyCount > 0
-                        ? t('drawer.worktreeDirty', { count: issueWorktreeStatus.dirtyCount })
-                        : t('drawer.worktreeClean')}
-                  </span>
+                          ? t('drawer.worktreeDirty', { count: issueWorktreeStatus.dirtyCount })
+                          : t('drawer.worktreeClean')}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="p-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2">
-                  <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)] min-w-0">
-                    <GitBranch className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
-                    <span className="truncate">{issueWorktree.branchName}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)] min-w-0">
+                      <GitBranch className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                      <span className="truncate">{issueWorktree.branchName}</span>
+                    </div>
+                    {issueWorktreeStatus &&
+                      ((issueWorktreeStatus.aheadCount ?? 0) > 0 || issueWorktreeStatus.behindCount > 0) && (
+                        <div className="flex items-center gap-1 shrink-0 tabular-nums text-[10px] font-medium">
+                          {(issueWorktreeStatus.aheadCount ?? 0) > 0 && (
+                            <span
+                              className="px-1.5 py-[1px] rounded-full bg-sky-500/12 text-sky-600 dark:text-sky-400"
+                              title={t('drawer.worktreeAheadHint', {
+                                count: issueWorktreeStatus.aheadCount ?? 0
+                              })}
+                            >
+                              ↑{issueWorktreeStatus.aheadCount}
+                            </span>
+                          )}
+                          {issueWorktreeStatus.behindCount > 0 && (
+                            <span
+                              className="px-1.5 py-[1px] rounded-full bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                              title={t('drawer.worktreeBehindHint', {
+                                count: issueWorktreeStatus.behindCount,
+                                base: issueWorktreeStatus.baseRef ?? 'origin/main'
+                              })}
+                            >
+                              ↓{issueWorktreeStatus.behindCount}
+                            </span>
+                          )}
+                        </div>
+                      )}
                   </div>
                   <div
                     className="text-[length:var(--fs-xs)] font-mono text-[var(--text-muted)] truncate"
@@ -1891,9 +2130,9 @@ export function IssueDetailDrawer({
                     </div>
                   )}
 
-                  {wtForceCleanup && (
+                  {wtForcePrompt && (
                     <div className="text-[length:var(--fs-xs)] leading-snug text-amber-600 dark:text-amber-400">
-                      {t('drawer.confirmForceHint')}
+                      {formatForceReasons(wtForcePrompt)}
                     </div>
                   )}
 
@@ -1932,10 +2171,25 @@ export function IssueDetailDrawer({
                     </button>
                     <button
                       type="button"
+                      disabled={wtLockBusy}
+                      onClick={() => void handleToggleWorktreeLock()}
+                      className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors"
+                    >
+                      {isManuallyLocked ? (
+                        <Unlock className="w-3 h-3" />
+                      ) : (
+                        <Lock className="w-3 h-3" />
+                      )}
+                      <span>
+                        {isManuallyLocked ? t('drawer.unfreezeWorktree') : t('drawer.freezeWorktree')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       disabled={wtBusy}
-                      onClick={() => void handleCleanupWorktree(wtForceCleanup)}
+                      onClick={() => void handleCleanupWorktree(wtForcePrompt !== null)}
                       className={`inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] border text-[length:var(--fs-xs)] font-medium disabled:opacity-50 transition-colors ${
-                        wtForceCleanup
+                        wtForcePrompt !== null
                           ? 'bg-red-500/12 border-red-500/35 text-red-500 hover:bg-red-500/20'
                           : shouldHighlightCleanup
                             ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
@@ -1944,7 +2198,7 @@ export function IssueDetailDrawer({
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>
-                        {wtForceCleanup
+                        {wtForcePrompt !== null
                           ? t('drawer.forceCleanupWorktree')
                           : t('drawer.cleanupWorktree')}
                       </span>

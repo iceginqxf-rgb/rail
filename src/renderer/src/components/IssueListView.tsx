@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, FolderGit2, Layers, MessageSquare, Plus, X } from 'lucide-react'
+import { ChevronDown, FolderGit2, Layers, MessageSquare, Plus, ShieldAlert, X } from 'lucide-react'
 import { AGENT_PROVIDER_META } from '../../../shared/agent-sessions'
 import {
   shouldCollapseContainerBadges,
@@ -18,6 +18,7 @@ import type {
 } from '../../../shared/types'
 import {
   buildIssueTreeForProject,
+  getOpenBlockers,
   parseCachedAgentSessions,
   statusSortRank,
   type IssueTreeNode
@@ -32,6 +33,7 @@ import { AgentProviderIcon, AgentSessionBadges } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { IssueContextMenu } from './IssueContextMenu'
 import { PriorityPicker } from './PriorityPicker'
+import { getIssuePullRequests, PullRequestPill } from './PullRequestPill'
 import { StatusHoverTooltip, StatusPicker } from './StatusPicker'
 import { SubIssuePopover } from './SubIssuePopover'
 import {
@@ -198,6 +200,7 @@ export function IssueListView({
     nestedSubIssues,
     showEmptyGroups,
     displayProperties,
+    linkedPrsByIssueId,
     updateStatus,
     updatePriority,
     updateAssignees,
@@ -900,6 +903,35 @@ export function IssueListView({
 
         {/* Minimalist Linear right metadata column */}
         <div className="shrink-0 flex items-center gap-3.5 text-[length:var(--fs-meta)] text-[var(--text-muted)] whitespace-nowrap">
+          {(() => {
+            const openBlockers = getOpenBlockers(issue, snapshot?.issues ?? [])
+            const issuePrs = displayProperties.pullRequests
+              ? getIssuePullRequests(
+                  issue,
+                  snapshot?.pullRequests ?? [],
+                  linkedPrsByIssueId,
+                  snapshot?.issues ?? []
+                )
+              : []
+            return (
+              <>
+                {openBlockers.length > 0 && (
+                  <span
+                    className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-amber-500/12 border border-amber-500/30 text-[10.5px] font-medium text-amber-600 dark:text-amber-400 tabular-nums shrink-0"
+                    title={openBlockers.map((b) => `#${b.number} ${b.title}`).join(', ')}
+                  >
+                    <ShieldAlert className="w-3 h-3 shrink-0" />
+                    <span>
+                      {t('list.blockedByShort', { number: openBlockers[0].number })}
+                      {openBlockers.length > 1 ? ` +${openBlockers.length - 1}` : ''}
+                    </span>
+                  </span>
+                )}
+                {issuePrs.length > 0 && <PullRequestPill prs={issuePrs} variant="list" />}
+              </>
+            )
+          })()}
+
           {displayProperties.labels && labels.length > 0 && (
             <div className="hidden sm:flex items-center gap-1">
               {labels.slice(0, 2).map((lbl) => (

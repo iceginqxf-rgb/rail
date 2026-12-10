@@ -1,5 +1,18 @@
 import React, { useEffect, useState } from 'react'
-import { FolderGit2, FolderOpen, GitBranch, Palette, Plus, RefreshCw, Terminal, Trash2, Users, X } from 'lucide-react'
+import {
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  Lock,
+  Palette,
+  Plus,
+  RefreshCw,
+  Terminal,
+  Trash2,
+  Unlock,
+  Users,
+  X
+} from 'lucide-react'
 import {
   compressHomePath,
   DISPATCH_AGENT_SPECS,
@@ -45,6 +58,7 @@ export function SettingsModal({
     setDispatchPrefs,
     worktreeStatusByKey,
     refreshWorktreeStatuses,
+    setWorktreeLock,
     removeWorktree,
     cleanupCompletedWorktrees,
     openWorktreePath,
@@ -61,7 +75,9 @@ export function SettingsModal({
   const [ghShimBusy, setGhShimBusy] = useState(false)
   const [railSkillStatus, setRailSkillStatus] = useState<RailSkillStatus | null>(null)
   const [railSkillBusy, setRailSkillBusy] = useState(false)
-  const [wtForceByKey, setWtForceByKey] = useState<Record<string, number>>({})
+  const [wtForceByKey, setWtForceByKey] = useState<
+    Record<string, { dirtyCount: number; aheadCount: number; isLocked: boolean }>
+  >({})
   const [wtErrorByKey, setWtErrorByKey] = useState<Record<string, string>>({})
   const [wtBusyKey, setWtBusyKey] = useState<string | null>(null)
   const [batchCleaningWt, setBatchCleaningWt] = useState(false)
@@ -86,11 +102,14 @@ export function SettingsModal({
         // ignore if unsupported
       })
     void loadDispatchEnv()
-    void refreshWorktreeStatuses()
     return () => {
       cancelled = true
     }
-  }, [settingsOpen, loadDispatchEnv, refreshWorktreeStatuses])
+  }, [settingsOpen, loadDispatchEnv])
+
+  useEffect(() => {
+    if (settingsOpen) void refreshWorktreeStatuses()
+  }, [settingsOpen, snapshot?.worktrees, refreshWorktreeStatuses])
 
   if (!settingsOpen || !snapshot) return null
 
@@ -1095,10 +1114,27 @@ export function SettingsModal({
                       {sortedWorktrees.map((wt) => {
                         const key = makeWorktreeKey(wt.repoNameWithOwner, wt.issueNumber)
                         const status = worktreeStatusByKey[key]
-                        const dirtyForceCount = wtForceByKey[key]
+                        const forcePrompt = wtForceByKey[key]
                         const wtError = wtErrorByKey[key]
                         const busy = wtBusyKey === key
                         const completed = isWtCompleted(wt)
+                        const isLocked = Boolean(status?.locked ?? (wt.locked || wt.blockerReason))
+                        const isManuallyLocked = Boolean(status?.manualLocked ?? wt.locked)
+                        const lockReason = status?.lockReason ?? wt.lockReason ?? wt.blockerReason ?? null
+                        const forceReasonsText = (() => {
+                          if (!forcePrompt) return ''
+                          const parts: string[] = []
+                          if (forcePrompt.dirtyCount > 0) {
+                            parts.push(t('drawer.confirmForceDirty', { count: forcePrompt.dirtyCount }))
+                          }
+                          if (forcePrompt.aheadCount > 0) {
+                            parts.push(t('drawer.confirmForceAhead', { count: forcePrompt.aheadCount }))
+                          }
+                          if (forcePrompt.isLocked) {
+                            parts.push(t('drawer.confirmForceLocked'))
+                          }
+                          return t('drawer.confirmForceLead', { reasons: parts.join(' · ') })
+                        })()
                         return (
                           <div
                             key={key}
@@ -1115,6 +1151,25 @@ export function SettingsModal({
                                 </span>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
+                                {isLocked && (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                                    title={lockReason ?? undefined}
+                                  >
+                                    <Lock className="w-2.5 h-2.5" />
+                                    <span>{t(status?.nativeLocked ? 'drawer.worktreeLocked' : 'drawer.worktreeLockPending')}</span>
+                                  </span>
+                                )}
+                                {status && (status.aheadCount ?? 0) > 0 && (
+                                  <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-sky-500/12 text-sky-600 dark:text-sky-400 tabular-nums">
+                                    ↑{status.aheadCount}
+                                  </span>
+                                )}
+                                {status && status.behindCount > 0 && (
+                                  <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400 tabular-nums">
+                                    ↓{status.behindCount}
+                                  </span>
+                                )}
                                 {completed && (
                                   <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-[var(--accent-soft)] text-[var(--accent-text)]">
                                     {t('settings.worktreeCompletedBadge')}
@@ -1142,9 +1197,9 @@ export function SettingsModal({
                               {wt.worktreePath}
                             </div>
 
-                            {dirtyForceCount !== undefined && (
+                            {forcePrompt && (
                               <div className="text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
-                                {t('drawer.confirmForceHint', { count: dirtyForceCount })}
+                                {forceReasonsText}
                               </div>
                             )}
 
@@ -1176,6 +1231,50 @@ export function SettingsModal({
                                 disabled={busy}
                                 onClick={() => {
                                   setWtBusyKey(key)
+                                  void setWorktreeLock({
+                                    repoNameWithOwner: wt.repoNameWithOwner,
+                                    issueNumber: wt.issueNumber,
+                                    locked: !isManuallyLocked,
+                                    reason: !isManuallyLocked ? 'manual' : null
+                                  })
+                                    .then(() => {
+                                      setWtForceByKey((prev) => {
+                                        const next = { ...prev }
+                                        delete next[key]
+                                        return next
+                                      })
+                                      showToast(
+                                        !isManuallyLocked
+                                          ? t('toast.worktreeLocked', { number: wt.issueNumber })
+                                          : t('toast.worktreeUnlocked', { number: wt.issueNumber })
+                                      )
+                                    })
+                                    .catch((err) => {
+                                      setWtErrorByKey((prev) => ({
+                                        ...prev,
+                                        [key]: err instanceof Error ? err.message : String(err)
+                                      }))
+                                    })
+                                    .finally(() => setWtBusyKey(null))
+                                }}
+                                className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                              >
+                                {isManuallyLocked ? (
+                                  <Unlock className="w-3 h-3" />
+                                ) : (
+                                  <Lock className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {isManuallyLocked
+                                    ? t('drawer.unfreezeWorktree')
+                                    : t('drawer.freezeWorktree')}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setWtBusyKey(key)
                                   setWtErrorByKey((prev) => {
                                     const next = { ...prev }
                                     delete next[key]
@@ -1184,7 +1283,7 @@ export function SettingsModal({
                                   void removeWorktree({
                                     repoNameWithOwner: wt.repoNameWithOwner,
                                     issueNumber: wt.issueNumber,
-                                    force: dirtyForceCount !== undefined
+                                    force: forcePrompt !== undefined
                                   })
                                     .then((res) => {
                                       if (res.removed) {
@@ -1204,7 +1303,11 @@ export function SettingsModal({
                                       } else if (res.needsForce) {
                                         setWtForceByKey((prev) => ({
                                           ...prev,
-                                          [key]: res.dirtyCount ?? 1
+                                          [key]: {
+                                            dirtyCount: res.dirtyCount ?? 0,
+                                            aheadCount: res.aheadCount ?? 0,
+                                            isLocked: Boolean(res.isLocked)
+                                          }
                                         }))
                                       } else if (res.error) {
                                         setWtErrorByKey((prev) => ({
@@ -1219,14 +1322,14 @@ export function SettingsModal({
                                     .finally(() => setWtBusyKey(null))
                                 }}
                                 className={`inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] border text-[length:var(--fs-xs)] font-medium disabled:opacity-50 ${
-                                  dirtyForceCount !== undefined
+                                  forcePrompt !== undefined
                                     ? 'bg-red-500/12 border-red-500/35 text-red-500'
                                     : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                                 }`}
                               >
                                 <Trash2 className="w-3 h-3" />
                                 <span>
-                                  {dirtyForceCount !== undefined
+                                  {forcePrompt !== undefined
                                     ? t('drawer.forceCleanupWorktree')
                                     : t('drawer.cleanupWorktree')}
                                 </span>

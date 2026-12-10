@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, EyeOff, FolderGit2, Layers, MessageSquare, Plus, X } from 'lucide-react'
+import { ChevronDown, EyeOff, FolderGit2, Layers, MessageSquare, Plus, ShieldAlert, X } from 'lucide-react'
 import { AGENT_PROVIDER_META } from '../../../shared/agent-sessions'
 import type {
   AgentProviderId,
@@ -9,7 +9,7 @@ import type {
   RailIssue,
   RailProject
 } from '../../../shared/types'
-import { parseCachedAgentSessions, statusSortRank } from '../../../shared/helpers'
+import { getOpenBlockers, parseCachedAgentSessions, statusSortRank } from '../../../shared/helpers'
 import {
   compareIssuesWithDisplay,
   parseIssueJsonArray
@@ -19,6 +19,7 @@ import { useRailStore } from '../store/useRailStore'
 import { AgentProviderIcon, AgentSessionBadges } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { IssueContextMenu } from './IssueContextMenu'
+import { getIssuePullRequests, PullRequestPill } from './PullRequestPill'
 import {
   formatShortDate,
   formatTimeInStatus,
@@ -72,6 +73,7 @@ export function IssueBoardView({
     showSubIssues,
     showEmptyGroups,
     displayProperties,
+    linkedPrsByIssueId,
     updateStatus,
     updatePriority,
     updateAssignees,
@@ -593,84 +595,119 @@ export function IssueBoardView({
                         </div>
                       </div>
 
-                      {/* Priority / ID / Progress / Amp / Repo chips */}
-                      {(displayProperties.priority ||
-                        displayProperties.id ||
-                        totalSub > 0 ||
-                        (displayProperties.amp && agentSessions.length > 0) ||
-                        (displayProperties.labels && cardLabels.length > 0) ||
-                        displayProperties.repo) && (
-                        <div className="mt-2 flex items-center flex-wrap gap-1.5">
-                          {displayProperties.priority && (
-                            <span className="inline-flex items-center">
-                              <PriorityBadge
-                                priorityName={issue.priorityName}
-                                showLabel={false}
-                                subtleWhenEmpty={true}
-                              />
-                            </span>
-                          )}
-
-                          {displayProperties.id && (
-                            <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                              #{issue.number}
-                            </span>
-                          )}
-
-                          {totalSub > 0 && (
-                            <ProgressRingPill
-                              completed={completedSub}
-                              total={totalSub}
-                              onClick={
-                                childList.length > 0
-                                  ? (e) => {
-                                      e.stopPropagation()
-                                      clearHoverTooltip()
-                                      setStatusPickerTarget(null)
-                                      setAssigneePickerTarget(null)
-                                      setSubIssuePopoverTarget({
-                                        subIssues: [...childList].sort((a, b) => a.number - b.number),
-                                        anchorRect: e.currentTarget.getBoundingClientRect()
-                                      })
-                                    }
-                                  : undefined
-                              }
-                            />
-                          )}
-
-                          {displayProperties.amp && agentSessions.length > 0 && (
-                            <AgentSessionBadges
-                              sessions={agentSessions}
-                              variant="board"
-                              onOpen={(url) => void window.rail.openExternal(url)}
-                            />
-                          )}
-
-                          {displayProperties.labels &&
-                            cardLabels.slice(0, 2).map((lbl) => (
-                              <span
-                                key={lbl.name}
-                                className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--text-secondary)] px-1.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] max-w-[110px]"
-                              >
-                                <span
-                                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                                  style={{
-                                    backgroundColor: lbl.color
-                                      ? `#${lbl.color.replace(/^#/, '')}`
-                                      : 'var(--border-strong)'
-                                  }}
+                      {/* Priority / ID / Progress / Amp / Blockers / PR / Repo chips */}
+                      {(() => {
+                        const openBlockers = getOpenBlockers(issue, snapshot?.issues ?? [])
+                        const issuePrs = displayProperties.pullRequests
+                          ? getIssuePullRequests(
+                              issue,
+                              snapshot?.pullRequests ?? [],
+                              linkedPrsByIssueId,
+                              snapshot?.issues ?? []
+                            )
+                          : []
+                        const hasChips =
+                          displayProperties.priority ||
+                          displayProperties.id ||
+                          totalSub > 0 ||
+                          (displayProperties.amp && agentSessions.length > 0) ||
+                          openBlockers.length > 0 ||
+                          issuePrs.length > 0 ||
+                          (displayProperties.labels && cardLabels.length > 0) ||
+                          displayProperties.repo
+                        if (!hasChips) return null
+                        return (
+                          <div className="mt-2 flex items-center flex-wrap gap-1.5">
+                            {displayProperties.priority && (
+                              <span className="inline-flex items-center">
+                                <PriorityBadge
+                                  priorityName={issue.priorityName}
+                                  showLabel={false}
+                                  subtleWhenEmpty={true}
                                 />
-                                <span className="truncate">{lbl.name}</span>
                               </span>
-                            ))}
+                            )}
 
-                          {displayProperties.repo && (
-                            <span className="text-[10.5px] text-[var(--text-muted)] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] truncate max-w-[120px]">
-                              {repoShort}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                            {displayProperties.id && (
+                              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                #{issue.number}
+                              </span>
+                            )}
+
+                            {totalSub > 0 && (
+                              <ProgressRingPill
+                                completed={completedSub}
+                                total={totalSub}
+                                onClick={
+                                  childList.length > 0
+                                    ? (e) => {
+                                        e.stopPropagation()
+                                        clearHoverTooltip()
+                                        setStatusPickerTarget(null)
+                                        setAssigneePickerTarget(null)
+                                        setSubIssuePopoverTarget({
+                                          subIssues: [...childList].sort(
+                                            (a, b) => a.number - b.number
+                                          ),
+                                          anchorRect: e.currentTarget.getBoundingClientRect()
+                                        })
+                                      }
+                                    : undefined
+                                }
+                              />
+                            )}
+
+                            {displayProperties.amp && agentSessions.length > 0 && (
+                              <AgentSessionBadges
+                                sessions={agentSessions}
+                                variant="board"
+                                onOpen={(url) => void window.rail.openExternal(url)}
+                              />
+                            )}
+
+                            {openBlockers.length > 0 && (
+                              <span
+                                className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-amber-500/12 border border-amber-500/30 text-[10.5px] font-medium text-amber-600 dark:text-amber-400 tabular-nums shrink-0"
+                                title={openBlockers.map((b) => `#${b.number} ${b.title}`).join(', ')}
+                              >
+                                <ShieldAlert className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {t('list.blockedByShort', { number: openBlockers[0].number })}
+                                  {openBlockers.length > 1 ? ` +${openBlockers.length - 1}` : ''}
+                                </span>
+                              </span>
+                            )}
+
+                            {issuePrs.length > 0 && (
+                              <PullRequestPill prs={issuePrs} variant="board" />
+                            )}
+
+                            {displayProperties.labels &&
+                              cardLabels.slice(0, 2).map((lbl) => (
+                                <span
+                                  key={lbl.name}
+                                  className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--text-secondary)] px-1.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] max-w-[110px]"
+                                >
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                                    style={{
+                                      backgroundColor: lbl.color
+                                        ? `#${lbl.color.replace(/^#/, '')}`
+                                        : 'var(--border-strong)'
+                                    }}
+                                  />
+                                  <span className="truncate">{lbl.name}</span>
+                                </span>
+                              ))}
+
+                            {displayProperties.repo && (
+                              <span className="text-[10.5px] text-[var(--text-muted)] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] truncate max-w-[120px]">
+                                {repoShort}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })()}
 
                       {/* Footer: Updated Date + Time in status + comments + assignee */}
                       <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--text-muted)]">

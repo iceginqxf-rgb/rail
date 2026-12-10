@@ -18,6 +18,7 @@ import type {
   InstallAgentCliResult,
   IssueActivityPayload,
   LocalRepoValidation,
+  MarkPullRequestReadyInput,
   MergePullRequestInput,
   ProjectWorkflowSyncStatus,
   RailComment,
@@ -33,6 +34,8 @@ import type {
   UpdateIssueContentInput,
   UpdateIssuePriorityInput,
   UpdateIssueStatusInput,
+  WorktreeLockInput,
+  WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../shared/types'
 
@@ -42,12 +45,13 @@ export interface RailApi {
   syncProject: (projectId: string) => Promise<RailSnapshot>
   setActiveContext: (context: ActiveSyncContext, triggerImmediateSync?: boolean) => Promise<boolean>
   loadComments: (accountLogin: string, issueId: string) => Promise<IssueActivityPayload>
-  mergePullRequest: (input: MergePullRequestInput) => Promise<IssueActivityPayload>
+  mergePullRequest: (
+    input: MergePullRequestInput
+  ) => Promise<{ activity: IssueActivityPayload | null; snapshot: RailSnapshot }>
   markPullRequestReady: (
-    accountLogin: string,
-    issueId: string,
-    pullRequestId: string
-  ) => Promise<IssueActivityPayload>
+    input: MarkPullRequestReadyInput
+  ) => Promise<{ activity: IssueActivityPayload | null; snapshot: RailSnapshot }>
+  syncPullRequests: (projectId?: string | null) => Promise<RailSnapshot>
   updateStatus: (input: UpdateIssueStatusInput) => Promise<RailSnapshot>
   updatePriority: (input: UpdateIssuePriorityInput) => Promise<RailSnapshot>
   updateAssignees: (input: UpdateIssueAssigneesInput) => Promise<RailSnapshot>
@@ -107,6 +111,14 @@ export interface RailApi {
     input: DispatchIssueInput
   ) => Promise<{ result: DispatchIssueResult; snapshot: RailSnapshot }>
   listWorktreeStatuses: () => Promise<WorktreeRuntimeStatus[]>
+  setWorktreeLock: (
+    input: WorktreeLockInput
+  ) => Promise<{ status: WorktreeRuntimeStatus; snapshot: RailSnapshot }>
+  preflightWorktree: (
+    repoNameWithOwner: string,
+    issueNumber: number,
+    fetchOrigin?: boolean
+  ) => Promise<WorktreePreflightResult>
   removeWorktree: (
     input: RemoveWorktreeInput
   ) => Promise<{ result: RemoveWorktreeResult; snapshot: RailSnapshot }>
@@ -131,8 +143,8 @@ const api: RailApi = {
   loadComments: (accountLogin, issueId) =>
     ipcRenderer.invoke('rail:load-comments', accountLogin, issueId),
   mergePullRequest: (input) => ipcRenderer.invoke('rail:merge-pr', input),
-  markPullRequestReady: (accountLogin, issueId, pullRequestId) =>
-    ipcRenderer.invoke('rail:mark-pr-ready', accountLogin, issueId, pullRequestId),
+  markPullRequestReady: (input) => ipcRenderer.invoke('rail:mark-pr-ready', input),
+  syncPullRequests: (projectId) => ipcRenderer.invoke('rail:sync-pull-requests', projectId),
   updateStatus: (input) => ipcRenderer.invoke('rail:update-status', input),
   updatePriority: (input) => ipcRenderer.invoke('rail:update-priority', input),
   updateAssignees: (input) => ipcRenderer.invoke('rail:update-assignees', input),
@@ -198,6 +210,9 @@ const api: RailApi = {
   setDispatchPreferences: (prefs) => ipcRenderer.invoke('rail:set-dispatch-prefs', prefs),
   dispatchIssue: (input) => ipcRenderer.invoke('rail:dispatch-issue', input),
   listWorktreeStatuses: () => ipcRenderer.invoke('rail:list-worktree-statuses'),
+  setWorktreeLock: (input) => ipcRenderer.invoke('rail:set-worktree-lock', input),
+  preflightWorktree: (repoNameWithOwner, issueNumber, fetchOrigin) =>
+    ipcRenderer.invoke('rail:preflight-worktree', repoNameWithOwner, issueNumber, fetchOrigin),
   removeWorktree: (input) => ipcRenderer.invoke('rail:remove-worktree', input),
   cleanupCompletedWorktrees: () => ipcRenderer.invoke('rail:cleanup-completed-worktrees'),
   onWorktreesAutoCleaned: (cb) => {

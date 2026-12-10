@@ -1,19 +1,25 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import {
+  checkWorktreeSafeForAutoCleanup,
   cleanupCompletedWorktrees,
   cleanupIssueWorktree,
   DEFAULT_AUTO_CLEANUP_GRACE_MS,
   detectDispatchEnvironment,
+  dispatchIssueFromDesktop,
   dispatchIssueToAgent,
   ensureIssueWorktree,
   inspectWorktreeStatus,
   installAgentCli,
   removeRecordedIssueWorktree,
+  preflightIssueWorktree,
+  setRecordedWorktreeLock,
+  syncWorktreeLocksForIssues,
   validateLocalGitRepo
 } from '../src/main/worktree-dispatch'
 import type { RailIssue } from '../src/shared/types'
@@ -534,4 +540,356 @@ describe('worktree-dispatch integration', () => {
     expect(git(repoDir, ['branch', '--list', wt20.branchName])).toContain(wt20.branchName)
     expect(db.listIssueWorktrees().map((w) => w.issueNumber).sort()).toEqual([21, 22, 23, 24])
   })
+
+  it('protects locked or ahead worktrees on manual cleanup and computes ahead/behind preflight status', () => {
+    const bareRemote = join(tmpRoot, 'remote-guard.git')
+    execFileSync('git', ['init', '--bare', bareRemote], { encoding: 'utf8' })
+    git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
+    git(repoDir, ['push', '-u', 'origin', 'main'])
+    git(repoDir, ['remote', 'set-head', 'origin', 'main'])
+
+    db.setRepoLocalPath('acme/guard-repo', repoDir)
+    const dispatchRes = dispatchIssueToAgent(
+      db,
+      {
+        repoNameWithOwner: 'acme/guard-repo',
+        issueId: 'I_31',
+        issueNumber: 31,
+        issueTitle: 'Dependency guard',
+        issueUrl: 'https://github.com/acme/guard-repo/issues/31',
+        agentCli: 'claude',
+        terminalApp: 'terminal',
+        prompt: 'Implement guard'
+      },
+      { homeDir, copyToClipboard: () => {}, skipLaunch: true, fetchOrigin: false }
+    )
+
+    // Create a local unpushed commit without tracking upstream -> aheadCount should be 1
+    writeFileSync(join(dispatchRes.worktree.worktreePath, 'local.txt'), 'unpushed\n', 'utf8')
+    git(dispatchRes.worktree.worktreePath, ['add', 'local.txt'])
+    git(dispatchRes.worktree.worktreePath, ['commit', '-m', 'Local commit'])
+
+    // Advance origin/main by 1 commit -> behindCount should be 1 when inspected with fetchOrigin
+    const pusherDir = join(tmpRoot, 'pusher')
+    execFileSync('git', ['clone', bareRemote, pusherDir], { encoding: 'utf8' })
+    git(pusherDir, ['config', 'user.email', 'test@example.com'])
+    git(pusherDir, ['config', 'user.name', 'Test User'])
+    writeFileSync(join(pusherDir, 'upstream.txt'), 'upstream\n', 'utf8')
+    git(pusherDir, ['add', 'upstream.txt'])
+    git(pusherDir, ['commit', '-m', 'Upstream commit'])
+    git(pusherDir, ['push', 'origin', 'main'])
+
+    const inspected = inspectWorktreeStatus(dispatchRes.worktree, { fetchOrigin: true })
+    expect(inspected.aheadCount).toBe(1)
+    expect(inspected.behindCount).toBe(1)
+    expect(inspected.baseRef).toBe('origin/main')
+    expect(inspected.locked).toBe(false)
+
+    // Non-force manual cleanup refuses removal due to unpushed commit (aheadCount > 0)
+    const worktreesRoot = join(homeDir, '.rail', 'worktrees')
+    const dispatchDir = join(homeDir, '.rail', 'dispatch')
+    const refusedAhead = cleanupIssueWorktree({
+      record: dispatchRes.worktree,
+      force: false,
+      worktreesRoot,
+      dispatchDir
+    })
+    expect(refusedAhead.removed).toBe(false)
+    expect(refusedAhead.needsForce).toBe(true)
+    expect(refusedAhead.aheadCount).toBe(1)
+
+    // Freeze / lock worktree -> git porcelain shows locked and auto-cleanup skips
+    const lockedRecord = setRecordedWorktreeLock(db, {
+      repoNameWithOwner: 'acme/guard-repo', issueNumber: 31, locked: true, reason: 'manual'
+    })
+    expect(inspectWorktreeStatus(lockedRecord)).toMatchObject({ manualLocked: true, nativeLocked: true })
+
+    const autoCheck = checkWorktreeSafeForAutoCleanup(lockedRecord, {
+      worktreesRoot,
+      minAgeMs: 0,
+      nowMs: Date.now() + 10_000
+    })
+    expect(autoCheck.safe).toBe(false)
+    expect(autoCheck.reason).toBe('locked')
+
+    const refusedLocked = cleanupIssueWorktree({
+      record: lockedRecord,
+      force: false,
+      worktreesRoot,
+      dispatchDir
+    })
+    expect(refusedLocked.removed).toBe(false)
+    expect(refusedLocked.error).toContain('held')
+
+    // Force may discard local changes after explicit confirmation, while a hold still applies.
+    const forced = cleanupIssueWorktree({
+      record: lockedRecord,
+      force: true,
+      deleteBranch: true,
+      worktreesRoot,
+      dispatchDir
+    })
+    expect(forced.removed).toBe(false)
+    expect(existsSync(lockedRecord.worktreePath)).toBe(true)
+  })
+
+  function dependencyIssue(issues: number[] = [], number = 51): RailIssue {
+    return {
+      projectItemId: `PVTI_${number}`,
+      issueId: `I_${number}`,
+      projectId: 'PVT_1',
+      accountLogin: 'alice',
+      repoId: 'R_1',
+      repoNameWithOwner: 'acme/sample-repo',
+      number,
+      title: `Issue ${number}`,
+      body: '',
+      url: `https://github.com/acme/sample-repo/issues/${number}`,
+      state: 'OPEN',
+      stateReason: null,
+      statusOptionId: null,
+      statusName: 'In Progress',
+      priorityOptionId: null,
+      priorityName: null,
+      parentIssueId: null,
+      subIssuesTotal: 0,
+      subIssuesCompleted: 0,
+      commentsCount: 0,
+      labelsJson: '[]',
+      assigneesJson: '[]',
+      agentSessionsJson: JSON.stringify([
+        { provider: 'claude', label: 'Claude', status: 'running', source: 'comment' }
+      ]),
+      blockedByJson: JSON.stringify(issues.map((issueNumber) => ({
+        id: `I_${issueNumber}`,
+        number: issueNumber,
+        title: `Prerequisite ${issueNumber}`,
+        state: 'OPEN',
+        url: `https://github.com/acme/sample-repo/issues/${issueNumber}`,
+        repoNameWithOwner: 'acme/sample-repo'
+      }))),
+      updatedAt: '2026-12-08T00:00:00Z',
+      pendingSync: false
+    }
+  }
+
+  function applyDependencyState(issue: RailIssue) {
+    db.replaceProjectIssues('PVT_1', [issue])
+    return syncWorktreeLocksForIssues(db, [issue])
+  }
+
+  function toggleManualHold(locked: boolean) {
+    return setRecordedWorktreeLock(db, {
+      repoNameWithOwner: 'acme/sample-repo', issueNumber: 51, locked, reason: 'manual'
+    })
+  }
+
+  function cachedWorktree() {
+    return db.getIssueWorktree('acme/sample-repo', 51)!
+  }
+
+  function nativeLockLine(worktreePath: string): string | undefined {
+    const canonicalPath = realpathSync(worktreePath)
+    return git(repoDir, ['worktree', 'list', '--porcelain', '-z']).split('\0\0')
+      .map((entry) => entry.split('\0'))
+      .find(([path]) => path === `worktree ${canonicalPath}`)
+      ?.find((line) => line === 'locked' || line.startsWith('locked '))
+  }
+
+  it('freezes an automatically held worktree in Git and thaws it when the blocker closes', async () => {
+    const result = dispatch(51)
+    const path = result.worktree.worktreePath
+    const blocked = dependencyIssue([50])
+    expect(applyDependencyState(blocked)).toMatchObject({ lockedNumbers: [51], failedNumbers: [] })
+    expect(nativeLockLine(path)).toMatch(/^locked Rail hold /)
+    expect(cachedWorktree()).toMatchObject({ locked: false, blockerReason: 'Blocked by #50' })
+    expect(preflightIssueWorktree(db, 'acme/sample-repo', 51)).toMatchObject({
+      exists: true, locked: true, nativeLocked: true, lockReason: 'Blocked by #50', runningSessionsCount: 1
+    })
+    expect(() => git(repoDir, ['worktree', 'remove', path])).toThrow()
+    const movedPath = `${path}-moved`
+    renameSync(path, movedPath)
+    try {
+      expect(git(repoDir, ['worktree', 'prune', '--dry-run', '--verbose', '--expire', 'now'])).toBe('')
+    } finally {
+      renameSync(movedPath, path)
+    }
+
+    db.close()
+    db = new RailDatabase(join(tmpRoot, 'rail.db'))
+    await db.init()
+    const closed = { ...blocked, blockedByJson: blocked.blockedByJson!.replace('OPEN', 'CLOSED') }
+    expect(applyDependencyState(closed)).toMatchObject({ unlockedNumbers: [51], failedNumbers: [] })
+    expect(nativeLockLine(path)).toBeUndefined()
+    expect(cachedWorktree()).toMatchObject({ locked: false, blockerReason: null, nativeLockToken: null })
+  })
+
+  it.each(['manual', 'dependency'])('keeps the Git lock when the %s hold was established first', (first) => {
+    const path = dispatch(51).worktree.worktreePath
+    if (first === 'manual') {
+      toggleManualHold(true)
+      const originalLock = nativeLockLine(path)
+      applyDependencyState(dependencyIssue([50]))
+      applyDependencyState(dependencyIssue())
+      expect(cachedWorktree()).toMatchObject({ locked: true, blockerReason: null })
+      expect(nativeLockLine(path)).toBe(originalLock)
+      toggleManualHold(false)
+    } else {
+      applyDependencyState(dependencyIssue([50]))
+      const originalLock = nativeLockLine(path)
+      toggleManualHold(true)
+      toggleManualHold(false)
+      expect(cachedWorktree()).toMatchObject({ locked: false, blockerReason: 'Blocked by #50' })
+      expect(nativeLockLine(path)).toBe(originalLock)
+      applyDependencyState(dependencyIssue())
+    }
+    expect(nativeLockLine(path)).toBeUndefined()
+  })
+
+  it.each([true, false])('leaves externally managed and legacy native locks in place (legacy = %s)', (legacy) => {
+    const path = dispatch(51).worktree.worktreePath
+    const externalReason = legacy ? 'Blocked by #50' : 'External lock'
+    git(repoDir, ['worktree', 'lock', '--reason', externalReason, path])
+    if (legacy) db.setIssueWorktreeLock('acme/sample-repo', 51, true, externalReason)
+
+    applyDependencyState(dependencyIssue([50]))
+    toggleManualHold(true)
+    applyDependencyState(dependencyIssue())
+    toggleManualHold(false)
+    expect(cachedWorktree()).toMatchObject({ locked: false, blockerReason: null, nativeLockToken: null })
+    expect(nativeLockLine(path)).toBe(`locked ${externalReason}`)
+  })
+
+  it('leaves a replacement native lock in place when Git no longer reports the Rail token', () => {
+    const path = dispatch(51).worktree.worktreePath
+    applyDependencyState(dependencyIssue([50]))
+    expect(nativeLockLine(path)).toMatch(/^locked Rail hold /)
+    git(repoDir, ['worktree', 'unlock', path])
+    git(repoDir, ['worktree', 'lock', '--reason', 'Replacement lock', path])
+
+    expect(applyDependencyState(dependencyIssue())).toMatchObject({ unlockedNumbers: [], failedNumbers: [] })
+    expect(cachedWorktree()).toMatchObject({ blockerReason: null, nativeLockToken: null })
+    expect(nativeLockLine(path)).toBe('locked Replacement lock')
+  })
+
+  it('keeps the logical hold on failed Git commands and retries the native lock and unlock', () => {
+    const path = dispatch(51).worktree.worktreePath
+    const commands = vi.mocked(execFileSync)
+    const run = commands.getMockImplementation()!
+    let refused: 'lock' | 'unlock' | null = 'lock'
+    commands.mockImplementation((command, args, options) => {
+      if (refused && command === 'git' && args?.[2] === 'worktree' && args[3] === refused) {
+        throw Object.assign(new Error('Git refused'), { stderr: 'Git refused' })
+      }
+      return run(command, args, options)
+    })
+    try {
+      const blocked = dependencyIssue([50])
+      expect(applyDependencyState(blocked)).toMatchObject({ lockedNumbers: [], failedNumbers: [51] })
+      expect(inspectWorktreeStatus(cachedWorktree())).toMatchObject({ locked: true, nativeLocked: false })
+      expect(requestRemoval(51, true)).toMatchObject({ removed: false })
+      refused = null
+      expect(applyDependencyState(blocked)).toMatchObject({ lockedNumbers: [51], failedNumbers: [] })
+      const nativeLock = nativeLockLine(path)
+
+      expect(applyDependencyState({ ...blocked, blockedByJson: 'null' })).toMatchObject({
+        unlockedNumbers: [], failedNumbers: []
+      })
+      expect(nativeLockLine(path)).toBe(nativeLock)
+      refused = 'unlock'
+      expect(applyDependencyState(dependencyIssue())).toMatchObject({
+        unlockedNumbers: [], failedNumbers: [51]
+      })
+      expect(cachedWorktree().blockerReason).toBe('Blocked by #50')
+      expect(nativeLockLine(path)).toBe(nativeLock)
+      refused = null
+      expect(applyDependencyState(dependencyIssue())).toMatchObject({ unlockedNumbers: [51], failedNumbers: [] })
+      expect(nativeLockLine(path)).toBeUndefined()
+    } finally {
+      commands.mockImplementation(run)
+    }
+  })
+
+  it('validates current locally synced blockers before a desktop dispatch can create a worktree', () => {
+    const unblocked = dependencyIssue()
+    db.setRepoLocalPath(unblocked.repoNameWithOwner, repoDir)
+    const input = {
+      repoNameWithOwner: unblocked.repoNameWithOwner,
+      issueId: unblocked.issueId,
+      issueNumber: unblocked.number,
+      issueTitle: unblocked.title,
+      issueUrl: unblocked.url,
+      agentCli: 'claude',
+      terminalApp: 'terminal',
+      prompt: 'Use the IPC service'
+    } as const
+    const copyToClipboard = vi.fn()
+    const opts = { homeDir, copyToClipboard, skipLaunch: true, fetchOrigin: false }
+
+    db.replaceProjectIssues('PVT_1', [dependencyIssue([50, 52])])
+    expect(() => dispatchIssueFromDesktop(db, input, opts)).toThrow('Dispatch blocked by #50, #52')
+    expect(() => dispatchIssueFromDesktop(db, { ...input, confirmedBlockerIds: ['I_50'] }, opts))
+      .toThrow('Confirm the current dependencies')
+    expect(() => dispatchIssueFromDesktop(db, { ...input, issueId: 'different-id' }, opts))
+      .toThrow('Dependency state is unavailable')
+    expect(cachedWorktree()).toBeNull()
+    expect(existsSync(join(homeDir, '.rail', 'worktrees'))).toBe(false)
+    expect(copyToClipboard).not.toHaveBeenCalled()
+
+    const confirmed = dispatchIssueFromDesktop(db, {
+      ...input, confirmedBlockerIds: ['I_52', 'I_50']
+    }, opts)
+    expect(confirmed.worktree).toMatchObject({ locked: true, nativeLocked: true })
+    expect(nativeLockLine(confirmed.worktree.worktreePath)).toMatch(/^locked Rail hold /)
+
+    db.replaceProjectIssues('PVT_1', [unblocked])
+    expect(dispatchIssueFromDesktop(db, input, opts).worktree.nativeLocked).toBe(false)
+    expect(nativeLockLine(confirmed.worktree.worktreePath)).toBeUndefined()
+  })
+
+  it('reserves dispatch before terminal handoff and releases after the launcher exits', async () => {
+    db.setRepoLocalPath('acme/sample-repo', repoDir)
+    const input = {
+      repoNameWithOwner: 'acme/sample-repo',
+      issueId: 'I_60',
+      issueNumber: 60,
+      issueTitle: 'Dispatch once',
+      issueUrl: 'https://github.com/acme/sample-repo/issues/60',
+      agentCli: 'claude',
+      terminalApp: 'terminal',
+      prompt: 'First dispatch'
+    } as const
+    const options = { homeDir, fetchOrigin: false, copyToClipboard: () => {} }
+    const duplicate = () => dispatchIssueToAgent(db, { ...input, prompt: 'Second dispatch' }, {
+      ...options, skipLaunch: true
+    })
+    let command = ''
+    expect(() => dispatchIssueToAgent(db, input, {
+      ...options, launch: (terminal) => {
+        command = terminal.command
+        expect(duplicate).toThrow('already reserved')
+        throw new Error('Terminal launch failed')
+      }
+    })).toThrow('Terminal launch failed')
+
+    const stale = spawn('/bin/bash', ['-c', command], { stdio: 'ignore' })
+    expect(await once(stale, 'exit')).toEqual([1, null])
+    const result = dispatchIssueToAgent(db, input, {
+      ...options, launch: (terminal) => { command = terminal.command }
+    })
+    expect(duplicate).toThrow('already reserved')
+    expect(requestRemoval(60, true)).toMatchObject({ removed: false })
+    expect(readFileSync(result.launcherPath.replace('.launch.sh', '.prompt.txt'), 'utf8')).toBe('First dispatch')
+
+    // Run the generated Bash wrapper with a harmless agent and shell.
+    writeFileSync(result.launcherPath, readFileSync(result.launcherPath, 'utf8')
+      .replace(/^AGENT_BIN=.*$/m, 'AGENT_BIN=/usr/bin/true')
+      .replace(/^copy_prompt_clipboard$/m, ':'))
+    const launcher = spawn('/bin/bash', ['-c', command], {
+      stdio: 'ignore', env: { ...process.env, SHELL: '/usr/bin/true' }
+    })
+    expect(await once(launcher, 'exit')).toEqual([0, null])
+    expect(duplicate().reusedWorktree).toBe(true)
+  })
+
 })

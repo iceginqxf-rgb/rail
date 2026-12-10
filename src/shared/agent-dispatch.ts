@@ -210,17 +210,57 @@ export function parseGitHubRepoFromRemoteUrl(remoteUrl: string): string | null {
   return null
 }
 
+export interface DispatchResumeContext {
+  reused: boolean
+  behindCount?: number
+  aheadCount?: number
+  dirtyCount?: number
+  baseRef?: string | null
+}
+
 export function formatDispatchPrompt(
   issue: Pick<RailIssue, 'url' | 'repoNameWithOwner' | 'number' | 'title'>,
   lang: 'zh-CN' | 'en-US',
-  opts?: { branchName?: string }
+  opts?: { branchName?: string; resumeContext?: DispatchResumeContext }
 ): string {
   const base = formatIssueAgentPrompt(issue, lang)
   const branch = opts?.branchName?.trim() || buildIssueBranchName(issue.number)
-  if (lang === 'zh-CN') {
-    return `${base}\n当前已位于隔离的 git worktree（分支 \`${branch}\`），可直接在此目录开发与提交，无需污染主工作区。`
+  const resume = opts?.resumeContext
+  if (!resume?.reused) {
+    if (lang === 'zh-CN') {
+      return `${base}\n当前已位于隔离的 git worktree（分支 \`${branch}\`），可直接在此目录开发与提交，无需污染主工作区。`
+    }
+    return `${base}\nYou are already inside an isolated git worktree on branch \`${branch}\`. Develop and commit directly here without touching the primary working tree.`
   }
-  return `${base}\nYou are already inside an isolated git worktree on branch \`${branch}\`. Develop and commit directly here without touching the primary working tree.`
+
+  const baseRef = resume.baseRef?.trim() || 'origin/main'
+  const behind = Math.max(0, resume.behindCount ?? 0)
+  const ahead = Math.max(0, resume.aheadCount ?? 0)
+  const dirty = Math.max(0, resume.dirtyCount ?? 0)
+
+  if (lang === 'zh-CN') {
+    const statusParts: string[] = []
+    if (ahead > 0) statusParts.push(`${ahead} 个本地未推送提交`)
+    if (dirty > 0) statusParts.push(`${dirty} 项未提交修改`)
+    const wipHint =
+      statusParts.length > 0 ? `（当前保留有 ${statusParts.join('、')}）` : ''
+    const rebaseHint =
+      behind > 0
+        ? `当前分支落后 \`${baseRef}\` 共 ${behind} 个提交，请先执行 \`git fetch origin && git rebase ${baseRef}\` 同步前置变更后再继续开发。`
+        : `建议先检查 \`git status\` 与现有改动，确认基线状态后再继续开发。`
+    return `${base}\n正在恢复已有隔离 git worktree（分支 \`${branch}\`${wipHint}）。${rebaseHint}`
+  }
+
+  const statusPartsEn: string[] = []
+  if (ahead > 0) statusPartsEn.push(`${ahead} unpushed local commit(s)`)
+  if (dirty > 0) statusPartsEn.push(`${dirty} uncommitted change(s)`)
+  const wipHintEn =
+    statusPartsEn.length > 0 ? ` (preserving ${statusPartsEn.join(' and ')})` : ''
+  const rebaseHintEn =
+    behind > 0
+      ? `This branch is ${behind} commit(s) behind \`${baseRef}\`. Run \`git fetch origin && git rebase ${baseRef}\` first to pull in prerequisite changes before continuing.`
+      : `Inspect \`git status\` and existing changes first before continuing work.`
+  return `${base}\nResuming existing isolated git worktree on branch \`${branch}\`${wipHintEn}. ${rebaseHintEn}`
 }
 
 export function shellSingleQuote(value: string): string {
@@ -239,6 +279,7 @@ export interface RenderLauncherScriptOptions {
   branchName: string
   issueNumber: number
   repoNameWithOwner: string
+  reservation?: { path: string; token: string }
 }
 
 /**
@@ -249,8 +290,21 @@ export interface RenderLauncherScriptOptions {
 export function renderDispatchLauncherScript(opts: RenderLauncherScriptOptions): string {
   const spec = getDispatchAgentSpec(opts.agentCli)
 
+  const shellCommand = opts.reservation ? '"${SHELL:-/bin/zsh}" -l' : 'exec "${SHELL:-/bin/zsh}" -l'
+  const claim = opts.reservation ? [
+    `RESERVATION=${shellSingleQuote(opts.reservation.path)}`,
+    `TOKEN=${shellSingleQuote(opts.reservation.token)}`,
+    '[ "${1:-}" = "$TOKEN" ] || exit 1',
+    'TOKEN_DIR="$RESERVATION/$TOKEN"',
+    '/bin/mkdir "$TOKEN_DIR/running" || exit 1',
+    'release_reservation() {',
+    '  /bin/rmdir "$TOKEN_DIR/running" "$TOKEN_DIR" "$RESERVATION" 2>/dev/null || true',
+    '}',
+    'trap release_reservation EXIT'
+  ] : []
   const lines: string[] = [
     '#!/bin/bash',
+    ...claim,
     'export PATH="$HOME/.rail/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     `export RAIL_DISPATCH_ISSUE=${shellSingleQuote(String(opts.issueNumber))}`,
     `export RAIL_DISPATCH_REPO=${shellSingleQuote(opts.repoNameWithOwner)}`,
@@ -286,12 +340,13 @@ export function renderDispatchLauncherScript(opts: RenderLauncherScriptOptions):
     '',
     'if ! command -v "$AGENT_BIN" >/dev/null 2>&1 && [ ! -x "$AGENT_BIN" ]; then',
     `  printf "\\n[Rail] Agent CLI '%s' was not found in PATH.\\n" "$AGENT_BIN"`,
-    '  exec "${SHELL:-/bin/zsh}" -l',
+    `  ${shellCommand}`,
+    '  exit $?',
     'fi',
     `printf "\\n[Rail] Prompt copied to clipboard — select your model/effort in %s, then press Cmd+V to paste.\\n" ${shellSingleQuote(spec.label)}`,
     '"$AGENT_BIN"',
     '',
-    'exec "${SHELL:-/bin/zsh}" -l',
+    shellCommand,
     ''
   ]
 

@@ -155,13 +155,43 @@ export interface IssueWorktreeRecord {
   terminalApp: DispatchTerminalId
   createdAt: string
   lastDispatchedAt: string
+  locked?: boolean
+  lockReason?: string | null
+  blockerReason?: string | null
+  nativeLockToken?: string | null
 }
 
 export interface WorktreeRuntimeStatus extends IssueWorktreeRecord {
   exists: boolean
   dirtyCount: number
   aheadCount: number | null
+  behindCount: number
+  baseRef: string | null
   currentBranch: string | null
+  locked: boolean
+  lockReason: string | null
+  manualLocked: boolean
+  nativeLocked: boolean
+}
+
+export interface WorktreeLockInput {
+  repoNameWithOwner: string
+  issueNumber: number
+  locked: boolean
+  reason?: string | null
+}
+
+export interface WorktreePreflightResult {
+  exists: boolean
+  branchName: string | null
+  baseRef: string | null
+  dirtyCount: number
+  aheadCount: number | null
+  behindCount: number
+  locked: boolean
+  nativeLocked: boolean
+  lockReason: string | null
+  runningSessionsCount: number
 }
 
 export interface DispatchIssueInput {
@@ -174,6 +204,7 @@ export interface DispatchIssueInput {
   terminalApp: DispatchTerminalId
   prompt: string
   baseBranch?: string | null
+  confirmedBlockerIds?: string[]
 }
 
 export interface DispatchIssueResult {
@@ -197,6 +228,8 @@ export interface RemoveWorktreeResult {
   needsForce?: boolean
   dirtyCount?: number
   aheadCount?: number
+  isLocked?: boolean
+  lockReason?: string | null
   deletedBranch?: boolean
   error?: string
 }
@@ -243,6 +276,15 @@ export interface RailSkillStatus {
   error?: string
 }
 
+export interface IssueBlockerRef {
+  id: string
+  number: number
+  title: string
+  state: 'OPEN' | 'CLOSED'
+  url: string
+  repoNameWithOwner: string
+}
+
 export interface RailIssue {
   projectItemId: string
   issueId: string
@@ -267,6 +309,7 @@ export interface RailIssue {
   labelsJson: string
   assigneesJson: string
   agentSessionsJson?: string
+  blockedByJson?: string
   updatedAt: string
   pendingSync: boolean
 }
@@ -319,6 +362,7 @@ export interface RailLinkedPR {
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
   mergeStateStatus: string | null
   headRefName: string
+  headRefOid?: string | null
   baseRefName: string
   additions: number
   deletions: number
@@ -330,12 +374,38 @@ export interface RailLinkedPR {
   mergedAt: string | null
 }
 
+export interface PullRequestClosingIssueRef {
+  id: string
+  number: number
+  title: string
+  state: 'OPEN' | 'CLOSED'
+  url: string
+  repoNameWithOwner: string
+}
+
+export interface RailPullRequest extends RailLinkedPR {
+  accountLogin: string
+  repoNameWithOwner: string
+  body: string
+  createdAt: string
+  updatedAt: string
+  closingIssues: PullRequestClosingIssueRef[]
+  agentSessions?: AgentSession[]
+}
+
 export interface MergePullRequestInput {
   accountLogin: string
-  projectId: string
-  issueId: string
+  projectId?: string | null
+  issueId?: string | null
   pullRequestId: string
   mergeMethod: PullRequestMergeMethod
+  expectedHeadOid: string
+}
+
+export interface MarkPullRequestReadyInput {
+  accountLogin: string
+  pullRequestId: string
+  issueId?: string | null
 }
 
 export interface IssueActivityPayload {
@@ -488,6 +558,7 @@ export interface RailSnapshot {
   repos: RepoSummary[]
   repoLocalPaths: Record<string, string>
   worktrees: IssueWorktreeRecord[]
+  pullRequests: RailPullRequest[]
   syncStatus: SyncStatus
   settings: {
     syncIntervalSec: number
@@ -519,7 +590,7 @@ export interface OutboxRecord {
   lastError: string | null
 }
 
-export type SyncNavMode = 'all_active' | 'in_progress' | 'project'
+export type SyncNavMode = 'all_active' | 'in_progress' | 'pull_requests' | 'project'
 
 export interface ActiveSyncContext {
   activeNav: SyncNavMode

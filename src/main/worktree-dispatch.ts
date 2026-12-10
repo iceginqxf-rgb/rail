@@ -596,8 +596,9 @@ function verifyCleanupWorktree(
 
 function worktreeOccupancy(worktreePath: string): 'idle' | 'busy' | 'unknown' {
   try {
+    // Field output keeps diagnostics enabled. lsof -t implicitly suppresses warnings.
     const output = execFileSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof', [
-      '-nP', '-t', '+D', normFsPath(worktreePath)
+      '-nP', '-Fp', '+D', normFsPath(worktreePath)
     ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
     return output.trim() ? 'busy' : 'unknown'
   } catch (error) {
@@ -928,6 +929,7 @@ export function dispatchIssueToAgent(
     homeDir?: string
     copyToClipboard?: (text: string) => void
     skipLaunch?: boolean
+    fetchOrigin?: boolean
   }
 ): DispatchIssueResult {
   const homeDir = opts?.homeDir ?? homedir()
@@ -941,7 +943,8 @@ export function dispatchIssueToAgent(
     repoNameWithOwner: input.repoNameWithOwner,
     issueNumber: input.issueNumber,
     worktreesRoot: getWorktreesRoot(homeDir),
-    baseBranch: input.baseBranch
+    baseBranch: input.baseBranch,
+    fetchOrigin: opts?.fetchOrigin
   })
 
   const spec =

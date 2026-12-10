@@ -8,7 +8,6 @@ export const MESSAGES = {
   'common.close': { zh: '关闭', en: 'Close' },
   'common.clear': { zh: '清除', en: 'Clear' },
   'common.today': { zh: '今天', en: 'Today' },
-  'common.sync': { zh: '同步', en: 'Sync' },
   'common.syncing': { zh: '同步中', en: 'Syncing' },
   'common.pendingSync': { zh: '待同步', en: 'Pending sync' },
   'common.noPriority': { zh: '无优先级', en: 'No priority' },
@@ -18,7 +17,6 @@ export const MESSAGES = {
 
   // App shell
   'app.toggleSidebarTooltip': { zh: '收起/展开侧边栏 (⌘\\)', en: 'Toggle sidebar (⌘\\)' },
-  'app.syncTooltip': { zh: '立即同步 GitHub (⌘R)', en: 'Sync with GitHub now (⌘R)' },
   'app.loadingProjects': { zh: '正在加载 GitHub 项目...', en: 'Loading GitHub Projects...' },
   'app.emptyProjectsHint': {
     zh: '你可以在左侧选择已有项目，或点击「新建」同步创建 GitHub 项目',
@@ -51,6 +49,11 @@ export const MESSAGES = {
   'sidebar.settings': { zh: '设置', en: 'Settings' },
   'sidebar.searchTooltip': { zh: '全局搜索与命令 (⌘K)', en: 'Search & commands (⌘K)' },
   'sidebar.newIssueTooltip': { zh: '新建任务 (C)', en: 'New Issue (C)' },
+  'sidebar.outboxNeedsReview': {
+    zh: '{count} 项待核实。请先在 GitHub 确认它们是否已送达。',
+    en: '{count} changes need checking. Verify their delivery on GitHub.'
+  },
+  'sidebar.outboxNeedsReviewCount': { zh: '待核实 {count}', en: '{count} to check' },
   'sidebar.pendingSyncTooltip': { zh: '待推送到 GitHub', en: 'Pending push to GitHub' },
   'sidebar.pinOnTop': { zh: '置顶悬浮在宿主窗口旁', en: 'Pin window above others' },
   'sidebar.unpinOnTop': { zh: '取消置顶悬浮', en: 'Unpin window' },
@@ -923,7 +926,6 @@ export const MESSAGES = {
     zh: '搜索 PR、分支或 #编号...',
     en: 'Filter PRs, branch, #...'
   },
-  'prs.refresh': { zh: '刷新 PR', en: 'Refresh' },
   'prs.emptyTitle': { zh: '当前视图暂无 Pull Request', en: 'No pull requests match this view' },
   'prs.emptyGlobalDesc': {
     zh: '来自已关联仓库的 Open / Draft / Merged PR 会自动聚合到这里的统一审阅队列。',

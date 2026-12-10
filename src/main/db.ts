@@ -104,6 +104,21 @@ export class RailDatabase {
     if (!wtColumns.some((c) => c.name === 'native_lock_token')) {
       this.db.run('ALTER TABLE issue_worktrees ADD COLUMN native_lock_token TEXT')
     }
+    const outboxColumns = this.queryAll<{ name: string }>('PRAGMA table_info(outbox)')
+    if (!outboxColumns.some((column) => column.name === 'retry_at')) {
+      this.db.run('ALTER TABLE outbox ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!outboxColumns.some((column) => column.name === 'delivery_state')) {
+      this.db.run("ALTER TABLE outbox ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'queued'")
+      // Earlier releases did not distinguish a rejection from an unacknowledged
+      // or partially completed write. Keep those rows for verification.
+      this.db.run(`UPDATE outbox SET delivery_state = 'needs_review',
+        last_error = COALESCE(last_error, 'Previous delivery may have reached GitHub')
+        WHERE attempts > 0 AND op_type IN ('create_issue', 'add_comment', 'update_status')`)
+    }
+    this.db.run(`UPDATE outbox SET delivery_state = 'needs_review',
+      last_error = 'Delivery was interrupted before GitHub could be verified'
+      WHERE delivery_state = 'sending'`)
     const prColumns = this.queryAll<{ name: string }>('PRAGMA table_info(pull_requests)')
     if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
@@ -202,7 +217,9 @@ export class RailDatabase {
         payload_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT
+        last_error TEXT,
+        retry_at INTEGER NOT NULL DEFAULT 0,
+        delivery_state TEXT NOT NULL DEFAULT 'queued'
       );
 
       CREATE TABLE IF NOT EXISTS settings (
@@ -1566,7 +1583,19 @@ export class RailDatabase {
     return Number(row?.id ?? 0)
   }
 
-  listOutbox(): OutboxRecord[] {
+  listDueOutboxAccounts(now: number, login?: string): string[] {
+    return this.queryAll<{ account_login: string }>(`
+      SELECT o.account_login FROM outbox o
+      JOIN accounts a ON a.login = o.account_login AND a.enabled = 1
+      WHERE o.id = (
+        SELECT MIN(next.id) FROM outbox next
+        WHERE next.account_login = o.account_login AND next.delivery_state = 'queued'
+      ) AND o.retry_at <= ? AND (? IS NULL OR o.account_login = ?)`,
+      [now, login ?? null, login ?? null]
+    ).map((row) => row.account_login)
+  }
+
+  listOutbox(login?: string): OutboxRecord[] {
     const rows = this.queryAll<{
       id: number
       account_login: string
@@ -1575,7 +1604,11 @@ export class RailDatabase {
       created_at: string
       attempts: number
       last_error: string | null
-    }>('SELECT * FROM outbox ORDER BY id ASC')
+      retry_at: number
+      delivery_state: OutboxRecord['deliveryState']
+    }>('SELECT * FROM outbox WHERE ? IS NULL OR account_login = ? ORDER BY id ASC', [
+      login ?? null, login ?? null
+    ])
 
     return rows.map((r) => ({
       id: Number(r.id),
@@ -1584,7 +1617,9 @@ export class RailDatabase {
       payloadJson: r.payload_json,
       createdAt: r.created_at,
       attempts: Number(r.attempts),
-      lastError: r.last_error
+      lastError: r.last_error,
+      retryAt: Number(r.retry_at),
+      deliveryState: r.delivery_state
     }))
   }
 
@@ -1593,16 +1628,22 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
-  markOutboxFailed(id: number, error: string): void {
-    this.db.run('UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?', [
-      error,
-      id
-    ])
+  setOutboxDelivery(
+    id: number,
+    state: OutboxRecord['deliveryState'],
+    options: { error?: string; retryAt?: number; countFailure?: boolean } = {}
+  ): void {
+    this.db.run(`UPDATE outbox SET delivery_state = ?, retry_at = ?,
+      attempts = attempts + ?, last_error = ? WHERE id = ?`,
+      [state, options.retryAt ?? 0, Number(Boolean(options.countFailure)), options.error ?? null, id])
     this.schedulePersist()
   }
 
-  countOutbox(): number {
-    const row = this.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM outbox')
+  countOutbox(state?: OutboxRecord['deliveryState']): number {
+    const row = this.queryOne<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM outbox WHERE ? IS NULL OR delivery_state = ?',
+      [state ?? null, state ?? null]
+    )
     return Number(row?.cnt ?? 0)
   }
 
@@ -1630,6 +1671,7 @@ export class RailDatabase {
         syncing,
         lastSyncAt,
         pendingOutbox: this.countOutbox(),
+        outboxNeedsReview: this.countOutbox('needs_review'),
         accountErrors
       },
       settings: this.getAppSettings(resolvedTheme)

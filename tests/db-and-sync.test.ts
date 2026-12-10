@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import initSqlJs from 'sql.js'
 import { RailDatabase } from '../src/main/db'
 import { parseGhAuthStatus } from '../src/main/gh-auth'
 import { buildIssueTreeForProject, extractAmpLinks } from '../src/shared/helpers'
@@ -22,6 +23,36 @@ describe('RailDatabase & Helpers', () => {
   afterEach(() => {
     db.close()
     rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('preserves legacy queued writes and holds ambiguous failures and interrupted sends for review', async () => {
+    const unchecked = db.enqueueOutbox('alice', 'add_comment', { issueId: 'I_LEGACY', body: 'Old queued comment' })
+    const queued = db.enqueueOutbox('alice', 'update_issue_content', { issueId: 'I_LEGACY', title: 'Queued edit' })
+    db.close()
+    const SQL = await initSqlJs()
+    const legacy = new SQL.Database(readFileSync(dbPath))
+    legacy.run('ALTER TABLE outbox DROP COLUMN retry_at')
+    legacy.run('ALTER TABLE outbox DROP COLUMN delivery_state')
+    legacy.run('UPDATE outbox SET attempts = 1 WHERE id = ?', [unchecked])
+    writeFileSync(dbPath, Buffer.from(legacy.export()))
+    legacy.close()
+
+    db = new RailDatabase(dbPath)
+    await db.init()
+    expect(db.listOutbox()).toMatchObject([
+      { id: unchecked, deliveryState: 'needs_review', payloadJson: JSON.stringify({ issueId: 'I_LEGACY', body: 'Old queued comment' }) },
+      { id: queued, deliveryState: 'queued', retryAt: 0 }
+    ])
+    const interrupted = db.enqueueOutbox('alice', 'create_issue', { title: 'Interrupted write' })
+    db.setOutboxDelivery(interrupted, 'sending')
+    db.close()
+    db = new RailDatabase(dbPath)
+    await db.init()
+    expect(db.listOutbox()).toMatchObject([
+      { id: unchecked, deliveryState: 'needs_review' },
+      { id: queued, deliveryState: 'queued' },
+      { id: interrupted, deliveryState: 'needs_review' }
+    ])
   })
 
   it('persists accounts, projects, fields, and issues to SQLite across reload', async () => {

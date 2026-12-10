@@ -558,6 +558,7 @@ export interface SyncStatus {
   syncing: boolean
   lastSyncAt: string | null
   pendingOutbox: number
+  outboxNeedsReview: number
   accountErrors: Record<string, string>
 }
 
@@ -598,6 +599,8 @@ export interface OutboxRecord {
   createdAt: string
   attempts: number
   lastError: string | null
+  retryAt: number
+  deliveryState: 'queued' | 'sending' | 'needs_review'
 }
 
 export type SyncNavMode = 'all_active' | 'in_progress' | 'pull_requests' | 'project'

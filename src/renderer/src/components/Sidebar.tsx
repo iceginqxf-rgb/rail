@@ -90,12 +90,21 @@ export function Sidebar({
           <span className="font-semibold text-[length:var(--fs-ui)] text-[var(--text-primary)] truncate">
             Rail
           </span>
-          {syncStatus.pendingOutbox > 0 && (
+          {syncStatus.pendingOutbox > syncStatus.outboxNeedsReview && (
             <span
               className="text-[length:var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 font-medium tabular-nums"
               title={t('sidebar.pendingSyncTooltip')}
             >
-              {syncStatus.pendingOutbox}
+              {syncStatus.pendingOutbox - syncStatus.outboxNeedsReview}
+            </span>
+          )}
+          {syncStatus.outboxNeedsReview > 0 && (
+            <span
+              role="status"
+              className="text-[length:var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
+              title={t('sidebar.outboxNeedsReview', { count: syncStatus.outboxNeedsReview })}
+            >
+              {t('sidebar.outboxNeedsReviewCount', { count: syncStatus.outboxNeedsReview })}
             </span>
           )}
         </div>

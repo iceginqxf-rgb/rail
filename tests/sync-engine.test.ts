@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
-import { fetchProjectItems } from '../src/main/github-graphql'
+import { fetchIssueDetails, fetchProjectItems } from '../src/main/github-graphql'
 import { RailSyncEngine } from '../src/main/sync-engine'
+import { GitHubRequestDeferred, GitHubRequestGate } from '../src/main/github-request-gate'
 import { MANUAL_REFRESH_COOLDOWN_MS, RECENT_PROJECT_MS, REFRESH_FRESHNESS_MS } from '../src/shared/sync-policy'
 import type { LocalCompletionHint } from '../src/main/local-completion-hints'
 
@@ -47,6 +48,9 @@ describe('Rail desktop refresh entry points', () => {
   let calls: string[]
   let boardResponse: ((id: string) => Promise<Response | undefined>) | null
   let prFailure: string | null
+  let prResponse: ((repo: string) => Response | undefined) | null
+  let mutations: string[]
+  let writeResponse: ((query: string) => Response | Promise<Response>) | null
 
   const time = (hour: number, minute = 0, day = 10) =>
     new Date(2026, 11, day, hour, minute).getTime()
@@ -96,6 +100,9 @@ describe('Rail desktop refresh entry points', () => {
     calls = []
     boardResponse = null
     prFailure = null
+    prResponse = null
+    mutations = []
+    writeResponse = null
     engine = newEngine()
 
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
@@ -103,6 +110,13 @@ describe('Rail desktop refresh entry points', () => {
         query: string; variables: { projectId?: string; owner?: string; name?: string }
       }
       const login = new Headers(init.headers).get('authorization')?.replace('bearer test-', '')
+      if (query.trimStart().startsWith('mutation')) {
+        const operation = query.match(/(createIssue|addComment|addProjectV2ItemById|updateIssue)\(input:/)?.[1] ?? 'other'
+        mutations.push(operation)
+        if (writeResponse) return await writeResponse(query)
+        if (operation === 'addComment') return commentResponse()
+        return Response.json({ data: { updateIssue: { issue: { id: 'I_A_1' } } } })
+      }
       if (query.includes('nodes { id updatedAt }')) {
         calls.push(`probe:${login}`)
         return Response.json({ data: { viewer: { projectsV2: { nodes: changes } } } })
@@ -126,6 +140,8 @@ describe('Rail desktop refresh entry points', () => {
         const repo = `${variables.owner}/${variables.name}`
         calls.push(`pr:${repo}`)
         if (repo === prFailure) return Response.json({ message: 'PR unavailable' }, { status: 400 })
+        const response = prResponse?.(repo)
+        if (response) return response
         return Response.json({ data: { repository: { pullRequests: { nodes: [] } } } })
       }
       if (query.includes('repositories(first: 100')) {
@@ -140,6 +156,157 @@ describe('Rail desktop refresh entry points', () => {
     vi.unstubAllGlobals()
     db.close()
     rmSync(root, { recursive: true, force: true })
+  })
+
+  function commentResponse(): Response {
+    return Response.json({ data: { addComment: { commentEdge: { node: {
+      id: 'COMMENT_REMOTE', body: 'Queued reply', url: 'https://github.com/alice/a/issues/1#issuecomment-1',
+      createdAt: iso(clock), updatedAt: iso(clock), author: { login: 'alice', avatarUrl: '' }
+    } } } } })
+  }
+
+  it.each(['project', 'all_active'] as const)('delivers an offline edit when connectivity returns in %s', async (view) => {
+    seed(['A'])
+    await enter('A')
+    calls.length = 0
+    online = false
+    if (view === 'all_active') engine.setActiveContext({ activeNav: view, projectId: 'A' })
+    engine.updateIssueContent({ projectItemId: 'PVTI_A_1', issueId: 'I_A_1', title: 'Offline edit' })
+    await engine.syncScheduled()
+    expect(mutations).toEqual([])
+    expect(db.listOutbox()).toMatchObject([{ deliveryState: 'queued', attempts: 0 }])
+    expect(db.listIssues()[0].title).toBe('Offline edit')
+
+    online = true
+    clock += 5_000
+    await Promise.all([engine.syncScheduled(), engine.syncScheduled(), engine.flushOutbox('alice')])
+    expect(mutations).toEqual(['updateIssue'])
+    expect(db.countOutbox()).toBe(0)
+    expect(detailCalls()).toEqual([])
+    clock += 5_000
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['updateIssue'])
+  })
+
+  it('delivers an explicitly rejected comment once the full rate limit ends without navigation', async () => {
+    seed(['A'])
+    await enter('A')
+    const deadline = clock + 40 * 60_000
+    writeResponse = async () => Response.json({ message: 'Too many requests' }, {
+      status: 429, headers: { 'retry-after': '2400' }
+    })
+    engine.addComment('alice', 'I_A_1', 'Queued reply')
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['addComment'])
+    expect(db.listOutbox()).toMatchObject([{ deliveryState: 'queued', attempts: 0 }])
+
+    writeResponse = null
+    for (const now of [clock + 5_000, deadline - 1]) {
+      clock = now
+      await engine.syncScheduled()
+    }
+    expect(mutations).toEqual(['addComment'])
+    clock = deadline
+    await Promise.all([engine.syncScheduled(), engine.flushOutbox()])
+    expect(mutations).toEqual(['addComment', 'addComment'])
+    expect(db.countOutbox()).toBe(0)
+    expect(db.listIssueComments('I_A_1')).toMatchObject([{ id: 'COMMENT_REMOTE' }])
+  })
+
+  it('backs off a transient edit without retrying every scheduler tick', async () => {
+    seed(['A'])
+    await enter('A')
+    const initial = clock
+    writeResponse = async () => new Response(null, { status: 503 })
+    engine.updateIssueContent({ projectItemId: 'PVTI_A_1', issueId: 'I_A_1', title: 'Retry edit' })
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['updateIssue'])
+    expect(db.listOutbox()).toMatchObject([{ attempts: 1, deliveryState: 'queued', retryAt: initial + 60_000 }])
+
+    writeResponse = null
+    for (const elapsed of [5_000, 10_000, 55_000, 59_999]) {
+      clock = initial + elapsed
+      await engine.syncScheduled()
+    }
+    expect(mutations).toHaveLength(1)
+    clock = initial + 60_000
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['updateIssue', 'updateIssue'])
+    expect(db.countOutbox()).toBe(0)
+  })
+
+  it('keeps a comment whose acknowledgement was lost for review and does not relay it', async () => {
+    seed(['A'])
+    await enter('A')
+    writeResponse = async () => { throw new TypeError('Simulated lost response') }
+    const comment = engine.addComment('alice', 'I_A_1', 'Queued reply')
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['addComment'])
+    expect(db.listOutbox()).toMatchObject([{ deliveryState: 'needs_review' }])
+    expect(engine.getSnapshot().syncStatus).toMatchObject({ pendingOutbox: 1, outboxNeedsReview: 1 })
+    clock += 3 * 60 * 60_000
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['addComment'])
+    expect(db.listIssueComments('I_A_1')).toMatchObject([{ id: comment.id, body: 'Queued reply' }])
+  })
+
+  it('does not recreate an issue when its subsequent project mutation is throttled', async () => {
+    seed(['A'])
+    await enter('A')
+    writeResponse = async (query) => query.includes('createIssue(input:')
+      ? Response.json({ data: { createIssue: { issue: {
+          id: 'ISSUE_REMOTE', number: 2, url: 'https://github.com/alice/a/issues/2', projectItems: { nodes: [] }
+        } } } })
+      : Response.json({ message: 'Too many requests' }, { status: 429, headers: { 'retry-after': '2400' } })
+    const local = engine.createIssue({
+      accountLogin: 'alice', projectId: 'A', repoId: 'R_1', repoNameWithOwner: 'alice/a', title: 'Queued issue'
+    })
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['createIssue', 'addProjectV2ItemById'])
+    expect(db.listOutbox()).toMatchObject([{ deliveryState: 'needs_review', opType: 'create_issue' }])
+    clock += 40 * 60_000
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['createIssue', 'addProjectV2ItemById'])
+    expect(db.listIssues().find((issue) => issue.issueId === local.issueId)?.pendingSync).toBe(true)
+  })
+
+  it.each(['secondary', 'quota'] as const)('stops the same project after repo A reports %s', async (kind) => {
+    seed(['B'])
+    db.setProjectDefaultRepo('B', 'REPO_A', 'alice/a')
+    const deadline = clock + 40 * 60_000
+    prResponse = (repo) => {
+      if (repo !== 'alice/a') return undefined
+      return kind === 'secondary'
+        ? Response.json({ message: 'Too many requests' }, { status: 429, headers: { 'retry-after': '2400' } })
+        : Response.json({ data: { repository: { pullRequests: { nodes: [] } } } }, {
+          headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(deadline / 1000) }
+        })
+    }
+    expect(await enter('B')).toMatchObject({
+      board: 'updated', pullRequests: 'deferred', retryAt: deadline,
+      waitReason: kind === 'secondary' ? 'throttled' : 'quota'
+    })
+    expect(calls).toEqual(['board:B', 'pr:alice/a'])
+    prResponse = null
+    clock = deadline - MANUAL_REFRESH_COOLDOWN_MS
+    expect(await engine.syncSelectedProject('B')).toMatchObject({ pullRequests: 'deferred' })
+    expect(calls).toEqual(['board:B', 'pr:alice/a'])
+    clock = deadline
+    expect(await engine.syncSelectedProject('B')).toMatchObject({ board: 'cached', pullRequests: 'updated' })
+    expect(calls).toEqual(['board:B', 'pr:alice/a', ...(kind === 'secondary' ? ['pr:alice/a'] : []), 'pr:alice/b'])
+  })
+
+  it('does not attempt an activity compatibility query after the account gate defers a response', async () => {
+    const gate = new GitHubRequestGate(db, () => clock)
+    const admitted = vi.spyOn(gate, 'assertAvailable')
+    const fetchStub = vi.fn(async () => Response.json({
+      errors: [{ message: "Field 'mergeStateStatus' doesn't exist on type 'PullRequest'" }]
+    }, { headers: { 'retry-after': '2400' } }))
+    vi.stubGlobal('fetch', fetchStub)
+    await expect(gate.forAccount('alice', () => fetchIssueDetails('test-token', 'I_A_1')))
+      .rejects.toBeInstanceOf(GitHubRequestDeferred)
+    expect(admitted).toHaveBeenCalledTimes(1)
+    expect(fetchStub).toHaveBeenCalledTimes(1)
   })
 
   it('joins the entry and manual callers with the same failure and applies the exact cooldown', async () => {
@@ -397,7 +564,7 @@ it('retains dependency evidence when PR attribution falls back and treats incomp
   const fetchStub = vi.fn(async (_url: string, init: RequestInit) => {
     const { query } = JSON.parse(String(init.body)) as { query: string }
     if (query.includes('closedByPullRequestsReferences')) {
-      return Response.json({ errors: [{ message: 'PR attribution field is unavailable' }] })
+      return Response.json({ errors: [{ message: "Field 'closedByPullRequestsReferences' doesn't exist on type 'Issue'" }] })
     }
     expect(query).toContain('blockedBy(first: 100)')
     return Response.json({
@@ -413,6 +580,41 @@ it('retains dependency evidence when PR attribution falls back and treats incomp
     expect(fetchStub).toHaveBeenCalledTimes(2)
     expect(JSON.parse(issues[0].blockedByJson ?? 'null')).toMatchObject([{ id: 'I_BLOCKER', state: 'OPEN' }])
     expect(issues.slice(1).map((issue) => issue.blockedByJson)).toEqual(['null', 'null'])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+
+it('does not fall back from activity on an HTTP throttle without an account scope', async () => {
+  const fetchStub = vi.fn(async () => Response.json({ message: 'Rate limit exceeded' }, { status: 429 }))
+  vi.stubGlobal('fetch', fetchStub)
+  try {
+    await expect(fetchIssueDetails('test-token', 'I_A_1')).rejects.toMatchObject({ status: 429 })
+    expect(fetchStub).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('retains activity compatibility queries for genuine missing schema fields', async () => {
+  const queries: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { query } = JSON.parse(String(init.body)) as { query: string }
+    queries.push(query)
+    if (query.includes('mergeStateStatus')) {
+      return Response.json({ errors: [{ message: "Field 'mergeStateStatus' doesn't exist on type 'PullRequest'" }] })
+    }
+    if (query.includes('timelineItems')) {
+      return Response.json({ errors: [{ message: "Field 'timelineItems' doesn't exist on type 'Issue'" }] })
+    }
+    return Response.json({ data: { node: { comments: { nodes: [] } } } })
+  }))
+  try {
+    expect(await fetchIssueDetails('test-token', 'I_A_1')).toMatchObject({ comments: [], linkedPrs: [] })
+    expect(queries).toHaveLength(3)
+    expect(queries[1]).not.toContain('mergeStateStatus')
+    expect(queries[2]).not.toContain('timelineItems')
   } finally {
     vi.unstubAllGlobals()
   }

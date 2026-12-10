@@ -60,6 +60,8 @@ import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
 import { cleanupCompletedWorktrees, syncWorktreeLocksForIssues } from './worktree-dispatch'
 
 const SCHEDULER_TICK_MS = 5_000
+const OUTBOX_RETRY_MS = 60_000
+const OUTBOX_RETRY_MAX_MS = 15 * 60_000
 const BACKGROUND_REPO_BATCH_SIZE = 4
 const REFRESH_SETTINGS_KEY = 'projectRefreshState'
 
@@ -274,7 +276,11 @@ export class RailSyncEngine {
     return null
   }
 
-  private async withToken<T>(login: string, fn: (token: string) => Promise<T>): Promise<T> {
+  private async withToken<T>(
+    login: string,
+    fn: (token: string) => Promise<T>,
+    write?: { beginMutation: () => () => void; mayHaveCommitted: () => boolean }
+  ): Promise<T> {
     this.rateGate.assertAvailable(login)
     const token = await this.resolveToken(login)
     if (!token) throw new Error('GitHub account credentials unavailable')
@@ -282,14 +288,14 @@ export class RailSyncEngine {
       try {
         return await fn(token)
       } catch (error) {
-        if (error instanceof GitHubGraphQLError && error.status === 401) {
+        if (error instanceof GitHubGraphQLError && error.status === 401 && !write?.mayHaveCommitted()) {
           this.rateGate.assertAvailable(login)
           const refreshed = await this.resolveToken(login, true)
           if (refreshed && refreshed !== token) return await fn(refreshed)
         }
         throw error
       }
-    })
+    }, write?.beginMutation)
   }
 
   async initAccounts(): Promise<void> {
@@ -355,6 +361,7 @@ export class RailSyncEngine {
     })
     const history = this.claimHistoryWindow()
     if (!this.isOnline()) return
+    await this.flushOutbox()
 
     const foreground = this.activeContext.activeNav === 'project' ? this.activeContext.projectId : null
     if (foreground && this.foregroundHints.has(foreground)) {
@@ -829,7 +836,7 @@ export class RailSyncEngine {
     })
 
     this.emitSnapshot()
-    void this.flushOutboxAndEmit()
+    void this.flushOutbox().catch(() => {})
   }
 
   updateIssuePriority(input: UpdateIssuePriorityInput): void {
@@ -851,7 +858,7 @@ export class RailSyncEngine {
     })
 
     this.emitSnapshot()
-    void this.flushOutboxAndEmit()
+    void this.flushOutbox().catch(() => {})
   }
 
   updateIssueAssignees(input: UpdateIssueAssigneesInput): void {
@@ -867,7 +874,7 @@ export class RailSyncEngine {
     })
 
     this.emitSnapshot()
-    void this.flushOutboxAndEmit()
+    void this.flushOutbox().catch(() => {})
   }
 
   updateIssueContent(input: UpdateIssueContentInput): void {
@@ -882,7 +889,7 @@ export class RailSyncEngine {
     })
 
     this.emitSnapshot()
-    void this.flushOutboxAndEmit()
+    void this.flushOutbox().catch(() => {})
   }
 
   createIssue(input: CreateIssueInput): RailIssue {
@@ -950,7 +957,7 @@ export class RailSyncEngine {
     })
 
     this.emitSnapshot()
-    void this.flushOutboxAndEmit()
+    void this.flushOutbox().catch(() => {})
     return tempIssue
   }
 
@@ -976,7 +983,7 @@ export class RailSyncEngine {
     })
 
     this.emitSnapshot()
-    void this.flushOutboxAndEmit()
+    void this.flushOutbox().catch(() => {})
     return comment
   }
 
@@ -1062,32 +1069,36 @@ export class RailSyncEngine {
     })
   }
 
-  private async flushOutboxAndEmit(): Promise<void> {
-    await this.flushOutbox()
-    this.emitSnapshot()
-  }
-
   async flushOutbox(login?: string): Promise<void> {
     if (!this.isOnline()) return
-    const enabled = new Set(this.db.listAccounts().filter((account) => account.enabled).map((account) => account.login))
-    const accounts = new Set(this.db.listOutbox()
-      .filter((item) => (!login || item.accountLogin === login) && enabled.has(item.accountLogin))
-      .map((item) => item.accountLogin))
+    const accounts = new Set([
+      ...this.db.listDueOutboxAccounts(this.now(), login),
+      ...[...this.outboxInFlight.keys()].filter((account) => !login || account === login)
+    ])
     await Promise.all([...accounts].map((account) => {
       const existing = this.outboxInFlight.get(account)
       if (existing) return existing
-      const job = this.flushAccountOutbox(account).finally(() => this.outboxInFlight.delete(account))
+      if (this.rateGate.getWait(account)) return
+      const job = this.flushAccountOutbox(account).finally(() => {
+        this.outboxInFlight.delete(account)
+        this.emitSnapshot()
+      })
       this.outboxInFlight.set(account, job)
       return job
     }))
   }
 
   private async flushAccountOutbox(login: string): Promise<void> {
-    const items = this.db.listOutbox().filter((item) => item.accountLogin === login)
-    for (const op of items) {
-      if (this.rateGate.getWait(login)) break
+    for (const op of this.db.listOutbox(login)) {
+      if (op.deliveryState !== 'queued') continue
+      if (!this.isOnline() || op.retryAt > this.now() || this.rateGate.getWait(login)) break
+
+      let mayHaveCommitted = false
+      let protectFromReplay = false
       try {
         const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
+        protectFromReplay = op.opType === 'create_issue' || op.opType === 'add_comment' ||
+          (op.opType === 'update_status' && payload.nextState !== payload.prevState)
         await this.withToken(op.accountLogin, async (token) => {
           if (op.opType === 'update_status') {
             const statusFieldId = payload.statusFieldId as string | null
@@ -1210,11 +1221,49 @@ export class RailSyncEngine {
             const real = await addIssueComment(token, issueId, payload.body as string)
             this.db.finalizeCreatedComment(payload.tempId as string, real)
           }
-        })
+        }, protectFromReplay ? {
+          beginMutation: () => {
+            const earlierWrite = mayHaveCommitted
+            if (!earlierWrite) {
+              // Persist ownership of an unsafe send before I/O. A crash must
+              // leave the row visible for review rather than replay it.
+              this.db.setOutboxDelivery(op.id, 'sending')
+              this.db.flush()
+            }
+            mayHaveCommitted = true
+            return () => { mayHaveCommitted = earlierWrite }
+          },
+          mayHaveCommitted: () => mayHaveCommitted
+        } : undefined)
         this.db.removeOutbox(op.id)
-      } catch (err) {
-        if (err instanceof GitHubRequestDeferred || this.rateGate.getWait(login)) break
-        this.db.markOutboxFailed(op.id, 'GitHub could not send the queued change')
+      } catch (error) {
+        if (protectFromReplay && mayHaveCommitted) {
+          this.db.setOutboxDelivery(op.id, 'needs_review', {
+            error: 'Delivery may have reached GitHub. Verify it before sending again.',
+            countFailure: true
+          })
+          continue
+        }
+        if (error instanceof GitHubRequestDeferred || this.rateGate.getWait(login)) {
+          this.db.setOutboxDelivery(op.id, 'queued')
+          break
+        }
+        const permanent = error instanceof SyntaxError ||
+          (error instanceof GitHubGraphQLError && [200, 400, 403, 404, 422].includes(error.status))
+        if (permanent) {
+          this.db.setOutboxDelivery(op.id, 'needs_review', {
+            error: 'GitHub rejected this queued change.',
+            countFailure: true
+          })
+          continue
+        }
+        const delay = Math.min(OUTBOX_RETRY_MAX_MS, OUTBOX_RETRY_MS * 2 ** Math.min(op.attempts, 4))
+        this.db.setOutboxDelivery(op.id, 'queued', {
+          error: 'Could not send this queued change. Rail will retry.',
+          retryAt: this.now() + delay,
+          countFailure: true
+        })
+        break
       }
     }
   }

@@ -17,7 +17,8 @@ export class GitHubRequestDeferred extends Error {
 
 interface RequestScope {
   run: <T>(task: () => Promise<T>) => Promise<T>
-  observe: (headers: Headers, limited: boolean) => void
+  observe: (headers: Headers, limited: boolean) => GitHubWait | null
+  beginMutation?: () => () => void
 }
 
 const scope = new AsyncLocalStorage<RequestScope>()
@@ -26,8 +27,14 @@ export function runGitHubRequest<T>(task: () => Promise<T>): Promise<T> {
   return scope.getStore()?.run(task) ?? task()
 }
 
-export function observeGitHubResponse(headers: Headers, limited: boolean): void {
-  scope.getStore()?.observe(headers, limited)
+export function observeGitHubResponse(headers: Headers, limited: boolean): GitHubWait | null {
+  return scope.getStore()?.observe(headers, limited) ?? null
+}
+
+// Called inside the account gate, directly before a mutation is sent.
+// The callback cancels this attempt only when GitHub explicitly rejects it.
+export function beginGitHubMutation(): (() => void) | undefined {
+  return scope.getStore()?.beginMutation?.()
 }
 
 export class GitHubRequestGate {
@@ -49,10 +56,11 @@ export class GitHubRequestGate {
     if (wait) throw new GitHubRequestDeferred(wait)
   }
 
-  forAccount<T>(login: string, task: () => Promise<T>): Promise<T> {
+  forAccount<T>(login: string, task: () => Promise<T>, beginMutation?: () => () => void): Promise<T> {
     return scope.run({
       run: (request) => this.enqueue(login.toLowerCase(), request),
-      observe: (headers, limited) => this.observe(login, headers, limited)
+      observe: (headers, limited) => this.observe(login, headers, limited),
+      beginMutation
     }, task)
   }
 
@@ -70,19 +78,21 @@ export class GitHubRequestGate {
     return job
   }
 
-  private observe(login: string, headers: Headers, limited: boolean): void {
+  private observe(login: string, headers: Headers, limited: boolean): GitHubWait | null {
     const now = this.now()
     const explicit = retryAfterDeadline(headers.get('retry-after'), now)
     const exhausted = headers.get('x-ratelimit-remaining') === '0'
     const reset = exhausted ? Number(headers.get('x-ratelimit-reset')) * 1000 : 0
     const quotaDeadline = Number.isFinite(reset) && reset > now ? reset : 0
     const deadline = Math.max(explicit ?? 0, quotaDeadline)
-    if (!deadline && !limited && !exhausted) return
+    if (!deadline && !limited && !exhausted) return this.getWait(login)
     const until = deadline || now + RATE_LIMIT_DEFAULT_BACKOFF_MS
     const previous = this.getWait(login)
     const reason = exhausted ? 'quota' : limited ? 'throttled' : 'retry-after'
     if (previous && (until < previous.until ||
-        (until === previous.until && !(previous.reason === 'retry-after' && reason === 'throttled')))) return
-    this.db.setSetting(`githubRefreshWait:${login.toLowerCase()}`, JSON.stringify({ until, reason }))
+        (until === previous.until && !(previous.reason === 'retry-after' && reason === 'throttled')))) return previous
+    const wait = { until, reason } satisfies GitHubWait
+    this.db.setSetting(`githubRefreshWait:${login.toLowerCase()}`, JSON.stringify(wait))
+    return wait
   }
 }

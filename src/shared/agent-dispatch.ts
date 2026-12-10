@@ -279,6 +279,7 @@ export interface RenderLauncherScriptOptions {
   branchName: string
   issueNumber: number
   repoNameWithOwner: string
+  reservation?: { path: string; token: string }
 }
 
 /**
@@ -289,8 +290,21 @@ export interface RenderLauncherScriptOptions {
 export function renderDispatchLauncherScript(opts: RenderLauncherScriptOptions): string {
   const spec = getDispatchAgentSpec(opts.agentCli)
 
+  const shellCommand = opts.reservation ? '"${SHELL:-/bin/zsh}" -l' : 'exec "${SHELL:-/bin/zsh}" -l'
+  const claim = opts.reservation ? [
+    `RESERVATION=${shellSingleQuote(opts.reservation.path)}`,
+    `TOKEN=${shellSingleQuote(opts.reservation.token)}`,
+    '[ "${1:-}" = "$TOKEN" ] || exit 1',
+    'TOKEN_DIR="$RESERVATION/$TOKEN"',
+    '/bin/mkdir "$TOKEN_DIR/running" || exit 1',
+    'release_reservation() {',
+    '  /bin/rmdir "$TOKEN_DIR/running" "$TOKEN_DIR" "$RESERVATION" 2>/dev/null || true',
+    '}',
+    'trap release_reservation EXIT'
+  ] : []
   const lines: string[] = [
     '#!/bin/bash',
+    ...claim,
     'export PATH="$HOME/.rail/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     `export RAIL_DISPATCH_ISSUE=${shellSingleQuote(String(opts.issueNumber))}`,
     `export RAIL_DISPATCH_REPO=${shellSingleQuote(opts.repoNameWithOwner)}`,
@@ -326,12 +340,13 @@ export function renderDispatchLauncherScript(opts: RenderLauncherScriptOptions):
     '',
     'if ! command -v "$AGENT_BIN" >/dev/null 2>&1 && [ ! -x "$AGENT_BIN" ]; then',
     `  printf "\\n[Rail] Agent CLI '%s' was not found in PATH.\\n" "$AGENT_BIN"`,
-    '  exec "${SHELL:-/bin/zsh}" -l',
+    `  ${shellCommand}`,
+    '  exit $?',
     'fi',
     `printf "\\n[Rail] Prompt copied to clipboard — select your model/effort in %s, then press Cmd+V to paste.\\n" ${shellSingleQuote(spec.label)}`,
     '"$AGENT_BIN"',
     '',
-    'exec "${SHELL:-/bin/zsh}" -l',
+    shellCommand,
     ''
   ]
 

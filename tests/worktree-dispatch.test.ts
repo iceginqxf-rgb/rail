@@ -1,8 +1,9 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import {
   checkWorktreeSafeForAutoCleanup,
@@ -14,12 +15,18 @@ import {
   ensureIssueWorktree,
   inspectWorktreeStatus,
   installAgentCli,
+  removeRecordedIssueWorktree,
   preflightIssueWorktree,
   setWorktreeLockState,
   syncWorktreeLocksForIssues,
   validateLocalGitRepo
 } from '../src/main/worktree-dispatch'
 import type { RailIssue } from '../src/shared/types'
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:child_process')>()
+  return { ...original, execFileSync: vi.fn(original.execFileSync) }
+})
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], {
@@ -135,6 +142,7 @@ describe('worktree-dispatch integration', () => {
         copyToClipboard: (text) => {
           copied = text
         },
+        fetchOrigin: false,
         skipLaunch: true
       }
     )
@@ -224,124 +232,134 @@ describe('worktree-dispatch integration', () => {
     expect(existsSync(join(homeDir, '.rail', 'worktrees'))).toBe(false)
   })
 
-  it('refuses non-force removal when git worktree remove fails (e.g. locked worktree)', () => {
+  function dispatch(number: number) {
     db.setRepoLocalPath('acme/sample-repo', repoDir)
-    const dispatchRes = dispatchIssueToAgent(
+    return dispatchIssueToAgent(
       db,
       {
         repoNameWithOwner: 'acme/sample-repo',
-        issueId: 'I_17',
-        issueNumber: 17,
-        issueTitle: 'Locked worktree test',
-        issueUrl: 'https://github.com/acme/sample-repo/issues/17',
+        issueId: `I_${number}`,
+        issueNumber: number,
+        issueTitle: `Issue ${number}`,
+        issueUrl: `https://github.com/acme/sample-repo/issues/${number}`,
         agentCli: 'claude',
         terminalApp: 'terminal',
-        prompt: 'Work on #17'
+        prompt: `Work on #${number}`
       },
-      { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+      { homeDir, copyToClipboard: () => {}, skipLaunch: true, fetchOrigin: false }
     )
+  }
 
-    git(repoDir, ['worktree', 'lock', dispatchRes.worktree.worktreePath])
+  function requestRemoval(number: number, force = false) {
+    return removeRecordedIssueWorktree(db, {
+      repoNameWithOwner: 'acme/sample-repo',
+      issueNumber: number,
+      force,
+      deleteBranch: true
+    }, homeDir)
+  }
 
-    const worktreesRoot = join(homeDir, '.rail', 'worktrees')
-    const dispatchDir = join(homeDir, '.rail', 'dispatch')
-    const refused = cleanupIssueWorktree({
-      record: dispatchRes.worktree,
-      force: false,
-      deleteBranch: true,
-      worktreesRoot,
-      dispatchDir
-    })
+  function expectPreserved(result: ReturnType<typeof dispatch>, clone = repoDir) {
+    const { issueNumber, branchName, worktreePath } = result.worktree
+    expect(existsSync(worktreePath)).toBe(true)
+    expect(existsSync(result.launcherPath)).toBe(true)
+    expect(existsSync(result.launcherPath.replace('.launch.sh', '.prompt.txt'))).toBe(true)
+    expect(git(clone, ['branch', '--list', branchName])).toContain(branchName)
+    expect(db.getIssueWorktree('acme/sample-repo', issueNumber)?.worktreePath).toBe(worktreePath)
+  }
 
-    expect(refused.removed).toBe(false)
-    expect(refused.error).toBeTruthy()
-    expect(existsSync(dispatchRes.worktree.worktreePath)).toBe(true)
-    expect(existsSync(dispatchRes.launcherPath)).toBe(true)
-    expect(git(repoDir, ['branch', '--list', 'rail/issue-17'])).toContain('rail/issue-17')
+  it('preserves the directory, branch, launcher and database row when Git rejects removal', () => {
+    const result = dispatch(17)
+    for (const force of [false, true]) {
+      const gitMock = vi.mocked(execFileSync)
+      const run = gitMock.getMockImplementation()!
+      gitMock.mockImplementation((command, args, options) => {
+        if (command === 'git' && args?.[2] === 'worktree' && args[3] === 'remove') {
+          throw Object.assign(new Error('Git refused removal'), { stderr: 'Git refused removal' })
+        }
+        return run(command, args, options)
+      })
+      try {
+        expect(requestRemoval(17, force)).toMatchObject({ removed: false, error: 'Git refused removal' })
+      } finally {
+        gitMock.mockImplementation(run)
+      }
+      expectPreserved(result)
+    }
   })
 
-  it('refuses non-force removal when primary repo directory is missing or moved', () => {
-    db.setRepoLocalPath('acme/sample-repo', repoDir)
-    const dispatchRes = dispatchIssueToAgent(
-      db,
-      {
-        repoNameWithOwner: 'acme/sample-repo',
-        issueId: 'I_18',
-        issueNumber: 18,
-        issueTitle: 'Missing primary repo test',
-        issueUrl: 'https://github.com/acme/sample-repo/issues/18',
-        agentCli: 'claude',
-        terminalApp: 'terminal',
-        prompt: 'Work on #18'
-      },
-      { homeDir, copyToClipboard: () => {}, skipLaunch: true }
-    )
-
-    const uncommittedFile = join(dispatchRes.worktree.worktreePath, 'uncommitted-notes.txt')
-    writeFileSync(uncommittedFile, 'must not lose this\n', 'utf8')
-    rmSync(repoDir, { recursive: true, force: true })
-
-    const worktreesRoot = join(homeDir, '.rail', 'worktrees')
-    const dispatchDir = join(homeDir, '.rail', 'dispatch')
-    const refused = cleanupIssueWorktree({
-      record: dispatchRes.worktree,
-      force: false,
-      worktreesRoot,
-      dispatchDir
-    })
-
-    expect(refused.removed).toBe(false)
-    expect(refused.error).toBeTruthy()
-    expect(existsSync(uncommittedFile)).toBe(true)
-    expect(existsSync(dispatchRes.launcherPath)).toBe(true)
-
-    const forced = cleanupIssueWorktree({
-      record: dispatchRes.worktree,
-      force: true,
-      worktreesRoot,
-      dispatchDir
-    })
-    expect(forced.removed).toBe(true)
-    expect(existsSync(dispatchRes.worktree.worktreePath)).toBe(false)
+  it('preserves a native Git lock and all cleanup state when both modes are requested', () => {
+    const result = dispatch(18)
+    git(repoDir, ['worktree', 'lock', '--reason', 'keep this hold', result.worktree.worktreePath])
+    const before = git(repoDir, ['worktree', 'list', '--porcelain'])
+    for (const force of [false, true]) {
+      expect(requestRemoval(18, force)).toMatchObject({ removed: false, error: expect.stringContaining('locked') })
+      expectPreserved(result)
+      expect(git(repoDir, ['worktree', 'list', '--porcelain'])).toBe(before)
+    }
   })
 
-  it('refuses non-force removal when git status fails inside corrupted worktree', () => {
-    db.setRepoLocalPath('acme/sample-repo', repoDir)
-    const dispatchRes = dispatchIssueToAgent(
-      db,
-      {
-        repoNameWithOwner: 'acme/sample-repo',
-        issueId: 'I_19',
-        issueNumber: 19,
-        issueTitle: 'Corrupted gitdir test',
-        issueUrl: 'https://github.com/acme/sample-repo/issues/19',
-        agentCli: 'claude',
-        terminalApp: 'terminal',
-        prompt: 'Work on #19'
-      },
-      { homeDir, copyToClipboard: () => {}, skipLaunch: true }
-    )
-
-    const uncommittedFile = join(dispatchRes.worktree.worktreePath, 'wip-important.txt')
-    writeFileSync(uncommittedFile, 'keep me safe\n', 'utf8')
-    writeFileSync(join(dispatchRes.worktree.worktreePath, '.git'), 'gitdir: /nonexistent/gitdir\n', 'utf8')
-
-    const worktreesRoot = join(homeDir, '.rail', 'worktrees')
-    const dispatchDir = join(homeDir, '.rail', 'dispatch')
-    const refused = cleanupIssueWorktree({
-      record: dispatchRes.worktree,
-      force: false,
-      worktreesRoot,
-      dispatchDir
-    })
-
-    expect(refused.removed).toBe(false)
-    expect(refused.error).toBeTruthy()
-    expect(existsSync(uncommittedFile)).toBe(true)
-    expect(existsSync(dispatchRes.launcherPath)).toBe(true)
+  it('preserves removal state when the primary clone is moved', () => {
+    const result = dispatch(19)
+    const moved = join(tmpRoot, 'moved-repo')
+    const file = join(result.worktree.worktreePath, 'notes.txt')
+    writeFileSync(file, 'keep this')
+    git(repoDir, ['worktree', 'lock', '--reason', 'keep this hold', result.worktree.worktreePath])
+    const locked = git(repoDir, ['worktree', 'list', '--porcelain'])
+    renameSync(repoDir, moved)
+    for (const force of [false, true]) {
+      expect(requestRemoval(19, force)).toMatchObject({ removed: false, error: expect.stringContaining('moved') })
+      expectPreserved(result, moved)
+      expect(readFileSync(file, 'utf8')).toBe('keep this')
+      expect(git(moved, ['worktree', 'list', '--porcelain'])).toContain('locked keep this hold')
+    }
+    expect(locked).toContain('locked keep this hold')
   })
 
-  it('auto-cleans completed clean worktrees without unpushed commits while skipping open, dirty, unpushed, locked, or recent ones', () => {
+  it('preserves removal state when the linked Git metadata is corrupt', () => {
+    const result = dispatch(25)
+    writeFileSync(join(result.worktree.worktreePath, '.git'), 'gitdir: missing-gitdir\n')
+    for (const force of [false, true]) {
+      expect(requestRemoval(25, force).removed).toBe(false)
+      expectPreserved(result)
+    }
+  })
+
+  it('retains a clean committed worktree with no upstream and only develop', () => {
+    git(repoDir, ['branch', '-m', 'develop'])
+    const result = dispatch(26)
+    git(result.worktree.worktreePath, ['commit', '--allow-empty', '-m', 'Local work'])
+    expect(inspectWorktreeStatus(result.worktree)).toMatchObject({ dirtyCount: 0, aheadCount: null })
+    expect(requestRemoval(26).removed).toBe(false)
+    expect(cleanupCompletedWorktrees(db, { homeDir, targetIssueId: 'I_26' })).toMatchObject({
+      removedCount: 0,
+      skippedReasons: [expect.objectContaining({ reason: 'unknown_default_branch' })]
+    })
+    expectPreserved(result)
+  })
+
+  it('preserves removal state while a process uses a subdirectory', async () => {
+    const result = dispatch(27)
+    const cwd = join(result.worktree.worktreePath, 'nested')
+    mkdirSync(cwd)
+    const child = spawn(process.execPath, ['-e', 'console.log("ready"); setInterval(() => {}, 1000)'], {
+      cwd, stdio: ['ignore', 'pipe', 'ignore']
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once('error', reject)
+        child.stdout.once('data', () => resolve())
+      })
+      for (const force of [false, true]) {
+        expect(requestRemoval(27, force)).toMatchObject({ removed: false, error: expect.stringContaining('process') })
+        expectPreserved(result)
+      }
+    } finally {
+      child.kill()
+    }
+  })
+
+  it('auto-cleans only integrated worktrees and preserves their branches', () => {
     // Configure a real local bare remote so we can test pushed vs unpushed commits accurately
     const bareRemote = join(tmpRoot, 'origin.git')
     execFileSync('git', ['init', '--bare', '-b', 'main', bareRemote], {
@@ -350,6 +368,7 @@ describe('worktree-dispatch integration', () => {
     })
     git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
     git(repoDir, ['push', '-u', 'origin', 'main'])
+    git(repoDir, ['remote', 'set-head', 'origin', 'main'])
 
     db.upsertAccount({
       login: 'alice',
@@ -425,7 +444,7 @@ describe('worktree-dispatch integration', () => {
           terminalApp: 'terminal',
           prompt: `Work on #${num}`
         },
-        { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+        { homeDir, copyToClipboard: () => {}, skipLaunch: true, fetchOrigin: false }
       )
 
     const wt20 = dispatch(20).worktree
@@ -433,6 +452,10 @@ describe('worktree-dispatch integration', () => {
     const wt22 = dispatch(22).worktree
     const wt23 = dispatch(23).worktree
     const wt24 = dispatch(24).worktree
+
+    git(wt20.worktreePath, ['commit', '--allow-empty', '-m', 'Completed work'])
+    git(repoDir, ['merge', '--no-ff', wt20.branchName])
+    git(repoDir, ['push', 'origin', 'main'])
 
     // #22 has uncommitted changes
     writeFileSync(join(wt22.worktreePath, 'dirty.txt'), 'uncommitted\n', 'utf8')
@@ -468,7 +491,7 @@ describe('worktree-dispatch integration', () => {
     expect(firstPass.skippedReasons).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ issueNumber: 22, reason: 'dirty' }),
-        expect.objectContaining({ issueNumber: 23, reason: 'unpushed' }),
+        expect.objectContaining({ issueNumber: 23, reason: 'not_merged' }),
         expect.objectContaining({ issueNumber: 24 })
       ])
     )
@@ -478,16 +501,18 @@ describe('worktree-dispatch integration', () => {
     expect(existsSync(wt23.worktreePath)).toBe(true)
     expect(existsSync(wt24.worktreePath)).toBe(true)
 
-    // Once #23 is pushed to origin, targetIssueId cleanup (Merge PR path) cleans it immediately
+    // A push to a task branch is insufficient for either cleanup entry point.
     git(wt23.worktreePath, ['push', '-u', 'origin', 'rail/issue-23'])
     const mergeGc = cleanupCompletedWorktrees(db, {
       homeDir,
       targetIssueId: 'I_23',
       minAgeMs: 0
     })
-    expect(mergeGc.removedNumbers).toEqual([23])
-    expect(existsSync(wt23.worktreePath)).toBe(false)
-    expect(db.listIssueWorktrees().map((w) => w.issueNumber).sort()).toEqual([21, 22, 24])
+    expect(mergeGc.removedNumbers).toEqual([])
+    expect(mergeGc.skippedReasons).toEqual([expect.objectContaining({ reason: 'not_merged' })])
+    expect(existsSync(wt23.worktreePath)).toBe(true)
+    expect(git(repoDir, ['branch', '--list', wt20.branchName])).toContain(wt20.branchName)
+    expect(db.listIssueWorktrees().map((w) => w.issueNumber).sort()).toEqual([21, 22, 23, 24])
   })
 
   it('protects locked or ahead worktrees on manual cleanup and computes ahead/behind preflight status', () => {
@@ -495,6 +520,7 @@ describe('worktree-dispatch integration', () => {
     execFileSync('git', ['init', '--bare', bareRemote], { encoding: 'utf8' })
     git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
     git(repoDir, ['push', '-u', 'origin', 'main'])
+    git(repoDir, ['remote', 'set-head', 'origin', 'main'])
 
     db.setRepoLocalPath('acme/guard-repo', repoDir)
     const dispatchRes = dispatchIssueToAgent(
@@ -509,7 +535,7 @@ describe('worktree-dispatch integration', () => {
         terminalApp: 'terminal',
         prompt: 'Implement guard'
       },
-      { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+      { homeDir, copyToClipboard: () => {}, skipLaunch: true, fetchOrigin: false }
     )
 
     // Create a local unpushed commit without tracking upstream -> aheadCount should be 1
@@ -569,10 +595,9 @@ describe('worktree-dispatch integration', () => {
       dispatchDir
     })
     expect(refusedLocked.removed).toBe(false)
-    expect(refusedLocked.needsForce).toBe(true)
-    expect(refusedLocked.isLocked).toBe(true)
+    expect(refusedLocked.error).toContain('held')
 
-    // Force remove unlocks and removes cleanly
+    // Force may discard local changes after explicit confirmation, while a hold still applies.
     const forced = cleanupIssueWorktree({
       record: lockedRecord,
       force: true,
@@ -580,8 +605,8 @@ describe('worktree-dispatch integration', () => {
       worktreesRoot,
       dispatchDir
     })
-    expect(forced.removed).toBe(true)
-    expect(existsSync(lockedRecord.worktreePath)).toBe(false)
+    expect(forced.removed).toBe(false)
+    expect(existsSync(lockedRecord.worktreePath)).toBe(true)
   })
 
   it('auto-locks blocked worktrees via syncWorktreeLocksForIssues, preserves manual locks, and populates preflight', () => {
@@ -675,20 +700,21 @@ describe('worktree-dispatch integration', () => {
           terminalApp: 'terminal',
           prompt: `Work #${iss.number}`
         },
-        { homeDir, copyToClipboard: () => {}, skipLaunch: true }
+        { homeDir, copyToClipboard: () => {}, skipLaunch: true, fetchOrigin: false }
       )
     }
 
     // Apply manual lock on #52
     const wt52 = db.getIssueWorktree('acme/dep-repo', 52)!
-    setWorktreeLockState(wt52, true, 'manual')
-    db.setIssueWorktreeLock('acme/dep-repo', 52, true, 'manual')
+    setWorktreeLockState(wt52, true, 'Blocked by #50')
+    db.setIssueWorktreeLock('acme/dep-repo', 52, true, 'Blocked by #50')
 
     // First sync locks #51 automatically due to open blocker #50
     const pass1 = syncWorktreeLocksForIssues(db, db.listIssues())
     expect(pass1.lockedNumbers).toEqual([51])
-    expect(db.getIssueWorktree('acme/dep-repo', 51)?.locked).toBe(true)
-    expect(db.getIssueWorktree('acme/dep-repo', 51)?.lockReason).toBe('Blocked by #50')
+    const wt51 = db.getIssueWorktree('acme/dep-repo', 51)!
+    expect(wt51.locked).toBe(false)
+    expect(wt51.blockerReason).toBe('Blocked by #50')
 
     // Preflight on #51 reports locked state + running session count
     const pre = preflightIssueWorktree(db, 'acme/dep-repo', 51, { fetchOrigin: false })
@@ -697,12 +723,70 @@ describe('worktree-dispatch integration', () => {
     expect(pre.lockReason).toBe('Blocked by #50')
     expect(pre.runningSessionsCount).toBe(1)
 
-    // Close blocker #50 locally -> second sync auto-unlocks #51, while keeping manual lock #52
+    // An explicit manual hold can coexist with the automatic blocker.
+    expect(setWorktreeLockState(wt51, true, 'manual').ok).toBe(true)
+    db.setIssueWorktreeLock('acme/dep-repo', 51, true, 'manual')
+    expect(setWorktreeLockState(wt51, false).ok).toBe(true)
+    db.setIssueWorktreeLock('acme/dep-repo', 51, false)
+    expect(preflightIssueWorktree(db, 'acme/dep-repo', 51).locked).toBe(true)
+    expect(setWorktreeLockState(wt51, true, 'manual').ok).toBe(true)
+    db.setIssueWorktreeLock('acme/dep-repo', 51, true, 'manual')
+
+    // Clear the automatic blocker and keep both independent manual holds.
     const blockerClosed = makeIssue(50, { state: 'CLOSED', statusName: 'Done' })
     db.replaceProjectIssues('PVT_1', [blockerClosed, blockedIssue, manualLockedIssue])
     const pass2 = syncWorktreeLocksForIssues(db, db.listIssues())
     expect(pass2.unlockedNumbers).toEqual([51])
-    expect(db.getIssueWorktree('acme/dep-repo', 51)?.locked).toBe(false)
+    expect(db.getIssueWorktree('acme/dep-repo', 51)).toMatchObject({
+      locked: true, lockReason: 'manual', blockerReason: null
+    })
+    expect(git(repoDir, ['worktree', 'list', '--porcelain'])).toContain('locked Blocked by #50')
     expect(db.getIssueWorktree('acme/dep-repo', 52)?.locked).toBe(true)
   })
+
+  it('reserves dispatch before terminal handoff and releases after the launcher exits', async () => {
+    db.setRepoLocalPath('acme/sample-repo', repoDir)
+    const input = {
+      repoNameWithOwner: 'acme/sample-repo',
+      issueId: 'I_60',
+      issueNumber: 60,
+      issueTitle: 'Dispatch once',
+      issueUrl: 'https://github.com/acme/sample-repo/issues/60',
+      agentCli: 'claude',
+      terminalApp: 'terminal',
+      prompt: 'First dispatch'
+    } as const
+    const options = { homeDir, fetchOrigin: false, copyToClipboard: () => {} }
+    const duplicate = () => dispatchIssueToAgent(db, { ...input, prompt: 'Second dispatch' }, {
+      ...options, skipLaunch: true
+    })
+    let command = ''
+    expect(() => dispatchIssueToAgent(db, input, {
+      ...options, launch: (terminal) => {
+        command = terminal.command
+        expect(duplicate).toThrow('already reserved')
+        throw new Error('Terminal launch failed')
+      }
+    })).toThrow('Terminal launch failed')
+
+    const stale = spawn('/bin/bash', ['-c', command], { stdio: 'ignore' })
+    expect(await once(stale, 'exit')).toEqual([1, null])
+    const result = dispatchIssueToAgent(db, input, {
+      ...options, launch: (terminal) => { command = terminal.command }
+    })
+    expect(duplicate).toThrow('already reserved')
+    expect(requestRemoval(60, true)).toMatchObject({ removed: false })
+    expect(readFileSync(result.launcherPath.replace('.launch.sh', '.prompt.txt'), 'utf8')).toBe('First dispatch')
+
+    // Run the generated Bash wrapper with a harmless agent and shell.
+    writeFileSync(result.launcherPath, readFileSync(result.launcherPath, 'utf8')
+      .replace(/^AGENT_BIN=.*$/m, 'AGENT_BIN=/usr/bin/true')
+      .replace(/^copy_prompt_clipboard$/m, ':'))
+    const launcher = spawn('/bin/bash', ['-c', command], {
+      stdio: 'ignore', env: { ...process.env, SHELL: '/usr/bin/true' }
+    })
+    expect(await once(launcher, 'exit')).toEqual([0, null])
+    expect(duplicate().reusedWorktree).toBe(true)
+  })
+
 })

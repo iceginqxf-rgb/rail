@@ -302,3 +302,8 @@ export function isBotPullRequest(pr: Pick<RailPullRequest, 'authorLogin'>): bool
     login.endsWith('[bot]')
   )
 }
+
+
+export function isPullRequestHeadOid(oid: unknown): oid is string {
+  return typeof oid === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(oid) && !/^0+$/.test(oid)
+}

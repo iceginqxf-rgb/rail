@@ -40,6 +40,7 @@ import {
 import {
   getOpenBlockers,
   isCompletedStatus,
+  isPullRequestHeadOid,
   parseBlockedBy,
   parseCachedAgentSessions
 } from '../../../shared/helpers'
@@ -51,6 +52,7 @@ import type {
   PullRequestMergeMethod,
   RailComment,
   RailIssue,
+  RailLinkedPR,
   RailProject,
   RailTimelineEvent
 } from '../../../shared/types'
@@ -349,8 +351,9 @@ export function IssueDetailDrawer({
     () => new Set(openBlockers.map((b) => b.id)),
     [openBlockers]
   )
-  const isWorktreeLocked = Boolean(issueWorktreeStatus?.locked ?? issueWorktree?.locked)
-  const worktreeLockReason = issueWorktreeStatus?.lockReason ?? issueWorktree?.lockReason ?? null
+  const isWorktreeLocked = Boolean(issueWorktreeStatus?.locked ?? (issueWorktree?.locked || issueWorktree?.blockerReason))
+  const isManuallyLocked = Boolean(issueWorktreeStatus?.manualLocked ?? issueWorktree?.locked)
+  const worktreeLockReason = issueWorktreeStatus?.lockReason ?? issueWorktree?.lockReason ?? issueWorktree?.blockerReason ?? null
 
   const formatForceReasons = (prompt: {
     dirtyCount: number
@@ -393,12 +396,12 @@ export function IssueDetailDrawer({
       await setWorktreeLock({
         repoNameWithOwner: issueWorktree.repoNameWithOwner,
         issueNumber: issueWorktree.issueNumber,
-        locked: !isWorktreeLocked,
-        reason: !isWorktreeLocked ? 'manual' : null
+        locked: !isManuallyLocked,
+        reason: !isManuallyLocked ? 'manual' : null
       })
       setWtForcePrompt(null)
       showToast(
-        !isWorktreeLocked
+        !isManuallyLocked
           ? t('toast.worktreeLocked', { number: issueWorktree.issueNumber })
           : t('toast.worktreeUnlocked', { number: issueWorktree.issueNumber })
       )
@@ -440,7 +443,10 @@ export function IssueDetailDrawer({
     }
   }
 
-  const handleMergePr = async (prId: string, method: PullRequestMergeMethod): Promise<void> => {
+  const handleMergePr = async (pr: RailLinkedPR, method: PullRequestMergeMethod): Promise<void> => {
+    const { id: prId, headRefOid } = pr
+    if (!isPullRequestHeadOid(headRefOid) ||
+        !window.confirm(t('drawer.confirmReviewedHead', { number: pr.number, oid: headRefOid }))) return
     setOpenMergeMenuPrId(null)
     setPrBusyId(prId)
     setPrErrorById((prev) => {
@@ -454,6 +460,7 @@ export function IssueDetailDrawer({
         projectId: project.id,
         issueId: issue.issueId,
         pullRequestId: prId,
+        expectedHeadOid: headRefOid,
         mergeMethod: method
       })
     } catch (err) {
@@ -923,7 +930,7 @@ export function IssueDetailDrawer({
                           <span>{t('drawer.worktreeLocked')}</span>
                         </span>
                       )}
-                      {issueWorktreeStatus && issueWorktreeStatus.aheadCount > 0 && (
+                      {issueWorktreeStatus && (issueWorktreeStatus.aheadCount ?? 0) > 0 && (
                         <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-sky-500/12 text-sky-600 dark:text-sky-400 tabular-nums">
                           ↑{issueWorktreeStatus.aheadCount}
                         </span>
@@ -988,13 +995,13 @@ export function IssueDetailDrawer({
                       onClick={() => void handleToggleWorktreeLock()}
                       className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
                     >
-                      {isWorktreeLocked ? (
+                      {isManuallyLocked ? (
                         <Unlock className="w-3 h-3" />
                       ) : (
                         <Lock className="w-3 h-3" />
                       )}
                       <span>
-                        {isWorktreeLocked ? t('drawer.unfreezeWorktree') : t('drawer.freezeWorktree')}
+                        {isManuallyLocked ? t('drawer.unfreezeWorktree') : t('drawer.freezeWorktree')}
                       </span>
                     </button>
                     <button
@@ -1446,8 +1453,8 @@ export function IssueDetailDrawer({
                               >
                                 <button
                                   type="button"
-                                  disabled={busy || hasConflict}
-                                  onClick={() => void handleMergePr(pr.id, selectedMethod)}
+                                  disabled={busy || hasConflict || !isPullRequestHeadOid(pr.headRefOid)}
+                                  onClick={() => void handleMergePr(pr, selectedMethod)}
                                   className="inline-flex items-center gap-1.5 h-[26px] pl-2.5 pr-2 rounded-l-[6px] bg-[#2EA043] hover:bg-[#3FB950] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] text-white text-[length:var(--fs-meta)] font-semibold disabled:opacity-45 transition-colors"
                                   title={
                                     hasConflict
@@ -1467,7 +1474,7 @@ export function IssueDetailDrawer({
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={busy}
+                                  disabled={busy || !isPullRequestHeadOid(pr.headRefOid)}
                                   onClick={() =>
                                     setOpenMergeMenuPrId((cur) => (cur === pr.id ? null : pr.id))
                                   }
@@ -2084,13 +2091,13 @@ export function IssueDetailDrawer({
                       <span className="truncate">{issueWorktree.branchName}</span>
                     </div>
                     {issueWorktreeStatus &&
-                      (issueWorktreeStatus.aheadCount > 0 || issueWorktreeStatus.behindCount > 0) && (
+                      ((issueWorktreeStatus.aheadCount ?? 0) > 0 || issueWorktreeStatus.behindCount > 0) && (
                         <div className="flex items-center gap-1 shrink-0 tabular-nums text-[10px] font-medium">
-                          {issueWorktreeStatus.aheadCount > 0 && (
+                          {(issueWorktreeStatus.aheadCount ?? 0) > 0 && (
                             <span
                               className="px-1.5 py-[1px] rounded-full bg-sky-500/12 text-sky-600 dark:text-sky-400"
                               title={t('drawer.worktreeAheadHint', {
-                                count: issueWorktreeStatus.aheadCount
+                                count: issueWorktreeStatus.aheadCount ?? 0
                               })}
                             >
                               ↑{issueWorktreeStatus.aheadCount}
@@ -2168,13 +2175,13 @@ export function IssueDetailDrawer({
                       onClick={() => void handleToggleWorktreeLock()}
                       className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors"
                     >
-                      {isWorktreeLocked ? (
+                      {isManuallyLocked ? (
                         <Unlock className="w-3 h-3" />
                       ) : (
                         <Lock className="w-3 h-3" />
                       )}
                       <span>
-                        {isWorktreeLocked ? t('drawer.unfreezeWorktree') : t('drawer.freezeWorktree')}
+                        {isManuallyLocked ? t('drawer.unfreezeWorktree') : t('drawer.freezeWorktree')}
                       </span>
                     </button>
                     <button

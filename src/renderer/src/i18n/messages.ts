@@ -809,17 +809,21 @@ export const MESSAGES = {
   'drawer.worktreeDirty': { zh: '{count} 项未提交改动', en: '{count} uncommitted' },
   'drawer.worktreeMissing': { zh: '本地目录已缺失', en: 'Directory missing' },
   'drawer.worktreeMergeReady': {
-    zh: '关联 PR 已合并或任务已完成，可一键清理此 Worktree。',
-    en: 'PR merged or issue done — ready to clean up this worktree.'
+    zh: '清理前请检查工作树中的改动。',
+    en: 'Review worktree changes before cleanup.'
   },
   'drawer.openWorktreeTerminal': { zh: '终端', en: 'Terminal' },
   'drawer.openWorktreeFinder': { zh: '访达', en: 'Finder' },
   'drawer.cleanupWorktree': { zh: '清理', en: 'Clean up' },
   'drawer.forceCleanupWorktree': { zh: '强制清理', en: 'Force remove' },
   'drawer.deleteBranchLabel': { zh: '同时删除本地分支', en: 'Also delete local branch' },
+  'drawer.confirmReviewedHead': {
+    zh: '你已审核 PR #{number} 的这个提交并确认合并吗？\n{oid}',
+    en: 'Confirm you reviewed this commit for PR #{number} and want to merge it.\n{oid}'
+  },
   'drawer.confirmForceHint': {
-    zh: '存在 {count} 处未提交改动，点击「强制清理」将丢弃这些改动。',
-    en: '{count} uncommitted changes detected. Force remove will discard them.'
+    zh: '此工作树有本地改动或未合入的提交。强制清理会丢弃未提交的改动。',
+    en: 'This worktree has local changes or unmerged commits. Force cleanup discards uncommitted changes.'
   },
   'drawer.worktreeLocked': { zh: '已冻结', en: 'Frozen' },
   'drawer.freezeWorktree': { zh: '冻结保护', en: 'Freeze' },
@@ -830,7 +834,7 @@ export const MESSAGES = {
     en: '{count} commit(s) behind {base}'
   },
   'drawer.confirmForceDirty': { zh: '{count} 项未提交改动', en: '{count} uncommitted changes' },
-  'drawer.confirmForceAhead': { zh: '{count} 个未推送提交', en: '{count} unpushed commits' },
+  'drawer.confirmForceAhead': { zh: '{count} 个未合入提交', en: '{count} unmerged commits' },
   'drawer.confirmForceLocked': { zh: 'Worktree 已冻结保护', en: 'worktree is frozen' },
   'drawer.confirmForceLead': {
     zh: '需强制清理（{reasons}）。再次点击「强制清理」将丢弃并移除。',
@@ -862,8 +866,8 @@ export const MESSAGES = {
     en: 'Auto-clean completed worktrees'
   },
   'settings.autoCleanupDesc': {
-    zh: 'PR 合并或任务完结后，自动回收完全干净且无未推送提交的隔离 Worktree（非强制，有未提交改动自动保留）。',
-    en: 'Automatically removes isolated worktrees after PR merge or issue completion only when clean with zero unpushed commits.'
+    zh: 'Rail 合并 PR 并确认它关闭了 Issue 后，仅清理已合入默认分支、干净且空闲的 Worktree。',
+    en: 'After Rail confirms that a PR merge closed its issue, remove the worktree only if it is integrated into the default branch, clean, and idle.'
   },
   'settings.cleanupCompletedBtn': {
     zh: '清理已完结 ({count})',

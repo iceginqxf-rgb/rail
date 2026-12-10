@@ -1,19 +1,19 @@
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   accessSync,
   chmodSync,
   constants,
   existsSync,
   mkdirSync,
-  readdirSync,
   realpathSync,
-  rmSync,
+  rmdirSync,
   statSync,
   unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join, resolve, sep } from 'node:path'
+import { basename, delimiter, dirname, join, resolve, sep } from 'node:path'
 import {
   buildIssueBranchName,
   buildIssueWorktreePath,
@@ -46,6 +46,7 @@ import type {
   IssueWorktreeRecord,
   LocalRepoValidation,
   RailIssue,
+  RemoveWorktreeInput,
   RemoveWorktreeResult,
   WorktreePreflightResult,
   WorktreeRuntimeStatus
@@ -56,7 +57,9 @@ import { syncRailSkill } from './rail-skill'
 const GIT_ENV: NodeJS.ProcessEnv = {
   ...process.env,
   RAIL_GH_SHIM_BYPASS: '1',
-  GIT_TERMINAL_PROMPT: '0'
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_OPTIONAL_LOCKS: '0',
+  GIT_NO_REPLACE_OBJECTS: '1'
 }
 
 let cachedLoginShellDirs: string[] | null = null
@@ -497,30 +500,24 @@ function getWorktreeLockMap(repoRoot: string): Map<string, string | null> {
 }
 
 function computeAheadBehind(
-  worktreePath: string,
-  localRepoPath: string
-): { aheadCount: number; behindCount: number; baseRef: string | null } {
-  const baseRef = existsSync(localRepoPath) ? resolveBaseRef(localRepoPath) : null
-  let aheadCount = 0
-  const upstreamRes = runGit(worktreePath, ['rev-list', '--count', '@{upstream}..HEAD'])
-  if (upstreamRes.ok && upstreamRes.stdout) {
-    aheadCount = Number.parseInt(upstreamRes.stdout, 10) || 0
-  } else if (baseRef && baseRef !== 'HEAD') {
-    const baseRes = runGit(worktreePath, ['rev-list', '--count', `${baseRef}..HEAD`])
-    if (baseRes.ok && baseRes.stdout) {
-      aheadCount = Number.parseInt(baseRes.stdout, 10) || 0
-    }
+  record: IssueWorktreeRecord
+): { aheadCount: number | null; behindCount: number; baseRef: string | null } {
+  const baseRef = resolveCleanupBase(record)
+  const upstream = runGit(record.worktreePath, ['rev-parse', '--symbolic-full-name', '@{upstream}'])
+  const aheadCount = countCommitsAhead(
+    record.worktreePath,
+    upstream.ok && upstream.stdout !== `refs/heads/${record.branchName}`
+      ? upstream.stdout
+      : baseRef
+  )
+  const behind = baseRef ? runGit(record.worktreePath, [
+    'rev-list', '--count', `HEAD..${baseRef}`, '--'
+  ]) : null
+  return {
+    aheadCount,
+    behindCount: behind?.ok ? Number(behind.stdout) || 0 : 0,
+    baseRef: baseRef?.replace(/^refs\/(?:remotes|heads)\//, '') ?? null
   }
-
-  let behindCount = 0
-  if (baseRef && baseRef !== 'HEAD') {
-    const behindRes = runGit(worktreePath, ['rev-list', '--count', `HEAD..${baseRef}`])
-    if (behindRes.ok && behindRes.stdout) {
-      behindCount = Number.parseInt(behindRes.stdout, 10) || 0
-    }
-  }
-
-  return { aheadCount, behindCount, baseRef }
 }
 
 export function setWorktreeLockState(
@@ -539,11 +536,7 @@ export function setWorktreeLockState(
 
   if (locked) {
     if (currentlyLocked) {
-      const existingReason = lockMap.get(normWt) ?? null
-      if (existingReason === cleanReason) {
-        return { ok: true, locked: true, lockReason: cleanReason }
-      }
-      runGit(record.localRepoPath, ['worktree', 'unlock', record.worktreePath])
+      return { ok: true, locked: true, lockReason: lockMap.get(normWt) ?? null }
     }
     const args = ['worktree', 'lock']
     if (cleanReason) {
@@ -585,8 +578,9 @@ export function inspectWorktreeStatus(
   const normWt = normFsPath(record.worktreePath)
   const nativeLocked = lockMap.has(normWt)
   const nativeReason = lockMap.get(normWt) ?? null
-  const locked = Boolean(record.locked) || nativeLocked
-  const lockReason = record.lockReason ?? nativeReason ?? null
+  const manualLocked = Boolean(record.locked) || nativeLocked
+  const locked = manualLocked || Boolean(record.blockerReason)
+  const lockReason = record.lockReason ?? nativeReason ?? record.blockerReason ?? null
 
   if (!exists) {
     return {
@@ -597,6 +591,7 @@ export function inspectWorktreeStatus(
       behindCount: 0,
       baseRef: null,
       currentBranch: null,
+      manualLocked,
       locked,
       lockReason
     }
@@ -618,10 +613,7 @@ export function inspectWorktreeStatus(
   const branchRes = runGit(record.worktreePath, ['symbolic-ref', '--short', 'HEAD'])
   const currentBranch = branchRes.ok && branchRes.stdout ? branchRes.stdout : record.branchName
 
-  const { aheadCount, behindCount, baseRef } = computeAheadBehind(
-    record.worktreePath,
-    record.localRepoPath
-  )
+  const { aheadCount, behindCount, baseRef } = computeAheadBehind(record)
 
   return {
     ...record,
@@ -631,6 +623,7 @@ export function inspectWorktreeStatus(
     behindCount,
     baseRef,
     currentBranch,
+    manualLocked,
     locked,
     lockReason
   }
@@ -659,6 +652,109 @@ function removeDispatchArtifacts(
   }
 }
 
+function remoteDefaultRef(repoRoot: string): string | null {
+  const result = runGit(repoRoot, ['symbolic-ref', 'refs/remotes/origin/HEAD'])
+  return result.ok && result.stdout.startsWith('refs/remotes/origin/') &&
+    result.stdout !== 'refs/remotes/origin/HEAD'
+    ? result.stdout
+    : null
+}
+
+function resolveCleanupBase(record: IssueWorktreeRecord): string | null {
+  const remoteDefault = remoteDefaultRef(record.localRepoPath)
+  if (remoteDefault) return remoteDefault
+  return ['refs/heads/main', 'refs/heads/master'].find(
+    (ref) => ref !== `refs/heads/${record.branchName}` && gitRefExists(record.localRepoPath, ref)
+  ) ?? null
+}
+
+function countCommitsAhead(worktreePath: string, baseRef: string | null): number | null {
+  if (!baseRef) return null
+  const result = runGit(worktreePath, ['rev-list', '--count', `${baseRef}..HEAD`, '--'])
+  return result.ok && /^\d+$/.test(result.stdout) ? Number(result.stdout) : null
+}
+
+function verifyCleanupWorktree(
+  record: IssueWorktreeRecord,
+  worktreesRoot: string
+): { reason: string; error: string } | null {
+  if (record.locked || record.blockerReason) {
+    return { reason: 'locked', error: 'Worktree is held; clear the hold before removing it' }
+  }
+  const { localRepoPath, worktreePath, branchName } = record
+  if (!isStrictlyInsideDir(worktreePath, worktreesRoot) ||
+      !isStrictlyInsideDir(normFsPath(worktreePath), normFsPath(worktreesRoot))) {
+    return { reason: 'outside_root', error: 'Worktree is outside its configured root' }
+  }
+  if (!existsSync(localRepoPath)) {
+    return { reason: 'missing_repo', error: 'Original repository directory was moved or deleted' }
+  }
+  if (!existsSync(join(worktreePath, '.git'))) {
+    return { reason: 'missing_git', error: 'Worktree is missing or its Git metadata is missing' }
+  }
+  const list = runGit(localRepoPath, ['worktree', 'list', '--porcelain', '-z'])
+  const canonicalPath = normFsPath(worktreePath)
+  const entry = list.ok ? list.stdout.split('\0\0').map((item) => item.split('\0')).find(
+    ([path]) => path.startsWith('worktree ') && normFsPath(path.slice(9)) === canonicalPath
+  ) : undefined
+  if (entry?.some((field) => field === 'locked' || field.startsWith('locked '))) {
+    return { reason: 'locked', error: 'Worktree is locked; unlock it before removing it' }
+  }
+  const worktree = runGit(worktreePath, [
+    'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'
+  ])
+  const clone = runGit(localRepoPath, [
+    'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'
+  ])
+  const [root, gitDir, commonDir] = worktree.stdout.split('\n')
+  const [cloneRoot, cloneCommonDir] = clone.stdout.split('\n')
+  const branch = runGit(worktreePath, ['symbolic-ref', 'HEAD'])
+  const expectedBranch = `refs/heads/${branchName}`
+  if (!entry?.includes(`branch ${expectedBranch}`) || !worktree.ok || !clone.ok ||
+      !branch.ok || branch.stdout !== expectedBranch ||
+      normFsPath(root) !== canonicalPath || normFsPath(cloneRoot) !== normFsPath(localRepoPath) ||
+      normFsPath(gitDir) === normFsPath(commonDir) ||
+      normFsPath(commonDir) !== normFsPath(cloneCommonDir)) {
+    return { reason: 'invalid_git', error: 'Git could not verify the registered worktree and its branch' }
+  }
+  return null
+}
+
+function dispatchReservationPath(worktreePath: string): string {
+  return join(normFsPath(dirname(worktreePath)), `.${basename(worktreePath)}.rail-dispatch`)
+}
+
+function releaseDispatchReservation(reservationPath: string, tokenPath?: string): void {
+  try {
+    // Removing the empty token directory revokes any terminal launch that has
+    // not claimed it. A live launcher owns its non-empty token directory.
+    if (tokenPath) rmdirSync(tokenPath)
+    rmdirSync(reservationPath)
+  } catch {
+    // Keep the reservation when ownership or terminal state is uncertain.
+  }
+}
+
+function worktreeOccupancy(worktreePath: string): 'idle' | 'busy' | 'unknown' {
+  try {
+    const output = execFileSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof', [
+      '-nP', '-t', '+D', normFsPath(worktreePath)
+    ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
+    return output.trim() ? 'busy' : 'unknown'
+  } catch (error) {
+    const result = error as { status?: number; stdout?: string; stderr?: string }
+    if (result.stdout?.trim()) return 'busy'
+    // lsof exits 1 without output when it found no matching open files.
+    return result.status === 1 && !result.stderr?.trim() ? 'idle' : 'unknown'
+  }
+}
+
+function cleanupStatus(worktreePath: string): ReturnType<typeof runGit> {
+  return runGit(worktreePath, [
+    'status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none'
+  ])
+}
+
 export function cleanupIssueWorktree(opts: {
   record: IssueWorktreeRecord
   force?: boolean
@@ -670,134 +766,71 @@ export function cleanupIssueWorktree(opts: {
   const dispatchDir = opts.dispatchDir ?? getDispatchDir()
   const { record, force = false, deleteBranch = false } = opts
 
-  if (!isStrictlyInsideDir(record.worktreePath, worktreesRoot)) {
-    return {
-      removed: false,
-      error: `Refusing to remove path outside ${worktreesRoot}: ${record.worktreePath}`
+  const invalid = verifyCleanupWorktree(record, worktreesRoot)
+  if (invalid) return { removed: false, error: invalid.error }
+
+  const status = cleanupStatus(record.worktreePath)
+  if (!status.ok) {
+    return { removed: false, error: status.stderr || 'Git could not verify worktree status' }
+  }
+  if (!force) {
+    const dirtyCount = status.stdout ? status.stdout.split('\n').length : 0
+    const aheadCount = countCommitsAhead(record.worktreePath, resolveCleanupBase(record))
+    if (aheadCount === null) {
+      return { removed: false, error: 'Git could not verify the base branch and local commits' }
+    }
+    if (dirtyCount > 0 || aheadCount > 0) {
+      return { removed: false, needsForce: true, dirtyCount, aheadCount }
     }
   }
 
-  if (existsSync(record.worktreePath)) {
-    if (!existsSync(record.localRepoPath)) {
-      if (!force) {
-        return {
-          removed: false,
-          error:
-            'Original repository directory was moved or deleted; cannot verify git status safely. Restore the repository or remove the folder manually.'
-        }
-      }
-      rmSync(record.worktreePath, { recursive: true, force: true })
-      if (existsSync(record.worktreePath)) {
-        return {
-          removed: false,
-          error: `Failed to remove worktree directory: ${record.worktreePath}`
-        }
-      }
-    } else if (!force) {
-      if (!existsSync(join(record.worktreePath, '.git'))) {
-        return {
-          removed: false,
-          error: 'Unable to verify git worktree status; refusing to remove worktree without force.'
-        }
-      }
-      const statusRes = runGit(record.worktreePath, ['status', '--porcelain'])
-      if (!statusRes.ok) {
-        return {
-          removed: false,
-          error:
-            statusRes.stderr ||
-            'Unable to verify git worktree status; refusing to remove worktree without force.'
-        }
-      }
-      const lockMap = getWorktreeLockMap(record.localRepoPath)
-      const normWt = normFsPath(record.worktreePath)
-      const nativeLocked = lockMap.has(normWt)
-      if (record.locked || nativeLocked) {
-        const reason = record.lockReason ?? lockMap.get(normWt) ?? null
-        return {
-          removed: false,
-          needsForce: true,
-          isLocked: true,
-          lockReason: reason,
-          error: reason
-            ? `Worktree is locked (${reason}); unlock or force remove to delete.`
-            : 'Worktree is locked; unlock or force remove to delete.'
-        }
-      }
-
-      const dirtyCount = statusRes.stdout
-        ? statusRes.stdout.split('\n').filter((line) => line.trim().length > 0).length
-        : 0
-      const { aheadCount } = computeAheadBehind(record.worktreePath, record.localRepoPath)
-      if (dirtyCount > 0 || aheadCount > 0) {
-        return {
-          removed: false,
-          needsForce: true,
-          dirtyCount,
-          aheadCount
-        }
-      }
-
-      const res = runGit(record.localRepoPath, ['worktree', 'remove', record.worktreePath], 15000)
-      if (!res.ok || existsSync(record.worktreePath)) {
-        return {
-          removed: false,
-          error:
-            res.stderr ||
-            'Git refused to remove worktree; directory, branch, and record were preserved.'
-        }
-      }
-    } else {
-      if (existsSync(record.localRepoPath)) {
-        runGit(record.localRepoPath, ['worktree', 'unlock', record.worktreePath])
-      }
-      const res = runGit(
-        record.localRepoPath,
-        ['worktree', 'remove', '--force', record.worktreePath],
-        15000
-      )
-      if (!res.ok && existsSync(record.worktreePath)) {
-        rmSync(record.worktreePath, { recursive: true, force: true })
-        runGit(record.localRepoPath, ['worktree', 'prune'])
-      }
-      if (existsSync(record.worktreePath)) {
-        return {
-          removed: false,
-          error: res.stderr || `Failed to force remove worktree directory: ${record.worktreePath}`
-        }
+  const reservationPath = dispatchReservationPath(record.worktreePath)
+  try {
+    mkdirSync(reservationPath, { mode: 0o700 })
+  } catch {
+    return { removed: false, error: 'Worktree is reserved for dispatch or its reservation cannot be verified' }
+  }
+  try {
+    const occupancy = worktreeOccupancy(record.worktreePath)
+    if (occupancy !== 'idle') {
+      return {
+        removed: false,
+        error: occupancy === 'busy' ? 'A process is using the worktree' : 'Could not verify worktree occupancy'
       }
     }
-  }
 
-  if (existsSync(record.localRepoPath)) {
-    runGit(record.localRepoPath, ['worktree', 'prune'])
-  }
-
-  // Clean up empty parent repo slug directory under worktreesRoot
-  const parentDir = dirname(record.worktreePath)
-  if (isStrictlyInsideDir(parentDir, worktreesRoot) && existsSync(parentDir)) {
-    try {
-      if (readdirSync(parentDir).length === 0) {
-        rmSync(parentDir, { recursive: true, force: true })
-      }
-    } catch {
-      // ignore
+    const args = ['worktree', 'remove', ...(force ? ['--force'] : []), '--', record.worktreePath]
+    const result = runGit(record.localRepoPath, args, 15000)
+    if (!result.ok || existsSync(record.worktreePath)) {
+      return { removed: false, error: result.stderr || 'Git did not remove the worktree' }
     }
+    removeDispatchArtifacts(dispatchDir, record.repoNameWithOwner, record.issueNumber)
+    const deletedBranch = deleteBranch && runGit(record.localRepoPath, [
+      'branch', '-d', '--', record.branchName
+    ]).ok
+    return { removed: true, deletedBranch }
+  } finally {
+    releaseDispatchReservation(reservationPath)
   }
+}
 
-  removeDispatchArtifacts(dispatchDir, record.repoNameWithOwner, record.issueNumber)
+export function removeRecordedIssueWorktree(
+  db: RailDatabase,
+  input: RemoveWorktreeInput,
+  homeDir = homedir()
+): RemoveWorktreeResult {
+  const record = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)
+  if (!record) return { removed: false, error: 'Worktree record not found' }
 
-  let deletedBranch = false
-  if (deleteBranch && existsSync(record.localRepoPath) && record.branchName) {
-    const flag = force ? '-D' : '-d'
-    const delRes = runGit(record.localRepoPath, ['branch', flag, record.branchName])
-    deletedBranch = delRes.ok
-  }
-
-  return {
-    removed: true,
-    deletedBranch
-  }
+  const result = cleanupIssueWorktree({
+    record,
+    force: input.force,
+    deleteBranch: input.deleteBranch,
+    worktreesRoot: getWorktreesRoot(homeDir),
+    dispatchDir: getDispatchDir(homeDir)
+  })
+  if (result.removed) db.removeIssueWorktree(record.repoNameWithOwner, record.issueNumber)
+  return result
 }
 
 export const DEFAULT_AUTO_CLEANUP_GRACE_MS = 10 * 60 * 1000
@@ -810,76 +843,33 @@ export function checkWorktreeSafeForAutoCleanup(
     nowMs?: number
   }
 ): { safe: boolean; reason?: string } {
-  const worktreesRoot = opts?.worktreesRoot ?? getWorktreesRoot()
   const minAgeMs = opts?.minAgeMs ?? 0
   const nowMs = opts?.nowMs ?? Date.now()
-
-  if (!isStrictlyInsideDir(record.worktreePath, worktreesRoot)) {
-    return { safe: false, reason: 'outside_root' }
+  const dispatchedAt = Date.parse(record.lastDispatchedAt)
+  if (minAgeMs > 0 && (!Number.isFinite(dispatchedAt) || nowMs - dispatchedAt < minAgeMs)) {
+    return { safe: false, reason: 'recently_dispatched' }
   }
+  const invalid = verifyCleanupWorktree(record, opts?.worktreesRoot ?? getWorktreesRoot())
+  if (invalid) return { safe: false, reason: invalid.reason }
 
-  if (record.locked) {
-    return { safe: false, reason: 'locked' }
-  }
+  const status = cleanupStatus(record.worktreePath)
+  if (!status.ok) return { safe: false, reason: 'status_failed' }
+  if (status.stdout) return { safe: false, reason: 'dirty' }
 
-  if (minAgeMs > 0) {
-    const dispatchedAt = Date.parse(record.lastDispatchedAt)
-    if (Number.isFinite(dispatchedAt) && nowMs - dispatchedAt < minAgeMs) {
-      return { safe: false, reason: 'recently_dispatched' }
-    }
+  const defaultRef = remoteDefaultRef(record.localRepoPath)
+  if (!defaultRef || defaultRef === `refs/remotes/origin/${record.branchName}`) {
+    return { safe: false, reason: 'unknown_default_branch' }
   }
+  const merged = runGit(record.worktreePath, ['merge-base', '--is-ancestor', 'HEAD', defaultRef])
+  if (!merged.ok) return { safe: false, reason: 'not_merged' }
 
-  if (!existsSync(record.worktreePath)) {
-    return { safe: true }
+  if (existsSync(dispatchReservationPath(record.worktreePath))) {
+    return { safe: false, reason: 'occupied' }
   }
-
-  if (!existsSync(record.localRepoPath)) {
-    return { safe: false, reason: 'missing_repo' }
-  }
-
-  if (!existsSync(join(record.worktreePath, '.git'))) {
-    return { safe: false, reason: 'missing_git' }
-  }
-
-  const lockMap = getWorktreeLockMap(record.localRepoPath)
-  if (lockMap.has(normFsPath(record.worktreePath))) {
-    return { safe: false, reason: 'locked' }
-  }
-
-  const statusRes = runGit(record.worktreePath, ['status', '--porcelain'])
-  if (!statusRes.ok) {
-    return { safe: false, reason: 'status_failed' }
-  }
-  const hasDirty = statusRes.stdout
-    .split('\n')
-    .some((line) => line.trim().length > 0)
-  if (hasDirty) {
-    return { safe: false, reason: 'dirty' }
-  }
-
-  const upstreamRes = runGit(record.worktreePath, [
-    'rev-list',
-    '--count',
-    '@{upstream}..HEAD'
-  ])
-  if (upstreamRes.ok) {
-    const ahead = Number.parseInt(upstreamRes.stdout, 10)
-    if (!Number.isFinite(ahead) || ahead > 0) {
-      return { safe: false, reason: 'unpushed' }
-    }
-    return { safe: true }
-  }
-
-  const baseRef = resolveBaseRef(record.localRepoPath)
-  const baseRes = runGit(record.worktreePath, ['rev-list', '--count', `${baseRef}..HEAD`])
-  if (baseRes.ok) {
-    const ahead = Number.parseInt(baseRes.stdout, 10)
-    if (Number.isFinite(ahead) && ahead === 0) {
-      return { safe: true }
-    }
-  }
-
-  return { safe: false, reason: 'unpushed' }
+  const occupancy = worktreeOccupancy(record.worktreePath)
+  return occupancy === 'idle'
+    ? { safe: true }
+    : { safe: false, reason: occupancy === 'busy' ? 'occupied' : 'occupancy_unknown' }
 }
 
 export function cleanupCompletedWorktrees(
@@ -1030,21 +1020,13 @@ export function syncWorktreeLocksForIssues(
     const record = db.getIssueWorktree(issue.repoNameWithOwner, issue.number)
     if (!record) continue
     const openBlockers = getOpenBlockers(issue, issuePool)
-    if (openBlockers.length > 0) {
-      const reason = `Blocked by ${openBlockers.map((b) => `#${b.number}`).join(', ')}`
-      if (!record.locked || record.lockReason !== reason) {
-        const res = setWorktreeLockState(record, true, reason)
-        if (res.ok) {
-          db.setIssueWorktreeLock(record.repoNameWithOwner, record.issueNumber, true, reason)
-          lockedNumbers.push(record.issueNumber)
-        }
-      }
-    } else if (record.locked && (record.lockReason ?? '').startsWith('Blocked by ')) {
-      const res = setWorktreeLockState(record, false, null)
-      if (res.ok) {
-        db.setIssueWorktreeLock(record.repoNameWithOwner, record.issueNumber, false, null)
-        unlockedNumbers.push(record.issueNumber)
-      }
+    const reason = openBlockers.length
+      ? `Blocked by ${openBlockers.map((blocker) => `#${blocker.number}`).join(', ')}`
+      : null
+    if (reason !== (record.blockerReason ?? null)) {
+      db.setIssueWorktreeBlocker(record.repoNameWithOwner, record.issueNumber, reason)
+      if (reason) lockedNumbers.push(record.issueNumber)
+      else unlockedNumbers.push(record.issueNumber)
     }
   }
 
@@ -1060,6 +1042,7 @@ export function writeDispatchArtifacts(opts: {
   worktreePath: string
   branchName: string
   prompt: string
+  reservation?: { path: string; token: string }
 }): { promptFilePath: string; launcherPath: string } {
   const dispatchDir = opts.dispatchDir ?? getDispatchDir()
   mkdirSync(dispatchDir, { recursive: true })
@@ -1078,7 +1061,8 @@ export function writeDispatchArtifacts(opts: {
     promptFilePath,
     branchName: opts.branchName,
     issueNumber: opts.issueNumber,
-    repoNameWithOwner: opts.repoNameWithOwner
+    repoNameWithOwner: opts.repoNameWithOwner,
+    reservation: opts.reservation
   })
   writeFileSync(launcherPath, script, { encoding: 'utf8', mode: 0o700 })
   chmodSync(launcherPath, 0o700)
@@ -1170,6 +1154,8 @@ export function dispatchIssueToAgent(
     homeDir?: string
     copyToClipboard?: (text: string) => void
     skipLaunch?: boolean
+    fetchOrigin?: boolean
+    launch?: typeof launchTerminalTab
   }
 ): DispatchIssueResult {
   const homeDir = opts?.homeDir ?? homedir()
@@ -1178,83 +1164,111 @@ export function dispatchIssueToAgent(
     throw new Error(`No local repository directory bound for ${input.repoNameWithOwner}`)
   }
 
-  const wt = ensureIssueWorktree({
-    localRepoPath,
-    repoNameWithOwner: input.repoNameWithOwner,
-    issueNumber: input.issueNumber,
-    worktreesRoot: getWorktreesRoot(homeDir),
-    baseBranch: input.baseBranch
-  })
-
-  const spec =
-    DISPATCH_AGENT_SPECS.find((s) => s.id === input.agentCli) ?? DISPATCH_AGENT_SPECS[0]
-  const resolvedBin = resolveAgentBinary(spec.binary, { homeDir }) ?? spec.binary
-
+  const worktreesRoot = getWorktreesRoot(homeDir)
+  const worktreePath = buildIssueWorktreePath(worktreesRoot, input.repoNameWithOwner, input.issueNumber)
+  mkdirSync(dirname(worktreePath), { recursive: true })
+  const reservationPath = dispatchReservationPath(worktreePath)
   try {
-    syncRailSkill({ homeDir, targetAgentCli: input.agentCli })
+    mkdirSync(reservationPath, { mode: 0o700 })
   } catch {
-    // non-fatal: skill sync must not block issue dispatch
+    throw new Error('Worktree is already reserved for dispatch or its reservation cannot be created')
   }
 
-  const { launcherPath } = writeDispatchArtifacts({
-    dispatchDir: getDispatchDir(homeDir),
-    repoNameWithOwner: input.repoNameWithOwner,
-    issueNumber: input.issueNumber,
-    agentCli: input.agentCli,
-    agentBinaryPath: resolvedBin,
-    worktreePath: wt.worktreePath,
-    branchName: wt.branchName,
-    prompt: input.prompt
-  })
+  const token = randomUUID()
+  const tokenPath = join(reservationPath, token)
+  let tokenCreated = false
+  let handedOff = false
+  try {
+    mkdirSync(tokenPath, { mode: 0o700 })
+    tokenCreated = true
+    if (existsSync(worktreePath) && worktreeOccupancy(worktreePath) !== 'idle') {
+      throw new Error('Worktree is occupied or its occupancy cannot be verified')
+    }
+    const wt = ensureIssueWorktree({
+      localRepoPath,
+      repoNameWithOwner: input.repoNameWithOwner,
+      issueNumber: input.issueNumber,
+      worktreesRoot,
+      baseBranch: input.baseBranch,
+      fetchOrigin: opts?.fetchOrigin
+    })
 
-  let promptCopied = false
-  if (opts?.copyToClipboard) {
+    const spec =
+      DISPATCH_AGENT_SPECS.find((s) => s.id === input.agentCli) ?? DISPATCH_AGENT_SPECS[0]
+    const resolvedBin = resolveAgentBinary(spec.binary, { homeDir }) ?? spec.binary
+
     try {
-      opts.copyToClipboard(input.prompt)
-      promptCopied = true
+      syncRailSkill({ homeDir, targetAgentCli: input.agentCli })
     } catch {
+      // non-fatal: skill sync must not block issue dispatch
+    }
+
+    const { launcherPath } = writeDispatchArtifacts({
+      dispatchDir: getDispatchDir(homeDir),
+      repoNameWithOwner: input.repoNameWithOwner,
+      issueNumber: input.issueNumber,
+      agentCli: input.agentCli,
+      agentBinaryPath: resolvedBin,
+      worktreePath: wt.worktreePath,
+      branchName: wt.branchName,
+      prompt: input.prompt,
+      reservation: opts?.skipLaunch ? undefined : { path: reservationPath, token }
+    })
+
+    let promptCopied = false
+    if (opts?.copyToClipboard) {
+      try {
+        opts.copyToClipboard(input.prompt)
+        promptCopied = true
+      } catch {
+        promptCopied = copyTextViaPbcopy(input.prompt)
+      }
+    } else {
       promptCopied = copyTextViaPbcopy(input.prompt)
     }
-  } else {
-    promptCopied = copyTextViaPbcopy(input.prompt)
-  }
 
-  if (!opts?.skipLaunch) {
-    const command = `/bin/bash ${shellSingleQuote(launcherPath)}`
-    launchTerminalTab({
-      terminalApp: input.terminalApp,
+    const existing = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)
+    const now = new Date().toISOString()
+    const record: IssueWorktreeRecord = {
+      repoNameWithOwner: normalizeRepoKey(input.repoNameWithOwner),
+      issueNumber: input.issueNumber,
+      issueId: input.issueId,
+      localRepoPath,
       worktreePath: wt.worktreePath,
-      command,
-      tabTitle: `#${input.issueNumber} ${spec.label}`,
-      homeDir
-    })
-  }
+      branchName: wt.branchName,
+      agentCli: input.agentCli,
+      terminalApp: input.terminalApp,
+      createdAt: existing?.createdAt ?? now,
+      lastDispatchedAt: now
+    }
+    db.upsertIssueWorktree(record)
+    db.setSetting('preferredAgentCli', input.agentCli)
+    db.setSetting('preferredTerminal', input.terminalApp)
 
-  const existing = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)
-  const now = new Date().toISOString()
-  const record: IssueWorktreeRecord = {
-    repoNameWithOwner: normalizeRepoKey(input.repoNameWithOwner),
-    issueNumber: input.issueNumber,
-    issueId: input.issueId,
-    localRepoPath,
-    worktreePath: wt.worktreePath,
-    branchName: wt.branchName,
-    agentCli: input.agentCli,
-    terminalApp: input.terminalApp,
-    createdAt: existing?.createdAt ?? now,
-    lastDispatchedAt: now
-  }
-  db.upsertIssueWorktree(record)
-  db.setSetting('preferredAgentCli', input.agentCli)
-  db.setSetting('preferredTerminal', input.terminalApp)
+    if (!opts?.skipLaunch) {
+      const command = `/bin/bash ${shellSingleQuote(launcherPath)} ${shellSingleQuote(token)}`
+      const launch = opts?.launch ?? launchTerminalTab
+      launch({
+        terminalApp: input.terminalApp,
+        worktreePath: wt.worktreePath,
+        command,
+        tabTitle: `#${input.issueNumber} ${spec.label}`,
+        homeDir,
+        warpConfigName: `rail-dispatch-${buildRepoWorktreeSlug(input.repoNameWithOwner)}-${input.issueNumber}`
+      })
+      handedOff = true
+    }
 
-  const status = inspectWorktreeStatus(record)
-  return {
-    ok: true,
-    worktree: status,
-    reusedWorktree: wt.reused,
-    promptCopied,
-    launcherPath
+    const status = inspectWorktreeStatus(db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber) ?? record)
+    return {
+      ok: true,
+      worktree: status,
+      reusedWorktree: wt.reused,
+      promptCopied,
+      launcherPath
+    }
+  } finally {
+    if (!handedOff) releaseDispatchReservation(reservationPath, tokenCreated ? tokenPath : undefined)
   }
 }
 

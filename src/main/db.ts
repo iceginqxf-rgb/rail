@@ -98,6 +98,13 @@ export class RailDatabase {
     if (!wtColumns.some((c) => c.name === 'lock_reason')) {
       this.db.run('ALTER TABLE issue_worktrees ADD COLUMN lock_reason TEXT')
     }
+    if (!wtColumns.some((c) => c.name === 'blocker_reason')) {
+      this.db.run('ALTER TABLE issue_worktrees ADD COLUMN blocker_reason TEXT')
+    }
+    const prColumns = this.queryAll<{ name: string }>('PRAGMA table_info(pull_requests)')
+    if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
+      this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
+    }
   }
 
   private createSchema(): void {
@@ -219,6 +226,7 @@ export class RailDatabase {
         last_dispatched_at TEXT NOT NULL,
         locked INTEGER NOT NULL DEFAULT 0,
         lock_reason TEXT,
+        blocker_reason TEXT,
         PRIMARY KEY (repo_name, issue_number)
       );
 
@@ -235,6 +243,7 @@ export class RailDatabase {
         mergeable TEXT NOT NULL DEFAULT 'UNKNOWN',
         merge_state_status TEXT,
         head_ref_name TEXT NOT NULL DEFAULT '',
+        head_ref_oid TEXT,
         base_ref_name TEXT NOT NULL DEFAULT '',
         additions INTEGER NOT NULL DEFAULT 0,
         deletions INTEGER NOT NULL DEFAULT 0,
@@ -1244,6 +1253,14 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
+  setIssueWorktreeBlocker(repoNameWithOwner: string, issueNumber: number, reason: string | null): void {
+    this.db.run(
+      'UPDATE issue_worktrees SET blocker_reason = ? WHERE repo_name = ? AND issue_number = ?',
+      [reason, normalizeRepoKey(repoNameWithOwner), issueNumber]
+    )
+    this.schedulePersist()
+  }
+
   getIssueWorktree(repoNameWithOwner: string, issueNumber: number): IssueWorktreeRecord | null {
     const repoKey = normalizeRepoKey(repoNameWithOwner)
     if (!repoKey) return null
@@ -1260,6 +1277,7 @@ export class RailDatabase {
       last_dispatched_at: string
       locked: number
       lock_reason: string | null
+      blocker_reason: string | null
     }>('SELECT * FROM issue_worktrees WHERE repo_name = ? AND issue_number = ?', [
       repoKey,
       issueNumber
@@ -1277,7 +1295,8 @@ export class RailDatabase {
       createdAt: r.created_at,
       lastDispatchedAt: r.last_dispatched_at,
       locked: r.locked === 1,
-      lockReason: r.lock_reason ?? null
+      lockReason: r.lock_reason ?? null,
+      blockerReason: r.blocker_reason ?? null
     }
   }
 
@@ -1305,6 +1324,7 @@ export class RailDatabase {
       last_dispatched_at: string
       locked: number
       lock_reason: string | null
+      blocker_reason: string | null
     }>('SELECT * FROM issue_worktrees ORDER BY last_dispatched_at DESC')
 
     return rows.map((r) => ({
@@ -1319,7 +1339,8 @@ export class RailDatabase {
       createdAt: r.created_at,
       lastDispatchedAt: r.last_dispatched_at,
       locked: r.locked === 1,
-      lockReason: r.lock_reason ?? null
+      lockReason: r.lock_reason ?? null,
+      blockerReason: r.blocker_reason ?? null
     }))
   }
 
@@ -1342,11 +1363,11 @@ export class RailDatabase {
     this.db.run(
       `INSERT INTO pull_requests(
         id, account_login, repo_name, number, title, body, url, state, is_draft,
-        mergeable, merge_state_status, head_ref_name, base_ref_name,
+        mergeable, merge_state_status, head_ref_name, head_ref_oid, base_ref_name,
         additions, deletions, changed_files, review_decision, checks_state,
         author_login, author_avatar_url, created_at, updated_at, merged_at,
         closing_issues_json, agent_sessions_json
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         account_login = excluded.account_login,
         repo_name = excluded.repo_name,
@@ -1359,6 +1380,7 @@ export class RailDatabase {
         mergeable = excluded.mergeable,
         merge_state_status = excluded.merge_state_status,
         head_ref_name = excluded.head_ref_name,
+        head_ref_oid = excluded.head_ref_oid,
         base_ref_name = excluded.base_ref_name,
         additions = excluded.additions,
         deletions = excluded.deletions,
@@ -1385,6 +1407,7 @@ export class RailDatabase {
         pr.mergeable,
         pr.mergeStateStatus,
         pr.headRefName,
+        pr.headRefOid ?? null,
         pr.baseRefName,
         pr.additions,
         pr.deletions,
@@ -1437,6 +1460,7 @@ export class RailDatabase {
       mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
       merge_state_status: string | null
       head_ref_name: string
+      head_ref_oid: string | null
       base_ref_name: string
       additions: number
       deletions: number
@@ -1480,6 +1504,7 @@ export class RailDatabase {
         mergeable: r.mergeable,
         mergeStateStatus: r.merge_state_status,
         headRefName: r.head_ref_name,
+        headRefOid: r.head_ref_oid,
         baseRefName: r.base_ref_name,
         additions: Number(r.additions) || 0,
         deletions: Number(r.deletions) || 0,

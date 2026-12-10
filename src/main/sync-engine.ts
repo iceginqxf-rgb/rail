@@ -1,5 +1,5 @@
 import { extractAgentSessions } from '../shared/agent-sessions'
-import { isCompletedStatus, normalizeStatusKey } from '../shared/helpers'
+import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
 import {
   computeRateLimitBackoffUntil,
   isRateLimitMessage,
@@ -45,13 +45,14 @@ import {
   GitHubGraphQLError,
   markPullRequestReady,
   mergePullRequest,
+  fetchIssuesClosedByMerge,
   setIssueState,
   updateIssueAssignees,
   updateIssueContent,
   updateProjectItemSingleSelect
 } from './github-graphql'
 import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
-import { syncWorktreeLocksForIssues } from './worktree-dispatch'
+import { cleanupCompletedWorktrees, syncWorktreeLocksForIssues } from './worktree-dispatch'
 
 const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
 
@@ -620,23 +621,33 @@ export class RailSyncEngine {
     activity: IssueActivityPayload | null
     affectedIssueIds: string[]
   }> {
-    const mergeRes = await this.withToken(input.accountLogin, (token) =>
-      mergePullRequest(token, input.pullRequestId, input.mergeMethod)
-    )
+    if (!isPullRequestHeadOid(input.expectedHeadOid)) {
+      throw new Error('Review and confirm a GitHub commit before merging')
+    }
+    let mergeRes
+    try {
+      mergeRes = await this.withToken(input.accountLogin, (token) =>
+        mergePullRequest(token, input.pullRequestId, input.mergeMethod, input.expectedHeadOid)
+      )
+      if (!mergeRes?.merged || mergeRes.state !== 'MERGED' || !mergeRes.mergedAt ||
+          mergeRes.id !== input.pullRequestId || mergeRes.headRefOid !== input.expectedHeadOid) {
+        throw new Error('GitHub has not confirmed this merge. Check the refreshed pull request.')
+      }
+    } catch (error) {
+      await this.syncPullRequests(input.projectId).catch(() => {})
+      throw error
+    }
 
-    const mergedAt = mergeRes.mergedAt ?? new Date().toISOString()
     this.db.updatePullRequestState(input.pullRequestId, {
       state: 'MERGED',
       isDraft: false,
-      mergedAt
+      mergedAt: mergeRes.mergedAt
     })
 
     const cachedPr = this.db.listPullRequests().find((p) => p.id === input.pullRequestId)
-    const targetIssueIds = new Set<string>()
-    if (input.issueId) targetIssueIds.add(input.issueId)
-    for (const ci of cachedPr?.closingIssues ?? []) {
-      targetIssueIds.add(ci.id)
-    }
+    const targetIssueIds = new Set(await this.withToken(input.accountLogin, (token) =>
+      fetchIssuesClosedByMerge(token, mergeRes)
+    ).catch(() => []))
 
     const allProjects = this.db.listProjects()
     const allFields = this.db.listProjectFields()
@@ -662,16 +673,9 @@ export class RailSyncEngine {
             issueId: issue.issueId,
             statusOptionId: doneOpt.id,
             statusName: doneOpt.name
-          })
+          }, { issueAlreadyClosed: true })
         }
       }
-    }
-
-    // Auto-unlock worktrees whose blockers were just merged
-    try {
-      syncWorktreeLocksForIssues(this.db, this.db.listIssues())
-    } catch {
-      // non-fatal
     }
 
     const activity = input.issueId
@@ -756,7 +760,7 @@ export class RailSyncEngine {
 
   // ---- Optimistic Mutations + Outbox ----
 
-  updateIssueStatus(input: UpdateIssueStatusInput): void {
+  updateIssueStatus(input: UpdateIssueStatusInput, opts?: { issueAlreadyClosed?: boolean }): void {
     const issue = this.db.listIssues().find((i) => i.projectItemId === input.projectItemId)
     if (!issue) return
 
@@ -790,7 +794,7 @@ export class RailSyncEngine {
       issueId: input.issueId,
       statusFieldId: project?.statusFieldId ?? null,
       statusOptionId: input.statusOptionId,
-      prevState: issue.state,
+      prevState: opts?.issueAlreadyClosed ? 'CLOSED' : issue.state,
       nextState,
       nextStateReason
     })
@@ -1168,4 +1172,26 @@ export class RailSyncEngine {
       }
     }
   }
+}
+
+
+export async function mergePullRequestAndCleanup(
+  engine: RailSyncEngine,
+  db: RailDatabase,
+  input: MergePullRequestInput,
+  homeDir?: string
+): Promise<{ activity: IssueActivityPayload | null; cleanedNumbers: number[] }> {
+  const { activity, affectedIssueIds } = await engine.mergePullRequest(input)
+  const cleanedNumbers = new Set<number>()
+  if (db.getAppSettings().autoCleanupWorktrees) {
+    for (const targetIssueId of affectedIssueIds) {
+      try {
+        const result = cleanupCompletedWorktrees(db, { targetIssueId, homeDir })
+        for (const number of result.removedNumbers) cleanedNumbers.add(number)
+      } catch {
+        // Cleanup errors cannot change the result of a confirmed merge.
+      }
+    }
+  }
+  return { activity, cleanedNumbers: [...cleanedNumbers] }
 }

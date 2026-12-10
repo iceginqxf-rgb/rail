@@ -1115,8 +1115,9 @@ export function SettingsModal({
                         const wtError = wtErrorByKey[key]
                         const busy = wtBusyKey === key
                         const completed = isWtCompleted(wt)
-                        const isLocked = Boolean(status?.locked ?? wt.locked)
-                        const lockReason = status?.lockReason ?? wt.lockReason ?? null
+                        const isLocked = Boolean(status?.locked ?? (wt.locked || wt.blockerReason))
+                        const isManuallyLocked = Boolean(status?.manualLocked ?? wt.locked)
+                        const lockReason = status?.lockReason ?? wt.lockReason ?? wt.blockerReason ?? null
                         const forceReasonsText = (() => {
                           if (!forcePrompt) return ''
                           const parts: string[] = []
@@ -1156,7 +1157,7 @@ export function SettingsModal({
                                     <span>{t('drawer.worktreeLocked')}</span>
                                   </span>
                                 )}
-                                {status && status.aheadCount > 0 && (
+                                {status && (status.aheadCount ?? 0) > 0 && (
                                   <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-sky-500/12 text-sky-600 dark:text-sky-400 tabular-nums">
                                     ↑{status.aheadCount}
                                   </span>
@@ -1230,8 +1231,8 @@ export function SettingsModal({
                                   void setWorktreeLock({
                                     repoNameWithOwner: wt.repoNameWithOwner,
                                     issueNumber: wt.issueNumber,
-                                    locked: !isLocked,
-                                    reason: !isLocked ? 'manual' : null
+                                    locked: !isManuallyLocked,
+                                    reason: !isManuallyLocked ? 'manual' : null
                                   })
                                     .then(() => {
                                       setWtForceByKey((prev) => {
@@ -1240,7 +1241,7 @@ export function SettingsModal({
                                         return next
                                       })
                                       showToast(
-                                        !isLocked
+                                        !isManuallyLocked
                                           ? t('toast.worktreeLocked', { number: wt.issueNumber })
                                           : t('toast.worktreeUnlocked', { number: wt.issueNumber })
                                       )
@@ -1255,13 +1256,13 @@ export function SettingsModal({
                                 }}
                                 className="inline-flex items-center gap-1 h-[24px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
                               >
-                                {isLocked ? (
+                                {isManuallyLocked ? (
                                   <Unlock className="w-3 h-3" />
                                 ) : (
                                   <Lock className="w-3 h-3" />
                                 )}
                                 <span>
-                                  {isLocked
+                                  {isManuallyLocked
                                     ? t('drawer.unfreezeWorktree')
                                     : t('drawer.freezeWorktree')}
                                 </span>

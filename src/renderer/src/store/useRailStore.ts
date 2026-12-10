@@ -1,3 +1,4 @@
+import { isPullRequestHeadOid } from '../../../shared/helpers'
 import { create } from 'zustand'
 import { makeWorktreeKey } from '../../../shared/agent-dispatch'
 import type {
@@ -661,7 +662,10 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   mergePullRequest: async (input) => {
-    const res = await window.rail.mergePullRequest(input)
+    const res = await window.rail.mergePullRequest(input).catch(async (error) => {
+      if (input.issueId) await get().loadComments(input.accountLogin, input.issueId)
+      throw error
+    })
     get().setSnapshot(res.snapshot)
     const activity = res.activity
     const issueId = input.issueId
@@ -688,6 +692,8 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   mergePrFromList: async (pr, mergeMethod) => {
+    const expectedHeadOid = pr.headRefOid
+    if (!isPullRequestHeadOid(expectedHeadOid)) return
     const firstIssueId = pr.closingIssues[0]?.id ?? null
     const matchingIssue = firstIssueId
       ? get().snapshot?.issues.find((i) => i.issueId === firstIssueId)
@@ -697,6 +703,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       projectId: matchingIssue?.projectId ?? null,
       issueId: firstIssueId,
       pullRequestId: pr.id,
+      expectedHeadOid,
       mergeMethod
     })
     get().setSnapshot(res.snapshot)

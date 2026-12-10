@@ -129,7 +129,7 @@ export function DispatchAgentModal({
     return {
       reused: true,
       behindCount: preflight?.behindCount,
-      aheadCount: preflight?.aheadCount,
+      aheadCount: preflight?.aheadCount ?? undefined,
       dirtyCount: preflight?.dirtyCount,
       baseRef: preflight?.baseRef
     }
@@ -610,10 +610,10 @@ export function DispatchAgentModal({
                     {preflightLoading && (
                       <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)]" />
                     )}
-                    {(preflight?.locked ?? existingWorktree.locked) && (
+                    {(preflight?.locked ?? (existingWorktree.locked || existingWorktree.blockerReason)) && (
                       <span
                         className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-amber-500/12 text-amber-600 dark:text-amber-400"
-                        title={(preflight?.lockReason ?? existingWorktree.lockReason) ?? undefined}
+                        title={(preflight?.lockReason ?? existingWorktree.lockReason ?? existingWorktree.blockerReason) ?? undefined}
                       >
                         <Lock className="w-2.5 h-2.5" />
                         <span>{t('drawer.worktreeLocked')}</span>
@@ -624,7 +624,7 @@ export function DispatchAgentModal({
                         {t('drawer.worktreeDirty', { count: preflight.dirtyCount })}
                       </span>
                     )}
-                    {preflight && preflight.aheadCount > 0 && (
+                    {preflight && (preflight.aheadCount ?? 0) > 0 && (
                       <span className="px-1.5 py-[1px] rounded-full text-[10px] font-medium bg-sky-500/12 text-sky-600 dark:text-sky-400 tabular-nums">
                         ↑{preflight.aheadCount}
                       </span>

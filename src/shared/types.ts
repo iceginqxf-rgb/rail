@@ -157,17 +157,19 @@ export interface IssueWorktreeRecord {
   lastDispatchedAt: string
   locked?: boolean
   lockReason?: string | null
+  blockerReason?: string | null
 }
 
 export interface WorktreeRuntimeStatus extends IssueWorktreeRecord {
   exists: boolean
   dirtyCount: number
-  aheadCount: number
+  aheadCount: number | null
   behindCount: number
   baseRef: string | null
   currentBranch: string | null
   locked: boolean
   lockReason: string | null
+  manualLocked: boolean
 }
 
 export interface WorktreeLockInput {
@@ -182,7 +184,7 @@ export interface WorktreePreflightResult {
   branchName: string | null
   baseRef: string | null
   dirtyCount: number
-  aheadCount: number
+  aheadCount: number | null
   behindCount: number
   locked: boolean
   lockReason: string | null
@@ -356,6 +358,7 @@ export interface RailLinkedPR {
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
   mergeStateStatus: string | null
   headRefName: string
+  headRefOid?: string | null
   baseRefName: string
   additions: number
   deletions: number
@@ -392,6 +395,7 @@ export interface MergePullRequestInput {
   issueId?: string | null
   pullRequestId: string
   mergeMethod: PullRequestMergeMethod
+  expectedHeadOid: string
 }
 
 export interface MarkPullRequestReadyInput {

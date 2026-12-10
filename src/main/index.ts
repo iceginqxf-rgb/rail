@@ -28,15 +28,14 @@ import type {
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
 import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
-import { RailSyncEngine } from './sync-engine'
+import { mergePullRequestAndCleanup, RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
 import {
   cleanupCompletedWorktrees,
-  cleanupIssueWorktree,
-  DEFAULT_AUTO_CLEANUP_GRACE_MS,
   detectDispatchEnvironment,
   dispatchIssueToAgent,
   inspectWorktreeStatus,
+  removeRecordedIssueWorktree,
   installAgentCli,
   launchTerminalTab,
   preflightIssueWorktree,
@@ -48,9 +47,6 @@ let mainWindow: BrowserWindow | null = null
 let db: RailDatabase
 let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
-let autoGcInProgress = false
-let lastAutoGcAt = 0
-const AUTO_GC_THROTTLE_MS = 60_000
 
 function notifyWorktreesAutoCleaned(numbers: number[]): void {
   if (numbers.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
@@ -140,21 +136,10 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:merge-pr', async (_e, input: MergePullRequestInput) => {
-    const { activity, affectedIssueIds } = await syncEngine.mergePullRequest(input)
-    try {
-      if (db.getAppSettings().autoCleanupWorktrees) {
-        const cleanedNumbers: number[] = []
-        for (const targetIssueId of affectedIssueIds) {
-          const gc = cleanupCompletedWorktrees(db, { targetIssueId, minAgeMs: 0 })
-          cleanedNumbers.push(...gc.removedNumbers)
-        }
-        if (cleanedNumbers.length > 0) {
-          syncEngine.notifyAppearanceChanged()
-          notifyWorktreesAutoCleaned(Array.from(new Set(cleanedNumbers)))
-        }
-      }
-    } catch {
-      // non-fatal: merge already succeeded
+    const { activity, cleanedNumbers } = await mergePullRequestAndCleanup(syncEngine, db, input)
+    if (cleanedNumbers.length > 0) {
+      syncEngine.notifyAppearanceChanged()
+      notifyWorktreesAutoCleaned(cleanedNumbers)
     }
     return { activity, snapshot: syncEngine.getSnapshot() }
   })
@@ -477,20 +462,8 @@ function registerIpc(): void {
   )
 
   ipcMain.handle('rail:remove-worktree', (_e, input: RemoveWorktreeInput) => {
-    const record = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)
-    if (!record) {
-      return {
-        result: { removed: false, error: 'Worktree record not found' },
-        snapshot: syncEngine.getSnapshot()
-      }
-    }
-    const result = cleanupIssueWorktree({
-      record,
-      force: input.force,
-      deleteBranch: input.deleteBranch
-    })
+    const result = removeRecordedIssueWorktree(db, input)
     if (result.removed) {
-      db.removeIssueWorktree(input.repoNameWithOwner, input.issueNumber)
       syncEngine.notifyAppearanceChanged()
     }
     return { result, snapshot: syncEngine.getSnapshot() }
@@ -545,31 +518,6 @@ void app.whenReady().then(async () => {
   syncEngine.onSnapshot((snapshot) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('rail:sync-updated', snapshot)
-    }
-    if (
-      !snapshot.syncStatus.syncing &&
-      snapshot.settings.autoCleanupWorktrees &&
-      snapshot.worktrees.length > 0 &&
-      !autoGcInProgress &&
-      Date.now() - lastAutoGcAt >= AUTO_GC_THROTTLE_MS
-    ) {
-      autoGcInProgress = true
-      lastAutoGcAt = Date.now()
-      setTimeout(() => {
-        try {
-          const gc = cleanupCompletedWorktrees(db, {
-            minAgeMs: DEFAULT_AUTO_CLEANUP_GRACE_MS
-          })
-          if (gc.removedCount > 0) {
-            syncEngine.notifyAppearanceChanged()
-            notifyWorktreesAutoCleaned(gc.removedNumbers)
-          }
-        } catch {
-          // non-fatal background GC
-        } finally {
-          autoGcInProgress = false
-        }
-      }, 0)
     }
   })
 

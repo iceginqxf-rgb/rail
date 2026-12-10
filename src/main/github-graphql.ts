@@ -42,11 +42,12 @@ export class GitHubGraphQLError extends Error {
 async function graphqlRequest<T>(
   token: string,
   query: string,
-  variables: Record<string, unknown> = {}
+  variables: Record<string, unknown> = {},
+  maxAttempts = 2
 ): Promise<T> {
   let lastError: unknown = null
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       const res = await fetch(GITHUB_GRAPHQL_URL, {
         method: 'POST',
@@ -64,7 +65,7 @@ async function graphqlRequest<T>(
       const rateLimitResetAt = Number.isFinite(parsedReset) ? parsedReset : null
 
       if (!res.ok) {
-        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < maxAttempts) {
           await new Promise((r) => setTimeout(r, 600))
           continue
         }
@@ -97,7 +98,7 @@ async function graphqlRequest<T>(
       lastError = err
       const msg = err instanceof Error ? err.message : String(err)
       const isTransient =
-        attempt === 0 &&
+        attempt + 1 < maxAttempts &&
         !(err instanceof GitHubGraphQLError) &&
         (/ECONNRESET|ETIMEDOUT|fetch failed|network|socket/i.test(msg) || true)
       if (isTransient) {
@@ -598,6 +599,7 @@ interface RawTimelineNode {
     mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
     mergeStateStatus?: string | null
     headRefName?: string
+    headRefOid?: string
     baseRefName?: string
     additions?: number
     deletions?: number
@@ -959,6 +961,7 @@ export async function fetchIssueDetails(
                       mergeable
                       mergeStateStatus
                       headRefName
+                      headRefOid
                       baseRefName
                       additions
                       deletions
@@ -990,6 +993,7 @@ export async function fetchIssueDetails(
                       state
                       isDraft
                       headRefName
+                      headRefOid
                       baseRefName
                       additions
                       deletions
@@ -1121,6 +1125,7 @@ export async function fetchIssueDetails(
           mergeable: src.mergeable ?? 'UNKNOWN',
           mergeStateStatus: src.mergeStateStatus ?? null,
           headRefName: src.headRefName ?? '',
+          headRefOid: src.headRefOid ?? null,
           baseRefName: src.baseRefName ?? '',
           additions: src.additions ?? 0,
           deletions: src.deletions ?? 0,
@@ -1645,31 +1650,98 @@ export async function addIssueComment(
   }
 }
 
+interface PullRequestMergeReceipt {
+  id: string
+  state: string
+  merged: boolean
+  mergedAt: string | null
+  headRefOid: string
+}
+
 export async function mergePullRequest(
   token: string,
   pullRequestId: string,
-  mergeMethod: PullRequestMergeMethod
-): Promise<{ state: string; mergedAt: string | null }> {
+  mergeMethod: PullRequestMergeMethod,
+  expectedHeadOid: string
+): Promise<PullRequestMergeReceipt | null> {
   const data = await graphqlRequest<{
-    mergePullRequest: {
-      pullRequest: {
-        state: string
-        mergedAt: string | null
-      }
-    }
+    mergePullRequest: { pullRequest: PullRequestMergeReceipt | null } | null
   }>(
     token,
-    `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
-      mergePullRequest(input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }) {
-        pullRequest {
-          state
-          mergedAt
-        }
+    `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!, $expectedHeadOid: GitObjectID!) {
+      mergePullRequest(input: {
+        pullRequestId: $pullRequestId, mergeMethod: $mergeMethod, expectedHeadOid: $expectedHeadOid
+      }) {
+        pullRequest { id state merged mergedAt headRefOid }
       }
     }`,
-    { pullRequestId, mergeMethod }
+    { pullRequestId, mergeMethod, expectedHeadOid },
+    1
   )
-  return data.mergePullRequest.pullRequest
+  return data.mergePullRequest?.pullRequest ?? null
+}
+
+export async function fetchIssuesClosedByMerge(
+  token: string,
+  expected: PullRequestMergeReceipt
+): Promise<string[]> {
+  const data = await graphqlRequest<{
+    node?: (PullRequestMergeReceipt & {
+      baseRefName?: string
+      repository?: { id: string; defaultBranchRef?: { name: string } | null }
+      mergeCommit?: { oid: string } | null
+      closingIssuesReferences?: { nodes?: Array<{
+        id: string
+        state: string
+        closedAt: string | null
+        timelineItems?: { nodes?: Array<{
+          createdAt: string
+          closer?: { id?: string; oid?: string; repository?: { id: string } } | null
+        } | null> }
+      } | null> }
+    }) | null
+  }>(token, `query($pullRequestId: ID!) {
+    node(id: $pullRequestId) {
+      ... on PullRequest {
+        id state merged mergedAt headRefOid baseRefName
+        repository { id defaultBranchRef { name } }
+        mergeCommit { oid }
+        closingIssuesReferences(first: 15) {
+          nodes {
+            id state closedAt
+            timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+              nodes {
+                ... on ClosedEvent {
+                  createdAt
+                  closer {
+                    ... on PullRequest { id }
+                    ... on Commit { oid repository { id } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }`, { pullRequestId: expected.id })
+
+  const pr = data.node
+  const defaultBranch = pr?.repository?.defaultBranchRef?.name
+  if (!pr?.merged || pr.state !== 'MERGED' || pr.id !== expected.id ||
+      pr.mergedAt !== expected.mergedAt || pr.headRefOid !== expected.headRefOid ||
+      !defaultBranch || pr.baseRefName !== defaultBranch) return []
+
+  return (pr.closingIssuesReferences?.nodes ?? []).flatMap((issue) => {
+    const event = issue?.timelineItems?.nodes?.[0]
+    const closer = event?.closer
+    if (!issue?.id || issue.state !== 'CLOSED' || !issue.closedAt ||
+        event?.createdAt !== issue.closedAt || !closer) return []
+    const closedByMerge = closer.id === pr.id ||
+      (pr.mergeCommit?.oid && closer.oid === pr.mergeCommit.oid &&
+        closer.repository?.id === pr.repository?.id)
+    return closedByMerge ? [issue.id] : []
+  })
 }
 
 export async function markPullRequestReady(token: string, pullRequestId: string): Promise<void> {
@@ -1710,6 +1782,7 @@ export async function fetchRepoPullRequests(
           mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
           mergeStateStatus?: string | null
           headRefName: string
+          headRefOid?: string
           baseRefName: string
           additions: number
           deletions: number
@@ -1765,6 +1838,7 @@ export async function fetchRepoPullRequests(
             mergeable
             mergeStateStatus
             headRefName
+            headRefOid
             baseRefName
             additions
             deletions
@@ -1860,6 +1934,7 @@ export async function fetchRepoPullRequests(
       mergeable: pr.mergeable ?? 'UNKNOWN',
       mergeStateStatus: pr.mergeStateStatus ?? null,
       headRefName: pr.headRefName ?? '',
+      headRefOid: pr.headRefOid ?? null,
       baseRefName: pr.baseRefName ?? '',
       additions: Number(pr.additions) || 0,
       deletions: Number(pr.deletions) || 0,

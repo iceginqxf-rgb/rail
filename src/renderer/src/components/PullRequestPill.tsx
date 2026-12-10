@@ -12,7 +12,7 @@ import {
   Loader2,
   XCircle
 } from 'lucide-react'
-import { resolvePrLinkedIssues } from '../../../shared/helpers'
+import { isPullRequestHeadOid, resolvePrLinkedIssues } from '../../../shared/helpers'
 import type {
   PullRequestMergeMethod,
   RailIssue,
@@ -304,6 +304,9 @@ export function PullRequestPill({
   }
 
   const handleMerge = async (pr: RailPullRequest, method: PullRequestMergeMethod) => {
+    const { headRefOid } = pr
+    if (!isPullRequestHeadOid(headRefOid) ||
+        !window.confirm(t('drawer.confirmReviewedHead', { number: pr.number, oid: headRefOid }))) return
     setMethodMenuPrId(null)
     setBusyPrId(pr.id)
     setErrorByPrId((prev) => {
@@ -474,7 +477,7 @@ export function PullRequestPill({
                         <div className="relative inline-flex items-center">
                           <button
                             type="button"
-                            disabled={busy || hasConflict}
+                            disabled={busy || hasConflict || !isPullRequestHeadOid(pr.headRefOid)}
                             onClick={() => void handleMerge(pr, method)}
                             className="inline-flex items-center gap-1 h-[24px] pl-2.5 pr-2 rounded-l-[6px] bg-[#2EA043] hover:bg-[#3FB950] text-white text-[length:var(--fs-xs)] font-semibold disabled:opacity-45 transition-colors"
                             title={
@@ -488,7 +491,7 @@ export function PullRequestPill({
                           </button>
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || !isPullRequestHeadOid(pr.headRefOid)}
                             onClick={() =>
                               setMethodMenuPrId((cur) => (cur === pr.id ? null : pr.id))
                             }

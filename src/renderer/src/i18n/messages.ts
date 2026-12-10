@@ -663,8 +663,8 @@ export const MESSAGES = {
     en: 'Frozen worktree for #{number} (protected from removal)'
   },
   'toast.worktreeUnlocked': {
-    zh: '已解冻 #{number} 的 Worktree',
-    en: 'Unfrozen worktree for #{number}'
+    zh: '已取消 #{number} 的手动冻结',
+    en: 'Cleared the manual hold on worktree #{number}'
   },
   'toast.worktreesAutoCleaned': {
     zh: '已自动清理 {count} 个已完结的干净 Worktree（{issues}）',
@@ -824,6 +824,11 @@ export const MESSAGES = {
   'drawer.confirmForceHint': {
     zh: '此工作树有本地改动或未合入的提交。强制清理会丢弃未提交的改动。',
     en: 'This worktree has local changes or unmerged commits. Force cleanup discards uncommitted changes.'
+  },
+  'drawer.worktreeLockPending': { zh: '等待 Git 冻结', en: 'Git lock pending' },
+  'dispatch.dependenciesUnavailable': {
+    zh: '本地同步中缺少完整的依赖状态。请刷新项目后再派发。',
+    en: 'The local sync is missing dependency state. Refresh the project before dispatch.'
   },
   'drawer.worktreeLocked': { zh: '已冻结', en: 'Frozen' },
   'drawer.freezeWorktree': { zh: '冻结保护', en: 'Freeze' },

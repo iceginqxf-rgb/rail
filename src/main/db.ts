@@ -101,6 +101,9 @@ export class RailDatabase {
     if (!wtColumns.some((c) => c.name === 'blocker_reason')) {
       this.db.run('ALTER TABLE issue_worktrees ADD COLUMN blocker_reason TEXT')
     }
+    if (!wtColumns.some((c) => c.name === 'native_lock_token')) {
+      this.db.run('ALTER TABLE issue_worktrees ADD COLUMN native_lock_token TEXT')
+    }
     const prColumns = this.queryAll<{ name: string }>('PRAGMA table_info(pull_requests)')
     if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
@@ -227,6 +230,7 @@ export class RailDatabase {
         locked INTEGER NOT NULL DEFAULT 0,
         lock_reason TEXT,
         blocker_reason TEXT,
+        native_lock_token TEXT,
         PRIMARY KEY (repo_name, issue_number)
       );
 
@@ -1261,6 +1265,14 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
+  setIssueWorktreeNativeLockToken(record: IssueWorktreeRecord, token: string | null): void {
+    this.db.run(
+      'UPDATE issue_worktrees SET native_lock_token = ? WHERE repo_name = ? AND issue_number = ?',
+      [token, normalizeRepoKey(record.repoNameWithOwner), record.issueNumber]
+    )
+    this.schedulePersist()
+  }
+
   getIssueWorktree(repoNameWithOwner: string, issueNumber: number): IssueWorktreeRecord | null {
     const repoKey = normalizeRepoKey(repoNameWithOwner)
     if (!repoKey) return null
@@ -1278,6 +1290,7 @@ export class RailDatabase {
       locked: number
       lock_reason: string | null
       blocker_reason: string | null
+      native_lock_token: string | null
     }>('SELECT * FROM issue_worktrees WHERE repo_name = ? AND issue_number = ?', [
       repoKey,
       issueNumber
@@ -1296,7 +1309,8 @@ export class RailDatabase {
       lastDispatchedAt: r.last_dispatched_at,
       locked: r.locked === 1,
       lockReason: r.lock_reason ?? null,
-      blockerReason: r.blocker_reason ?? null
+      blockerReason: r.blocker_reason ?? null,
+      nativeLockToken: r.native_lock_token ?? null
     }
   }
 
@@ -1325,6 +1339,7 @@ export class RailDatabase {
       locked: number
       lock_reason: string | null
       blocker_reason: string | null
+      native_lock_token: string | null
     }>('SELECT * FROM issue_worktrees ORDER BY last_dispatched_at DESC')
 
     return rows.map((r) => ({
@@ -1340,7 +1355,8 @@ export class RailDatabase {
       lastDispatchedAt: r.last_dispatched_at,
       locked: r.locked === 1,
       lockReason: r.lock_reason ?? null,
-      blockerReason: r.blocker_reason ?? null
+      blockerReason: r.blocker_reason ?? null,
+      nativeLockToken: r.native_lock_token ?? null
     }))
   }
 

@@ -27,7 +27,7 @@ import {
   normalizeRepoKey,
   type DispatchResumeContext
 } from '../../../shared/agent-dispatch'
-import { getOpenBlockers, parseCachedAgentSessions } from '../../../shared/helpers'
+import { confirmedDispatchBlockers, getDispatchBlockers, parseCachedAgentSessions } from '../../../shared/helpers'
 import type {
   DispatchAgentCliId,
   DispatchAgentCliInfo,
@@ -75,7 +75,10 @@ export function DispatchAgentModal({
   const [installError, setInstallError] = useState<string | null>(null)
   const [refreshingEnv, setRefreshingEnv] = useState(false)
   const [copiedInstallCmd, setCopiedInstallCmd] = useState(false)
-  const [overrideBlockerGuard, setOverrideBlockerGuard] = useState(false)
+  const [blockerConfirmation, setBlockerConfirmation] = useState<{
+    issueId: string
+    blockerIds: string[]
+  } | null>(null)
   const [preflight, setPreflight] = useState<WorktreePreflightResult | null>(null)
   const [preflightLoading, setPreflightLoading] = useState(false)
   const initializedForItemRef = useRef<string | null>(null)
@@ -101,10 +104,16 @@ export function DispatchAgentModal({
         ? `~/.rail/worktrees/${buildIssueBranchName(issue.number)}`
         : '')
 
-  const openBlockers = useMemo(
-    () => (issue ? getOpenBlockers(issue, snapshot?.issues ?? []) : []),
+  const syncedBlockers = useMemo(
+    () => (issue ? getDispatchBlockers(snapshot?.issues ?? [], issue.issueId) : null),
     [issue, snapshot?.issues]
   )
+  const openBlockers = syncedBlockers ?? []
+  const confirmedBlockerIds = blockerConfirmation?.issueId === issue?.issueId
+    ? blockerConfirmation?.blockerIds
+    : undefined
+  const overrideBlockerGuard = openBlockers.length > 0 &&
+    confirmedDispatchBlockers(openBlockers, confirmedBlockerIds)
   const firstOpenBlocker = openBlockers[0] ?? null
   const firstMatchedBlockerIssue = useMemo(() => {
     if (!firstOpenBlocker || !snapshot) return null
@@ -143,7 +152,7 @@ export function DispatchAgentModal({
       setInstallingAgentId(null)
       setInstallError(null)
       setCopiedInstallCmd(false)
-      setOverrideBlockerGuard(false)
+      setBlockerConfirmation(null)
       setPreflight(null)
       setPreflightLoading(false)
       return
@@ -159,7 +168,7 @@ export function DispatchAgentModal({
     setInstallingAgentId(null)
     setInstallError(null)
     setCopiedInstallCmd(false)
-    setOverrideBlockerGuard(false)
+    setBlockerConfirmation(null)
     setPreflight(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issue?.projectItemId])
@@ -357,6 +366,7 @@ export function DispatchAgentModal({
     issue.number > 0 &&
     Boolean(boundLocalPath) &&
     prompt.trim().length > 0 &&
+    syncedBlockers !== null &&
     !blockedByDependency &&
     !submitting
 
@@ -374,7 +384,8 @@ export function DispatchAgentModal({
         issueUrl: issue.url,
         agentCli,
         terminalApp,
-        prompt: prompt.trim()
+        prompt: prompt.trim(),
+        confirmedBlockerIds: overrideBlockerGuard ? confirmedBlockerIds : undefined
       })
       if (res.ok) {
         closeDispatchModal()
@@ -523,12 +534,20 @@ export function DispatchAgentModal({
                 <input
                   type="checkbox"
                   checked={overrideBlockerGuard}
-                  onChange={(e) => setOverrideBlockerGuard(e.target.checked)}
+                  onChange={(e) => setBlockerConfirmation(e.target.checked
+                    ? { issueId: issue.issueId, blockerIds: openBlockers.map((blocker) => blocker.id) }
+                    : null)}
                   className="accent-[var(--accent)] w-3.5 h-3.5"
                 />
                 <span>{t('dispatch.blockerOverrideLabel')}</span>
               </label>
             </div>
+          )}
+
+          {syncedBlockers === null && (
+            <p className="text-[length:var(--fs-xs)] text-amber-700 dark:text-amber-300">
+              {t('dispatch.dependenciesUnavailable')}
+            </p>
           )}
 
           {/* 1. Local Repo Binding */}
@@ -616,7 +635,7 @@ export function DispatchAgentModal({
                         title={(preflight?.lockReason ?? existingWorktree.lockReason ?? existingWorktree.blockerReason) ?? undefined}
                       >
                         <Lock className="w-2.5 h-2.5" />
-                        <span>{t('drawer.worktreeLocked')}</span>
+                        <span>{t(preflight?.nativeLocked ? 'drawer.worktreeLocked' : 'drawer.worktreeLockPending')}</span>
                       </span>
                     )}
                     {preflight && preflight.dirtyCount > 0 && (

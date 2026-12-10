@@ -158,6 +158,7 @@ export interface IssueWorktreeRecord {
   locked?: boolean
   lockReason?: string | null
   blockerReason?: string | null
+  nativeLockToken?: string | null
 }
 
 export interface WorktreeRuntimeStatus extends IssueWorktreeRecord {
@@ -170,6 +171,7 @@ export interface WorktreeRuntimeStatus extends IssueWorktreeRecord {
   locked: boolean
   lockReason: string | null
   manualLocked: boolean
+  nativeLocked: boolean
 }
 
 export interface WorktreeLockInput {
@@ -187,6 +189,7 @@ export interface WorktreePreflightResult {
   aheadCount: number | null
   behindCount: number
   locked: boolean
+  nativeLocked: boolean
   lockReason: string | null
   runningSessionsCount: number
 }
@@ -201,6 +204,7 @@ export interface DispatchIssueInput {
   terminalApp: DispatchTerminalId
   prompt: string
   baseBranch?: string | null
+  confirmedBlockerIds?: string[]
 }
 
 export interface DispatchIssueResult {

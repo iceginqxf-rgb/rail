@@ -111,6 +111,43 @@ export function parseBlockedBy(issue: Pick<RailIssue, 'blockedByJson'>): IssueBl
   }
 }
 
+// These states come from the issue's synced dependency list. Local project
+// status changes and optimistic edits do not prove that a blocker has closed.
+export function getSyncedOpenBlockers(issue: Pick<RailIssue, 'blockedByJson'>): IssueBlockerRef[] | null {
+  try {
+    const refs: unknown = JSON.parse(issue.blockedByJson ?? 'null')
+    if (!Array.isArray(refs) || !refs.every((ref) => ref && typeof ref.id === 'string' &&
+        typeof ref.number === 'number' && (ref.state === 'OPEN' || ref.state === 'CLOSED'))) {
+      return null
+    }
+    return refs.filter((ref) => ref.state === 'OPEN')
+  } catch {
+    return null
+  }
+}
+
+export function getDispatchBlockers(issues: RailIssue[], issueId: string): IssueBlockerRef[] | null {
+  const copies = issues.filter((issue) => issue.issueId === issueId)
+  const blockers = new Map<string, IssueBlockerRef>()
+  if (!copies.length) return null
+  for (const issue of copies) {
+    const open = getSyncedOpenBlockers(issue)
+    if (open === null) return null
+    for (const blocker of open) blockers.set(blocker.id, blocker)
+  }
+  return [...blockers.values()]
+}
+
+export function confirmedDispatchBlockers(
+  openBlockers: IssueBlockerRef[],
+  confirmedIds: string[] | undefined
+): boolean {
+  if (!Array.isArray(confirmedIds)) return false
+  const openIds = new Set(openBlockers.map((blocker) => blocker.id))
+  const confirmed = new Set(confirmedIds)
+  return openIds.size === confirmed.size && [...openIds].every((id) => confirmed.has(id))
+}
+
 export function getOpenBlockers(
   issue: Pick<RailIssue, 'blockedByJson'>,
   allIssues?: RailIssue[]

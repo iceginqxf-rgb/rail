@@ -31,7 +31,9 @@ import {
   shellSingleQuote
 } from '../shared/agent-dispatch'
 import {
-  getOpenBlockers,
+  confirmedDispatchBlockers,
+  getDispatchBlockers,
+  getSyncedOpenBlockers,
   isCompletedStatus,
   parseCachedAgentSessions
 } from '../shared/helpers'
@@ -43,11 +45,13 @@ import type {
   DispatchTerminalId,
   InstallAgentCliInput,
   InstallAgentCliResult,
+  IssueBlockerRef,
   IssueWorktreeRecord,
   LocalRepoValidation,
   RailIssue,
   RemoveWorktreeInput,
   RemoveWorktreeResult,
+  WorktreeLockInput,
   WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../shared/types'
@@ -477,26 +481,17 @@ function normFsPath(p: string): string {
   return resolve(p)
 }
 
-function getWorktreeLockMap(repoRoot: string): Map<string, string | null> {
-  const map = new Map<string, string | null>()
-  const res = runGit(repoRoot, ['worktree', 'list', '--porcelain'])
-  if (!res.ok || !res.stdout) return map
+function readWorktreeEntry(record: IssueWorktreeRecord): string[] | undefined {
+  const list = runGit(record.localRepoPath, ['worktree', 'list', '--porcelain', '-z'])
+  const canonicalPath = normFsPath(record.worktreePath)
+  return list.ok ? list.stdout.split('\0\0').map((item) => item.split('\0')).find(
+    ([path]) => path.startsWith('worktree ') && normFsPath(path.slice(9)) === canonicalPath
+  ) : undefined
+}
 
-  let currentPath: string | null = null
-  for (const rawLine of res.stdout.split('\n')) {
-    const line = rawLine.trimEnd()
-    if (!line.trim()) {
-      currentPath = null
-      continue
-    }
-    if (line.startsWith('worktree ')) {
-      currentPath = normFsPath(line.slice('worktree '.length).trim())
-    } else if ((line === 'locked' || line.startsWith('locked ')) && currentPath) {
-      const reason = line === 'locked' ? null : line.slice('locked '.length).trim() || null
-      map.set(currentPath, reason)
-    }
-  }
-  return map
+function readNativeLock(entry: string[]): { locked: boolean; reason: string | null } {
+  const field = entry.find((value) => value === 'locked' || value.startsWith('locked '))
+  return { locked: field !== undefined, reason: field?.slice(7) || null }
 }
 
 function computeAheadBehind(
@@ -520,53 +515,61 @@ function computeAheadBehind(
   }
 }
 
-export function setWorktreeLockState(
+function reconcileNativeWorktreeLock(
+  db: RailDatabase,
   record: IssueWorktreeRecord,
-  locked: boolean,
-  reason?: string | null
-): { ok: boolean; locked: boolean; lockReason: string | null; error?: string } {
-  const cleanReason = locked ? reason?.trim() || null : null
-  if (!existsSync(record.worktreePath) || !existsSync(record.localRepoPath)) {
-    return { ok: true, locked, lockReason: cleanReason }
+  held: boolean
+): { ok: true; changed: boolean } | { ok: false; error: string } {
+  const entry = readWorktreeEntry(record)
+  const invalid = verifyRegisteredWorktree(record, entry)
+  if (invalid || !entry) {
+    return { ok: false, error: invalid?.error ?? 'Git could not verify the registered worktree' }
   }
 
-  const lockMap = getWorktreeLockMap(record.localRepoPath)
-  const normWt = normFsPath(record.worktreePath)
-  const currentlyLocked = lockMap.has(normWt)
-
-  if (locked) {
-    if (currentlyLocked) {
-      return { ok: true, locked: true, lockReason: lockMap.get(normWt) ?? null }
+  const native = readNativeLock(entry)
+  if (held && native.locked) {
+    // External and legacy locks already protect the directory. Only an exact
+    // token persisted by Rail gives us permission to unlock a native lock.
+    if (record.nativeLockToken && native.reason !== record.nativeLockToken) {
+      db.setIssueWorktreeNativeLockToken(record, null)
     }
-    const args = ['worktree', 'lock']
-    if (cleanReason) {
-      args.push('--reason', cleanReason)
-    }
-    args.push(record.worktreePath)
-    const res = runGit(record.localRepoPath, args)
-    if (!res.ok) {
-      return {
-        ok: false,
-        locked: currentlyLocked,
-        lockReason: lockMap.get(normWt) ?? null,
-        error: res.stderr || 'Failed to lock worktree'
-      }
-    }
-    return { ok: true, locked: true, lockReason: cleanReason }
+    return { ok: true, changed: false }
   }
 
-  if (currentlyLocked) {
-    const res = runGit(record.localRepoPath, ['worktree', 'unlock', record.worktreePath])
-    if (!res.ok && !res.stderr.toLowerCase().includes('not locked')) {
-      return {
-        ok: false,
-        locked: true,
-        lockReason: lockMap.get(normWt) ?? null,
-        error: res.stderr || 'Failed to unlock worktree'
-      }
-    }
+  const { localRepoPath, worktreePath, nativeLockToken } = record
+  if (!held && (!native.locked || !nativeLockToken || native.reason !== nativeLockToken)) {
+    if (nativeLockToken) db.setIssueWorktreeNativeLockToken(record, null)
+    return { ok: true, changed: false }
   }
-  return { ok: true, locked: false, lockReason: null }
+
+  const token = nativeLockToken ?? `Rail hold ${randomUUID()}`
+  if (held) {
+    db.setIssueWorktreeNativeLockToken(record, token)
+    db.flush()
+  }
+  const args = held
+    ? ['worktree', 'lock', '--reason', token, '--', worktreePath]
+    : ['worktree', 'unlock', '--', worktreePath]
+  const result = runGit(localRepoPath, args)
+  const afterEntry = readWorktreeEntry(record)
+  const after = afterEntry ? readNativeLock(afterEntry) : null
+  if (!after || (held ? !after.locked : after.locked && after.reason === token)) {
+    return { ok: false, error: result.stderr || 'Git could not verify the worktree lock change' }
+  }
+  if (!held || after.reason !== token) db.setIssueWorktreeNativeLockToken(record, null)
+  return { ok: true, changed: result.ok && (held ? after.reason === token : !after.locked) }
+}
+
+export function setRecordedWorktreeLock(db: RailDatabase, input: WorktreeLockInput): IssueWorktreeRecord {
+  const { repoNameWithOwner, issueNumber, locked, reason } = input
+  const record = db.getIssueWorktree(repoNameWithOwner, issueNumber)
+  if (!record) throw new Error('Worktree record not found')
+
+  if (locked) db.setIssueWorktreeLock(repoNameWithOwner, issueNumber, true, reason)
+  const change = reconcileNativeWorktreeLock(db, record, locked || Boolean(record.blockerReason))
+  if (!change.ok) throw new Error(change.error)
+  if (!locked) db.setIssueWorktreeLock(repoNameWithOwner, issueNumber, false)
+  return db.getIssueWorktree(repoNameWithOwner, issueNumber) ?? record
 }
 
 export function inspectWorktreeStatus(
@@ -574,13 +577,12 @@ export function inspectWorktreeStatus(
   opts?: { fetchOrigin?: boolean }
 ): WorktreeRuntimeStatus {
   const exists = existsSync(record.worktreePath) && existsSync(join(record.worktreePath, '.git'))
-  const lockMap = existsSync(record.localRepoPath) ? getWorktreeLockMap(record.localRepoPath) : new Map()
-  const normWt = normFsPath(record.worktreePath)
-  const nativeLocked = lockMap.has(normWt)
-  const nativeReason = lockMap.get(normWt) ?? null
-  const manualLocked = Boolean(record.locked) || nativeLocked
-  const locked = manualLocked || Boolean(record.blockerReason)
-  const lockReason = record.lockReason ?? nativeReason ?? record.blockerReason ?? null
+  const entry = existsSync(record.localRepoPath) ? readWorktreeEntry(record) : undefined
+  const native = entry ? readNativeLock(entry) : null
+  const nativeLocked = native?.locked ?? false
+  const manualLocked = Boolean(record.locked)
+  const locked = manualLocked || Boolean(record.blockerReason) || nativeLocked
+  const lockReason = record.lockReason ?? record.blockerReason ?? native?.reason ?? null
 
   if (!exists) {
     return {
@@ -592,6 +594,7 @@ export function inspectWorktreeStatus(
       baseRef: null,
       currentBranch: null,
       manualLocked,
+      nativeLocked,
       locked,
       lockReason
     }
@@ -624,6 +627,7 @@ export function inspectWorktreeStatus(
     baseRef,
     currentBranch,
     manualLocked,
+    nativeLocked,
     locked,
     lockReason
   }
@@ -681,25 +685,31 @@ function verifyCleanupWorktree(
   if (record.locked || record.blockerReason) {
     return { reason: 'locked', error: 'Worktree is held; clear the hold before removing it' }
   }
-  const { localRepoPath, worktreePath, branchName } = record
+  const { worktreePath } = record
   if (!isStrictlyInsideDir(worktreePath, worktreesRoot) ||
       !isStrictlyInsideDir(normFsPath(worktreePath), normFsPath(worktreesRoot))) {
     return { reason: 'outside_root', error: 'Worktree is outside its configured root' }
   }
+  const entry = readWorktreeEntry(record)
+  if (entry && readNativeLock(entry).locked) {
+    return { reason: 'locked', error: 'Worktree is locked; unlock it before removing it' }
+  }
+  return verifyRegisteredWorktree(record, entry, record.branchName)
+}
+
+function verifyRegisteredWorktree(
+  record: IssueWorktreeRecord,
+  entry: string[] | undefined,
+  branchName?: string
+): { reason: string; error: string } | null {
+  const { localRepoPath, worktreePath } = record
   if (!existsSync(localRepoPath)) {
     return { reason: 'missing_repo', error: 'Original repository directory was moved or deleted' }
   }
   if (!existsSync(join(worktreePath, '.git'))) {
     return { reason: 'missing_git', error: 'Worktree is missing or its Git metadata is missing' }
   }
-  const list = runGit(localRepoPath, ['worktree', 'list', '--porcelain', '-z'])
   const canonicalPath = normFsPath(worktreePath)
-  const entry = list.ok ? list.stdout.split('\0\0').map((item) => item.split('\0')).find(
-    ([path]) => path.startsWith('worktree ') && normFsPath(path.slice(9)) === canonicalPath
-  ) : undefined
-  if (entry?.some((field) => field === 'locked' || field.startsWith('locked '))) {
-    return { reason: 'locked', error: 'Worktree is locked; unlock it before removing it' }
-  }
   const worktree = runGit(worktreePath, [
     'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'
   ])
@@ -708,14 +718,18 @@ function verifyCleanupWorktree(
   ])
   const [root, gitDir, commonDir] = worktree.stdout.split('\n')
   const [cloneRoot, cloneCommonDir] = clone.stdout.split('\n')
-  const branch = runGit(worktreePath, ['symbolic-ref', 'HEAD'])
-  const expectedBranch = `refs/heads/${branchName}`
-  if (!entry?.includes(`branch ${expectedBranch}`) || !worktree.ok || !clone.ok ||
-      !branch.ok || branch.stdout !== expectedBranch ||
+  if (branchName) {
+    const branch = runGit(worktreePath, ['symbolic-ref', 'HEAD'])
+    const expectedBranch = `refs/heads/${branchName}`
+    if (!entry?.includes(`branch ${expectedBranch}`) || !branch.ok || branch.stdout !== expectedBranch) {
+      return { reason: 'invalid_git', error: 'Git could not verify the registered worktree branch' }
+    }
+  }
+  if (!entry || !worktree.ok || !clone.ok ||
       normFsPath(root) !== canonicalPath || normFsPath(cloneRoot) !== normFsPath(localRepoPath) ||
       normFsPath(gitDir) === normFsPath(commonDir) ||
       normFsPath(commonDir) !== normFsPath(cloneCommonDir)) {
-    return { reason: 'invalid_git', error: 'Git could not verify the registered worktree and its branch' }
+    return { reason: 'invalid_git', error: 'Git could not verify the registered worktree' }
   }
   return null
 }
@@ -989,6 +1003,7 @@ export function preflightIssueWorktree(
       aheadCount: 0,
       behindCount: 0,
       locked: false,
+      nativeLocked: false,
       lockReason: null,
       runningSessionsCount
     }
@@ -1003,35 +1018,51 @@ export function preflightIssueWorktree(
     aheadCount: status.aheadCount,
     behindCount: status.behindCount,
     locked: status.locked,
+    nativeLocked: status.nativeLocked,
     lockReason: status.lockReason,
     runningSessionsCount
   }
 }
 
+function blockerHoldReason(blockers: IssueBlockerRef[]): string | null {
+  return blockers.length ? `Blocked by ${blockers.map((blocker) => `#${blocker.number}`).join(', ')}` : null
+}
+
+function updateBlockerHold(db: RailDatabase, record: IssueWorktreeRecord, reason: string | null) {
+  const previous = record.blockerReason ?? null
+  const held = Boolean(record.locked || reason)
+  if (!held && !previous) return { ok: true, changed: false } as const
+  if (reason && reason !== previous) {
+    db.setIssueWorktreeBlocker(record.repoNameWithOwner, record.issueNumber, reason)
+  }
+  const change = reconcileNativeWorktreeLock(db, record, held)
+  if (change.ok && !reason && previous) {
+    db.setIssueWorktreeBlocker(record.repoNameWithOwner, record.issueNumber, null)
+  }
+  return change
+}
+
 export function syncWorktreeLocksForIssues(
   db: RailDatabase,
   issues: RailIssue[]
-): { lockedNumbers: number[]; unlockedNumbers: number[] } {
-  const allIssues = db.listIssues()
-  const issuePool = allIssues.length > 0 ? allIssues : issues
+): { lockedNumbers: number[]; unlockedNumbers: number[]; failedNumbers: number[] } {
   const lockedNumbers: number[] = []
   const unlockedNumbers: number[] = []
+  const failedNumbers: number[] = []
 
   for (const issue of issues) {
     const record = db.getIssueWorktree(issue.repoNameWithOwner, issue.number)
-    if (!record) continue
-    const openBlockers = getOpenBlockers(issue, issuePool)
-    const reason = openBlockers.length
-      ? `Blocked by ${openBlockers.map((blocker) => `#${blocker.number}`).join(', ')}`
-      : null
-    if (reason !== (record.blockerReason ?? null)) {
-      db.setIssueWorktreeBlocker(record.repoNameWithOwner, record.issueNumber, reason)
-      if (reason) lockedNumbers.push(record.issueNumber)
-      else unlockedNumbers.push(record.issueNumber)
+    if (!record || record.issueId !== issue.issueId) continue
+    const openBlockers = getSyncedOpenBlockers(issue)
+    const reason = openBlockers === null ? record.blockerReason ?? null : blockerHoldReason(openBlockers)
+    const change = updateBlockerHold(db, record, reason)
+    if (!change.ok) failedNumbers.push(record.issueNumber)
+    else if (change.changed) {
+      (record.locked || reason ? lockedNumbers : unlockedNumbers).push(record.issueNumber)
     }
   }
 
-  return { lockedNumbers, unlockedNumbers }
+  return { lockedNumbers, unlockedNumbers, failedNumbers }
 }
 
 export function writeDispatchArtifacts(opts: {
@@ -1148,6 +1179,26 @@ export function launchTerminalTab(opts: {
   execFileSync('osascript', ['-e', script], { timeout: 6000 })
 }
 
+export function dispatchIssueFromDesktop(
+  db: RailDatabase,
+  input: DispatchIssueInput,
+  opts?: Parameters<typeof dispatchIssueToAgent>[2]
+): DispatchIssueResult {
+  const localIssues = db.listIssues().filter((issue) =>
+    normalizeRepoKey(issue.repoNameWithOwner) === normalizeRepoKey(input.repoNameWithOwner) &&
+    issue.number === input.issueNumber
+  )
+  const blockers = getDispatchBlockers(localIssues, input.issueId)
+  if (blockers === null) {
+    throw new Error('Dependency state is unavailable in the local sync. Refresh the project before dispatch.')
+  }
+  if (blockers.length && !confirmedDispatchBlockers(blockers, input.confirmedBlockerIds)) {
+    const numbers = [...new Set(blockers.map((blocker) => `#${blocker.number}`))]
+    throw new Error(`Dispatch blocked by ${numbers.join(', ')}. Confirm the current dependencies before dispatch.`)
+  }
+  return dispatchIssueToAgent(db, input, opts, blockerHoldReason(blockers))
+}
+
 export function dispatchIssueToAgent(
   db: RailDatabase,
   input: DispatchIssueInput,
@@ -1157,7 +1208,8 @@ export function dispatchIssueToAgent(
     skipLaunch?: boolean
     fetchOrigin?: boolean
     launch?: typeof launchTerminalTab
-  }
+  },
+  dependencyHold?: string | null
 ): DispatchIssueResult {
   const homeDir = opts?.homeDir ?? homedir()
   const localRepoPath = db.getRepoLocalPath(input.repoNameWithOwner)
@@ -1243,6 +1295,11 @@ export function dispatchIssueToAgent(
       lastDispatchedAt: now
     }
     db.upsertIssueWorktree(record)
+    if (dependencyHold !== undefined) {
+      const stored = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber) ?? record
+      const hold = updateBlockerHold(db, stored, dependencyHold)
+      if (!hold.ok) throw new Error(hold.error)
+    }
     db.setSetting('preferredAgentCli', input.agentCli)
     db.setSetting('preferredTerminal', input.terminalApp)
 

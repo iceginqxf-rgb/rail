@@ -334,7 +334,7 @@ export function IssueDetailDrawer({
     if (issueWorktree) {
       void refreshWorktreeStatuses()
     }
-  }, [issueWorktree?.worktreePath, refreshWorktreeStatuses])
+  }, [snapshot?.worktrees, refreshWorktreeStatuses])
 
   const shouldHighlightCleanup =
     Boolean(issueWorktree) &&
@@ -927,7 +927,7 @@ export function IssueDetailDrawer({
                           title={worktreeLockReason ?? undefined}
                         >
                           <Lock className="w-2.5 h-2.5" />
-                          <span>{t('drawer.worktreeLocked')}</span>
+                          <span>{t(issueWorktreeStatus?.nativeLocked ? 'drawer.worktreeLocked' : 'drawer.worktreeLockPending')}</span>
                         </span>
                       )}
                       {issueWorktreeStatus && (issueWorktreeStatus.aheadCount ?? 0) > 0 && (
@@ -2063,7 +2063,7 @@ export function IssueDetailDrawer({
                         title={worktreeLockReason ?? undefined}
                       >
                         <Lock className="w-2.5 h-2.5" />
-                        <span>{t('drawer.worktreeLocked')}</span>
+                        <span>{t(issueWorktreeStatus?.nativeLocked ? 'drawer.worktreeLocked' : 'drawer.worktreeLockPending')}</span>
                       </span>
                     )}
                     <span

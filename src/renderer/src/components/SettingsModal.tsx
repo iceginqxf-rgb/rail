@@ -102,11 +102,14 @@ export function SettingsModal({
         // ignore if unsupported
       })
     void loadDispatchEnv()
-    void refreshWorktreeStatuses()
     return () => {
       cancelled = true
     }
-  }, [settingsOpen, loadDispatchEnv, refreshWorktreeStatuses])
+  }, [settingsOpen, loadDispatchEnv])
+
+  useEffect(() => {
+    if (settingsOpen) void refreshWorktreeStatuses()
+  }, [settingsOpen, snapshot?.worktrees, refreshWorktreeStatuses])
 
   if (!settingsOpen || !snapshot) return null
 
@@ -1154,7 +1157,7 @@ export function SettingsModal({
                                     title={lockReason ?? undefined}
                                   >
                                     <Lock className="w-2.5 h-2.5" />
-                                    <span>{t('drawer.worktreeLocked')}</span>
+                                    <span>{t(status?.nativeLocked ? 'drawer.worktreeLocked' : 'drawer.worktreeLockPending')}</span>
                                   </span>
                                 )}
                                 {status && (status.aheadCount ?? 0) > 0 && (

@@ -33,13 +33,13 @@ import { MacWindowDockManager } from './window-dock'
 import {
   cleanupCompletedWorktrees,
   detectDispatchEnvironment,
-  dispatchIssueToAgent,
+  dispatchIssueFromDesktop,
   inspectWorktreeStatus,
   removeRecordedIssueWorktree,
   installAgentCli,
   launchTerminalTab,
   preflightIssueWorktree,
-  setWorktreeLockState,
+  setRecordedWorktreeLock,
   validateLocalGitRepo
 } from './worktree-dispatch'
 
@@ -421,11 +421,14 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:dispatch-issue', (_e, input: DispatchIssueInput) => {
-    const result = dispatchIssueToAgent(db, input, {
-      copyToClipboard: (text) => clipboard.writeText(text)
-    })
-    syncEngine.notifyAppearanceChanged()
-    return { result, snapshot: syncEngine.getSnapshot() }
+    try {
+      const result = dispatchIssueFromDesktop(db, input, {
+        copyToClipboard: (text) => clipboard.writeText(text)
+      })
+      return { result, snapshot: syncEngine.getSnapshot() }
+    } finally {
+      syncEngine.notifyAppearanceChanged()
+    }
   })
 
   ipcMain.handle('rail:list-worktree-statuses', () => {
@@ -433,23 +436,12 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:set-worktree-lock', (_e, input: WorktreeLockInput) => {
-    const record = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber)
-    if (!record) {
-      throw new Error('Worktree record not found')
+    try {
+      const record = setRecordedWorktreeLock(db, input)
+      return { status: inspectWorktreeStatus(record), snapshot: syncEngine.getSnapshot() }
+    } finally {
+      syncEngine.notifyAppearanceChanged()
     }
-    const lockRes = setWorktreeLockState(record, input.locked, input.reason)
-    if (!lockRes.ok) {
-      throw new Error(lockRes.error || 'Failed to update worktree lock state')
-    }
-    db.setIssueWorktreeLock(
-      input.repoNameWithOwner,
-      input.issueNumber,
-      lockRes.locked,
-      lockRes.lockReason
-    )
-    const updated = db.getIssueWorktree(input.repoNameWithOwner, input.issueNumber) ?? record
-    syncEngine.notifyAppearanceChanged()
-    return { status: inspectWorktreeStatus(updated), snapshot: syncEngine.getSnapshot() }
   })
 
   ipcMain.handle(

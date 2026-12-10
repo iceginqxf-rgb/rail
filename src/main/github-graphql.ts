@@ -314,6 +314,7 @@ export async function fetchProjectItems(
               } | null>
             } | null
             blockedBy?: {
+              pageInfo?: { hasNextPage: boolean }
               nodes?: Array<{
                 id?: string
                 number?: number
@@ -331,12 +332,7 @@ export async function fetchProjectItems(
     } | null
   }
 
-  let useExtendedPrQuery = true
-
-  while (hasNextPage) {
-    let data: ProjectItemsResponse
-    const prAttributionSelection = useExtendedPrQuery
-      ? `closedByPullRequestsReferences(first: 5) {
+  const prAttributionSelection = `closedByPullRequestsReferences(first: 5) {
                       nodes {
                         url
                         body
@@ -358,8 +354,9 @@ export async function fetchProjectItems(
                           }
                         }
                       }
-                    }
-                    blockedBy(first: 15) {
+                    }`
+  const dependencySelection = `blockedBy(first: 100) {
+                      pageInfo { hasNextPage }
                       nodes {
                         id
                         number
@@ -371,8 +368,15 @@ export async function fetchProjectItems(
                         }
                       }
                     }`
-      : ''
+  const optionalSelections = [
+    `${prAttributionSelection}
+${dependencySelection}`,
+    dependencySelection,
+    ''
+  ]
+  let selectionIndex = 0
 
+  while (hasNextPage) {
     const buildQuery = (extraPrSelection: string): string => `query($projectId: ID!, $cursor: String) {
         node(id: $projectId) {
           ... on ProjectV2 {
@@ -453,21 +457,21 @@ export async function fetchProjectItems(
         }
       }`
 
-    try {
-      data = await graphqlRequest<ProjectItemsResponse>(
-        token,
-        buildQuery(prAttributionSelection),
-        { projectId, cursor }
-      )
-    } catch (err) {
-      const isSchemaFallbackCandidate =
-        err instanceof GitHubGraphQLError && !err.isRateLimit && err.status === 200
-      if (!useExtendedPrQuery || !isSchemaFallbackCandidate) throw err
-      useExtendedPrQuery = false
-      data = await graphqlRequest<ProjectItemsResponse>(token, buildQuery(''), {
-        projectId,
-        cursor
-      })
+    let data: ProjectItemsResponse
+    for (;;) {
+      try {
+        data = await graphqlRequest<ProjectItemsResponse>(
+          token,
+          buildQuery(optionalSelections[selectionIndex]),
+          { projectId, cursor }
+        )
+        break
+      } catch (err) {
+        const isSchemaFallbackCandidate =
+          err instanceof GitHubGraphQLError && !err.isRateLimit && err.status === 200
+        if (!isSchemaFallbackCandidate || selectionIndex === optionalSelections.length - 1) throw err
+        selectionIndex++
+      }
     }
 
     const items = data.node?.items
@@ -566,7 +570,12 @@ export async function fetchProjectItems(
         labelsJson: JSON.stringify(labels),
         assigneesJson: JSON.stringify(assignees),
         agentSessionsJson: JSON.stringify(agentSessions),
-        blockedByJson: JSON.stringify(blockedBy),
+        blockedByJson: JSON.stringify(
+          Array.isArray(c.blockedBy?.nodes) && c.blockedBy.nodes.length === blockedBy.length &&
+            c.blockedBy.pageInfo?.hasNextPage === false
+            ? blockedBy
+            : null
+        ),
         updatedAt: c.updatedAt ?? item.updatedAt,
         pendingSync: false
       })

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
+import { fetchProjectItems } from '../src/main/github-graphql'
 import { RailSyncEngine } from '../src/main/sync-engine'
 import {
   FOCUS_SYNC_COOLDOWN_MS,
@@ -314,4 +315,43 @@ describe('RailSyncEngine two-tier adaptive sync', () => {
     ])
     expect(db.listIssues().some((i) => i.title === 'Recovered after retry')).toBe(true)
   })
+})
+
+
+it('retains dependency evidence when PR attribution falls back and treats incomplete evidence as unknown', async () => {
+  const withDependency = (number: number, hasNextPage: boolean) => {
+    const item = makeRemoteItem('PVT_A', number, 'Task')
+    return {
+      ...item,
+      content: {
+        ...item.content,
+        blockedBy: {
+          pageInfo: { hasNextPage },
+          nodes: [{ id: 'I_BLOCKER', number: 50, title: 'Blocker', state: 'OPEN' }]
+        }
+      }
+    }
+  }
+  const fetchStub = vi.fn(async (_url: string, init: RequestInit) => {
+    const { query } = JSON.parse(String(init.body)) as { query: string }
+    if (query.includes('closedByPullRequestsReferences')) {
+      return Response.json({ errors: [{ message: 'PR attribution field is unavailable' }] })
+    }
+    expect(query).toContain('blockedBy(first: 100)')
+    return Response.json({
+      data: { node: { items: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [withDependency(1, false), withDependency(2, true), makeRemoteItem('PVT_A', 3, 'Unknown')]
+      } } }
+    })
+  })
+  vi.stubGlobal('fetch', fetchStub)
+  try {
+    const issues = await fetchProjectItems('test-token', 'alice', 'PVT_A', null, null)
+    expect(fetchStub).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(issues[0].blockedByJson ?? 'null')).toMatchObject([{ id: 'I_BLOCKER', state: 'OPEN' }])
+    expect(issues.slice(1).map((issue) => issue.blockedByJson)).toEqual(['null', 'null'])
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

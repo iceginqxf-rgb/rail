@@ -3,8 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { getOpenBlockers, parseBlockedBy } from '../src/shared/helpers'
-import type { RailIssue } from '../src/shared/types'
+import {
+  getOpenBlockers,
+  isBotPullRequest,
+  parseBlockedBy,
+  resolvePrLinkedIssues,
+  resolvePrProjects
+} from '../src/shared/helpers'
+import type { RailIssue, RailProject } from '../src/shared/types'
 import {
   buildIssueBranchName,
   buildIssueWorktreePath,
@@ -280,5 +286,94 @@ describe('agent-dispatch helpers', () => {
 
     const open = getOpenBlockers(issue, localIssues)
     expect(open.map((b) => b.number)).toEqual([2])
+  })
+
+  it('resolves PR linked issues via closingIssues, body keywords, and branch fallback plus matching Projects & bots', () => {
+    const issues = [
+      {
+        issueId: 'I_30',
+        projectItemId: 'PVTI_30',
+        projectId: 'PVT_RAIL',
+        repoNameWithOwner: 'acme/rail',
+        number: 30,
+        title: 'PR UX',
+        state: 'OPEN',
+        statusName: 'In Review',
+        url: 'https://github.com/acme/rail/issues/30'
+      },
+      {
+        issueId: 'I_31',
+        projectItemId: 'PVTI_31',
+        projectId: 'PVT_RAIL',
+        repoNameWithOwner: 'acme/rail',
+        number: 31,
+        title: 'Dependency guard',
+        state: 'OPEN',
+        statusName: 'In Review',
+        url: 'https://github.com/acme/rail/issues/31'
+      },
+      {
+        issueId: 'I_16',
+        projectItemId: 'PVTI_16',
+        projectId: 'PVT_OTHER',
+        repoNameWithOwner: 'acme/other',
+        number: 16,
+        title: 'Dispatch worktrees',
+        state: 'OPEN',
+        statusName: 'In Progress',
+        url: 'https://github.com/acme/other/issues/16'
+      }
+    ] as RailIssue[]
+
+    const projects = [
+      {
+        id: 'PVT_RAIL',
+        title: 'Rail Board',
+        closed: false,
+        defaultRepoNameWithOwner: 'acme/rail'
+      },
+      {
+        id: 'PVT_OTHER',
+        title: 'Other Board',
+        closed: false,
+        defaultRepoNameWithOwner: 'acme/other'
+      },
+      {
+        id: 'PVT_CLOSED',
+        title: 'Archived Board',
+        closed: true,
+        defaultRepoNameWithOwner: 'acme/rail'
+      }
+    ] as RailProject[]
+
+    // Stacked PR targeting non-default branch where GitHub closingIssues is empty
+    const stackedPr = {
+      repoNameWithOwner: 'acme/rail',
+      body: 'Implements features.\nCloses #30\nFixes #31',
+      headRefName: 'feat/prs-and-guards',
+      closingIssues: []
+    }
+    const linkedFromBody = resolvePrLinkedIssues(stackedPr, issues)
+    expect(linkedFromBody.map((i) => i.number)).toEqual([30, 31])
+    expect(resolvePrProjects(stackedPr, linkedFromBody, projects, issues).map((p) => p.id)).toEqual([
+      'PVT_RAIL'
+    ])
+
+    // Branch name fallback + repo fallback when body has no closing keyword
+    const branchPr = {
+      repoNameWithOwner: 'acme/other',
+      body: '',
+      headRefName: 'rail/issue-16',
+      closingIssues: []
+    }
+    const linkedFromBranch = resolvePrLinkedIssues(branchPr, issues)
+    expect(linkedFromBranch.map((i) => i.number)).toEqual([16])
+    expect(resolvePrProjects(branchPr, [], projects, issues).map((p) => p.id)).toEqual(['PVT_OTHER'])
+
+    // Bot detection
+    expect(isBotPullRequest({ authorLogin: 'dependabot[bot]' })).toBe(true)
+    expect(isBotPullRequest({ authorLogin: 'dependabot' })).toBe(true)
+    expect(isBotPullRequest({ authorLogin: 'renovate' })).toBe(true)
+    expect(isBotPullRequest({ authorLogin: 'alice' })).toBe(false)
   })
 })

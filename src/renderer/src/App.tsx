@@ -225,7 +225,8 @@ export function App(): React.ReactElement {
         !createProjectOpen &&
         !settingsOpen &&
         !commandPaletteOpen &&
-        (activeTab === 'issues' || (activeNav !== 'project' && activeNav !== 'pull_requests'))
+        activeNav !== 'pull_requests' &&
+        (activeTab === 'issues' || activeNav !== 'project')
       ) {
         e.preventDefault()
         setFilterMenuOpen(!filterMenuOpen)

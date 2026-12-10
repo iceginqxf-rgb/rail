@@ -906,7 +906,12 @@ export function IssueListView({
           {(() => {
             const openBlockers = getOpenBlockers(issue, snapshot?.issues ?? [])
             const issuePrs = displayProperties.pullRequests
-              ? getIssuePullRequests(issue, snapshot?.pullRequests ?? [], linkedPrsByIssueId)
+              ? getIssuePullRequests(
+                  issue,
+                  snapshot?.pullRequests ?? [],
+                  linkedPrsByIssueId,
+                  snapshot?.issues ?? []
+                )
               : []
             return (
               <>

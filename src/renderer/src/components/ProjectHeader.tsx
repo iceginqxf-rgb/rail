@@ -11,6 +11,7 @@ import {
   Star,
   Zap
 } from 'lucide-react'
+import { resolvePrLinkedIssues } from '../../../shared/helpers'
 import type { ProjectFieldOption, RailIssue, RailProject } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore, type NavMode } from '../store/useRailStore'
@@ -87,7 +88,7 @@ export function ProjectHeader({
     (pr) =>
       pr.state === 'OPEN' &&
       (projectRepos.has(pr.repoNameWithOwner) ||
-        pr.closingIssues.some((ci) => projectIssueIds.has(ci.id)))
+        resolvePrLinkedIssues(pr, issues).some((ci) => projectIssueIds.has(ci.id)))
   ).length
   const globalOpenPrCount = (snapshot?.pullRequests ?? []).filter(
     (pr) => pr.state === 'OPEN'
@@ -254,7 +255,7 @@ export function ProjectHeader({
 
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Structured Filter menu & Display popover (only on Issues view) */}
-          {(activeTab === 'issues' || (activeNav !== 'project' && activeNav !== 'pull_requests')) && (
+          {activeNav !== 'pull_requests' && (activeTab === 'issues' || activeNav !== 'project') && (
             <>
               <div className="relative">
                 <button
@@ -328,7 +329,7 @@ export function ProjectHeader({
       </div>
 
       {/* Linear-style structured active Filter Pills Bar */}
-      {(activeTab === 'issues' || (activeNav !== 'project' && activeNav !== 'pull_requests')) && (
+      {activeNav !== 'pull_requests' && (activeTab === 'issues' || activeNav !== 'project') && (
         <FilterBar
           issues={issues}
           statusOptions={statusOptions}

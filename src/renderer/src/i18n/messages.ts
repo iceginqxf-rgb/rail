@@ -933,7 +933,13 @@ export const MESSAGES = {
   'prs.changesRequested': { zh: '需修改', en: 'Changes requested' },
   'prs.closesLabel': { zh: '关联关闭：', en: 'Closes:' },
   'prs.toggleDetails': { zh: '展开/收起 PR 正文说明', en: 'Toggle PR description' },
-  'prs.detailsBtn': { zh: '详情', en: 'Details' }
+  'prs.detailsBtn': { zh: '详情', en: 'Details' },
+  'prs.groupByStatus': { zh: '按状态', en: 'By status' },
+  'prs.groupByProject': { zh: '按项目', en: 'By project' },
+  'prs.hideBots': { zh: '隐藏 Bot', en: 'Hide bots' },
+  'prs.unassignedProject': { zh: '未归属项目', en: 'No linked project' },
+  'prs.noLinkedIssue': { zh: '未关联 Issue', en: 'No linked issue' },
+  'prs.jumpToProjectTooltip': { zh: '跳转到项目「{project}」的 PR 列表', en: 'Open project "{project}" PRs' }
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

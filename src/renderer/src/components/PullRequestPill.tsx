@@ -12,6 +12,7 @@ import {
   Loader2,
   XCircle
 } from 'lucide-react'
+import { resolvePrLinkedIssues } from '../../../shared/helpers'
 import type {
   PullRequestMergeMethod,
   RailIssue,
@@ -33,14 +34,25 @@ function prSortRank(pr: Pick<RailPullRequest, 'state' | 'isDraft'>): number {
  * records (`RailPullRequest`) while falling back to drawer-loaded `RailLinkedPR`s.
  */
 export function getIssuePullRequests(
-  issue: Pick<RailIssue, 'issueId' | 'accountLogin' | 'repoNameWithOwner' | 'updatedAt'>,
+  issue: Pick<RailIssue, 'issueId' | 'number' | 'accountLogin' | 'repoNameWithOwner' | 'updatedAt'>,
   allPullRequests: RailPullRequest[],
-  linkedPrsByIssueId: Record<string, RailLinkedPR[]>
+  linkedPrsByIssueId: Record<string, RailLinkedPR[]>,
+  allIssues: RailIssue[] = []
 ): RailPullRequest[] {
   const byId = new Map<string, RailPullRequest>()
+  const issueRepoLower = (issue.repoNameWithOwner || '').toLowerCase()
 
   for (const pr of allPullRequests) {
-    if (pr.closingIssues?.some((ci) => ci.id === issue.issueId)) {
+    const linked = resolvePrLinkedIssues(pr, allIssues)
+    const matched =
+      pr.closingIssues?.some((ci) => ci.id === issue.issueId) ||
+      linked.some(
+        (ci) =>
+          ci.id === issue.issueId ||
+          (ci.number === issue.number &&
+            (ci.repoNameWithOwner || pr.repoNameWithOwner || '').toLowerCase() === issueRepoLower)
+      )
+    if (matched) {
       byId.set(pr.id, pr)
     }
   }
@@ -313,8 +325,8 @@ export function PullRequestPill({
 
   const pillClasses =
     variant === 'board'
-      ? 'inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums shrink-0 transition-colors'
-      : 'inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums shrink-0 transition-colors'
+      ? 'inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[10.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums shrink-0 transition-colors'
+      : 'inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums shrink-0 transition-colors'
 
   return (
     <>
@@ -407,8 +419,8 @@ export function PullRequestPill({
                   </div>
 
                   {/* Branch & diff / CI metadata */}
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[length:var(--fs-xs)] text-[var(--text-muted)]">
-                    <span className="inline-flex items-center gap-1 font-mono max-w-[200px] truncate">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[length:var(--fs-xs)] font-semibold text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-1 font-mono font-medium max-w-[200px] truncate">
                       <GitBranch className="w-3 h-3 shrink-0" />
                       <span className="truncate">{pr.headRefName}</span>
                     </span>
@@ -426,14 +438,14 @@ export function PullRequestPill({
                   </div>
 
                   {errMsg && (
-                    <div className="text-[length:var(--fs-xs)] text-red-500 break-words">
+                    <div className="text-[length:var(--fs-xs)] font-semibold text-red-500 break-words">
                       {errMsg}
                     </div>
                   )}
 
                   {/* Quick actions */}
                   <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+                    <span className="text-[length:var(--fs-xs)] font-semibold text-[var(--text-muted)]">
                       {pr.state === 'MERGED'
                         ? t('drawer.merged')
                         : pr.state === 'CLOSED'

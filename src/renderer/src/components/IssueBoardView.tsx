@@ -602,7 +602,8 @@ export function IssueBoardView({
                           ? getIssuePullRequests(
                               issue,
                               snapshot?.pullRequests ?? [],
-                              linkedPrsByIssueId
+                              linkedPrsByIssueId,
+                              snapshot?.issues ?? []
                             )
                           : []
                         const hasChips =

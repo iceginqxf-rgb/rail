@@ -1,4 +1,10 @@
-import type { IssueBlockerRef, RailIssue } from './types'
+import type {
+  IssueBlockerRef,
+  PullRequestClosingIssueRef,
+  RailIssue,
+  RailProject,
+  RailPullRequest
+} from './types'
 
 export {
   AGENT_PROVIDER_META,
@@ -151,4 +157,148 @@ export function statusSortRank(statusName: string): number {
     default:
       return 3.5
   }
+}
+
+const CLOSING_KEYWORD_RE =
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)\b/gi
+const BRANCH_ISSUE_RE = /(?:^|[/_-])issue[-_/](\d+)(?=$|[^0-9])/i
+
+/**
+ * Resolve all Issues associated with a PR by combining GitHub's native
+ * `closingIssuesReferences` with fallback parsing of `Closes #N` in PR body
+ * and `issue-N` in branch name (crucial for stacked PRs not targeting default branch).
+ */
+export function resolvePrLinkedIssues(
+  pr: Pick<RailPullRequest, 'repoNameWithOwner' | 'body' | 'headRefName' | 'closingIssues'>,
+  allIssues: RailIssue[]
+): PullRequestClosingIssueRef[] {
+  const byKey = new Map<string, PullRequestClosingIssueRef>()
+  const defaultRepoLower = (pr.repoNameWithOwner || '').toLowerCase()
+
+  const addRef = (ref: PullRequestClosingIssueRef) => {
+    const repoKey = (ref.repoNameWithOwner || pr.repoNameWithOwner || '').toLowerCase()
+    const key = `${repoKey}#${ref.number}`
+    if (!byKey.has(key)) {
+      byKey.set(key, ref)
+    }
+  }
+
+  for (const ci of pr.closingIssues ?? []) {
+    addRef(ci)
+  }
+
+  const issueLookup = new Map<string, RailIssue>()
+  for (const iss of allIssues) {
+    const k = `${(iss.repoNameWithOwner || '').toLowerCase()}#${iss.number}`
+    if (!issueLookup.has(k)) {
+      issueLookup.set(k, iss)
+    }
+  }
+
+  const candidatePairs: Array<{ repoLower: string; number: number }> = []
+  if (pr.body) {
+    CLOSING_KEYWORD_RE.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = CLOSING_KEYWORD_RE.exec(pr.body)) !== null) {
+      const num = Number(match[2])
+      if (!Number.isFinite(num) || num <= 0) continue
+      const repoLower = (match[1] || pr.repoNameWithOwner || '').toLowerCase()
+      if (repoLower) candidatePairs.push({ repoLower, number: num })
+    }
+  }
+  if (pr.headRefName) {
+    const branchMatch = BRANCH_ISSUE_RE.exec(pr.headRefName)
+    if (branchMatch && defaultRepoLower) {
+      const num = Number(branchMatch[1])
+      if (Number.isFinite(num) && num > 0) {
+        candidatePairs.push({ repoLower: defaultRepoLower, number: num })
+      }
+    }
+  }
+
+  for (const pair of candidatePairs) {
+    const key = `${pair.repoLower}#${pair.number}`
+    if (byKey.has(key)) continue
+    const matched = issueLookup.get(key)
+    if (matched) {
+      addRef({
+        id: matched.issueId,
+        number: matched.number,
+        title: matched.title,
+        state: matched.state,
+        url: matched.url,
+        repoNameWithOwner: matched.repoNameWithOwner
+      })
+    }
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => a.number - b.number)
+}
+
+/**
+ * Resolve which Projects a PR belongs to: prefers projects containing any
+ * linked closing issue, falling back to projects matching the PR's repository.
+ */
+export function resolvePrProjects(
+  pr: Pick<RailPullRequest, 'repoNameWithOwner'>,
+  linkedIssues: PullRequestClosingIssueRef[],
+  allProjects: RailProject[],
+  allIssues: RailIssue[]
+): RailProject[] {
+  const projectById = new Map<string, RailProject>()
+  for (const p of allProjects) {
+    projectById.set(p.id, p)
+  }
+
+  const matched = new Map<string, RailProject>()
+  const addProjectId = (projectId: string) => {
+    const proj = projectById.get(projectId)
+    if (proj && !proj.closed && !matched.has(proj.id)) {
+      matched.set(proj.id, proj)
+    }
+  }
+
+  if (linkedIssues.length > 0) {
+    const linkedIssueIds = new Set(linkedIssues.map((ci) => ci.id))
+    const linkedRepoNums = new Set(
+      linkedIssues.map((ci) => `${(ci.repoNameWithOwner || '').toLowerCase()}#${ci.number}`)
+    )
+    for (const iss of allIssues) {
+      if (
+        linkedIssueIds.has(iss.issueId) ||
+        linkedRepoNums.has(`${(iss.repoNameWithOwner || '').toLowerCase()}#${iss.number}`)
+      ) {
+        addProjectId(iss.projectId)
+      }
+    }
+  }
+
+  if (matched.size === 0 && pr.repoNameWithOwner) {
+    const repoLower = pr.repoNameWithOwner.toLowerCase()
+    for (const p of allProjects) {
+      if (p.defaultRepoNameWithOwner?.toLowerCase() === repoLower) {
+        addProjectId(p.id)
+      }
+    }
+    if (matched.size === 0) {
+      for (const iss of allIssues) {
+        if (iss.repoNameWithOwner?.toLowerCase() === repoLower) {
+          addProjectId(iss.projectId)
+        }
+      }
+    }
+  }
+
+  return Array.from(matched.values())
+}
+
+export function isBotPullRequest(pr: Pick<RailPullRequest, 'authorLogin'>): boolean {
+  const login = (pr.authorLogin || '').trim().toLowerCase()
+  if (!login) return false
+  return (
+    login === 'dependabot' ||
+    login === 'renovate' ||
+    login === 'github-actions' ||
+    login.endsWith('[bot]')
+  )
 }

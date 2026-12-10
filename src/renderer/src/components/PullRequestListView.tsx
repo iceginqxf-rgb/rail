@@ -1,6 +1,9 @@
 import React, { useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Bot,
+  Box,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -10,12 +13,18 @@ import {
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
+  Layers,
   Loader2,
   RefreshCw,
   Search,
   X,
   XCircle
 } from 'lucide-react'
+import {
+  isBotPullRequest,
+  resolvePrLinkedIssues,
+  resolvePrProjects
+} from '../../../shared/helpers'
 import type {
   PullRequestClosingIssueRef,
   PullRequestMergeMethod,
@@ -26,6 +35,7 @@ import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { AgentSessionBadges } from './AgentBadge'
 import { MarkdownContent } from './MarkdownContent'
+import { StatusIcon } from './StatusIcons'
 
 type PrFilterMode = 'open' | 'draft' | 'merged' | 'all'
 
@@ -63,7 +73,10 @@ export function PullRequestListView({
   const isSyncing = Boolean(snapshot?.syncStatus.syncing)
 
   const [filterMode, setFilterMode] = useState<PrFilterMode>('open')
+  const [groupBy, setGroupBy] = useState<'status' | 'project'>('status')
+  const [hideBots, setHideBots] = useState(false)
   const [repoFilter, setRepoFilter] = useState<string>('ALL')
+  const [repoMenuOpen, setRepoMenuOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
@@ -77,15 +90,35 @@ export function PullRequestListView({
   const [refreshing, setRefreshing] = useState(false)
 
   const allIssues = snapshot?.issues ?? []
+  const allProjects = snapshot?.projects ?? []
   const allPullRequests = snapshot?.pullRequests ?? []
 
-  const issuesById = useMemo(() => {
-    const map = new Map<string, (typeof allIssues)[number]>()
+  const { issuesById, issuesByRepoNum } = useMemo(() => {
+    const byId = new Map<string, (typeof allIssues)[number]>()
+    const byRepoNum = new Map<string, (typeof allIssues)[number]>()
     for (const iss of allIssues) {
-      map.set(iss.issueId, iss)
+      byId.set(iss.issueId, iss)
+      byRepoNum.set(`${(iss.repoNameWithOwner || '').toLowerCase()}#${iss.number}`, iss)
+    }
+    return { issuesById: byId, issuesByRepoNum: byRepoNum }
+  }, [allIssues])
+
+  const resolvedMetaByPrId = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        linkedIssues: PullRequestClosingIssueRef[]
+        projects: RailProject[]
+        isBot: boolean
+      }
+    >()
+    for (const pr of allPullRequests) {
+      const linkedIssues = resolvePrLinkedIssues(pr, allIssues)
+      const projects = resolvePrProjects(pr, linkedIssues, allProjects, allIssues)
+      map.set(pr.id, { linkedIssues, projects, isBot: isBotPullRequest(pr) })
     }
     return map
-  }, [allIssues])
+  }, [allPullRequests, allIssues, allProjects])
 
   // Scope PRs either to the active project's repositories / issues or globally across all repos
   const scopedPullRequests = useMemo(() => {
@@ -93,20 +126,25 @@ export function PullRequestListView({
       return allPullRequests
     }
     const projectRepos = new Set<string>()
-    if (project.defaultRepoNameWithOwner) projectRepos.add(project.defaultRepoNameWithOwner)
+    if (project.defaultRepoNameWithOwner) projectRepos.add(project.defaultRepoNameWithOwner.toLowerCase())
     const projectIssueIds = new Set<string>()
     for (const iss of allIssues) {
       if (iss.projectId === project.id) {
         projectIssueIds.add(iss.issueId)
-        if (iss.repoNameWithOwner) projectRepos.add(iss.repoNameWithOwner)
+        if (iss.repoNameWithOwner) projectRepos.add(iss.repoNameWithOwner.toLowerCase())
       }
     }
-    return allPullRequests.filter(
-      (pr) =>
-        projectRepos.has(pr.repoNameWithOwner) ||
-        pr.closingIssues.some((ci) => projectIssueIds.has(ci.id))
-    )
-  }, [allPullRequests, allIssues, mode, project])
+    return allPullRequests.filter((pr) => {
+      if (projectRepos.has(pr.repoNameWithOwner.toLowerCase())) return true
+      const linked = resolvedMetaByPrId.get(pr.id)?.linkedIssues ?? pr.closingIssues
+      return linked.some((ci) => projectIssueIds.has(ci.id))
+    })
+  }, [allPullRequests, allIssues, mode, project, resolvedMetaByPrId])
+
+  const botCount = useMemo(
+    () => scopedPullRequests.filter((pr) => resolvedMetaByPrId.get(pr.id)?.isBot).length,
+    [scopedPullRequests, resolvedMetaByPrId]
+  )
 
   const availableRepos = useMemo(() => {
     const set = new Set<string>()
@@ -119,6 +157,10 @@ export function PullRequestListView({
   const filteredPullRequests = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return scopedPullRequests.filter((pr) => {
+      const meta = resolvedMetaByPrId.get(pr.id)
+      if (mode === 'global' && hideBots && meta?.isBot) {
+        return false
+      }
       if (mode === 'global' && repoFilter !== 'ALL' && pr.repoNameWithOwner !== repoFilter) {
         return false
       }
@@ -126,14 +168,16 @@ export function PullRequestListView({
       if (filterMode === 'draft' && (pr.state !== 'OPEN' || !pr.isDraft)) return false
       if (filterMode === 'merged' && pr.state !== 'MERGED') return false
       if (q) {
-        const hay = `${pr.number} #${pr.number} ${pr.title} ${pr.headRefName} ${pr.repoNameWithOwner} ${pr.closingIssues
+        const linkedText = (meta?.linkedIssues ?? pr.closingIssues)
           .map((ci) => `#${ci.number} ${ci.title}`)
-          .join(' ')}`.toLowerCase()
+          .join(' ')
+        const projectsText = (meta?.projects ?? []).map((p) => p.title).join(' ')
+        const hay = `${pr.number} #${pr.number} ${pr.title} ${pr.headRefName} ${pr.repoNameWithOwner} ${projectsText} ${linkedText}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
     })
-  }, [scopedPullRequests, mode, repoFilter, filterMode, searchQuery])
+  }, [scopedPullRequests, resolvedMetaByPrId, mode, hideBots, repoFilter, filterMode, searchQuery])
 
   const counts = useMemo(() => {
     let open = 0
@@ -142,6 +186,9 @@ export function PullRequestListView({
     let merged = 0
     let all = 0
     for (const pr of scopedPullRequests) {
+      if (mode === 'global' && hideBots && resolvedMetaByPrId.get(pr.id)?.isBot) {
+        continue
+      }
       if (mode === 'global' && repoFilter !== 'ALL' && pr.repoNameWithOwner !== repoFilter) {
         continue
       }
@@ -155,29 +202,57 @@ export function PullRequestListView({
       }
     }
     return { open, ready, draft, merged, all }
-  }, [scopedPullRequests, mode, repoFilter])
+  }, [scopedPullRequests, resolvedMetaByPrId, mode, hideBots, repoFilter])
 
   const groupedSections = useMemo(() => {
+    if (mode === 'global' && groupBy === 'project') {
+      const bucketMap = new Map<string, { project: RailProject | null; items: RailPullRequest[] }>()
+      for (const pr of filteredPullRequests) {
+        const primaryProj = resolvedMetaByPrId.get(pr.id)?.projects[0] ?? null
+        const bucketKey = primaryProj ? primaryProj.id : '__unassigned__'
+        const bucket = bucketMap.get(bucketKey) ?? { project: primaryProj, items: [] }
+        bucket.items.push(pr)
+        bucketMap.set(bucketKey, bucket)
+      }
+      return Array.from(bucketMap.entries())
+        .sort((a, b) => {
+          if (a[0] === '__unassigned__') return 1
+          if (b[0] === '__unassigned__') return -1
+          return (a[1].project?.title ?? '').localeCompare(b[1].project?.title ?? '')
+        })
+        .map(([key, bucket]) => ({
+          key,
+          title: bucket.project ? bucket.project.title : t('prs.unassignedProject'),
+          project: bucket.project,
+          items: bucket.items
+        }))
+    }
+
     const readyList = filteredPullRequests.filter((pr) => pr.state === 'OPEN' && !pr.isDraft)
     const draftList = filteredPullRequests.filter((pr) => pr.state === 'OPEN' && pr.isDraft)
     const mergedList = filteredPullRequests.filter((pr) => pr.state === 'MERGED')
     const closedList = filteredPullRequests.filter((pr) => pr.state === 'CLOSED')
 
-    const sections: Array<{ key: string; title: string; items: RailPullRequest[] }> = []
+    const sections: Array<{
+      key: string
+      title: string
+      project: RailProject | null
+      items: RailPullRequest[]
+    }> = []
     if (readyList.length > 0) {
-      sections.push({ key: 'ready', title: t('prs.groupReady'), items: readyList })
+      sections.push({ key: 'ready', title: t('prs.groupReady'), project: null, items: readyList })
     }
     if (draftList.length > 0) {
-      sections.push({ key: 'draft', title: t('prs.groupDraft'), items: draftList })
+      sections.push({ key: 'draft', title: t('prs.groupDraft'), project: null, items: draftList })
     }
     if (mergedList.length > 0) {
-      sections.push({ key: 'merged', title: t('prs.groupMerged'), items: mergedList })
+      sections.push({ key: 'merged', title: t('prs.groupMerged'), project: null, items: mergedList })
     }
     if (closedList.length > 0) {
-      sections.push({ key: 'closed', title: t('prs.groupClosed'), items: closedList })
+      sections.push({ key: 'closed', title: t('prs.groupClosed'), project: null, items: closedList })
     }
     return sections
-  }, [filteredPullRequests, t])
+  }, [filteredPullRequests, resolvedMetaByPrId, mode, groupBy, t])
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -227,8 +302,12 @@ export function PullRequestListView({
     }
   }
 
-  const handleOpenClosingIssue = (ci: PullRequestClosingIssueRef) => {
-    const matched = issuesById.get(ci.id)
+  const handleOpenClosingIssue = (
+    ci: PullRequestClosingIssueRef,
+    fallbackRepoNameWithOwner?: string
+  ) => {
+    const repoLower = (ci.repoNameWithOwner || fallbackRepoNameWithOwner || '').toLowerCase()
+    const matched = issuesById.get(ci.id) ?? issuesByRepoNum.get(`${repoLower}#${ci.number}`)
     if (matched) {
       selectProject(matched.projectId)
       setActiveNav('project')
@@ -241,13 +320,24 @@ export function PullRequestListView({
     }
   }
 
+  const handleOpenProject = (proj: RailProject) => {
+    selectProject(proj.id)
+    setActiveNav('project')
+    setActiveTab('prs')
+  }
+
   const paddingX = compact ? 'px-3' : 'px-5'
   const showSearchInput = searchOpen || searchQuery.length > 0
+  const selectedRepoShort =
+    repoFilter === 'ALL' ? t('prs.allRepos') : repoFilter.split('/').pop() ?? repoFilter
 
   return (
     <div
       className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)]"
-      onMouseDown={() => setOpenMethodMenuPrId(null)}
+      onMouseDown={() => {
+        setOpenMethodMenuPrId(null)
+        setRepoMenuOpen(false)
+      }}
     >
       {/* Seamless toolbar aligned with ProjectHeader */}
       <div
@@ -266,34 +356,121 @@ export function PullRequestListView({
               key={tab.id}
               type="button"
               onClick={() => setFilterMode(tab.id)}
-              className={`inline-flex items-center gap-1 h-[28px] px-2.5 rounded-full text-[length:var(--fs-meta)] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 h-[28px] px-2.5 rounded-full text-[length:var(--fs-meta)] font-semibold transition-colors ${
                 filterMode === tab.id
                   ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
               <span>{tab.label}</span>
-              <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums">
+              <span className="text-[length:var(--fs-xs)] font-semibold text-[var(--text-muted)] tabular-nums">
                 {tab.count}
               </span>
             </button>
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {mode === 'global' && availableRepos.length > 1 && (
-            <select
-              value={repoFilter}
-              onChange={(e) => setRepoFilter(e.target.value)}
-              className="h-[28px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-secondary)] outline-none max-w-[180px]"
+        <div className="flex items-center gap-1.5 shrink-0" onMouseDown={(e) => e.stopPropagation()}>
+          {mode === 'global' && (
+            <button
+              type="button"
+              onClick={() => setGroupBy((cur) => (cur === 'status' ? 'project' : 'status'))}
+              className={`inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-full text-[length:var(--fs-xs)] font-semibold transition-colors ${
+                groupBy === 'project'
+                  ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                  : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title={groupBy === 'project' ? t('prs.groupByProject') : t('prs.groupByStatus')}
             >
-              <option value="ALL">{t('prs.allRepos')}</option>
-              {availableRepos.map((repo) => (
-                <option key={repo} value={repo}>
-                  {repo}
-                </option>
-              ))}
-            </select>
+              {groupBy === 'project' ? (
+                <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
+              ) : (
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+              )}
+              {!compact && (
+                <span>
+                  {groupBy === 'project' ? t('prs.groupByProject') : t('prs.groupByStatus')}
+                </span>
+              )}
+            </button>
+          )}
+
+          {mode === 'global' && botCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setHideBots((cur) => !cur)}
+              className={`inline-flex items-center gap-1 h-[28px] px-2.5 rounded-full text-[length:var(--fs-xs)] font-semibold transition-colors ${
+                hideBots
+                  ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                  : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title={t('prs.hideBots')}
+            >
+              <Bot className="w-3.5 h-3.5 shrink-0" />
+              {!compact && <span>{t('prs.hideBots')}</span>}
+              <span className="text-[var(--text-muted)] tabular-nums">{botCount}</span>
+            </button>
+          )}
+
+          {mode === 'global' && availableRepos.length > 1 && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setRepoMenuOpen((o) => !o)}
+                className={`inline-flex items-center gap-1 h-[28px] px-2.5 rounded-full text-[length:var(--fs-xs)] font-semibold transition-colors max-w-[170px] ${
+                  repoFilter !== 'ALL' || repoMenuOpen
+                    ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                    : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+                title={repoFilter === 'ALL' ? t('prs.allRepos') : repoFilter}
+              >
+                <span className="truncate">{selectedRepoShort}</span>
+                <ChevronDown className="w-3 h-3 shrink-0 opacity-75" />
+              </button>
+
+              {repoMenuOpen && (
+                <div className="absolute right-0 top-full mt-1.5 min-w-[200px] max-w-[260px] max-h-[280px] overflow-y-auto rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] py-1 z-40">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRepoFilter('ALL')
+                      setRepoMenuOpen(false)
+                    }}
+                    className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[length:var(--fs-xs)] font-semibold hover:bg-[var(--bg-hover)] ${
+                      repoFilter === 'ALL'
+                        ? 'text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span className="truncate">{t('prs.allRepos')}</span>
+                    {repoFilter === 'ALL' && (
+                      <Check className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                    )}
+                  </button>
+                  {availableRepos.map((repo) => (
+                    <button
+                      key={repo}
+                      type="button"
+                      onClick={() => {
+                        setRepoFilter(repo)
+                        setRepoMenuOpen(false)
+                      }}
+                      className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[length:var(--fs-xs)] font-semibold hover:bg-[var(--bg-hover)] ${
+                        repoFilter === repo
+                          ? 'text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                      title={repo}
+                    >
+                      <span className="truncate">{repo}</span>
+                      {repoFilter === repo && (
+                        <Check className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {showSearchInput ? (
@@ -317,7 +494,7 @@ export function PullRequestListView({
                   if (!searchQuery.trim()) setSearchOpen(false)
                 }}
                 placeholder={t('prs.searchPlaceholder')}
-                className="min-w-0 flex-1 bg-transparent text-[length:var(--fs-meta)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                className="min-w-0 flex-1 bg-transparent text-[length:var(--fs-xs)] font-semibold text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] outline-none"
               />
               <button
                 type="button"
@@ -363,7 +540,7 @@ export function PullRequestListView({
         {groupedSections.length === 0 ? (
           <div className="h-[220px] flex flex-col items-center justify-center text-center gap-2 text-[var(--text-muted)]">
             <GitPullRequest className="w-7 h-7 opacity-35" />
-            <div className="text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)]">
+            <div className="text-[length:var(--fs-ui)] font-semibold text-[var(--text-secondary)]">
               {t('prs.emptyTitle')}
             </div>
             <div className="text-[length:var(--fs-meta)] max-w-[360px]">
@@ -374,10 +551,22 @@ export function PullRequestListView({
           groupedSections.map((section) => (
             <section key={section.key} className="space-y-2">
               <div className="flex items-center gap-2 px-1">
-                <span className="text-[length:var(--fs-meta)] font-semibold text-[var(--text-secondary)]">
-                  {section.title}
-                </span>
-                <span className="px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums">
+                {section.project ? (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenProject(section.project!)}
+                    className="inline-flex items-center gap-1.5 text-[length:var(--fs-meta)] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                    title={t('prs.jumpToProjectTooltip', { project: section.title })}
+                  >
+                    <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
+                    <span>{section.title}</span>
+                  </button>
+                ) : (
+                  <span className="text-[length:var(--fs-meta)] font-semibold text-[var(--text-secondary)]">
+                    {section.title}
+                  </span>
+                )}
+                <span className="px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] text-[length:var(--fs-xs)] font-semibold text-[var(--text-muted)] tabular-nums">
                   {section.items.length}
                 </span>
               </div>
@@ -393,6 +582,9 @@ export function PullRequestListView({
                   const hasConflict = pr.mergeable === 'CONFLICTING'
                   const menuOpen = openMethodMenuPrId === pr.id
                   const repoShort = pr.repoNameWithOwner.split('/').pop() ?? pr.repoNameWithOwner
+                  const meta = resolvedMetaByPrId.get(pr.id)
+                  const linkedIssues = meta?.linkedIssues ?? pr.closingIssues
+                  const prProjects = meta?.projects ?? []
 
                   return (
                     <div
@@ -428,7 +620,7 @@ export function PullRequestListView({
                               className="text-left min-w-0 group flex-1"
                               title={t('drawer.openPrTooltip')}
                             >
-                              <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-id)] tabular-nums mr-1.5">
+                              <span className="text-[length:var(--fs-meta)] font-semibold text-[var(--text-id)] tabular-nums mr-1.5">
                                 #{pr.number}
                               </span>
                               <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] group-hover:underline">
@@ -438,12 +630,26 @@ export function PullRequestListView({
                           </div>
 
                           {/* Metadata row */}
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-6 text-[length:var(--fs-xs)] text-[var(--text-muted)]">
-                            <span className="px-1.5 py-[1px] rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-medium text-[var(--text-secondary)]">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-6 text-[length:var(--fs-xs)] font-semibold text-[var(--text-muted)]">
+                            {mode === 'global' &&
+                              prProjects.slice(0, 2).map((proj) => (
+                                <button
+                                  key={proj.id}
+                                  type="button"
+                                  onClick={() => handleOpenProject(proj)}
+                                  className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] hover:border-[var(--border-strong)] text-[length:var(--fs-xs)] font-semibold text-[var(--text-primary)] max-w-[160px] transition-colors"
+                                  title={t('prs.jumpToProjectTooltip', { project: proj.title })}
+                                >
+                                  <Box className="w-3 h-3 text-[#E5A00D] shrink-0" />
+                                  <span className="truncate">{proj.title}</span>
+                                </button>
+                              ))}
+
+                            <span className="inline-flex items-center h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
                               {repoShort}
                             </span>
 
-                            <span className="inline-flex items-center gap-1 font-mono max-w-[220px] truncate">
+                            <span className="inline-flex items-center gap-1 font-mono font-medium max-w-[220px] truncate">
                               <GitBranch className="w-3 h-3 shrink-0" />
                               <span className="truncate">
                                 {pr.headRefName} → {pr.baseRefName}
@@ -454,7 +660,7 @@ export function PullRequestListView({
                               <span className="text-[#22C55E]">+{pr.additions}</span>
                               <span className="mx-0.5">/</span>
                               <span className="text-[#EF4444]">-{pr.deletions}</span>
-                              <span className="ml-1 opacity-75">
+                              <span className="ml-1 opacity-80">
                                 ({t('prs.filesChanged', { count: pr.changedFiles })})
                               </span>
                             </span>
@@ -479,16 +685,14 @@ export function PullRequestListView({
                             )}
 
                             {pr.reviewDecision === 'APPROVED' && (
-                              <span className="text-[#22C55E] font-medium">{t('prs.approved')}</span>
+                              <span className="text-[#22C55E]">{t('prs.approved')}</span>
                             )}
                             {pr.reviewDecision === 'CHANGES_REQUESTED' && (
-                              <span className="text-[#E5A00D] font-medium">
-                                {t('prs.changesRequested')}
-                              </span>
+                              <span className="text-[#E5A00D]">{t('prs.changesRequested')}</span>
                             )}
 
                             {hasConflict && (
-                              <span className="inline-flex items-center gap-1 text-red-500 font-medium">
+                              <span className="inline-flex items-center gap-1 text-red-500">
                                 <AlertTriangle className="w-3 h-3" />
                                 <span>{t('prs.hasConflict')}</span>
                               </span>
@@ -509,29 +713,51 @@ export function PullRequestListView({
                           </div>
 
                           {/* Linked closing issues */}
-                          {pr.closingIssues.length > 0 && (
+                          {linkedIssues.length > 0 ? (
                             <div className="flex flex-wrap items-center gap-1.5 pl-6 pt-0.5">
-                              <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+                              <span className="text-[length:var(--fs-xs)] font-semibold text-[var(--text-muted)]">
                                 {t('prs.closesLabel')}
                               </span>
-                              {pr.closingIssues.map((ci) => {
-                                const tracked = issuesById.has(ci.id)
+                              {linkedIssues.map((ci) => {
+                                const repoLower = (
+                                  ci.repoNameWithOwner ||
+                                  pr.repoNameWithOwner ||
+                                  ''
+                                ).toLowerCase()
+                                const matched =
+                                  issuesById.get(ci.id) ??
+                                  issuesByRepoNum.get(`${repoLower}#${ci.number}`)
                                 return (
                                   <button
-                                    key={ci.id}
+                                    key={`${ci.id}-${ci.number}`}
                                     type="button"
-                                    onClick={() => handleOpenClosingIssue(ci)}
-                                    className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[length:var(--fs-xs)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                                    onClick={() =>
+                                      handleOpenClosingIssue(ci, pr.repoNameWithOwner)
+                                    }
+                                    className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[length:var(--fs-xs)] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                                     title={ci.title}
                                   >
-                                    <span className="font-medium text-[var(--text-id)] tabular-nums">
+                                    <StatusIcon
+                                      statusName={
+                                        matched?.statusName ??
+                                        (ci.state === 'CLOSED' ? 'Done' : 'Todo')
+                                      }
+                                      size={11}
+                                    />
+                                    <span className="font-semibold text-[var(--text-id)] tabular-nums">
                                       #{ci.number}
                                     </span>
-                                    <span className="truncate max-w-[170px]">{ci.title}</span>
-                                    {!tracked && <ExternalLink className="w-2.5 h-2.5 opacity-70" />}
+                                    <span className="truncate max-w-[180px]">{ci.title}</span>
+                                    {!matched && <ExternalLink className="w-2.5 h-2.5 opacity-70" />}
                                   </button>
                                 )
                               })}
+                            </div>
+                          ) : (
+                            <div className="pl-6 pt-0.5">
+                              <span className="inline-flex items-center h-[20px] px-1.5 rounded-[5px] bg-[var(--bg-surface)]/70 border border-dashed border-[var(--border-subtle)] text-[length:var(--fs-xs)] font-semibold text-[var(--text-muted)]">
+                                {t('prs.noLinkedIssue')}
+                              </span>
                             </div>
                           )}
                         </div>
@@ -552,7 +778,7 @@ export function PullRequestListView({
                                   [pr.id]: !prev[pr.id]
                                 }))
                               }
-                              className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] text-[var(--text-secondary)]"
+                              className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[length:var(--fs-xs)] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                               title={t('prs.toggleDetails')}
                             >
                               {expanded ? (
@@ -574,12 +800,12 @@ export function PullRequestListView({
                           </button>
 
                           {pr.state === 'MERGED' ? (
-                            <span className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded-full bg-[#8957E5]/14 text-[#8957E5] text-[length:var(--fs-xs)] font-medium">
+                            <span className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded-full bg-[#8957E5]/14 text-[#8957E5] text-[length:var(--fs-xs)] font-semibold">
                               <GitMerge className="w-3 h-3" />
                               <span>{t('drawer.merged')}</span>
                             </span>
                           ) : pr.state === 'CLOSED' ? (
-                            <span className="inline-flex items-center h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] text-[length:var(--fs-xs)] font-medium">
+                            <span className="inline-flex items-center h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] text-[length:var(--fs-xs)] font-semibold">
                               {t('drawer.closed')}
                             </span>
                           ) : pr.isDraft ? (

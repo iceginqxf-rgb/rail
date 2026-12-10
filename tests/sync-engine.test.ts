@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import initSqlJs from 'sql.js'
 import { RailDatabase } from '../src/main/db'
 import { fetchIssueDetails, fetchProjectItems } from '../src/main/github-graphql'
 import { RailSyncEngine } from '../src/main/sync-engine'
@@ -50,7 +51,8 @@ describe('Rail desktop refresh entry points', () => {
   let prFailure: string | null
   let prResponse: ((repo: string) => Response | undefined) | null
   let mutations: string[]
-  let writeResponse: ((query: string) => Response | Promise<Response>) | null
+  let mutationVariables: Array<Record<string, unknown>>
+  let writeResponse: ((query: string, variables: Record<string, unknown>) => Response | Promise<Response>) | null
 
   const time = (hour: number, minute = 0, day = 10) =>
     new Date(2026, 11, day, hour, minute).getTime()
@@ -70,7 +72,7 @@ describe('Rail desktop refresh entry points', () => {
     db.replaceAccountProjects(login, ids.map((id, index) => ({
       id, number: index + 1, title: id, shortDescription: '', closed: false,
       url: `https://github.com/users/${login}/projects/${index + 1}`,
-      statusFieldId: null, priorityFieldId: null, updatedAt, fields: []
+      statusFieldId: 'FIELD_STATUS', priorityFieldId: 'FIELD_PRIORITY', updatedAt, fields: []
     })))
     for (const id of ids) db.setProjectDefaultRepo(id, `REPO_${id}`, `${login}/${id.toLowerCase()}`)
   }
@@ -102,19 +104,21 @@ describe('Rail desktop refresh entry points', () => {
     prFailure = null
     prResponse = null
     mutations = []
+    mutationVariables = []
     writeResponse = null
     engine = newEngine()
 
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
       const { query, variables } = JSON.parse(String(init.body)) as {
-        query: string; variables: { projectId?: string; owner?: string; name?: string }
+        query: string; variables: Record<string, unknown> & { projectId?: string; owner?: string; name?: string }
       }
       const login = new Headers(init.headers).get('authorization')?.replace('bearer test-', '')
       if (query.trimStart().startsWith('mutation')) {
-        const operation = query.match(/(createIssue|addComment|addProjectV2ItemById|updateIssue)\(input:/)?.[1] ?? 'other'
+        const operation = query.match(/(createIssue|addComment|addProjectV2ItemById|updateIssue|updateProjectV2ItemFieldValue|closeIssue)\(input:/)?.[1] ?? 'other'
         mutations.push(operation)
-        if (writeResponse) return await writeResponse(query)
-        if (operation === 'addComment') return commentResponse()
+        mutationVariables.push(variables)
+        if (writeResponse) return await writeResponse(query, variables)
+        if (operation === 'addComment') return commentResponse(String(variables.body), String(variables.subjectId))
         return Response.json({ data: { updateIssue: { issue: { id: 'I_A_1' } } } })
       }
       if (query.includes('nodes { id updatedAt }')) {
@@ -158,9 +162,9 @@ describe('Rail desktop refresh entry points', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  function commentResponse(): Response {
+  function commentResponse(body: string, issueId: string): Response {
     return Response.json({ data: { addComment: { commentEdge: { node: {
-      id: 'COMMENT_REMOTE', body: 'Queued reply', url: 'https://github.com/alice/a/issues/1#issuecomment-1',
+      id: issueId === 'I_A_1' ? 'COMMENT_REMOTE' : `COMMENT_${issueId}`, body, url: 'https://github.com/alice/a/issues/1#issuecomment-1',
       createdAt: iso(clock), updatedAt: iso(clock), author: { login: 'alice', avatarUrl: '' }
     } } } } })
   }
@@ -188,9 +192,159 @@ describe('Rail desktop refresh entry points', () => {
     expect(mutations).toEqual(['updateIssue'])
   })
 
-  it('delivers an explicitly rejected comment once the full rate limit ends without navigation', async () => {
+  it('recovers an unrelated comment after migrating and reopening a blocked offline queue', async () => {
     seed(['A'])
     await enter('A')
+    online = false
+    const local = engine.createIssue({
+      accountLogin: 'alice', projectId: 'A', repoId: 'R_1', repoNameWithOwner: 'alice/a', title: 'Offline issue A'
+    })
+    const dependent = engine.addComment('alice', local.issueId, 'Preserve comment B exactly')
+    engine.addComment('alice', 'I_A_1', 'Unrelated comment C')
+    const [a, b] = db.listOutbox()
+    db.close()
+
+    const path = join(root, 'rail.db')
+    const SQL = await initSqlJs()
+    const legacy = new SQL.Database(readFileSync(path))
+    legacy.run('ALTER TABLE outbox DROP COLUMN retry_at')
+    legacy.run('ALTER TABLE outbox DROP COLUMN delivery_state')
+    legacy.run('UPDATE outbox SET attempts = 1 WHERE id = ?', [a.id])
+    writeFileSync(path, Buffer.from(legacy.export()))
+    legacy.close()
+    db = new RailDatabase(path)
+    await db.init()
+    engine = newEngine()
+    expect(db.listOutbox()[0]).toMatchObject({ id: a.id, deliveryState: 'needs_review' })
+    await engine.syncScheduled()
+    expect(mutations).toEqual([])
+
+    online = true
+    const start = clock
+    for (const elapsed of [0, 60_000, 180_000, 420_000]) {
+      clock = start + elapsed
+      await engine.syncScheduled()
+    }
+
+    expect(mutations).toEqual(['addComment'])
+    expect(mutationVariables).toEqual([{ subjectId: 'I_A_1', body: 'Unrelated comment C' }])
+    expect(db.listIssueComments('I_A_1')).toMatchObject([{ id: 'COMMENT_REMOTE' }])
+    expect(db.listIssueComments(local.issueId)).toMatchObject([{ id: dependent.id, body: 'Preserve comment B exactly' }])
+    expect(db.listOutbox()).toMatchObject([
+      { id: a.id, payloadJson: a.payloadJson, deliveryState: 'needs_review' },
+      { id: b.id, payloadJson: b.payloadJson, deliveryState: 'waiting_dependency', attempts: 0 }
+    ])
+    expect(engine.getSnapshot().syncStatus.outboxAttention).toMatchObject([
+      { id: a.id, accountLogin: 'alice', opType: 'create_issue', state: 'needs_review', issueTitle: 'Offline issue A' },
+      { id: b.id, accountLogin: 'alice', opType: 'add_comment', state: 'waiting_dependency', issueTitle: 'Offline issue A' }
+    ])
+  })
+
+  it('rebinds dependencies only after a confirmed create and preserves the pending comment through a cache refresh', async () => {
+    seed(['A'])
+    await enter('A')
+    online = false
+    const input = { accountLogin: 'alice', projectId: 'A', repoId: 'R_1', repoNameWithOwner: 'alice/a' }
+    const local = engine.createIssue({ ...input, title: 'Parent' })
+    const body = `Keep this literal text: ${local.issueId}`
+    const comment = engine.addComment('alice', local.issueId, body)
+    engine.updateIssueContent({ projectItemId: local.projectItemId, issueId: local.issueId, title: 'Edited parent' })
+    engine.updateIssueAssignees({
+      projectId: 'A', projectItemId: local.projectItemId, issueId: local.issueId, assignees: [{ login: 'alice', avatarUrl: '' }]
+    })
+    engine.updateIssuePriority({
+      projectId: 'A', projectItemId: local.projectItemId, issueId: local.issueId, priorityOptionId: 'P1', priorityName: 'High'
+    })
+    engine.updateIssueStatus({
+      projectId: 'A', projectItemId: local.projectItemId, issueId: local.issueId,
+      statusOptionId: 'DONE', statusName: 'Done'
+    })
+    engine.createIssue({ ...input, title: 'Child', parentIssueId: local.issueId })
+    const [a] = db.listOutbox()
+    const due = clock + 60_000
+    db.setOutboxDelivery(a.id, 'queued', { retryAt: due })
+    online = true
+    await engine.syncScheduled()
+    expect(mutations).toEqual([])
+    expect(db.listOutbox().slice(1).map((op) => op.deliveryState)).toEqual(Array(6).fill('waiting_dependency'))
+
+    let throttle = true
+    writeResponse = (query, variables) => {
+      if (query.includes('createIssue(input:')) {
+        const id = variables.title === 'Parent' ? 'PARENT' : 'CHILD'
+        return Response.json({ data: { createIssue: { issue: {
+          id: `I_${id}`, number: id === 'PARENT' ? 2 : 3,
+          url: `https://github.com/alice/a/issues/${id === 'PARENT' ? 2 : 3}`,
+          projectItems: { nodes: [{ id: `ITEM_${id}`, project: { id: 'A' } }] }
+        } } } })
+      }
+      if (query.includes('addComment(input:')) return throttle
+        ? Response.json({ message: 'Too many requests' }, { status: 429, headers: { 'retry-after': '2400' } })
+        : commentResponse(String(variables.body), String(variables.subjectId))
+      return Response.json({ data: {} })
+    }
+    clock = due
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['createIssue', 'addComment'])
+    expect(db.listIssues()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ issueId: 'I_PARENT', projectItemId: 'ITEM_PARENT', title: 'Edited parent', pendingSync: true }),
+      expect.objectContaining({ title: 'Child', parentIssueId: 'I_PARENT' })
+    ]))
+    db.replaceIssueComments('I_PARENT', [])
+    expect(db.listIssueComments('I_PARENT')).toMatchObject([{ id: comment.id, body }])
+    expect(db.listIssueComments(local.issueId)).toEqual([])
+    expect(db.listOutbox().every((op) => op.deliveryState === 'queued')).toBe(true)
+    throttle = false
+    clock = due + 40 * 60_000 - 1
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['createIssue', 'addComment'])
+    clock += 1
+    await engine.syncScheduled()
+    expect(mutations).toEqual([
+      'createIssue', 'addComment', 'addComment', 'updateIssue', 'updateIssue',
+      'updateProjectV2ItemFieldValue', 'updateProjectV2ItemFieldValue', 'closeIssue', 'createIssue'
+    ])
+    expect(mutationVariables).toMatchObject([
+      { title: 'Parent', parentIssueId: null },
+      { subjectId: 'I_PARENT', body },
+      { subjectId: 'I_PARENT', body },
+      { id: 'I_PARENT', title: 'Edited parent' },
+      { id: 'I_PARENT', assigneeIds: ['USER_alice'] },
+      { itemId: 'ITEM_PARENT', fieldId: 'FIELD_PRIORITY' },
+      { itemId: 'ITEM_PARENT', fieldId: 'FIELD_STATUS' },
+      { issueId: 'I_PARENT' },
+      { title: 'Child', parentIssueId: 'I_PARENT' }
+    ])
+    expect(db.listIssueComments('I_PARENT')).toMatchObject([{ id: 'COMMENT_I_PARENT', body }])
+    expect(db.countOutbox()).toBe(0)
+  })
+
+  it('lets another issue proceed while a legacy project-item edit preserves issue order', async () => {
+    seed(['A', 'B'])
+    await enter('A')
+    await enter('B')
+    online = false
+    const edit = db.enqueueOutbox('alice', 'update_priority', {
+      projectId: 'A', projectItemId: 'PVTI_A_1', priorityFieldId: 'FIELD_PRIORITY', priorityOptionId: 'P1'
+    })
+    const due = clock + 60_000
+    db.setOutboxDelivery(edit, 'queued', { retryAt: due })
+    engine.addComment('alice', 'I_A_1', 'Follows the priority edit')
+    engine.addComment('alice', 'I_B_1', 'Independent issue')
+    online = true
+    await engine.syncScheduled()
+    expect(mutationVariables).toEqual([{ subjectId: 'I_B_1', body: 'Independent issue' }])
+    clock = due
+    await engine.syncScheduled()
+    expect(mutations).toEqual(['addComment', 'updateProjectV2ItemFieldValue', 'addComment'])
+    expect(mutationVariables[2]).toMatchObject({ subjectId: 'I_A_1' })
+    expect(db.countOutbox()).toBe(0)
+  })
+
+  it('delivers an explicitly rejected comment once the full rate limit ends without navigation', async () => {
+    seed(['A', 'B'])
+    await enter('A')
+    await enter('B')
     const deadline = clock + 40 * 60_000
     writeResponse = async () => Response.json({ message: 'Too many requests' }, {
       status: 429, headers: { 'retry-after': '2400' }
@@ -200,6 +354,7 @@ describe('Rail desktop refresh entry points', () => {
     expect(mutations).toEqual(['addComment'])
     expect(db.listOutbox()).toMatchObject([{ deliveryState: 'queued', attempts: 0 }])
 
+    engine.addComment('alice', 'I_B_1', 'Independent during account wait')
     writeResponse = null
     for (const now of [clock + 5_000, deadline - 1]) {
       clock = now
@@ -208,7 +363,8 @@ describe('Rail desktop refresh entry points', () => {
     expect(mutations).toEqual(['addComment'])
     clock = deadline
     await Promise.all([engine.syncScheduled(), engine.flushOutbox()])
-    expect(mutations).toEqual(['addComment', 'addComment'])
+    expect(mutations).toEqual(['addComment', 'addComment', 'addComment'])
+    expect(mutationVariables.map((variables) => variables.subjectId)).toEqual(['I_A_1', 'I_A_1', 'I_B_1'])
     expect(db.countOutbox()).toBe(0)
     expect(db.listIssueComments('I_A_1')).toMatchObject([{ id: 'COMMENT_REMOTE' }])
   })

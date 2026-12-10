@@ -90,22 +90,39 @@ export function Sidebar({
           <span className="font-semibold text-[length:var(--fs-ui)] text-[var(--text-primary)] truncate">
             Rail
           </span>
-          {syncStatus.pendingOutbox > syncStatus.outboxNeedsReview && (
+          {syncStatus.pendingOutbox > syncStatus.outboxAttention.length && (
             <span
               className="text-[length:var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 font-medium tabular-nums"
               title={t('sidebar.pendingSyncTooltip')}
             >
-              {syncStatus.pendingOutbox - syncStatus.outboxNeedsReview}
+              {syncStatus.pendingOutbox - syncStatus.outboxAttention.length}
             </span>
           )}
-          {syncStatus.outboxNeedsReview > 0 && (
-            <span
-              role="status"
-              className="text-[length:var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
-              title={t('sidebar.outboxNeedsReview', { count: syncStatus.outboxNeedsReview })}
-            >
-              {t('sidebar.outboxNeedsReviewCount', { count: syncStatus.outboxNeedsReview })}
-            </span>
+          {syncStatus.outboxAttention.length > 0 && (
+            <details className="relative">
+              <summary className="cursor-pointer list-none whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+                {t('sidebar.outboxAttentionCount', { count: syncStatus.outboxAttention.length })}
+              </summary>
+              <ul className="absolute left-0 top-full z-50 mt-1 max-h-64 w-52 space-y-2 overflow-y-auto rounded-md bg-[var(--bg-elevated)] p-2.5 text-[length:var(--fs-xs)] shadow-[var(--shadow-popover)]">
+                {syncStatus.outboxAttention.map((entry) => (
+                  <li key={entry.id} className="break-words">
+                    <span className="font-medium">{t(`sidebar.outboxOperation.${entry.opType}`)}</span>
+                    <span className="ml-1 text-amber-600 dark:text-amber-400">
+                      {t(entry.state === 'needs_review' ? 'sidebar.outboxReview' : 'sidebar.outboxDependency')}
+                    </span>
+                    {entry.issueTitle && (
+                      <div>
+                        {entry.issueNumber !== null && `#${entry.issueNumber} `}
+                        {entry.issueTitle}
+                      </div>
+                    )}
+                    <div className="text-[var(--text-muted)]">
+                      {t('sidebar.outboxRow', { account: entry.accountLogin, id: entry.id })}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </div>
 

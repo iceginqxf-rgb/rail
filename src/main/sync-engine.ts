@@ -54,6 +54,7 @@ import {
   updateIssueContent,
   updateProjectItemSingleSelect
 } from './github-graphql'
+import { hasTemporaryTarget, outboxTargetKeys, parseOutboxPayload } from './outbox-targets'
 import { GitHubRequestDeferred, GitHubRequestGate } from './github-request-gate'
 import { consumeLocalCompletionHints, type LocalCompletionHint } from './local-completion-hints'
 import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
@@ -851,6 +852,7 @@ export class RailSyncEngine {
 
     const project = this.db.listProjects().find((p) => p.id === input.projectId)
     this.db.enqueueOutbox(issue.accountLogin, 'update_priority', {
+      issueId: issue.issueId,
       projectId: input.projectId,
       projectItemId: input.projectItemId,
       priorityFieldId: project?.priorityFieldId ?? null,
@@ -1079,24 +1081,51 @@ export class RailSyncEngine {
       const existing = this.outboxInFlight.get(account)
       if (existing) return existing
       if (this.rateGate.getWait(account)) return
-      const job = this.flushAccountOutbox(account).finally(() => {
-        this.outboxInFlight.delete(account)
-        this.emitSnapshot()
-      })
+      const job = this.flushAccountOutbox(account)
+        .then((changed) => { if (changed) this.emitSnapshot() })
+        .finally(() => this.outboxInFlight.delete(account))
       this.outboxInFlight.set(account, job)
       return job
     }))
   }
 
-  private async flushAccountOutbox(login: string): Promise<void> {
-    for (const op of this.db.listOutbox(login)) {
-      if (op.deliveryState !== 'queued') continue
-      if (!this.isOnline() || op.retryAt > this.now() || this.rateGate.getWait(login)) break
+  private async flushAccountOutbox(login: string): Promise<boolean> {
+    const itemIssues = () => new Map(this.db.listIssueRepoLinks().map((issue) => [issue.projectItemId, issue.issueId]))
+    let targets = itemIssues()
+    let rows = this.db.listOutbox(login)
+    const blockedTargets = new Set<string>()
+    let changed = false
 
+    for (let index = 0; index < rows.length; index++) {
+      if (!this.isOnline() || this.rateGate.getWait(login)) break
+      const op = rows[index]
+      let payload: Record<string, unknown>
+      try {
+        payload = parseOutboxPayload(op.payloadJson)
+      } catch {
+        if (op.deliveryState === 'queued') {
+          this.db.setOutboxDelivery(op.id, 'needs_review', { error: 'Invalid queued operation' })
+          changed = true
+        }
+        continue
+      }
+      const keys = outboxTargetKeys(op.opType, payload, targets)
+      if (op.deliveryState === 'queued' && hasTemporaryTarget(op.opType, payload)) {
+        this.db.setOutboxDelivery(op.id, 'waiting_dependency', { error: 'Waiting for a confirmed GitHub identifier' })
+        changed = true
+        keys.forEach((key) => blockedTargets.add(key))
+        continue
+      }
+      if (op.deliveryState !== 'queued' || op.retryAt > this.now() ||
+          keys.some((key) => blockedTargets.has(key))) {
+        keys.forEach((key) => blockedTargets.add(key))
+        continue
+      }
+
+      changed = true
       let mayHaveCommitted = false
       let protectFromReplay = false
       try {
-        const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
         protectFromReplay = op.opType === 'create_issue' || op.opType === 'add_comment' ||
           (op.opType === 'update_status' && payload.nextState !== payload.prevState)
         await this.withToken(op.accountLogin, async (token) => {
@@ -1137,9 +1166,6 @@ export class RailSyncEngine {
             this.db.markIssueSynced(payload.projectItemId as string)
           } else if (op.opType === 'update_assignees') {
             const issueId = payload.issueId as string
-            if (issueId.startsWith('temp-')) {
-              throw new Error('Waiting for issue creation to sync')
-            }
             const logins = (payload.logins as string[]) ?? []
             const accounts = this.db.listAccounts()
             const resolvedIds: string[] = []
@@ -1164,9 +1190,6 @@ export class RailSyncEngine {
             this.db.markIssueSyncedByIssueId(payload.issueId as string)
           } else if (op.opType === 'create_issue') {
             const parentIssueId = payload.parentIssueId as string | null
-            if (parentIssueId && parentIssueId.startsWith('temp-')) {
-              throw new Error('Waiting for parent issue creation to sync')
-            }
             const created = await createIssueInProject(token, {
               repositoryId: payload.repoId as string,
               projectId: payload.projectId as string,
@@ -1181,7 +1204,11 @@ export class RailSyncEngine {
             const now = new Date().toISOString()
             const statusName = (payload.statusName as string) || 'Todo'
             const closed = isCompletedStatus(statusName)
-            this.db.finalizeCreatedIssue(payload.tempProjectItemId as string, {
+            this.db.finalizeCreatedIssue({
+              queueId: op.id,
+              issueId: payload.tempIssueId as string | undefined,
+              projectItemId: payload.tempProjectItemId as string
+            }, {
               projectItemId: created.projectItemId,
               issueId: created.issueId,
               projectId: payload.projectId as string,
@@ -1215,9 +1242,6 @@ export class RailSyncEngine {
             })
           } else if (op.opType === 'add_comment') {
             const issueId = payload.issueId as string
-            if (issueId.startsWith('temp-')) {
-              throw new Error('Waiting for issue creation to sync')
-            }
             const real = await addIssueComment(token, issueId, payload.body as string)
             this.db.finalizeCreatedComment(payload.tempId as string, real)
           }
@@ -1235,8 +1259,17 @@ export class RailSyncEngine {
           },
           mayHaveCommitted: () => mayHaveCommitted
         } : undefined)
-        this.db.removeOutbox(op.id)
+        if (op.opType === 'create_issue') {
+          // Finalization atomically updates dependent rows. Continue with their
+          // current identifiers rather than the pre-create queue snapshot.
+          rows = this.db.listOutbox(login).filter((row) => row.id > op.id)
+          targets = itemIssues()
+          index = -1
+        } else {
+          this.db.removeOutbox(op.id)
+        }
       } catch (error) {
+        keys.forEach((key) => blockedTargets.add(key))
         if (protectFromReplay && mayHaveCommitted) {
           this.db.setOutboxDelivery(op.id, 'needs_review', {
             error: 'Delivery may have reached GitHub. Verify it before sending again.',
@@ -1263,9 +1296,9 @@ export class RailSyncEngine {
           retryAt: this.now() + delay,
           countFailure: true
         })
-        break
       }
     }
+    return changed
   }
 }
 

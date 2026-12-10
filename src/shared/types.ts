@@ -559,6 +559,7 @@ export interface SyncStatus {
   lastSyncAt: string | null
   pendingOutbox: number
   outboxNeedsReview: number
+  outboxAttention: OutboxAttentionItem[]
   accountErrors: Record<string, string>
 }
 
@@ -600,7 +601,16 @@ export interface OutboxRecord {
   attempts: number
   lastError: string | null
   retryAt: number
-  deliveryState: 'queued' | 'sending' | 'needs_review'
+  deliveryState: 'queued' | 'sending' | 'needs_review' | 'waiting_dependency'
+}
+
+export interface OutboxAttentionItem {
+  id: number
+  accountLogin: string
+  opType: OutboxRecord['opType']
+  state: 'needs_review' | 'waiting_dependency'
+  issueTitle: string | null
+  issueNumber: number | null
 }
 
 export type SyncNavMode = 'all_active' | 'in_progress' | 'pull_requests' | 'project'

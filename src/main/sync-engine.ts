@@ -48,6 +48,7 @@ import {
   GitHubGraphQLError,
   markPullRequestReady,
   mergePullRequest,
+  type ProjectChangeHint,
   fetchIssuesClosedByMerge,
   setIssueState,
   updateIssueAssignees,
@@ -395,22 +396,34 @@ export class RailSyncEngine {
     return this.db.listProjects().filter((project) => accounts.has(project.accountLogin) && !this.rateGate.getWait(project.accountLogin))
   }
 
-  private noteProjectChanges(login: string, changes: Array<{ id: string; updatedAt: string }>): void {
+  private noteProjectChanges(login: string, changes: ProjectChangeHint[]): boolean {
     const projects = new Map(this.db.listProjects().filter((project) => project.accountLogin === login)
       .map((project) => [project.id, project]))
+    let visibilityChanged = false
     for (const change of changes) {
       const project = projects.get(change.id)
       if (!project) continue
+      const closedChanged = change.closed !== project.closed
+      if (closedChanged) {
+        this.db.setProjectClosed(login, project.id, change.closed)
+        visibilityChanged = true
+      }
+
       const state = this.projectState(project)
       const observedAt = Date.parse(change.updatedAt)
       const previousAt = Date.parse(state.remoteUpdatedAt) || 0
-      if (!Number.isFinite(observedAt) || observedAt <= previousAt) continue
-      state.remoteUpdatedAt = change.updatedAt
-      state.changeAt = Math.max(state.changeAt, observedAt)
+      if (Number.isFinite(observedAt) && observedAt > previousAt) {
+        state.remoteUpdatedAt = change.updatedAt
+        state.changeAt = Math.max(state.changeAt, observedAt)
+      } else if (!closedChanged || change.closed) {
+        continue
+      }
+
       state.detectedAt = this.now()
       state.board.revision++
       for (const repo of this.projectRepos(project)) this.repoState(login, repo).revision++
     }
+    return visibilityChanged
   }
 
   private async refreshOverview(): Promise<void> {
@@ -421,8 +434,9 @@ export class RailSyncEngine {
     await Promise.all(accounts.map(async (account) => {
       try {
         const changes = await this.withToken(account.login, fetchProjectChangeHints)
-        this.noteProjectChanges(account.login, changes)
+        const visibilityChanged = this.noteProjectChanges(account.login, changes)
         this.saveRefreshState()
+        if (visibilityChanged) this.emitSnapshot()
         const known = new Set(this.db.listProjects().map((project) => project.id))
         if (changes.some((change) => !known.has(change.id))) await this.syncAccountCatalog(account.login)
       } catch {
@@ -457,7 +471,7 @@ export class RailSyncEngine {
     }
     const projects = this.enabledProjects().filter((project) => {
       const state = this.projectState(project)
-      return !this.isSelectedProject(project.id) &&
+      return !project.closed && !this.isSelectedProject(project.id) &&
         !this.projectsInFlight.has(project.id) &&
         !isRecentProject(state.openedAt, Math.max(state.changeAt, state.detectedAt ?? 0), now) &&
         this.projectNeedsRefresh(project, now)

@@ -44,7 +44,7 @@ describe('Rail desktop refresh entry points', () => {
   let clock: number
   let online: boolean
   let visible: boolean
-  let changes: Array<{ id: string; updatedAt: string }>
+  let changes: Array<{ id: string; updatedAt: string; closed?: boolean; login?: string }>
   let hints: LocalCompletionHint[]
   let calls: string[]
   let boardResponse: ((id: string) => Promise<Response | undefined>) | null
@@ -67,10 +67,13 @@ describe('Rail desktop refresh entry points', () => {
     })
   }
 
-  function seed(ids: string[], updatedAt = iso(clock - RECENT_PROJECT_MS - 60_000), login = 'alice') {
+  function seed(
+    ids: string[], updatedAt = iso(clock - RECENT_PROJECT_MS - 60_000), login = 'alice',
+    closedIds: string[] = []
+  ) {
     db.upsertAccount({ login, nodeId: `USER_${login}`, source: 'pat', patToken: `test-${login}`, enabled: true })
     db.replaceAccountProjects(login, ids.map((id, index) => ({
-      id, number: index + 1, title: id, shortDescription: '', closed: false,
+      id, number: index + 1, title: id, shortDescription: '', closed: closedIds.includes(id),
       url: `https://github.com/users/${login}/projects/${index + 1}`,
       statusFieldId: 'FIELD_STATUS', priorityFieldId: 'FIELD_PRIORITY', updatedAt, fields: []
     })))
@@ -121,9 +124,11 @@ describe('Rail desktop refresh entry points', () => {
         if (operation === 'addComment') return commentResponse(String(variables.body), String(variables.subjectId))
         return Response.json({ data: { updateIssue: { issue: { id: 'I_A_1' } } } })
       }
-      if (query.includes('nodes { id updatedAt }')) {
+      if (query.includes('nodes { id updatedAt closed }')) {
         calls.push(`probe:${login}`)
-        return Response.json({ data: { viewer: { projectsV2: { nodes: changes } } } })
+        const nodes = changes.filter((change) => !change.login || change.login === login)
+          .map(({ id, updatedAt, closed = false }) => ({ id, updatedAt, closed }))
+        return Response.json({ data: { viewer: { projectsV2: { nodes } } } })
       }
       if (query.includes('projectsV2(first: 50')) {
         calls.push(`catalog:${login}`)
@@ -584,6 +589,58 @@ describe('Rail desktop refresh entry points', () => {
     visible = true
     await engine.syncScheduled()
     expect(calls).toEqual(['probe:alice', 'board:B', 'pr:alice/b'])
+  })
+
+  it('uses both history slots for open old projects when older closed projects are cached', async () => {
+    seed(['A', 'B', 'C', 'D'], undefined, 'alice', ['A', 'B'])
+    clock = time(9, 1)
+    await engine.syncScheduled()
+    expect(calls).toEqual(['board:C', 'pr:alice/c', 'board:D', 'pr:alice/d'])
+    expect(db.listProjects().filter((project) => project.closed).map(({ id }) => id)).toEqual(['A', 'B'])
+  })
+
+  it('publishes same-timestamp project reopening and closure from the lightweight probe', async () => {
+    const updatedAt = iso(clock - RECENT_PROJECT_MS - 60_000)
+    seed(['A'], updatedAt, 'alice', ['A'])
+    await enter('A')
+    expect(engine.getSnapshot().projects[0].closed).toBe(true)
+    const observed: boolean[] = []
+    const unsubscribe = engine.onSnapshot(({ projects }) => observed.push(projects[0].closed))
+    engine.setActiveContext({ activeNav: 'all_active', projectId: 'A' })
+
+    calls.length = 0
+    changes = [{ id: 'A', updatedAt, closed: false }]
+    await engine.syncScheduled()
+    expect(calls).toEqual(['probe:alice', 'board:A', 'pr:alice/a'])
+    expect(observed.at(-1)).toBe(false)
+    const cached = engine.getSnapshot().issues
+    expect(cached).toHaveLength(1)
+
+    clock += REFRESH_FRESHNESS_MS
+    calls.length = 0
+    observed.length = 0
+    changes = [{ id: 'A', updatedAt, closed: true }]
+    await engine.syncScheduled()
+    expect(calls).toEqual(['probe:alice'])
+    expect(observed.at(-1)).toBe(true)
+    expect(engine.getSnapshot()).toMatchObject({
+      projects: [{ id: 'A', closed: true, updatedAt, defaultRepoId: 'REPO_A', statusFieldId: 'FIELD_STATUS' }],
+      issues: cached
+    })
+    unsubscribe()
+  })
+
+  it('keeps visibility hints scoped to the account that caches the project', async () => {
+    const updatedAt = iso(clock - RECENT_PROJECT_MS - 60_000)
+    seed(['A'], updatedAt)
+    seed(['B'], updatedAt, 'bob')
+    changes = [{ id: 'A', updatedAt, closed: true, login: 'bob' }]
+    engine.setActiveContext({ activeNav: 'all_active', projectId: 'A' })
+    await engine.syncScheduled()
+    expect(calls.sort()).toEqual(['probe:alice', 'probe:bob'])
+    expect(engine.getSnapshot().projects).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'A', accountLogin: 'alice', closed: false })
+    ]))
   })
 
   it('runs history only in the two live windows and rotates past repeatedly failed work', async () => {

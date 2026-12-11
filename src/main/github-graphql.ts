@@ -107,12 +107,14 @@ async function graphqlRequest<T>(
   }
 }
 
-export async function fetchProjectChangeHints(token: string): Promise<Array<{ id: string; updatedAt: string }>> {
+export type ProjectChangeHint = Pick<SyncedProjectData, 'id' | 'updatedAt' | 'closed'>
+
+export async function fetchProjectChangeHints(token: string): Promise<ProjectChangeHint[]> {
   const data = await graphqlRequest<{
-    viewer: { projectsV2: { nodes: Array<{ id: string; updatedAt: string } | null> } }
+    viewer: { projectsV2: { nodes: Array<ProjectChangeHint | null> } }
   }>(token, `query {
     viewer { projectsV2(first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes { id updatedAt }
+      nodes { id updatedAt closed }
     } }
   }`)
   return data.viewer.projectsV2.nodes.filter((project) => project !== null)

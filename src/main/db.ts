@@ -600,6 +600,13 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
+  setProjectClosed(accountLogin: string, projectId: string, closed: boolean): void {
+    this.db.run('UPDATE projects SET closed = ? WHERE account_login = ? AND id = ?', [
+      Number(closed), accountLogin, projectId
+    ])
+    this.schedulePersist()
+  }
+
   setProjectDefaultRepo(projectId: string, repoId: string | null, repoName: string | null): void {
     this.db.run('UPDATE projects SET default_repo_id = ?, default_repo_name = ? WHERE id = ?', [
       repoId,

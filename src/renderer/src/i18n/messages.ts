@@ -8,7 +8,6 @@ export const MESSAGES = {
   'common.close': { zh: '关闭', en: 'Close' },
   'common.clear': { zh: '清除', en: 'Clear' },
   'common.today': { zh: '今天', en: 'Today' },
-  'common.sync': { zh: '同步', en: 'Sync' },
   'common.syncing': { zh: '同步中', en: 'Syncing' },
   'common.pendingSync': { zh: '待同步', en: 'Pending sync' },
   'common.noPriority': { zh: '无优先级', en: 'No priority' },
@@ -18,7 +17,6 @@ export const MESSAGES = {
 
   // App shell
   'app.toggleSidebarTooltip': { zh: '收起/展开侧边栏 (⌘\\)', en: 'Toggle sidebar (⌘\\)' },
-  'app.syncTooltip': { zh: '立即同步 GitHub (⌘R)', en: 'Sync with GitHub now (⌘R)' },
   'app.loadingProjects': { zh: '正在加载 GitHub 项目...', en: 'Loading GitHub Projects...' },
   'app.emptyProjectsHint': {
     zh: '你可以在左侧选择已有项目，或点击「新建」同步创建 GitHub 项目',
@@ -51,6 +49,16 @@ export const MESSAGES = {
   'sidebar.settings': { zh: '设置', en: 'Settings' },
   'sidebar.searchTooltip': { zh: '全局搜索与命令 (⌘K)', en: 'Search & commands (⌘K)' },
   'sidebar.newIssueTooltip': { zh: '新建任务 (C)', en: 'New Issue (C)' },
+  'sidebar.outboxAttentionCount': { zh: '需留意 {count}', en: '{count} to check' },
+  'sidebar.outboxRow': { zh: '{account} · 队列 {id}', en: '{account} · Queue {id}' },
+  'sidebar.outboxReview': { zh: '待核实', en: 'Needs verification' },
+  'sidebar.outboxDependency': { zh: '等待关联项同步', en: 'Waiting for a linked item to sync' },
+  'sidebar.outboxOperation.create_issue': { zh: '创建 Issue', en: 'Create issue' },
+  'sidebar.outboxOperation.add_comment': { zh: '添加评论', en: 'Add comment' },
+  'sidebar.outboxOperation.update_issue_content': { zh: '编辑 Issue', en: 'Edit issue' },
+  'sidebar.outboxOperation.update_status': { zh: '修改状态', en: 'Update status' },
+  'sidebar.outboxOperation.update_priority': { zh: '修改优先级', en: 'Update priority' },
+  'sidebar.outboxOperation.update_assignees': { zh: '修改负责人', en: 'Update assignees' },
   'sidebar.pendingSyncTooltip': { zh: '待推送到 GitHub', en: 'Pending push to GitHub' },
   'sidebar.pinOnTop': { zh: '置顶悬浮在宿主窗口旁', en: 'Pin window above others' },
   'sidebar.unpinOnTop': { zh: '取消置顶悬浮', en: 'Unpin window' },
@@ -469,15 +477,6 @@ export const MESSAGES = {
   'settings.densitySm': { zh: '紧凑 小', en: 'Compact' },
   'settings.densityMd': { zh: '标准 中', en: 'Default' },
   'settings.densityLg': { zh: '舒适 大', en: 'Relaxed' },
-  'settings.syncFreqTitle': { zh: '后台同步频率', en: 'Background sync' },
-  'settings.syncFreqDesc': {
-    zh: '所有操作即时更新界面，后台定时拉取远端变更',
-    en: 'Optimistic local UI updates with periodic background pull'
-  },
-  'settings.sync15s': { zh: '每 15 秒', en: 'Every 15s' },
-  'settings.sync25s': { zh: '每 25 秒', en: 'Every 25s' },
-  'settings.sync45s': { zh: '每 45 秒', en: 'Every 45s' },
-  'settings.sync60s': { zh: '每 60 秒', en: 'Every 60s' },
   'settings.ghShimTitle': {
     zh: '自动追踪 Agent 来源 (gh 透明打标)',
     en: 'Auto Agent Attribution (gh shim)'
@@ -501,6 +500,16 @@ export const MESSAGES = {
     en: 'Manage connected GitHub accounts and choose templates for new projects.'
   },
   'settings.removePatTooltip': { zh: '移除 PAT 账号', en: 'Remove PAT account' },
+  'refresh.project': { zh: '刷新当前项目', en: 'Refresh this project' },
+  'refresh.result': { zh: '看板 {board} · PR {pullRequests}', en: 'Board {board} · PRs {pullRequests}' },
+  'refresh.part.updated': { zh: '已更新', en: 'updated' },
+  'refresh.part.cached': { zh: '使用缓存', en: 'cached' },
+  'refresh.part.failed': { zh: '刷新失败', en: 'failed' },
+  'refresh.part.deferred': { zh: '已延后', en: 'deferred' },
+  'refresh.wait.quota': { zh: 'GitHub 配额用尽，{time} 后可刷新', en: 'GitHub quota exhausted until {time}' },
+  'refresh.wait.throttled': { zh: 'GitHub 限流，{time} 后可刷新', en: 'GitHub rate limit until {time}' },
+  'refresh.wait.retry-after': { zh: 'GitHub 要求等待至 {time}', en: 'GitHub requested a wait until {time}' },
+  'refresh.wait.offline': { zh: '当前离线，仍可查看缓存', en: 'Offline. Cached data is available.' },
   'settings.syncErrorPrefix': { zh: '同步报错：{msg}', en: 'Sync error: {msg}' },
   'settings.templateLabel': { zh: '新建项目复用模板', en: 'Project template' },
   'settings.defaultColumns': {
@@ -548,7 +557,6 @@ export const MESSAGES = {
   },
   'cmd.switchToList': { zh: '切换到列表视图', en: 'Switch to List view' },
   'cmd.switchToBoard': { zh: '切换到看板视图', en: 'Switch to Board view' },
-  'cmd.syncAll': { zh: '立即与 GitHub 双向同步', en: 'Sync with GitHub now' },
   'cmd.themeSystem': { zh: '主题：跟随 macOS 系统', en: 'Theme: Follow macOS system' },
   'cmd.themeLight': { zh: '主题：浅色模式', en: 'Theme: Light' },
   'cmd.themeDark': { zh: '主题：深色模式', en: 'Theme: Dark' },
@@ -923,7 +931,6 @@ export const MESSAGES = {
     zh: '搜索 PR、分支或 #编号...',
     en: 'Filter PRs, branch, #...'
   },
-  'prs.refresh': { zh: '刷新 PR', en: 'Refresh' },
   'prs.emptyTitle': { zh: '当前视图暂无 Pull Request', en: 'No pull requests match this view' },
   'prs.emptyGlobalDesc': {
     zh: '来自已关联仓库的 Open / Draft / Merged PR 会自动聚合到这里的统一审阅队列。',

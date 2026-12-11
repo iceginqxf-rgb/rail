@@ -543,10 +543,23 @@ export interface DockOptionsInput {
   autoHideWithTarget?: boolean
 }
 
+export type RefreshPartResult = 'updated' | 'cached' | 'failed' | 'deferred'
+
+export interface ProjectRefreshResult {
+  board: RefreshPartResult
+  pullRequests: RefreshPartResult
+  retryAt: number | null
+  waitReason: 'quota' | 'throttled' | 'retry-after' | 'offline' | null
+}
+
 export interface SyncStatus {
+  refreshingProjectIds?: string[]
+  projectRefreshResults?: Record<string, ProjectRefreshResult>
   syncing: boolean
   lastSyncAt: string | null
   pendingOutbox: number
+  outboxNeedsReview: number
+  outboxAttention: OutboxAttentionItem[]
   accountErrors: Record<string, string>
 }
 
@@ -561,7 +574,6 @@ export interface RailSnapshot {
   pullRequests: RailPullRequest[]
   syncStatus: SyncStatus
   settings: {
-    syncIntervalSec: number
     alwaysOnTop: boolean
     compactMode: boolean
     theme: ThemePreference
@@ -588,6 +600,17 @@ export interface OutboxRecord {
   createdAt: string
   attempts: number
   lastError: string | null
+  retryAt: number
+  deliveryState: 'queued' | 'sending' | 'needs_review' | 'waiting_dependency'
+}
+
+export interface OutboxAttentionItem {
+  id: number
+  accountLogin: string
+  opType: OutboxRecord['opType']
+  state: 'needs_review' | 'waiting_dependency'
+  issueTitle: string | null
+  issueNumber: number | null
 }
 
 export type SyncNavMode = 'all_active' | 'in_progress' | 'pull_requests' | 'project'

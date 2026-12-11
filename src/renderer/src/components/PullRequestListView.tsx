@@ -15,7 +15,6 @@ import {
   GitPullRequestClosed,
   Layers,
   Loader2,
-  RefreshCw,
   Search,
   X,
   XCircle
@@ -63,7 +62,6 @@ export function PullRequestListView({
   const { t } = useI18n()
   const {
     snapshot,
-    syncPullRequests,
     mergePrFromList,
     markPrReadyFromList,
     selectProject,
@@ -71,7 +69,6 @@ export function PullRequestListView({
     setActiveNav,
     setActiveTab
   } = useRailStore()
-  const isSyncing = Boolean(snapshot?.syncStatus.syncing)
 
   const [filterMode, setFilterMode] = useState<PrFilterMode>('open')
   const [groupBy, setGroupBy] = useState<'status' | 'project'>('status')
@@ -88,7 +85,6 @@ export function PullRequestListView({
     {}
   )
   const [openMethodMenuPrId, setOpenMethodMenuPrId] = useState<string | null>(null)
-  const [refreshing, setRefreshing] = useState(false)
 
   const allIssues = snapshot?.issues ?? []
   const allProjects = snapshot?.projects ?? []
@@ -254,15 +250,6 @@ export function PullRequestListView({
     }
     return sections
   }, [filteredPullRequests, resolvedMetaByPrId, mode, groupBy, t])
-
-  const handleRefresh = async () => {
-    setRefreshing(true)
-    try {
-      await syncPullRequests(mode === 'project' ? project?.id ?? null : null)
-    } finally {
-      setRefreshing(false)
-    }
-  }
 
   const handleMarkReady = async (pr: RailPullRequest) => {
     setBusyPrId(pr.id)
@@ -527,15 +514,7 @@ export function PullRequestListView({
             </button>
           )}
 
-          <button
-            type="button"
-            disabled={refreshing || isSyncing}
-            onClick={() => void handleRefresh()}
-            className="inline-flex items-center justify-center w-[28px] h-[28px] rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors"
-            title={t('prs.refresh')}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
+
         </div>
       </div>
 

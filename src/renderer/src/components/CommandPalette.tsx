@@ -68,7 +68,9 @@ export function CommandPalette(): React.ReactElement | null {
     setActiveTab,
     viewLayout,
     setViewLayout,
-    syncAll,
+    syncProject,
+    activeNav,
+    selectedProjectId,
     setTheme,
     setFontSize,
     toggleAlwaysOnTop,
@@ -170,17 +172,6 @@ export function CommandPalette(): React.ReactElement | null {
         run: () => {
           setViewLayout(viewLayout === 'board' ? 'list' : 'board')
           if (activeTab === 'overview' || activeTab === 'activity') setActiveTab('issues')
-          close()
-        }
-      },
-      {
-        id: 'sync-all',
-        label: t('cmd.syncAll'),
-        keywords: 'sync refresh github tongbu shuaxin 同步',
-        icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
-        shortcuts: ['⌘R'],
-        run: () => {
-          void syncAll()
           close()
         }
       },
@@ -293,6 +284,19 @@ export function CommandPalette(): React.ReactElement | null {
       }
     })
 
+    if (activeNav === 'project' && selectedProjectId) {
+      items.push({
+        id: 'sync-project',
+        label: t('refresh.project'),
+        keywords: 'sync refresh github tongbu shuaxin 同步',
+        icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
+        shortcuts: ['⌘R'],
+        run: () => {
+          void syncProject(selectedProjectId)
+          close()
+        }
+      })
+    }
     return items
   }, [
     snapshot,
@@ -304,7 +308,9 @@ export function CommandPalette(): React.ReactElement | null {
     setCreateProjectOpen,
     setViewLayout,
     setActiveTab,
-    syncAll,
+    syncProject,
+    activeNav,
+    selectedProjectId,
     setTheme,
     setLanguage,
     setFontSize,

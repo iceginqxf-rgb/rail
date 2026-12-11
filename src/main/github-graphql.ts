@@ -5,6 +5,7 @@ import {
   type CommitAttributionSignal
 } from '../shared/agent-sessions'
 import { isRateLimitMessage } from '../shared/sync-policy'
+import { beginGitHubMutation, GitHubRequestDeferred, observeGitHubResponse, runGitHubRequest } from './github-request-gate'
 import type {
   AgentSession,
   IssueBlockerRef,
@@ -25,91 +26,98 @@ const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql'
 export class GitHubGraphQLError extends Error {
   status: number
   isRateLimit: boolean
-  rateLimitResetAt: number | null
+  isSchemaMismatch: boolean
   constructor(
     message: string,
     status = 200,
-    opts?: { isRateLimit?: boolean; rateLimitResetAt?: number | null }
+    opts?: { isRateLimit?: boolean; isSchemaMismatch?: boolean }
   ) {
     super(message)
     this.name = 'GitHubGraphQLError'
     this.status = status
     this.isRateLimit = Boolean(opts?.isRateLimit)
-    this.rateLimitResetAt = opts?.rateLimitResetAt ?? null
+    this.isSchemaMismatch = Boolean(opts?.isSchemaMismatch)
   }
+}
+
+function isSchemaFallbackCandidate(error: unknown): boolean {
+  return error instanceof GitHubGraphQLError && error.status === 200 &&
+    !error.isRateLimit && error.isSchemaMismatch
 }
 
 async function graphqlRequest<T>(
   token: string,
   query: string,
-  variables: Record<string, unknown> = {},
-  maxAttempts = 2
+  variables: Record<string, unknown> = {}
 ): Promise<T> {
-  let lastError: unknown = null
-
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+  const mutation = query.trimStart().startsWith('mutation')
+  for (let attempt = 1; ; attempt++) {
     try {
-      const res = await fetch(GITHUB_GRAPHQL_URL, {
-        method: 'POST',
-        headers: {
-          Authorization: `bearer ${token}`,
-          'Content-Type': 'application/json',
-          'GraphQL-Features': 'sub_issues',
-          'User-Agent': 'Rail-Desktop/0.1.0'
-        },
-        body: JSON.stringify({ query, variables })
-      })
-
-      const resetHeader = res.headers.get('x-ratelimit-reset')
-      const parsedReset = resetHeader ? Number(resetHeader) : NaN
-      const rateLimitResetAt = Number.isFinite(parsedReset) ? parsedReset : null
-
-      if (!res.ok) {
-        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 600))
-          continue
-        }
-        const text = await res.text().catch(() => '')
-        const isRateLimit = isRateLimitMessage(text, res.status)
-        throw new GitHubGraphQLError(`GitHub API HTTP ${res.status}: ${text}`, res.status, {
-          isRateLimit,
-          rateLimitResetAt
+      return await runGitHubRequest(async () => {
+        const rejected = mutation ? beginGitHubMutation() : undefined
+        const res = await fetch(GITHUB_GRAPHQL_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `bearer ${token}`,
+            'Content-Type': 'application/json',
+            'GraphQL-Features': 'sub_issues',
+            'User-Agent': 'Rail-Desktop/0.1.0'
+          },
+          body: JSON.stringify({ query, variables })
         })
-      }
 
-      const json = (await res.json()) as {
-        data?: T
-        errors?: Array<{ message: string; type?: string }>
-      }
+        // Record numeric retry metadata before releasing the account's request slot.
+        observeGitHubResponse(res.headers, false)
+        if (!res.ok) {
+          const text = await res.text().catch(() => '')
+          const isRateLimit = isRateLimitMessage(text, res.status)
+          if ([400, 401, 403, 404, 429].includes(res.status)) rejected?.()
+          const wait = observeGitHubResponse(res.headers, isRateLimit)
+          if (wait) throw new GitHubRequestDeferred(wait)
+          throw new GitHubGraphQLError(`GitHub API HTTP ${res.status}: ${text}`, res.status, { isRateLimit })
+        }
 
-      if (json.errors && json.errors.length > 0) {
-        const msg = json.errors.map((e) => e.message).join('; ')
-        const isRateLimit =
-          json.errors.some((e) => e.type === 'RATE_LIMIT') || isRateLimitMessage(msg, res.status)
-        throw new GitHubGraphQLError(msg, res.status, { isRateLimit, rateLimitResetAt })
-      }
-
-      if (!json.data) {
-        throw new GitHubGraphQLError('GitHub GraphQL returned empty data', res.status)
-      }
-
-      return json.data
+        const json = (await res.json()) as {
+          data?: T | null
+          errors?: Array<{ message: string; type?: string; extensions?: { code?: string } }>
+        }
+        if (json.errors?.length) {
+          const message = json.errors.map((error) => error.message).join('; ')
+          const isRateLimit = json.errors.some((error) => error.type === 'RATE_LIMIT') || isRateLimitMessage(message)
+          const isSchemaMismatch = !json.data && json.errors.every((error) =>
+            ['undefinedField', 'undefinedType', 'unknownArgument'].includes(error.extensions?.code ?? '') ||
+            /cannot query field|does not exist on type|doesn't exist on type|unknown (?:argument|type)/i.test(error.message)
+          )
+          // A pre-execution validation or rate-limit rejection cannot have applied the write.
+          if (isSchemaMismatch || (!json.data && json.errors.every((error) => error.type === 'RATE_LIMIT'))) rejected?.()
+          const wait = observeGitHubResponse(res.headers, isRateLimit)
+          if (wait) throw new GitHubRequestDeferred(wait)
+          throw new GitHubGraphQLError(message, res.status, { isRateLimit, isSchemaMismatch })
+        }
+        if (!json.data) throw new GitHubGraphQLError('GitHub GraphQL returned empty data', res.status)
+        return json.data
+      })
     } catch (err) {
-      lastError = err
-      const msg = err instanceof Error ? err.message : String(err)
-      const isTransient =
-        attempt + 1 < maxAttempts &&
-        !(err instanceof GitHubGraphQLError) &&
-        (/ECONNRESET|ETIMEDOUT|fetch failed|network|socket/i.test(msg) || true)
-      if (isTransient) {
-        await new Promise((r) => setTimeout(r, 600))
-        continue
-      }
-      throw err
+      const transient = err instanceof GitHubGraphQLError
+        ? [502, 503, 504].includes(err.status) && !err.isRateLimit
+        : !(err instanceof GitHubRequestDeferred)
+      if (mutation || !transient || attempt >= 2) throw err
+      await new Promise((resolve) => setTimeout(resolve, 600))
     }
   }
+}
 
-  throw lastError instanceof Error ? lastError : new Error(String(lastError))
+export type ProjectChangeHint = Pick<SyncedProjectData, 'id' | 'updatedAt' | 'closed'>
+
+export async function fetchProjectChangeHints(token: string): Promise<ProjectChangeHint[]> {
+  const data = await graphqlRequest<{
+    viewer: { projectsV2: { nodes: Array<ProjectChangeHint | null> } }
+  }>(token, `query {
+    viewer { projectsV2(first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes { id updatedAt closed }
+    } }
+  }`)
+  return data.viewer.projectsV2.nodes.filter((project) => project !== null)
 }
 
 export async function fetchViewer(
@@ -467,9 +475,7 @@ ${dependencySelection}`,
         )
         break
       } catch (err) {
-        const isSchemaFallbackCandidate =
-          err instanceof GitHubGraphQLError && !err.isRateLimit && err.status === 200
-        if (!isSchemaFallbackCandidate || selectionIndex === optionalSelections.length - 1) throw err
+        if (!isSchemaFallbackCandidate(err) || selectionIndex === optionalSelections.length - 1) throw err
         selectionIndex++
       }
     }
@@ -1016,14 +1022,16 @@ export async function fetchIssueDetails(
     data = await graphqlRequest<IssueDetailsResponse>(token, buildTimelineQuery(fullPrSelection), {
       issueId
     })
-  } catch {
+  } catch (error) {
+    if (!isSchemaFallbackCandidate(error)) throw error
     try {
       data = await graphqlRequest<IssueDetailsResponse>(
         token,
         buildTimelineQuery(simplifiedPrSelection),
         { issueId }
       )
-    } catch {
+    } catch (error) {
+      if (!isSchemaFallbackCandidate(error)) throw error
       data = await graphqlRequest<IssueDetailsResponse>(
         token,
         `query($issueId: ID!) {
@@ -1684,8 +1692,7 @@ export async function mergePullRequest(
         pullRequest { id state merged mergedAt headRefOid }
       }
     }`,
-    { pullRequestId, mergeMethod, expectedHeadOid },
-    1
+    { pullRequestId, mergeMethod, expectedHeadOid }
   )
   return data.mergePullRequest?.pullRequest ?? null
 }

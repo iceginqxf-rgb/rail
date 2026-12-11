@@ -12,6 +12,7 @@ import {
   isDispatchTerminalId,
   normalizeRepoKey
 } from '../shared/agent-dispatch'
+import { hasTemporaryTarget, isTemporaryId, outboundIdFields, parseOutboxPayload } from './outbox-targets'
 import type {
   AgentSession,
   DispatchAgentCliId,
@@ -19,6 +20,7 @@ import type {
   FontSizePreference,
   GitHubAccount,
   IssueWorktreeRecord,
+  OutboxAttentionItem,
   OutboxRecord,
   ProjectField,
   ProjectFieldOption,
@@ -104,6 +106,21 @@ export class RailDatabase {
     if (!wtColumns.some((c) => c.name === 'native_lock_token')) {
       this.db.run('ALTER TABLE issue_worktrees ADD COLUMN native_lock_token TEXT')
     }
+    const outboxColumns = this.queryAll<{ name: string }>('PRAGMA table_info(outbox)')
+    if (!outboxColumns.some((column) => column.name === 'retry_at')) {
+      this.db.run('ALTER TABLE outbox ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!outboxColumns.some((column) => column.name === 'delivery_state')) {
+      this.db.run("ALTER TABLE outbox ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'queued'")
+      // Earlier releases did not distinguish a rejection from an unacknowledged
+      // or partially completed write. Keep those rows for verification.
+      this.db.run(`UPDATE outbox SET delivery_state = 'needs_review',
+        last_error = COALESCE(last_error, 'Previous delivery may have reached GitHub')
+        WHERE attempts > 0 AND op_type IN ('create_issue', 'add_comment', 'update_status')`)
+    }
+    this.db.run(`UPDATE outbox SET delivery_state = 'needs_review',
+      last_error = 'Delivery was interrupted before GitHub could be verified'
+      WHERE delivery_state = 'sending'`)
     const prColumns = this.queryAll<{ name: string }>('PRAGMA table_info(pull_requests)')
     if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
@@ -202,7 +219,9 @@ export class RailDatabase {
         payload_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT
+        last_error TEXT,
+        retry_at INTEGER NOT NULL DEFAULT 0,
+        delivery_state TEXT NOT NULL DEFAULT 'queued'
       );
 
       CREATE TABLE IF NOT EXISTS settings (
@@ -365,7 +384,6 @@ export class RailDatabase {
       : null
 
     return {
-      syncIntervalSec: Number(this.getSetting('syncIntervalSec', '25')) || 25,
       alwaysOnTop: this.getSetting('alwaysOnTop', 'false') === 'true',
       compactMode: this.getSetting('compactMode', 'false') === 'true',
       theme,
@@ -511,7 +529,8 @@ export class RailDatabase {
       priorityFieldId: string | null
       updatedAt: string
       fields: ProjectField[]
-    }>
+    }>,
+    preserveMissing = false
   ): void {
     const existingDefaults = new Map<string, { repoId: string | null; repoName: string | null }>()
     for (const row of this.queryAll<{
@@ -529,7 +548,7 @@ export class RailDatabase {
 
     const incomingIds = new Set(projects.map((p) => p.id))
     for (const oldId of existingDefaults.keys()) {
-      if (!incomingIds.has(oldId)) {
+      if (!preserveMissing && !incomingIds.has(oldId)) {
         this.db.run('DELETE FROM projects WHERE id = ?', [oldId])
         this.db.run('DELETE FROM project_fields WHERE project_id = ?', [oldId])
         this.db.run('DELETE FROM issues WHERE project_id = ? AND pending_sync = 0', [oldId])
@@ -578,6 +597,13 @@ export class RailDatabase {
       }
     }
 
+    this.schedulePersist()
+  }
+
+  setProjectClosed(accountLogin: string, projectId: string, closed: boolean): void {
+    this.db.run('UPDATE projects SET closed = ? WHERE account_login = ? AND id = ?', [
+      Number(closed), accountLogin, projectId
+    ])
     this.schedulePersist()
   }
 
@@ -778,6 +804,19 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
+  listIssueRepoLinks(): Array<{ projectItemId: string; projectId: string; repoNameWithOwner: string; number: number; issueId: string; accountLogin: string }> {
+    return this.queryAll<{ project_item_id: string; project_id: string; repo_name: string; number: number; issue_id: string; account_login: string }>(
+      'SELECT project_item_id, project_id, repo_name, number, issue_id, account_login FROM issues'
+    ).map((issue) => ({
+      projectItemId: issue.project_item_id,
+      projectId: issue.project_id,
+      repoNameWithOwner: issue.repo_name,
+      number: Number(issue.number),
+      issueId: issue.issue_id,
+      accountLogin: issue.account_login
+    }))
+  }
+
   listIssues(): RailIssue[] {
     const rows = this.queryAll<{
       project_item_id: string
@@ -976,54 +1015,120 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
-  finalizeCreatedIssue(tempProjectItemId: string, realIssue: RailIssue): void {
+  finalizeCreatedIssue(
+    local: { queueId: number; issueId: string | undefined; projectItemId: string },
+    resolved: RailIssue
+  ): void {
+    if (!resolved.issueId || !resolved.projectItemId || !resolved.url || !(resolved.number > 0) ||
+        isTemporaryId(resolved.issueId) || isTemporaryId(resolved.projectItemId) ||
+        !isTemporaryId(local.projectItemId)) {
+      throw new Error('GitHub did not confirm the created issue and project item')
+    }
+    const issues = this.listIssues()
+    const temporary = issues.find((issue) => issue.projectItemId === local.projectItemId &&
+      issue.accountLogin === resolved.accountLogin && isTemporaryId(issue.issueId))
+    if (local.issueId && (!isTemporaryId(local.issueId) || (temporary && temporary.issueId !== local.issueId))) {
+      throw new Error('Queued issue identity could not be verified')
+    }
+    const tempIssueId = local.issueId ?? temporary?.issueId
+    const current = issues.find((issue) => issue.projectItemId === resolved.projectItemId)
+    const rebound = this.listOutbox(resolved.accountLogin).flatMap((row) => {
+      if (row.id === local.queueId || (row.deliveryState !== 'queued' && row.deliveryState !== 'waiting_dependency')) {
+        return []
+      }
+      let payload: Record<string, unknown>
+      try { payload = parseOutboxPayload(row.payloadJson) } catch { return [] }
+      const fields = outboundIdFields[row.opType]
+      let changed = false
+      for (const field of fields) {
+        if ((field === 'issueId' || field === 'parentIssueId') && tempIssueId && payload[field] === tempIssueId) {
+          payload[field] = resolved.issueId
+          changed = true
+        } else if (field === 'projectItemId' && payload[field] === local.projectItemId) {
+          payload[field] = resolved.projectItemId
+          changed = true
+        }
+      }
+      return changed ? [{ row, payload, waiting: hasTemporaryTarget(row.opType, payload) }] : []
+    })
+    const hasPendingEdits = rebound.some(({ row }) => row.opType.startsWith('update_'))
+    const cached = hasPendingEdits ? temporary ?? current : current ?? temporary
+    const realIssue: RailIssue = {
+      ...resolved, ...cached,
+      projectItemId: resolved.projectItemId,
+      issueId: resolved.issueId,
+      number: resolved.number,
+      url: resolved.url,
+      pendingSync: hasPendingEdits || Boolean(current?.pendingSync)
+    }
+
     const sessionsJson =
       realIssue.agentSessionsJson ?? JSON.stringify(extractAgentSessions(realIssue.body ?? ''))
     const blockedByJson = realIssue.blockedByJson ?? '[]'
-    this.db.run('DELETE FROM issues WHERE project_item_id = ?', [tempProjectItemId])
-    this.db.run(
-      `INSERT INTO issues(
-        project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
-        number, title, body, url, state, state_reason,
-        status_option_id, status_name, priority_option_id, priority_name,
-        parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-        labels_json, assignees_json, agent_sessions_json, blocked_by_json, updated_at, pending_sync
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-      ON CONFLICT(project_item_id) DO UPDATE SET
-        issue_id = excluded.issue_id,
-        number = excluded.number,
-        url = excluded.url,
-        agent_sessions_json = excluded.agent_sessions_json,
-        blocked_by_json = excluded.blocked_by_json,
-        pending_sync = 0`,
-      [
-        realIssue.projectItemId,
-        realIssue.issueId,
-        realIssue.projectId,
-        realIssue.accountLogin,
-        realIssue.repoId,
-        realIssue.repoNameWithOwner,
-        realIssue.number,
-        realIssue.title,
-        realIssue.body,
-        realIssue.url,
-        realIssue.state,
-        realIssue.stateReason,
-        realIssue.statusOptionId,
-        realIssue.statusName,
-        realIssue.priorityOptionId,
-        realIssue.priorityName,
-        realIssue.parentIssueId,
-        realIssue.subIssuesTotal,
-        realIssue.subIssuesCompleted,
-        realIssue.commentsCount,
-        realIssue.labelsJson,
-        realIssue.assigneesJson,
-        sessionsJson,
-        blockedByJson,
-        realIssue.updatedAt
-      ]
-    )
+    this.db.run('SAVEPOINT finalize_outbox_issue')
+    try {
+      this.db.run('DELETE FROM issues WHERE project_item_id = ? AND account_login = ?', [local.projectItemId, resolved.accountLogin])
+      this.db.run(
+        `INSERT INTO issues(
+          project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
+          number, title, body, url, state, state_reason,
+          status_option_id, status_name, priority_option_id, priority_name,
+          parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
+          labels_json, assignees_json, agent_sessions_json, blocked_by_json, updated_at, pending_sync
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_item_id) DO UPDATE SET
+          issue_id = excluded.issue_id,
+          number = excluded.number,
+          url = excluded.url,
+          agent_sessions_json = excluded.agent_sessions_json,
+          blocked_by_json = excluded.blocked_by_json,
+          pending_sync = excluded.pending_sync`,
+        [
+          realIssue.projectItemId,
+          realIssue.issueId,
+          realIssue.projectId,
+          realIssue.accountLogin,
+          realIssue.repoId,
+          realIssue.repoNameWithOwner,
+          realIssue.number,
+          realIssue.title,
+          realIssue.body,
+          realIssue.url,
+          realIssue.state,
+          realIssue.stateReason,
+          realIssue.statusOptionId,
+          realIssue.statusName,
+          realIssue.priorityOptionId,
+          realIssue.priorityName,
+          realIssue.parentIssueId,
+          realIssue.subIssuesTotal,
+          realIssue.subIssuesCompleted,
+          realIssue.commentsCount,
+          realIssue.labelsJson,
+          realIssue.assigneesJson,
+          sessionsJson,
+          blockedByJson,
+          realIssue.updatedAt,
+          Number(realIssue.pendingSync)
+        ]
+      )
+      if (tempIssueId) {
+        this.db.run('UPDATE comments SET issue_id = ? WHERE issue_id = ?', [resolved.issueId, tempIssueId])
+        this.db.run('UPDATE issues SET parent_issue_id = ? WHERE parent_issue_id = ? AND account_login = ?', [
+          resolved.issueId, tempIssueId, resolved.accountLogin
+        ])
+      }
+      for (const { row, payload, waiting } of rebound) {
+        this.db.run(`UPDATE outbox SET payload_json = ?, delivery_state = ?, retry_at = 0, last_error = NULL
+          WHERE id = ?`, [JSON.stringify(payload), waiting ? 'waiting_dependency' : 'queued', row.id])
+      }
+      this.db.run('DELETE FROM outbox WHERE id = ?', [local.queueId])
+      this.db.run('RELEASE finalize_outbox_issue')
+    } catch (error) {
+      this.db.run('ROLLBACK TO finalize_outbox_issue')
+      this.db.run('RELEASE finalize_outbox_issue')
+      throw error
+    }
     this.schedulePersist()
   }
 
@@ -1043,7 +1148,7 @@ export class RailDatabase {
     comments: RailComment[],
     extraSessions?: AgentSession[]
   ): void {
-    this.db.run('DELETE FROM comments WHERE issue_id = ?', [issueId])
+    this.db.run("DELETE FROM comments WHERE issue_id = ? AND id NOT GLOB 'temp-comment-*'", [issueId])
     for (const c of comments) {
       this.db.run(
         `INSERT INTO comments(id, issue_id, author_login, author_avatar_url, body, url, created_at, updated_at)
@@ -1051,7 +1156,10 @@ export class RailDatabase {
         [c.id, issueId, c.authorLogin, c.authorAvatarUrl, c.body, c.url, c.createdAt, c.updatedAt]
       )
     }
-    this.db.run('UPDATE issues SET comments_count = ? WHERE issue_id = ?', [comments.length, issueId])
+    this.db.run(
+      'UPDATE issues SET comments_count = (SELECT COUNT(*) FROM comments WHERE issue_id = ?) WHERE issue_id = ?',
+      [issueId, issueId]
+    )
     this.refreshIssueAgentSessions(issueId, extraSessions)
     this.schedulePersist()
   }
@@ -1554,7 +1662,17 @@ export class RailDatabase {
     return Number(row?.id ?? 0)
   }
 
-  listOutbox(): OutboxRecord[] {
+  listDueOutboxAccounts(now: number, login?: string): string[] {
+    return this.queryAll<{ account_login: string }>(`
+      SELECT DISTINCT o.account_login FROM outbox o
+      JOIN accounts a ON a.login = o.account_login AND a.enabled = 1
+      WHERE o.delivery_state = 'queued' AND o.retry_at <= ?
+        AND (? IS NULL OR o.account_login = ?)`,
+      [now, login ?? null, login ?? null]
+    ).map((row) => row.account_login)
+  }
+
+  listOutbox(login?: string): OutboxRecord[] {
     const rows = this.queryAll<{
       id: number
       account_login: string
@@ -1563,7 +1681,11 @@ export class RailDatabase {
       created_at: string
       attempts: number
       last_error: string | null
-    }>('SELECT * FROM outbox ORDER BY id ASC')
+      retry_at: number
+      delivery_state: OutboxRecord['deliveryState']
+    }>('SELECT * FROM outbox WHERE ? IS NULL OR account_login = ? ORDER BY id ASC', [
+      login ?? null, login ?? null
+    ])
 
     return rows.map((r) => ({
       id: Number(r.id),
@@ -1572,7 +1694,9 @@ export class RailDatabase {
       payloadJson: r.payload_json,
       createdAt: r.created_at,
       attempts: Number(r.attempts),
-      lastError: r.last_error
+      lastError: r.last_error,
+      retryAt: Number(r.retry_at),
+      deliveryState: r.delivery_state
     }))
   }
 
@@ -1581,17 +1705,43 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
-  markOutboxFailed(id: number, error: string): void {
-    this.db.run('UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?', [
-      error,
-      id
-    ])
+  setOutboxDelivery(
+    id: number,
+    state: OutboxRecord['deliveryState'],
+    options: { error?: string; retryAt?: number; countFailure?: boolean } = {}
+  ): void {
+    this.db.run(`UPDATE outbox SET delivery_state = ?, retry_at = ?,
+      attempts = attempts + ?, last_error = ? WHERE id = ?`,
+      [state, options.retryAt ?? 0, Number(Boolean(options.countFailure)), options.error ?? null, id])
     this.schedulePersist()
   }
 
-  countOutbox(): number {
-    const row = this.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM outbox')
+  countOutbox(state?: OutboxRecord['deliveryState']): number {
+    const row = this.queryOne<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM outbox WHERE ? IS NULL OR delivery_state = ?',
+      [state ?? null, state ?? null]
+    )
     return Number(row?.cnt ?? 0)
+  }
+
+  private listOutboxAttention(issues: RailIssue[]): OutboxAttentionItem[] {
+    const held = this.listOutbox().filter((row) =>
+      row.deliveryState === 'needs_review' || row.deliveryState === 'waiting_dependency'
+    )
+    return held.map((row) => {
+      let payload: Record<string, unknown> = {}
+      try { payload = parseOutboxPayload(row.payloadJson) } catch { /* Keep the queue ID visible. */ }
+      const issueId = row.opType === 'create_issue' ? payload.tempIssueId : payload.issueId
+      const itemId = row.opType === 'create_issue' ? payload.tempProjectItemId : payload.projectItemId
+      const issue = issues.find((entry) => entry.accountLogin === row.accountLogin &&
+        (entry.projectItemId === itemId || entry.issueId === issueId))
+      return {
+        id: row.id, accountLogin: row.accountLogin, opType: row.opType,
+        state: row.deliveryState === 'needs_review' ? 'needs_review' : 'waiting_dependency',
+        issueTitle: issue?.title ?? (row.opType === 'create_issue' && typeof payload.title === 'string' ? payload.title : null),
+        issueNumber: issue && issue.number > 0 ? issue.number : null
+      }
+    })
   }
 
   getSnapshot(syncing: boolean, resolvedTheme: 'light' | 'dark' = 'dark'): RailSnapshot {
@@ -1605,11 +1755,13 @@ export class RailDatabase {
       }
     }
 
+    const issues = this.listIssues()
+    const outboxAttention = this.listOutboxAttention(issues)
     return {
       accounts,
       projects: this.listProjects(),
       fields: this.listProjectFields(),
-      issues: this.listIssues(),
+      issues,
       repos: this.listRepos(),
       repoLocalPaths: this.listRepoLocalPaths(),
       worktrees: this.listIssueWorktrees(),
@@ -1618,6 +1770,8 @@ export class RailDatabase {
         syncing,
         lastSyncAt,
         pendingOutbox: this.countOutbox(),
+        outboxNeedsReview: outboxAttention.filter((row) => row.state === 'needs_review').length,
+        outboxAttention,
         accountErrors
       },
       settings: this.getAppSettings(resolvedTheme)

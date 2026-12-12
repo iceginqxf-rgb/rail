@@ -30,6 +30,7 @@ import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
 import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
 import { mergePullRequestAndCleanup, RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
+import { applyWindowBackgroundColor, getLiveWindow } from './window-lifecycle'
 import {
   cleanupCompletedWorktrees,
   detectDispatchEnvironment,
@@ -49,8 +50,9 @@ let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
 
 function notifyWorktreesAutoCleaned(numbers: number[]): void {
-  if (numbers.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('rail:worktrees-auto-cleaned', numbers)
+  const win = getLiveWindow(mainWindow)
+  if (numbers.length > 0 && win) {
+    win.webContents.send('rail:worktrees-auto-cleaned', numbers)
   }
 }
 
@@ -64,7 +66,7 @@ function createWindow(): void {
   const settings = db.getAppSettings(getResolvedTheme())
   const initialWidth = settings.compactMode ? 430 : 1240
 
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: initialWidth,
     height: 820,
     minWidth: 340,
@@ -80,16 +82,19 @@ function createWindow(): void {
       contextIsolation: true
     }
   })
+  mainWindow = win
 
-  mainWindow.on('ready-to-show', () => {
-    mainWindow?.show()
+  win.on('ready-to-show', () => {
+    if (!win.isDestroyed()) {
+      win.show()
+    }
   })
 
-  mainWindow.on('focus', () => {
+  win.on('focus', () => {
     void syncEngine.syncScheduled({ reason: 'focus' })
   })
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       void shell.openExternal(url)
     }
@@ -97,15 +102,25 @@ function createWindow(): void {
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
-    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    void win.loadFile(join(__dirname, '../renderer/index.html'))
   }
 
   dockManager?.dispose()
-  dockManager = new MacWindowDockManager(mainWindow, db, (dockState: DockState) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('rail:dock-updated', dockState)
+  const currentDockManager = new MacWindowDockManager(win, db, (dockState: DockState) => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('rail:dock-updated', dockState)
+    }
+  })
+  dockManager = currentDockManager
+
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null
+    }
+    if (dockManager === currentDockManager) {
+      dockManager = null
     }
   })
 }
@@ -236,7 +251,7 @@ function registerIpc(): void {
   ipcMain.handle('rail:set-theme', (_e, theme: ThemePreference) => {
     db.setSetting('theme', theme)
     nativeTheme.themeSource = theme
-    mainWindow?.setBackgroundColor(getShellBackground())
+    applyWindowBackgroundColor(mainWindow, getShellBackground())
     syncEngine.notifyAppearanceChanged()
     return syncEngine.getSnapshot()
   })
@@ -261,20 +276,21 @@ function registerIpc(): void {
 
   ipcMain.handle('rail:set-always-on-top', (_e, flag: boolean) => {
     db.setSetting('alwaysOnTop', flag ? 'true' : 'false')
-    mainWindow?.setAlwaysOnTop(flag, 'floating')
+    getLiveWindow(mainWindow)?.setAlwaysOnTop(flag, 'floating')
     return syncEngine.getSnapshot()
   })
 
   ipcMain.handle('rail:toggle-compact-width', () => {
-    if (!mainWindow) return syncEngine.getSnapshot()
+    const win = getLiveWindow(mainWindow)
+    if (!win) return syncEngine.getSnapshot()
     const currentCompact = db.getAppSettings(getResolvedTheme()).compactMode
     const nextCompact = !currentCompact
     if (!nextCompact && dockManager?.isDocked()) {
       dockManager.detach()
     }
     db.setSetting('compactMode', nextCompact ? 'true' : 'false')
-    const [, height] = mainWindow.getSize()
-    mainWindow.setSize(nextCompact ? 430 : 1240, height, true)
+    const [, height] = win.getSize()
+    win.setSize(nextCompact ? 430 : 1240, height, true)
     return syncEngine.getSnapshot()
   })
 
@@ -359,8 +375,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:pick-local-repo-dir', async (_e, expectedRepo?: string) => {
-    const res = mainWindow
-      ? await dialog.showOpenDialog(mainWindow, {
+    const win = getLiveWindow(mainWindow)
+    const res = win
+      ? await dialog.showOpenDialog(win, {
           properties: ['openDirectory']
         })
       : await dialog.showOpenDialog({
@@ -508,13 +525,14 @@ void app.whenReady().then(async () => {
 
   syncEngine = new RailSyncEngine(db, getResolvedTheme)
   syncEngine.onSnapshot((snapshot) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('rail:sync-updated', snapshot)
+    const win = getLiveWindow(mainWindow)
+    if (win) {
+      win.webContents.send('rail:sync-updated', snapshot)
     }
   })
 
   nativeTheme.on('updated', () => {
-    mainWindow?.setBackgroundColor(getShellBackground())
+    applyWindowBackgroundColor(mainWindow, getShellBackground())
     syncEngine.notifyAppearanceChanged()
   })
 

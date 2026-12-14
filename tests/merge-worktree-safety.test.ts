@@ -248,4 +248,21 @@ describe('Rail merge IPC service', () => {
     expect(git(repo, 'branch', '--list', 'rail/issue-1')).toContain('rail/issue-1')
     expect(calls.some(({ query }) => query.includes('closeIssue(input:'))).toBe(false)
   })
+
+  it('auto-cleans a squash-merged worktree when confirmed expectedHeadOid matches local HEAD', async () => {
+    db.setSetting('autoCleanupWorktrees', 'true')
+    const localHead = git(worktreePath, 'rev-parse', 'HEAD')
+    remoteHead = localHead
+
+    // Reset origin/main to a fresh squash commit so local branch HEAD is NOT an ancestor of origin/main
+    git(repo, 'reset', '--hard', 'HEAD~1')
+    writeFileSync(join(repo, 'feature.txt'), 'Squashed change\n')
+    git(repo, 'add', 'feature.txt')
+    git(repo, 'commit', '-m', 'Feature (#1)')
+    git(repo, 'push', '--force', 'origin', 'main')
+
+    expect((await run({ ...mergeInput, expectedHeadOid: localHead })).cleanedNumbers).toEqual([1])
+    expect(existsSync(worktreePath)).toBe(false)
+    expect(db.getIssueWorktree(REPO, 1)).toBeNull()
+  })
 })

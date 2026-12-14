@@ -1184,9 +1184,14 @@ export async function mergePullRequestAndCleanup(
   const { activity, affectedIssueIds } = await engine.mergePullRequest(input)
   const cleanedNumbers = new Set<number>()
   if (db.getAppSettings().autoCleanupWorktrees) {
+    const confirmedMergedHeadOids = new Set([input.expectedHeadOid.toLowerCase()])
     for (const targetIssueId of affectedIssueIds) {
       try {
-        const result = cleanupCompletedWorktrees(db, { targetIssueId, homeDir })
+        const result = cleanupCompletedWorktrees(db, {
+          targetIssueId,
+          homeDir,
+          confirmedMergedHeadOids
+        })
         for (const number of result.removedNumbers) cleanedNumbers.add(number)
       } catch {
         // Cleanup errors cannot change the result of a confirmed merge.

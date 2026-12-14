@@ -22,7 +22,7 @@ import {
   syncWorktreeLocksForIssues,
   validateLocalGitRepo
 } from '../src/main/worktree-dispatch'
-import type { RailIssue } from '../src/shared/types'
+import type { RailIssue, RailPullRequest } from '../src/shared/types'
 
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>()
@@ -360,13 +360,19 @@ describe('worktree-dispatch integration', () => {
     }
   })
 
-  it('preserves both kinds of cleanup when process inspection emits a warning', () => {
+  it('blocks non-force and auto cleanup when process inspection is incomplete, while allowing force cleanup', () => {
+    const bareRemote = join(tmpRoot, 'remote-occ.git')
+    execFileSync('git', ['init', '--bare', '-b', 'main', bareRemote], { encoding: 'utf8' })
+    git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
+    git(repoDir, ['push', '-u', 'origin', 'main'])
+    git(repoDir, ['remote', 'set-head', 'origin', 'main'])
+
     const result = dispatch(28)
     const commands = vi.mocked(execFileSync)
     const run = commands.getMockImplementation()!
     commands.mockImplementation((command, args, options) => {
       if (command.endsWith('lsof')) {
-        expect(args).toContain('-Fp')
+        expect(args).toEqual(['-nP', '-Fpn', '-d', 'cwd'])
         throw Object.assign(new Error('Process inspection incomplete'), {
           status: 1, stdout: '', stderr: 'lsof: warning: inaccessible path'
         })
@@ -374,12 +380,21 @@ describe('worktree-dispatch integration', () => {
       return run(command, args, options)
     })
     try {
-      for (const force of [false, true]) {
-        expect(requestRemoval(28, force)).toMatchObject({
-          removed: false, error: 'Could not verify worktree occupancy'
+      expect(requestRemoval(28, false)).toMatchObject({
+        removed: false,
+        needsForce: true,
+        error: 'Could not verify worktree occupancy'
+      })
+      expect(
+        checkWorktreeSafeForAutoCleanup(result.worktree, {
+          worktreesRoot: join(homeDir, '.rail', 'worktrees')
         })
-        expectPreserved(result)
-      }
+      ).toEqual({ safe: false, reason: 'occupancy_unknown' })
+      expectPreserved(result)
+
+      expect(requestRemoval(28, true)).toMatchObject({ removed: true })
+      expect(existsSync(result.worktree.worktreePath)).toBe(false)
+      expect(db.getIssueWorktree('acme/sample-repo', 28)).toBeNull()
     } finally {
       commands.mockImplementation(run)
     }
@@ -892,4 +907,129 @@ describe('worktree-dispatch integration', () => {
     expect(duplicate().reusedWorktree).toBe(true)
   })
 
+  it('ignores .gitignored artifacts during cleanup while still blocking real untracked files', () => {
+    const bareRemote = join(tmpRoot, 'remote-ignored.git')
+    execFileSync('git', ['init', '--bare', '-b', 'main', bareRemote], { encoding: 'utf8' })
+    writeFileSync(join(repoDir, '.gitignore'), 'dist/\n.DS_Store\n')
+    git(repoDir, ['add', '.gitignore'])
+    git(repoDir, ['commit', '-m', 'Add gitignore'])
+    git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
+    git(repoDir, ['push', '-u', 'origin', 'main'])
+    git(repoDir, ['remote', 'set-head', 'origin', 'main'])
+
+    const r61 = dispatch(61)
+    const r62 = dispatch(62)
+
+    mkdirSync(join(r61.worktree.worktreePath, 'dist'), { recursive: true })
+    writeFileSync(join(r61.worktree.worktreePath, 'dist', 'bundle.js'), 'console.log(1)\n')
+    writeFileSync(join(r61.worktree.worktreePath, '.DS_Store'), 'junk')
+
+    // Non-ignored untracked file must still trigger needsForce
+    mkdirSync(join(r62.worktree.worktreePath, 'dist'), { recursive: true })
+    writeFileSync(join(r62.worktree.worktreePath, 'dist', 'bundle.js'), 'console.log(1)\n')
+    writeFileSync(join(r62.worktree.worktreePath, 'real-notes.txt'), 'keep me')
+
+    expect(requestRemoval(61, false)).toMatchObject({ removed: true })
+    expect(existsSync(r61.worktree.worktreePath)).toBe(false)
+
+    expect(requestRemoval(62, false)).toMatchObject({ removed: false, needsForce: true, dirtyCount: 1 })
+    expectPreserved(r62)
+  })
+
+  it('supports squash-merged PR cleanup via confirmed or cached merged headRefOid without false positives', () => {
+    const bareRemote = join(tmpRoot, 'remote-squash.git')
+    execFileSync('git', ['init', '--bare', '-b', 'main', bareRemote], { encoding: 'utf8' })
+    git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
+    git(repoDir, ['push', '-u', 'origin', 'main'])
+    git(repoDir, ['remote', 'set-head', 'origin', 'main'])
+
+    const wt70 = dispatch(70).worktree
+    writeFileSync(join(wt70.worktreePath, 'squash.txt'), 'squashed feature\n')
+    git(wt70.worktreePath, ['add', 'squash.txt'])
+    git(wt70.worktreePath, ['commit', '-m', 'Squash source commit'])
+    const branchHeadOid = git(wt70.worktreePath, ['rev-parse', 'HEAD'])
+
+    // Squash commit on origin/main has a different SHA, so HEAD is NOT an ancestor of origin/main
+    writeFileSync(join(repoDir, 'squash.txt'), 'squashed feature\n')
+    git(repoDir, ['add', 'squash.txt'])
+    git(repoDir, ['commit', '-m', 'feat: squash (#70)'])
+    git(repoDir, ['push', 'origin', 'main'])
+
+    // Without merge evidence, both manual non-force and auto-cleanup block
+    expect(requestRemoval(70, false)).toMatchObject({ removed: false, needsForce: true, aheadCount: 1 })
+    expect(
+      checkWorktreeSafeForAutoCleanup(wt70, {
+        worktreesRoot: join(homeDir, '.rail', 'worktrees')
+      })
+    ).toEqual({ safe: false, reason: 'not_merged' })
+
+    // Stacked PR merged into a non-default base branch must NOT satisfy default-branch merge check
+    const stackedPr: RailPullRequest = {
+      id: 'PR_STACKED',
+      accountLogin: 'alice',
+      repoNameWithOwner: 'acme/sample-repo',
+      number: 700,
+      title: 'Stacked',
+      body: '',
+      url: 'https://github.com/acme/sample-repo/pull/700',
+      state: 'MERGED',
+      isDraft: false,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+      headRefName: wt70.branchName,
+      headRefOid: branchHeadOid,
+      baseRefName: 'feature-parent',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      reviewDecision: null,
+      checksState: 'SUCCESS',
+      authorLogin: 'alice',
+      authorAvatarUrl: '',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+      mergedAt: '2026-12-10T00:00:00Z',
+      closingIssues: []
+    }
+    expect(
+      checkWorktreeSafeForAutoCleanup(wt70, {
+        worktreesRoot: join(homeDir, '.rail', 'worktrees'),
+        mergedPullRequests: [stackedPr]
+      })
+    ).toEqual({ safe: false, reason: 'not_merged' })
+
+    // Extra local commit after the merged SHA must NOT match the old confirmed/PR SHA
+    const wt71 = dispatch(71).worktree
+    writeFileSync(join(wt71.worktreePath, 'part1.txt'), 'part 1\n')
+    git(wt71.worktreePath, ['add', 'part1.txt'])
+    git(wt71.worktreePath, ['commit', '-m', 'Part 1'])
+    const pr71HeadOid = git(wt71.worktreePath, ['rev-parse', 'HEAD'])
+    writeFileSync(join(wt71.worktreePath, 'part2.txt'), 'part 2\n')
+    git(wt71.worktreePath, ['add', 'part2.txt'])
+    git(wt71.worktreePath, ['commit', '-m', 'Part 2 unpushed'])
+    expect(
+      checkWorktreeSafeForAutoCleanup(wt71, {
+        worktreesRoot: join(homeDir, '.rail', 'worktrees'),
+        confirmedMergedHeadOids: new Set([pr71HeadOid.toLowerCase()])
+      })
+    ).toEqual({ safe: false, reason: 'not_merged' })
+
+    // Cached MERGED PR targeting default branch 'main' with matching headRefOid enables safe cleanup
+    db.upsertAccount({ login: 'alice', nodeId: 'U_1', avatarUrl: '', source: 'pat' })
+    db.replaceRepoPullRequests('alice', 'acme/sample-repo', [{ ...stackedPr, baseRefName: 'main' }])
+    expect(requestRemoval(70, false)).toMatchObject({ removed: true })
+    expect(existsSync(wt70.worktreePath)).toBe(false)
+    expect(db.getIssueWorktree('acme/sample-repo', 70)).toBeNull()
+  })
+
+  it('clears stale DB records when the worktree directory is already missing on disk', () => {
+    const result = dispatch(75)
+    rmSync(result.worktree.worktreePath, { recursive: true, force: true })
+    expect(existsSync(result.worktree.worktreePath)).toBe(false)
+
+    const removed = requestRemoval(75, false)
+    expect(removed).toMatchObject({ removed: true, deletedBranch: true })
+    expect(db.getIssueWorktree('acme/sample-repo', 75)).toBeNull()
+    expect(existsSync(result.launcherPath)).toBe(false)
+  })
 })

@@ -1,30 +1,44 @@
 import type { ActiveSyncContext } from './types'
 
-export const FOCUS_SYNC_COOLDOWN_MS = 10_000
-export const PROJECT_SELECT_COOLDOWN_MS = 3_000
-export const METADATA_PROBE_INTERVAL_MS = 150_000
-export const REPO_REFRESH_INTERVAL_MS = 15 * 60_000
+export const MANUAL_REFRESH_COOLDOWN_MS = 10_000
+export const PROJECT_SELECT_COOLDOWN_MS = 10_000
+export const OVERVIEW_SYNC_COOLDOWN_MS = 30_000
+export const FOCUS_SYNC_COOLDOWN_MS = 30_000
+export const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
 export const RATE_LIMIT_DEFAULT_BACKOFF_MS = 120_000
-export const RATE_LIMIT_MAX_BACKOFF_MS = 15 * 60_000
 
 export function isRateLimitMessage(message: string, status?: number): boolean {
   if (status === 429) return true
   return /rate limit|secondary rate limit|abuse detection/i.test(message)
 }
 
+export function parseRetryAfterMs(header: string | null | undefined, nowMs: number): number | null {
+  if (!header) return null
+  const trimmed = header.trim()
+  if (!trimmed) return null
+  if (/^\d+$/.test(trimmed)) {
+    const sec = Number(trimmed)
+    return Number.isFinite(sec) && sec > 0 ? nowMs + sec * 1000 : null
+  }
+  const parsed = Date.parse(trimmed)
+  return Number.isFinite(parsed) && parsed > nowMs ? parsed : null
+}
+
 export function computeRateLimitBackoffUntil(params: {
   resetEpochSec?: number | null
+  retryAfterHeader?: string | null
   nowMs: number
 }): number {
-  const { resetEpochSec, nowMs } = params
-  if (
+  const { resetEpochSec, retryAfterHeader, nowMs } = params
+  const retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowMs) ?? 0
+  const resetMs =
     typeof resetEpochSec === 'number' &&
     Number.isFinite(resetEpochSec) &&
     resetEpochSec * 1000 > nowMs
-  ) {
-    return Math.min(nowMs + RATE_LIMIT_MAX_BACKOFF_MS, resetEpochSec * 1000 + 2_000)
-  }
-  return nowMs + RATE_LIMIT_DEFAULT_BACKOFF_MS
+      ? resetEpochSec * 1000 + 2_000
+      : 0
+  const explicitDeadline = Math.max(retryAfterMs, resetMs)
+  return explicitDeadline > nowMs ? explicitDeadline : nowMs + RATE_LIMIT_DEFAULT_BACKOFF_MS
 }
 
 export function shouldRunFocusSync(
@@ -61,6 +75,7 @@ export function selectProjectsToRefreshAfterProbe(params: {
   inProgressProjectIds: Set<string>
   forceAll?: boolean
   includeUncached?: boolean
+  includeInProgress?: boolean
 }): string[] {
   const {
     incomingProjects,
@@ -68,7 +83,8 @@ export function selectProjectsToRefreshAfterProbe(params: {
     activeContext,
     inProgressProjectIds,
     forceAll = false,
-    includeUncached = false
+    includeUncached = false,
+    includeInProgress = false
   } = params
 
   const selected: ProbeProjectSummary[] = []
@@ -85,7 +101,10 @@ export function selectProjectsToRefreshAfterProbe(params: {
       !cached ||
       (includeUncached && cached.itemCount === 0 && !p.closed) ||
       cached.updatedAt !== p.updatedAt ||
-      (activeContext.activeNav !== 'project' && !p.closed && inProgressProjectIds.has(p.id))
+      (includeInProgress &&
+        activeContext.activeNav !== 'project' &&
+        !p.closed &&
+        inProgressProjectIds.has(p.id))
 
     if (shouldInclude) {
       seen.add(p.id)
@@ -103,4 +122,40 @@ export function selectProjectsToRefreshAfterProbe(params: {
   })
 
   return selected.map((p) => p.id)
+}
+
+export function selectReposToRefreshPullRequests(params: {
+  incomingRepos: Array<{ nameWithOwner: string; updatedAt?: string }>
+  cachedRepoUpdatedAtByKey: Map<string, string>
+  knownProjectRepoKeys: Set<string>
+  openPrRepoKeys: Set<string>
+  syncedPrRepoKeys: Set<string>
+}): string[] {
+  const {
+    incomingRepos,
+    cachedRepoUpdatedAtByKey,
+    knownProjectRepoKeys,
+    openPrRepoKeys,
+    syncedPrRepoKeys
+  } = params
+
+  const byKey = new Map<string, string>()
+
+  for (const repo of incomingRepos) {
+    const key = repo.nameWithOwner.toLowerCase()
+    if (!knownProjectRepoKeys.has(key) && !openPrRepoKeys.has(key)) continue
+    const changed = cachedRepoUpdatedAtByKey.get(key) !== (repo.updatedAt ?? '')
+    if (openPrRepoKeys.has(key) || !syncedPrRepoKeys.has(key) || changed) {
+      if (!byKey.has(key)) byKey.set(key, repo.nameWithOwner)
+    }
+  }
+
+  for (const key of knownProjectRepoKeys) {
+    if (byKey.has(key)) continue
+    if (openPrRepoKeys.has(key) || !syncedPrRepoKeys.has(key)) {
+      byKey.set(key, key)
+    }
+  }
+
+  return Array.from(byKey.values())
 }

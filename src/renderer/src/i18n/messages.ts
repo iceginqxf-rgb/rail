@@ -18,7 +18,7 @@ export const MESSAGES = {
 
   // App shell
   'app.toggleSidebarTooltip': { zh: '收起/展开侧边栏 (⌘\\)', en: 'Toggle sidebar (⌘\\)' },
-  'app.syncTooltip': { zh: '立即同步 GitHub (⌘R)', en: 'Sync with GitHub now (⌘R)' },
+  'app.syncTooltip': { zh: '刷新当前视图 (⌘R)', en: 'Refresh current view (⌘R)' },
   'app.loadingProjects': { zh: '正在加载 GitHub 项目...', en: 'Loading GitHub Projects...' },
   'app.emptyProjectsHint': {
     zh: '你可以在左侧选择已有项目，或点击「新建」同步创建 GitHub 项目',
@@ -469,15 +469,6 @@ export const MESSAGES = {
   'settings.densitySm': { zh: '紧凑 小', en: 'Compact' },
   'settings.densityMd': { zh: '标准 中', en: 'Default' },
   'settings.densityLg': { zh: '舒适 大', en: 'Relaxed' },
-  'settings.syncFreqTitle': { zh: '后台同步频率', en: 'Background sync' },
-  'settings.syncFreqDesc': {
-    zh: '所有操作即时更新界面，后台定时拉取远端变更',
-    en: 'Optimistic local UI updates with periodic background pull'
-  },
-  'settings.sync15s': { zh: '每 15 秒', en: 'Every 15s' },
-  'settings.sync25s': { zh: '每 25 秒', en: 'Every 25s' },
-  'settings.sync45s': { zh: '每 45 秒', en: 'Every 45s' },
-  'settings.sync60s': { zh: '每 60 秒', en: 'Every 60s' },
   'settings.ghShimTitle': {
     zh: '自动追踪 Agent 来源 (gh 透明打标)',
     en: 'Auto Agent Attribution (gh shim)'
@@ -548,7 +539,7 @@ export const MESSAGES = {
   },
   'cmd.switchToList': { zh: '切换到列表视图', en: 'Switch to List view' },
   'cmd.switchToBoard': { zh: '切换到看板视图', en: 'Switch to Board view' },
-  'cmd.syncAll': { zh: '立即与 GitHub 双向同步', en: 'Sync with GitHub now' },
+  'cmd.syncAll': { zh: '刷新当前视图', en: 'Refresh current view' },
   'cmd.themeSystem': { zh: '主题：跟随 macOS 系统', en: 'Theme: Follow macOS system' },
   'cmd.themeLight': { zh: '主题：浅色模式', en: 'Theme: Light' },
   'cmd.themeDark': { zh: '主题：深色模式', en: 'Theme: Dark' },
@@ -685,6 +676,14 @@ export const MESSAGES = {
   'toast.repoBound': {
     zh: '已绑定本地仓库目录：{path}',
     en: 'Bound local clone: {path}'
+  },
+  'toast.syncCooldown': {
+    zh: '刚刚已同步，{sec} 秒后再试',
+    en: 'Just synced — try again in {sec}s'
+  },
+  'toast.syncRateLimited': {
+    zh: 'GitHub 限流中，预计 {time} 后恢复',
+    en: 'GitHub rate-limited until {time}'
   },
 
   // Project Properties Local Repo

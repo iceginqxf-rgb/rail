@@ -7,13 +7,15 @@ import { fetchProjectItems } from '../src/main/github-graphql'
 import { RailSyncEngine } from '../src/main/sync-engine'
 import {
   FOCUS_SYNC_COOLDOWN_MS,
-  METADATA_PROBE_INTERVAL_MS,
+  MANUAL_REFRESH_COOLDOWN_MS,
+  OVERVIEW_SYNC_COOLDOWN_MS,
   PROJECT_SELECT_COOLDOWN_MS
 } from '../src/shared/sync-policy'
 
 interface GraphQLCall {
-  kind: 'viewer' | 'projects' | 'repos' | 'items' | 'other'
+  kind: 'viewer' | 'projects' | 'repos' | 'items' | 'prs' | 'other'
   projectId?: string
+  repoName?: string
 }
 
 function makeRemoteProject(id: string, number: number, updatedAt: string, closed = false) {
@@ -31,30 +33,43 @@ function makeRemoteProject(id: string, number: number, updatedAt: string, closed
           id: `FLD_STATUS_${id}`,
           name: 'Status',
           dataType: 'SINGLE_SELECT',
-          options: [{ id: `OPT_TODO_${id}`, name: 'Todo', color: 'GRAY', description: '' }]
+          options: [
+            { id: `OPT_TODO_${id}`, name: 'Todo', color: 'GRAY', description: '' },
+            { id: `OPT_PROG_${id}`, name: 'In Progress', color: 'YELLOW', description: '' }
+          ]
         }
       ]
     }
   }
 }
 
-function makeRemoteItem(projectId: string, issueNumber: number, title: string) {
+function makeRemoteItem(
+  projectId: string,
+  issueNumber: number,
+  title: string,
+  opts?: { repo?: string; statusName?: string }
+) {
+  const repo = opts?.repo ?? 'alice/demo'
   return {
     id: `PVTI_${projectId}_${issueNumber}`,
     updatedAt: '2026-12-08T01:00:00Z',
-    fieldValues: { nodes: [] },
+    fieldValues: {
+      nodes: opts?.statusName
+        ? [{ __typename: 'ProjectV2ItemFieldSingleSelectValue', field: { id: `FLD_STATUS_${projectId}` }, optionId: `OPT_${opts.statusName}`, name: opts.statusName }]
+        : []
+    },
     content: {
       __typename: 'Issue',
       id: `I_${projectId}_${issueNumber}`,
       number: issueNumber,
       title,
       body: '',
-      url: `https://github.com/alice/demo/issues/${issueNumber}`,
+      url: `https://github.com/${repo}/issues/${issueNumber}`,
       state: 'OPEN',
       stateReason: null,
       updatedAt: '2026-12-08T01:00:00Z',
       author: { login: 'alice' },
-      repository: { id: 'R_1', nameWithOwner: 'alice/demo' },
+      repository: { id: `R_${repo}`, nameWithOwner: repo },
       parent: null,
       subIssuesSummary: { total: 0, completed: 0 },
       comments: { totalCount: 0, nodes: [] },
@@ -65,16 +80,17 @@ function makeRemoteItem(projectId: string, issueNumber: number, title: string) {
   }
 }
 
-describe('RailSyncEngine two-tier adaptive sync', () => {
+describe('RailSyncEngine unified on-demand sync', () => {
   let tmpDir: string
   let db: RailDatabase
   let engine: RailSyncEngine
   let nowMs: number
   let calls: GraphQLCall[]
   let remoteProjects: ReturnType<typeof makeRemoteProject>[]
+  let remoteRepos: Array<{ id: string; nameWithOwner: string; isPrivate: boolean; updatedAt: string }>
   let remoteItemsByProject: Record<string, ReturnType<typeof makeRemoteItem>[]>
+  let remotePrsByRepo: Record<string, unknown[]>
   let nextItemsErrorByProject: Record<string, { status: number; body: string; headers?: Record<string, string> } | null>
-  let nextProbeRateLimit: { resetSec: number } | null
 
   beforeEach(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'rail-sync-engine-'))
@@ -99,13 +115,20 @@ describe('RailSyncEngine two-tier adaptive sync', () => {
       makeRemoteProject('PVT_B', 2, '2026-12-08T00:00:00Z'),
       makeRemoteProject('PVT_C', 3, '2026-12-08T00:00:00Z')
     ]
+    remoteRepos = [
+      { id: 'R_1', nameWithOwner: 'alice/demo', isPrivate: false, updatedAt: '2026-12-08T00:00:00Z' },
+      { id: 'R_2', nameWithOwner: 'alice/dormant', isPrivate: false, updatedAt: '2026-11-01T00:00:00Z' }
+    ]
     remoteItemsByProject = {
-      PVT_A: [makeRemoteItem('PVT_A', 1, 'Alpha task')],
-      PVT_B: [makeRemoteItem('PVT_B', 1, 'Beta task')],
-      PVT_C: [makeRemoteItem('PVT_C', 1, 'Gamma task')]
+      PVT_A: [makeRemoteItem('PVT_A', 1, 'Alpha task', { repo: 'alice/demo', statusName: 'In Progress' })],
+      PVT_B: [makeRemoteItem('PVT_B', 1, 'Beta task', { repo: 'alice/demo' })],
+      PVT_C: [makeRemoteItem('PVT_C', 1, 'Gamma task', { repo: 'alice/dormant' })]
+    }
+    remotePrsByRepo = {
+      'alice/demo': [],
+      'alice/dormant': []
     }
     nextItemsErrorByProject = {}
-    nextProbeRateLimit = null
 
     vi.stubGlobal(
       'fetch',
@@ -118,19 +141,6 @@ describe('RailSyncEngine two-tier adaptive sync', () => {
 
         if (query.includes('projectsV2(first: 50')) {
           calls.push({ kind: 'projects' })
-          if (nextProbeRateLimit) {
-            const reset = String(nextProbeRateLimit.resetSec)
-            nextProbeRateLimit = null
-            return new Response(
-              JSON.stringify({
-                errors: [{ type: 'RATE_LIMIT', message: 'API rate limit already exceeded' }]
-              }),
-              {
-                status: 403,
-                headers: { 'content-type': 'application/json', 'x-ratelimit-reset': reset }
-              }
-            )
-          }
           return new Response(
             JSON.stringify({ data: { viewer: { projectsV2: { nodes: remoteProjects } } } }),
             { status: 200, headers: { 'content-type': 'application/json' } }
@@ -140,7 +150,18 @@ describe('RailSyncEngine two-tier adaptive sync', () => {
         if (query.includes('repositories(first: 100')) {
           calls.push({ kind: 'repos' })
           return new Response(
-            JSON.stringify({ data: { viewer: { repositories: { nodes: [] } } } }),
+            JSON.stringify({ data: { viewer: { repositories: { nodes: remoteRepos } } } }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+
+        if (query.includes('pullRequests(first: 30')) {
+          const repoName = `${String(parsed.variables?.owner ?? '')}/${String(parsed.variables?.name ?? '')}`
+          calls.push({ kind: 'prs', repoName })
+          return new Response(
+            JSON.stringify({
+              data: { repository: { pullRequests: { nodes: remotePrsByRepo[repoName.toLowerCase()] ?? [] } } }
+            }),
             { status: 200, headers: { 'content-type': 'application/json' } }
           )
         }
@@ -188,45 +209,71 @@ describe('RailSyncEngine two-tier adaptive sync', () => {
     vi.restoreAllMocks()
   })
 
-  it('Tier 1: timer sync polls only the active project and respects window focus cooldown', async () => {
+  it('single project: deduplicates concurrent refreshes, enforces 10s manual cooldown, and respects focus cooldown', async () => {
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
     await engine.syncStartup()
 
+    // Immediate manual refresh within 10s foolproof cooldown makes zero requests
     calls = []
-    nowMs += 25_000
-    await engine.syncScheduled({ reason: 'timer' })
-
-    expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
-
-    // Immediate window focus within 10s cooldown triggers zero requests
-    calls = []
-    nowMs += FOCUS_SYNC_COOLDOWN_MS - 1_000
-    await engine.syncScheduled({ reason: 'focus' })
+    const blocked = await engine.refreshCurrentView('manual')
+    expect(blocked.status).toBe('cooldown')
+    expect(blocked.cooldownRemainingSec).toBe(10)
     expect(calls).toEqual([])
 
-    // Focus after cooldown polls only active project PVT_A
+    // Advance past 10s cooldown: concurrent manual calls share one single-flight request
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS
+    const [r1, r2] = await Promise.all([
+      engine.refreshCurrentView('manual'),
+      engine.refreshCurrentView('manual')
+    ])
+    expect(r1).toEqual({ status: 'refreshed' })
+    expect(r2).toEqual({ status: 'refreshed' })
+    expect(calls.filter((c) => c.kind === 'items')).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
+    expect(calls.filter((c) => c.kind === 'prs')).toEqual([{ kind: 'prs', repoName: 'alice/demo' }])
+
+    // Window focus within 30s makes zero requests; after 30s refreshes only PVT_A
+    calls = []
+    nowMs += FOCUS_SYNC_COOLDOWN_MS - 1_000
+    expect(await engine.refreshCurrentView('focus')).toMatchObject({ status: 'cooldown' })
+    expect(calls).toEqual([])
+
     nowMs += 1_000
-    await engine.syncScheduled({ reason: 'focus' })
+    expect(await engine.refreshCurrentView('focus')).toEqual({ status: 'refreshed' })
     expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
   })
 
-  it('Tier 2: clicking an inactive project triggers immediate on-demand refresh with duplicate-click cooldown', async () => {
+  it('allows immediate manual retry when the previous refresh failed (does not set cooldown on error)', async () => {
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
     await engine.syncStartup()
 
-    // Update remote PVT_B before user clicks it
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS
+    nextItemsErrorByProject.PVT_A = { status: 500, body: 'Server hiccup' }
+    const failed = await engine.refreshCurrentView('manual')
+    expect(failed.status).toBe('error')
+
+    // Immediate retry within 100ms is allowed because error did not record success cooldown
+    nowMs += 100
+    calls = []
+    const retried = await engine.refreshCurrentView('manual')
+    expect(retried.status).toBe('refreshed')
+    expect(calls.some((c) => c.kind === 'items' && c.projectId === 'PVT_A')).toBe(true)
+  })
+
+  it('project switch triggers on-demand refresh with per-project cooldown', async () => {
+    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+    await engine.syncStartup()
+
     remoteItemsByProject.PVT_B = [makeRemoteItem('PVT_B', 2, 'Fresh inactive item')]
     calls = []
     nowMs += PROJECT_SELECT_COOLDOWN_MS + 500
 
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_B' }, { triggerImmediateSync: true })
-
     await vi.waitFor(() => {
       expect(db.listIssues().some((i) => i.title === 'Fresh inactive item')).toBe(true)
     })
-    expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_B' }])
+    expect(calls.filter((c) => c.kind === 'items')).toEqual([{ kind: 'items', projectId: 'PVT_B' }])
 
-    // Switching away and right back within 3s cooldown does not re-fetch PVT_B
+    // Rapid switch back to PVT_B within cooldown makes zero requests
     calls = []
     nowMs += 500
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
@@ -235,11 +282,11 @@ describe('RailSyncEngine two-tier adaptive sync', () => {
     expect(calls).toEqual([])
   })
 
-  it('Tier 1 lightweight probe detects external updatedAt changes without touching unchanged projects', async () => {
+  it('overview probe fetches only changed projects on nav switch, and includes in-progress + repos on manual refresh', async () => {
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
     await engine.syncStartup()
 
-    // External update to PVT_B only; PVT_C stays unchanged
+    // Only PVT_B changed updatedAt remotely; PVT_A is In Progress (unchanged updatedAt); PVT_C is unchanged
     remoteProjects = [
       makeRemoteProject('PVT_A', 1, '2026-12-08T00:00:00Z'),
       makeRemoteProject('PVT_B', 2, '2026-12-08T02:00:00Z'),
@@ -248,75 +295,87 @@ describe('RailSyncEngine two-tier adaptive sync', () => {
     remoteItemsByProject.PVT_B = [makeRemoteItem('PVT_B', 9, 'Changed externally')]
 
     calls = []
-    nowMs += METADATA_PROBE_INTERVAL_MS
-    await engine.syncScheduled({ reason: 'timer' })
-
+    nowMs += OVERVIEW_SYNC_COOLDOWN_MS
+    engine.setActiveContext({ activeNav: 'all_active', projectId: 'PVT_A' }, { triggerImmediateSync: true })
+    await vi.waitFor(() => {
+      expect(db.listIssues().some((i) => i.title === 'Changed externally')).toBe(true)
+    })
     expect(calls).toEqual([
-      { kind: 'items', projectId: 'PVT_A' },
       { kind: 'projects' },
       { kind: 'items', projectId: 'PVT_B' }
     ])
-    expect(db.listIssues().some((i) => i.title === 'Changed externally')).toBe(true)
+
+    // Manual refresh after 10s cooldown also refreshes repos & In Progress PVT_A, while still skipping dormant PVT_C
+    calls = []
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS
+    expect(await engine.refreshCurrentView('manual')).toEqual({ status: 'refreshed' })
+    expect(calls).toEqual([
+      { kind: 'projects' },
+      { kind: 'repos' },
+      { kind: 'items', projectId: 'PVT_A' }
+    ])
   })
 
-  it('backs off until x-ratelimit-reset on GraphQL rate-limit errors and allows manual syncAll override', async () => {
+  it('pull_requests view runs 1 repo probe and refreshes only changed, unsynced, or open-PR repos', async () => {
+    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+    await engine.syncStartup()
+    // Seed cached PR state for both repos so neither is "never synced"
+    db.replaceRepoPullRequests('alice', 'alice/demo', [])
+    db.replaceRepoPullRequests('alice', 'alice/dormant', [])
+
+    // Only alice/demo updatedAt changed; alice/dormant is unchanged with 0 open PRs
+    remoteRepos = [
+      { id: 'R_1', nameWithOwner: 'alice/demo', isPrivate: false, updatedAt: '2026-12-09T05:00:00Z' },
+      { id: 'R_2', nameWithOwner: 'alice/dormant', isPrivate: false, updatedAt: '2026-11-01T00:00:00Z' }
+    ]
+
+    calls = []
+    nowMs += OVERVIEW_SYNC_COOLDOWN_MS
+    engine.setActiveContext({ activeNav: 'pull_requests', projectId: 'PVT_A' }, { triggerImmediateSync: true })
+    await vi.waitFor(() => {
+      expect(calls).toEqual([
+        { kind: 'repos' },
+        { kind: 'prs', repoName: 'alice/demo' }
+      ])
+    })
+
+    // Foolproof 10s cooldown blocks rapid manual refresh in PR view
+    calls = []
+    expect(await engine.refreshCurrentView('manual')).toMatchObject({ status: 'cooldown' })
+    expect(calls).toEqual([])
+  })
+
+  it('honors GitHub Retry-After / x-ratelimit-reset (>15m) across triggers and manual refresh', async () => {
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
     await engine.syncStartup()
 
-    const resetEpochSec = Math.floor(nowMs / 1000) + 60
+    const resetEpochSec = Math.floor(nowMs / 1000) + 2400 // 40 minutes
     nextItemsErrorByProject.PVT_A = {
       status: 403,
       body: 'API rate limit already exceeded',
-      headers: { 'x-ratelimit-reset': String(resetEpochSec) }
+      headers: { 'x-ratelimit-reset': String(resetEpochSec), 'retry-after': '1800' }
     }
 
-    await engine.syncScheduled({ reason: 'timer' })
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS
+    const res = await engine.refreshCurrentView('manual')
+    expect(res.status).toBe('rate_limited')
+    expect(res.retryAt).toBe(resetEpochSec * 1000 + 2_000)
     expect(db.listAccounts()[0].syncError).toContain('rate limit')
 
-    // Subsequent timer ticks while backed off make zero GraphQL calls
+    // Even manual refresh within the 40-minute wait MUST NOT clear or bypass the deadline
     calls = []
-    nowMs += 30_000
-    await engine.syncScheduled({ reason: 'timer' })
+    nowMs += 20 * 60_000
+    const blocked = await engine.refreshCurrentView('manual')
+    expect(blocked).toEqual({ status: 'rate_limited', retryAt: resetEpochSec * 1000 + 2_000 })
     expect(calls).toEqual([])
 
-    // Explicit manual syncAll clears backoff and succeeds
-    calls = []
-    await engine.syncAll()
-    expect(calls.some((c) => c.kind === 'projects')).toBe(true)
+    // Once past deadline, manual refresh succeeds
+    nowMs = resetEpochSec * 1000 + 3_000
+    const recovered = await engine.refreshCurrentView('manual')
+    expect(recovered).toEqual({ status: 'refreshed' })
     expect(db.listAccounts()[0].syncError).toBeNull()
   })
-
-  it('retries failed background project syncs on the next probe via dirtyProjectIds', async () => {
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
-    await engine.syncStartup()
-
-    // PVT_B changes updatedAt, but its items fetch transiently fails (non-rate-limit 500)
-    remoteProjects = [
-      makeRemoteProject('PVT_A', 1, '2026-12-08T00:00:00Z'),
-      makeRemoteProject('PVT_B', 2, '2026-12-08T03:00:00Z'),
-      makeRemoteProject('PVT_C', 3, '2026-12-08T00:00:00Z')
-    ]
-    nextItemsErrorByProject.PVT_B = { status: 500, body: 'Temporary server error' }
-    remoteItemsByProject.PVT_B = [makeRemoteItem('PVT_B', 11, 'Recovered after retry')]
-
-    nowMs += METADATA_PROBE_INTERVAL_MS
-    await engine.syncScheduled({ reason: 'timer' })
-    expect(db.listIssues().some((i) => i.title === 'Recovered after retry')).toBe(false)
-
-    // Next probe: updatedAt did not change again, yet PVT_B is retried because it was marked dirty
-    calls = []
-    nowMs += METADATA_PROBE_INTERVAL_MS
-    await engine.syncScheduled({ reason: 'timer' })
-
-    expect(calls).toEqual([
-      { kind: 'items', projectId: 'PVT_A' },
-      { kind: 'projects' },
-      { kind: 'items', projectId: 'PVT_B' }
-    ])
-    expect(db.listIssues().some((i) => i.title === 'Recovered after retry')).toBe(true)
-  })
 })
-
 
 it('retains dependency evidence when PR attribution falls back and treats incomplete evidence as unknown', async () => {
   const withDependency = (number: number, hasNextPage: boolean) => {

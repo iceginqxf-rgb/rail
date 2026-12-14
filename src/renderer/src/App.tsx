@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Check, PanelLeft, RefreshCw } from 'lucide-react'
 import { isCompletedStatus, normalizeStatusKey } from '../../shared/helpers'
 import { applyIssueFilters } from '../../shared/issue-filters'
-import type { FontSizePreference } from '../../shared/types'
+import type { FontSizePreference, ProjectField, RepoSummary } from '../../shared/types'
 import { CommandPalette } from './components/CommandPalette'
 import { CreateIssueModal } from './components/CreateIssueModal'
 import { CreateProjectModal } from './components/CreateProjectModal'
@@ -22,6 +23,8 @@ import { useI18n } from './i18n'
 import { useRailStore } from './store/useRailStore'
 
 const FONT_STEPS: FontSizePreference[] = ['sm', 'md', 'lg']
+const EMPTY_FIELDS: ProjectField[] = []
+const EMPTY_REPOS: RepoSummary[] = []
 
 export function App(): React.ReactElement {
   const {
@@ -54,7 +57,39 @@ export function App(): React.ReactElement {
     refreshWorktreeStatuses,
     showToast,
     toastMessage
-  } = useRailStore()
+  } = useRailStore(
+    useShallow((s) => ({
+      snapshot: s.snapshot,
+      activeNav: s.activeNav,
+      selectedProjectId: s.selectedProjectId,
+      selectedIssueItemId: s.selectedIssueItemId,
+      activeTab: s.activeTab,
+      viewLayout: s.viewLayout,
+      showRightPanel: s.showRightPanel,
+      filters: s.filters,
+      completedWindow: s.completedWindow,
+      filterMenuOpen: s.filterMenuOpen,
+      createIssueOpen: s.createIssueOpen,
+      createProjectOpen: s.createProjectOpen,
+      settingsOpen: s.settingsOpen,
+      commandPaletteOpen: s.commandPaletteOpen,
+      init: s.init,
+      setSnapshot: s.setSnapshot,
+      initDock: s.initDock,
+      setDockState: s.setDockState,
+      syncAll: s.syncAll,
+      setActiveTab: s.setActiveTab,
+      setViewLayout: s.setViewLayout,
+      setFilterMenuOpen: s.setFilterMenuOpen,
+      selectIssue: s.selectIssue,
+      openCreateIssueModal: s.openCreateIssueModal,
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
+      setFontSize: s.setFontSize,
+      refreshWorktreeStatuses: s.refreshWorktreeStatuses,
+      showToast: s.showToast,
+      toastMessage: s.toastMessage
+    }))
+  )
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [windowWidth, setWindowWidth] = useState(window.innerWidth)
@@ -479,7 +514,7 @@ export function App(): React.ReactElement {
                     <IssueListView
                       project={project}
                       issues={filteredIssues}
-                      fields={snapshot?.fields ?? []}
+                      fields={snapshot?.fields ?? EMPTY_FIELDS}
                       statusOptions={statusOptions}
                       priorityOptions={priorityOptions}
                       hiddenByFiltersCount={hiddenByFiltersCount}
@@ -492,7 +527,7 @@ export function App(): React.ReactElement {
                     project={project}
                     issues={baseIssues}
                     statusOptions={statusOptions}
-                    repos={snapshot?.repos ?? []}
+                    repos={snapshot?.repos ?? EMPTY_REPOS}
                   />
                 )}
               </div>

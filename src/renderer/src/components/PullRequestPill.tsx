@@ -12,7 +12,12 @@ import {
   Loader2,
   XCircle
 } from 'lucide-react'
-import { isPullRequestHeadOid, resolvePrLinkedIssues } from '../../../shared/helpers'
+import {
+  buildIssuePullRequestsIndex,
+  isPullRequestHeadOid,
+  lookupIssuePullRequests,
+  prSortRank
+} from '../../../shared/helpers'
 import type {
   PullRequestMergeMethod,
   RailIssue,
@@ -21,13 +26,6 @@ import type {
 } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
-
-function prSortRank(pr: Pick<RailPullRequest, 'state' | 'isDraft'>): number {
-  if (pr.state === 'OPEN' && !pr.isDraft) return 0
-  if (pr.state === 'OPEN' && pr.isDraft) return 1
-  if (pr.state === 'MERGED') return 2
-  return 3
-}
 
 /**
  * Resolve all pull requests linked to an issue, preferring full repo PR cache
@@ -39,43 +37,8 @@ export function getIssuePullRequests(
   linkedPrsByIssueId: Record<string, RailLinkedPR[]>,
   allIssues: RailIssue[] = []
 ): RailPullRequest[] {
-  const byId = new Map<string, RailPullRequest>()
-  const issueRepoLower = (issue.repoNameWithOwner || '').toLowerCase()
-
-  for (const pr of allPullRequests) {
-    const linked = resolvePrLinkedIssues(pr, allIssues)
-    const matched =
-      pr.closingIssues?.some((ci) => ci.id === issue.issueId) ||
-      linked.some(
-        (ci) =>
-          ci.id === issue.issueId ||
-          (ci.number === issue.number &&
-            (ci.repoNameWithOwner || pr.repoNameWithOwner || '').toLowerCase() === issueRepoLower)
-      )
-    if (matched) {
-      byId.set(pr.id, pr)
-    }
-  }
-
-  for (const linked of linkedPrsByIssueId[issue.issueId] ?? []) {
-    if (!byId.has(linked.id)) {
-      byId.set(linked.id, {
-        ...linked,
-        accountLogin: issue.accountLogin,
-        repoNameWithOwner: issue.repoNameWithOwner,
-        body: '',
-        createdAt: linked.mergedAt ?? issue.updatedAt,
-        updatedAt: linked.mergedAt ?? issue.updatedAt,
-        closingIssues: []
-      })
-    }
-  }
-
-  return Array.from(byId.values()).sort((a, b) => {
-    const rankDiff = prSortRank(a) - prSortRank(b)
-    if (rankDiff !== 0) return rankDiff
-    return b.number - a.number
-  })
+  const index = buildIssuePullRequestsIndex(allPullRequests, allIssues)
+  return lookupIssuePullRequests(issue, index, linkedPrsByIssueId)
 }
 
 function PrStatusIcon({

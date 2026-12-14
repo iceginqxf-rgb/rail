@@ -2,12 +2,14 @@ import { extractAgentSessions } from '../shared/agent-sessions'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
 import {
   computeRateLimitBackoffUntil,
+  FOCUS_SYNC_COOLDOWN_MS,
   isRateLimitMessage,
-  METADATA_PROBE_INTERVAL_MS,
-  REPO_REFRESH_INTERVAL_MS,
+  MANUAL_REFRESH_COOLDOWN_MS,
+  OVERVIEW_SYNC_COOLDOWN_MS,
+  PROJECT_SELECT_COOLDOWN_MS,
+  REPO_PR_REFRESH_INTERVAL_MS,
   selectProjectsToRefreshAfterProbe,
-  shouldRunFocusSync,
-  shouldRunOnDemandProjectSync
+  selectReposToRefreshPullRequests
 } from '../shared/sync-policy'
 import type {
   ActiveSyncContext,
@@ -22,6 +24,7 @@ import type {
   RailSnapshot,
   RepoSummary,
   SetupWorkflowSyncInput,
+  SyncRefreshResult,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
   UpdateIssuePriorityInput,
@@ -54,27 +57,20 @@ import {
 import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
 import { cleanupCompletedWorktrees, syncWorktreeLocksForIssues } from './worktree-dispatch'
 
-const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
-
 export type SyncListener = (snapshot: RailSnapshot) => void
+export type RefreshTrigger = 'manual' | 'focus' | 'nav_switch'
 
 export class RailSyncEngine {
   private db: RailDatabase
   private getResolvedTheme: () => 'light' | 'dark'
   private tokenCache = new Map<string, string>()
   private activeSyncCount = 0
-  private fullSyncInFlight: Promise<void> | null = null
-  private inFlightProjectSyncs = new Map<string, Promise<void>>()
+  private inFlightByScope = new Map<string, Promise<SyncRefreshResult>>()
+  private lastSuccessAtByScope = new Map<string, number>()
   private activeContext: ActiveSyncContext = { activeNav: 'project', projectId: null }
-  private lastProjectSyncedAt = new Map<string, number>()
-  private lastMetadataProbeAt = new Map<string, number>()
-  private lastRepoSyncAt = new Map<string, number>()
   private lastRepoPrSyncedAt = new Map<string, number>()
-  private lastScheduledSyncAt = 0
   private rateLimitBackoffUntil = new Map<string, number>()
-  private dirtyProjectIds = new Set<string>()
   private listeners = new Set<SyncListener>()
-  private timer: ReturnType<typeof setInterval> | null = null
 
   constructor(db: RailDatabase, getResolvedTheme: () => 'light' | 'dark' = () => 'dark') {
     this.db = db
@@ -106,15 +102,29 @@ export class RailSyncEngine {
     return true
   }
 
+  private getEarliestRetryAt(logins: string[], nowMs = Date.now()): number | null {
+    if (logins.length === 0) return null
+    const waits: number[] = []
+    for (const login of logins) {
+      if (!this.isAccountBackedOff(login, nowMs)) {
+        return null
+      }
+      const until = this.rateLimitBackoffUntil.get(login)
+      if (until) waits.push(until)
+    }
+    return waits.length > 0 ? Math.min(...waits) : null
+  }
+
   private recordSyncError(login: string, err: unknown): void {
     const msg = err instanceof Error ? err.message : String(err)
     const isRateLimit =
       (err instanceof GitHubGraphQLError && err.isRateLimit) || isRateLimitMessage(msg)
     if (isRateLimit) {
       const resetEpochSec = err instanceof GitHubGraphQLError ? err.rateLimitResetAt : null
+      const retryAfterHeader = err instanceof GitHubGraphQLError ? err.retryAfterHeader : null
       this.rateLimitBackoffUntil.set(
         login,
-        computeRateLimitBackoffUntil({ resetEpochSec, nowMs: Date.now() })
+        computeRateLimitBackoffUntil({ resetEpochSec, retryAfterHeader, nowMs: Date.now() })
       )
     }
     this.db.setAccountSyncState(login, null, msg)
@@ -155,25 +165,11 @@ export class RailSyncEngine {
   }
 
   startBackgroundSync(): void {
-    this.stopBackgroundSync()
-    const intervalSec = Math.max(10, this.db.getAppSettings().syncIntervalSec)
-    this.timer = setInterval(() => {
-      void this.syncScheduled({ reason: 'timer' })
-    }, intervalSec * 1000)
+    // Background polling timer removed in favor of on-demand view/focus refresh
   }
 
   stopBackgroundSync(): void {
-    if (this.timer) {
-      clearInterval(this.timer)
-      this.timer = null
-    }
-  }
-
-  setSyncIntervalSec(sec: number): void {
-    const clamped = Math.max(10, Math.min(300, Math.round(sec)))
-    this.db.setSetting('syncIntervalSec', String(clamped))
-    this.startBackgroundSync()
-    this.emitSnapshot()
+    // No background timer to stop
   }
 
   setActiveContext(
@@ -185,15 +181,10 @@ export class RailSyncEngine {
 
     if (!opts?.triggerImmediateSync) return
 
-    if (context.activeNav === 'project' && context.projectId) {
-      if (shouldRunOnDemandProjectSync(this.lastProjectSyncedAt.get(context.projectId), Date.now())) {
-        void this.syncProject(context.projectId)
-      }
-    } else if (context.activeNav === 'pull_requests' && prev.activeNav !== 'pull_requests') {
-      void this.syncPullRequests(null)
-    } else if (context.activeNav !== 'project' && prev.activeNav !== context.activeNav) {
-      void this.syncScheduled({ reason: 'nav_switch' })
-    }
+    const changed = prev.activeNav !== context.activeNav || prev.projectId !== context.projectId
+    if (!changed) return
+
+    void this.refreshCurrentView('nav_switch')
   }
 
   private async resolveToken(login: string, forceRefresh = false): Promise<string | null> {
@@ -276,114 +267,266 @@ export class RailSyncEngine {
       enabled: true
     })
     this.emitSnapshot()
-    await this.syncAll()
+    await this.syncAccountCatalog(viewer.login)
   }
 
-  async syncAll(): Promise<void> {
-    if (this.fullSyncInFlight) return this.fullSyncInFlight
-    this.rateLimitBackoffUntil.clear()
-    this.lastScheduledSyncAt = Date.now()
+  private runScopedRefresh(
+    scopeKey: string,
+    cooldownMs: number,
+    fn: () => Promise<SyncRefreshResult>,
+    opts?: { bypassCooldown?: boolean }
+  ): Promise<SyncRefreshResult> {
+    const existing = this.inFlightByScope.get(scopeKey)
+    if (existing) return existing
 
-    this.fullSyncInFlight = this.runTracked(async () => {
+    const nowMs = Date.now()
+    if (!opts?.bypassCooldown && cooldownMs > 0) {
+      const lastSuccess = this.lastSuccessAtByScope.get(scopeKey)
+      if (lastSuccess !== undefined && nowMs - lastSuccess < cooldownMs) {
+        const remainingMs = cooldownMs - (nowMs - lastSuccess)
+        return Promise.resolve({
+          status: 'cooldown',
+          cooldownRemainingSec: Math.max(1, Math.ceil(remainingMs / 1000))
+        })
+      }
+    }
+
+    const job = this.runTracked(fn)
+      .then((res) => {
+        if (res.status === 'refreshed') {
+          this.lastSuccessAtByScope.set(scopeKey, Date.now())
+        }
+        return res
+      })
+      .finally(() => {
+        this.inFlightByScope.delete(scopeKey)
+      })
+
+    this.inFlightByScope.set(scopeKey, job)
+    return job
+  }
+
+  async refreshCurrentView(trigger: RefreshTrigger = 'manual'): Promise<SyncRefreshResult> {
+    if (this.activeContext.activeNav === 'project' && this.activeContext.projectId) {
+      return await this.refreshProject(this.activeContext.projectId, trigger)
+    }
+    if (this.activeContext.activeNav === 'pull_requests') {
+      return await this.refreshPullRequestsView(trigger)
+    }
+    return await this.refreshOverview(trigger)
+  }
+
+  async syncAccountCatalog(login: string): Promise<void> {
+    await this.runTracked(async () => {
       await this.flushOutbox()
-      const accounts = this.db.listAccounts().filter((a) => a.enabled)
-      await Promise.all(
-        accounts.map((acc) =>
-          this.probeAccountMetadata(acc.login, acc.nodeId, {
-            forceAll: true,
-            forceRepos: true
-          })
-        )
-      )
-    }).finally(() => {
-      this.fullSyncInFlight = null
+      const acc = this.db.listAccounts().find((a) => a.login === login && a.enabled)
+      if (!acc) return
+      await this.probeAccountMetadata(acc.login, acc.nodeId, {
+        includeUncached: true,
+        forceRepos: true
+      })
     })
-
-    return this.fullSyncInFlight
   }
 
   async syncStartup(): Promise<void> {
-    this.lastScheduledSyncAt = Date.now()
     await this.runTracked(async () => {
       await this.flushOutbox()
       const accounts = this.db.listAccounts().filter((a) => a.enabled)
+      const cachedProjects = this.db.listProjects()
+      const accountsWithProjects = new Set(cachedProjects.map((p) => p.accountLogin))
+
       await Promise.all(
         accounts.map((acc) =>
-          this.probeAccountMetadata(acc.login, acc.nodeId, {
-            includeUncached: true,
-            forceRepos: true
-          })
+          accountsWithProjects.has(acc.login)
+            ? Promise.resolve()
+            : this.probeAccountMetadata(acc.login, acc.nodeId, {
+                includeUncached: true,
+                forceRepos: true
+              })
         )
       )
+
+      if (this.activeContext.activeNav === 'project') {
+        const targetId =
+          this.activeContext.projectId ??
+          this.db.listProjects().find((p) => !p.closed)?.id ??
+          this.db.listProjects()[0]?.id ??
+          null
+        if (targetId) {
+          await this.syncProjectInternal(targetId, { skipFlush: true })
+        }
+      } else if (this.activeContext.activeNav === 'pull_requests') {
+        await this.refreshPullRequestsViewInternal('nav_switch', { skipFlush: true })
+      } else {
+        await this.refreshOverviewInternal('nav_switch', { skipFlush: true })
+      }
     })
   }
 
-  async syncScheduled(opts?: { reason?: 'timer' | 'focus' | 'nav_switch' }): Promise<void> {
-    const reason = opts?.reason ?? 'timer'
-    const now = Date.now()
-    if (reason === 'focus' && !shouldRunFocusSync(this.lastScheduledSyncAt, now)) {
-      return
-    }
-    this.lastScheduledSyncAt = now
+  async syncScheduled(opts?: { reason?: 'focus' | 'nav_switch' }): Promise<SyncRefreshResult> {
+    return await this.refreshCurrentView(opts?.reason ?? 'focus')
+  }
 
-    await this.runTracked(async () => {
+  private async refreshOverview(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
+    const cooldownMs =
+      trigger === 'manual'
+        ? MANUAL_REFRESH_COOLDOWN_MS
+        : trigger === 'focus'
+          ? FOCUS_SYNC_COOLDOWN_MS
+          : OVERVIEW_SYNC_COOLDOWN_MS
+    return await this.runScopedRefresh('overview', cooldownMs, async () =>
+      await this.refreshOverviewInternal(trigger)
+    )
+  }
+
+  private async refreshOverviewInternal(
+    trigger: RefreshTrigger,
+    opts?: { skipFlush?: boolean }
+  ): Promise<SyncRefreshResult> {
+    if (!opts?.skipFlush) {
       await this.flushOutbox()
-      const accounts = this.db.listAccounts().filter((a) => a.enabled)
+    }
+    const accounts = this.db.listAccounts().filter((a) => a.enabled)
+    const retryAt = this.getEarliestRetryAt(accounts.map((a) => a.login))
+    if (retryAt) {
+      return { status: 'rate_limited', retryAt }
+    }
 
-      if (this.activeContext.activeNav === 'project' && this.activeContext.projectId) {
-        const activeProjectId = this.activeContext.projectId
-        await this.syncProjectInternal(activeProjectId, { skipFlush: true })
+    let anySuccess = false
+    let anyError = false
+    await Promise.all(
+      accounts.map(async (acc) => {
+        if (this.isAccountBackedOff(acc.login)) return
+        const ok = await this.probeAccountMetadata(acc.login, acc.nodeId, {
+          forceRepos: trigger === 'manual',
+          includeInProgress: trigger === 'manual'
+        })
+        if (ok) anySuccess = true
+        else anyError = true
+      })
+    )
 
-        await Promise.all(
-          accounts.map(async (acc) => {
-            if (this.isAccountBackedOff(acc.login)) return
-            const lastProbe = this.lastMetadataProbeAt.get(acc.login) ?? 0
-            if (Date.now() - lastProbe >= METADATA_PROBE_INTERVAL_MS) {
-              await this.probeAccountMetadata(acc.login, acc.nodeId, {
-                skipActiveProjectId: activeProjectId
-              })
-            }
-          })
-        )
-        return
-      }
+    if (anySuccess) return { status: 'refreshed' }
+    const nextRetry = this.getEarliestRetryAt(accounts.map((a) => a.login))
+    if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
+    return { status: anyError ? 'error' : 'refreshed' }
+  }
 
-      const inProgressIds = this.getInProgressProjectIds()
-      const cachedProjects = this.db.listProjects()
+  private async refreshPullRequestsView(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
+    const cooldownMs =
+      trigger === 'manual'
+        ? MANUAL_REFRESH_COOLDOWN_MS
+        : trigger === 'focus'
+          ? FOCUS_SYNC_COOLDOWN_MS
+          : OVERVIEW_SYNC_COOLDOWN_MS
+    return await this.runScopedRefresh('pull_requests', cooldownMs, async () =>
+      await this.refreshPullRequestsViewInternal(trigger)
+    )
+  }
 
-      await Promise.all(
-        accounts.map(async (acc) => {
-          if (this.isAccountBackedOff(acc.login)) return
-          const lastProbe = this.lastMetadataProbeAt.get(acc.login) ?? 0
-          if (reason === 'nav_switch' || Date.now() - lastProbe >= 30_000) {
-            await this.probeAccountMetadata(acc.login, acc.nodeId, {})
-          } else {
-            const activeForAccount = cachedProjects
-              .filter(
-                (p) => p.accountLogin === acc.login && !p.closed && inProgressIds.has(p.id)
-              )
-              .map((p) => p.id)
-            for (const pid of activeForAccount) {
-              if (this.isAccountBackedOff(acc.login)) break
-              await this.syncProjectInternal(pid, { skipFlush: true })
+  private async refreshPullRequestsViewInternal(
+    _trigger: RefreshTrigger,
+    opts?: { skipFlush?: boolean }
+  ): Promise<SyncRefreshResult> {
+    if (!opts?.skipFlush) {
+      await this.flushOutbox()
+    }
+    const accounts = this.db.listAccounts().filter((a) => a.enabled)
+    const retryAt = this.getEarliestRetryAt(accounts.map((a) => a.login))
+    if (retryAt) {
+      return { status: 'rate_limited', retryAt }
+    }
+
+    const allProjects = this.db.listProjects()
+    const allIssues = this.db.listIssues()
+    const allPullRequests = this.db.listPullRequests()
+    const cachedRepos = this.db.listRepos()
+
+    let anySuccess = false
+    let anyError = false
+
+    await Promise.all(
+      accounts.map(async (acc) => {
+        if (this.isAccountBackedOff(acc.login)) return
+        try {
+          const cachedRepoUpdatedAtByKey = new Map<string, string>()
+          for (const repo of cachedRepos) {
+            if (repo.accountLogin === acc.login) {
+              cachedRepoUpdatedAtByKey.set(repo.nameWithOwner.toLowerCase(), repo.updatedAt ?? '')
             }
           }
-        })
-      )
-    })
+
+          const knownProjectRepoKeys = new Set<string>()
+          for (const proj of allProjects) {
+            if (proj.accountLogin === acc.login && !proj.closed && proj.defaultRepoNameWithOwner) {
+              knownProjectRepoKeys.add(proj.defaultRepoNameWithOwner.toLowerCase())
+            }
+          }
+          for (const issue of allIssues) {
+            if (issue.accountLogin === acc.login && issue.repoNameWithOwner) {
+              knownProjectRepoKeys.add(issue.repoNameWithOwner.toLowerCase())
+            }
+          }
+
+          const openPrRepoKeys = new Set<string>()
+          const syncedPrRepoKeys = new Set<string>()
+          for (const pr of allPullRequests) {
+            if (pr.accountLogin !== acc.login || !pr.repoNameWithOwner) continue
+            const key = pr.repoNameWithOwner.toLowerCase()
+            syncedPrRepoKeys.add(key)
+            if (pr.state === 'OPEN') openPrRepoKeys.add(key)
+          }
+          const prefix = `${acc.login.toLowerCase()}:`
+          for (const cacheKey of this.lastRepoPrSyncedAt.keys()) {
+            if (cacheKey.startsWith(prefix)) {
+              syncedPrRepoKeys.add(cacheKey.slice(prefix.length))
+            }
+          }
+
+          await this.withToken(acc.login, async (token) => {
+            const incomingRepos = await fetchViewerRepos(token, acc.login)
+            this.db.replaceAccountRepos(acc.login, incomingRepos)
+
+            const targetRepos = selectReposToRefreshPullRequests({
+              incomingRepos,
+              cachedRepoUpdatedAtByKey,
+              knownProjectRepoKeys,
+              openPrRepoKeys,
+              syncedPrRepoKeys
+            })
+
+            for (const repoName of targetRepos) {
+              if (this.isAccountBackedOff(acc.login)) break
+              const prs = await fetchRepoPullRequests(token, acc.login, repoName)
+              this.db.replaceRepoPullRequests(acc.login, repoName, prs)
+              this.lastRepoPrSyncedAt.set(`${acc.login}:${repoName.toLowerCase()}`, Date.now())
+            }
+          })
+          this.db.setAccountSyncState(acc.login, new Date().toISOString(), null)
+          anySuccess = true
+        } catch (err) {
+          this.recordSyncError(acc.login, err)
+          anyError = true
+        }
+      })
+    )
+
+    if (anySuccess) return { status: 'refreshed' }
+    const nextRetry = this.getEarliestRetryAt(accounts.map((a) => a.login))
+    if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
+    return { status: anyError ? 'error' : 'refreshed' }
   }
 
   private async probeAccountMetadata(
     login: string,
     existingNodeId: string,
     opts: {
-      forceAll?: boolean
       includeUncached?: boolean
       forceRepos?: boolean
-      skipActiveProjectId?: string | null
+      includeInProgress?: boolean
     }
-  ): Promise<void> {
-    if (!opts.forceAll && this.isAccountBackedOff(login)) return
+  ): Promise<boolean> {
+    if (this.isAccountBackedOff(login)) return false
 
     const cachedProjectsById = new Map(
       this.db
@@ -393,6 +536,7 @@ export class RailSyncEngine {
     )
 
     try {
+      let anyFailed = false
       await this.withToken(login, async (token) => {
         if (!existingNodeId) {
           const viewer = await fetchViewer(token)
@@ -405,157 +549,141 @@ export class RailSyncEngine {
         }
 
         const projects = await fetchViewerProjects(token)
-        const now = Date.now()
-        if (
-          opts.forceRepos ||
-          now - (this.lastRepoSyncAt.get(login) ?? 0) >= REPO_REFRESH_INTERVAL_MS
-        ) {
+        if (opts.forceRepos) {
           const repos = await fetchViewerRepos(token, login)
           this.db.replaceAccountRepos(login, repos)
-          this.lastRepoSyncAt.set(login, Date.now())
         }
 
         this.db.replaceAccountProjects(login, projects)
-        this.lastMetadataProbeAt.set(login, Date.now())
 
         const selectedIds = selectProjectsToRefreshAfterProbe({
           incomingProjects: projects,
           cachedProjectsById,
           activeContext: this.activeContext,
           inProgressProjectIds: this.getInProgressProjectIds(),
-          forceAll: opts.forceAll,
-          includeUncached: opts.includeUncached
+          includeUncached: opts.includeUncached,
+          includeInProgress: opts.includeInProgress
         })
 
-        const selectedSet = new Set(selectedIds)
-        const extraDirtyIds: string[] = []
-        for (const p of projects) {
-          if (this.dirtyProjectIds.has(p.id) && !selectedSet.has(p.id)) {
-            selectedSet.add(p.id)
-            extraDirtyIds.push(p.id)
-          }
-        }
-        const projectOrder = new Map(projects.map((p) => [p.id, p]))
-        const targetIds = [...selectedIds, ...extraDirtyIds].sort((a, b) => {
-          const aActive = this.activeContext.projectId === a ? 0 : 1
-          const bActive = this.activeContext.projectId === b ? 0 : 1
-          if (aActive !== bActive) return aActive - bActive
-          const aClosed = projectOrder.get(a)?.closed ? 1 : 0
-          const bClosed = projectOrder.get(b)?.closed ? 1 : 0
-          return aClosed - bClosed
-        })
-
-        let anyFailed = false
-        for (const pid of targetIds) {
-          if (opts.skipActiveProjectId && pid === opts.skipActiveProjectId) continue
-          if (!opts.forceAll && this.isAccountBackedOff(login)) break
-          const ok = await this.syncProjectInternal(pid, {
-            skipFlush: true,
-            force: opts.forceAll
-          })
-          if (!ok) anyFailed = true
+        for (const pid of selectedIds) {
+          if (this.isAccountBackedOff(login)) break
+          const res = await this.syncProjectInternal(pid, { skipFlush: true })
+          if (res.status !== 'refreshed') anyFailed = true
         }
 
         if (!anyFailed && !this.isAccountBackedOff(login)) {
           this.db.setAccountSyncState(login, new Date().toISOString(), null)
         }
       })
+      return !anyFailed
     } catch (err) {
       this.recordSyncError(login, err)
+      return false
     }
   }
 
   async syncProject(
     projectId: string,
-    opts?: { skipFlush?: boolean; force?: boolean }
-  ): Promise<void> {
-    await this.syncProjectInternal(projectId, opts)
+    opts?: { skipFlush?: boolean; force?: boolean; bypassCooldown?: boolean }
+  ): Promise<SyncRefreshResult> {
+    return await this.refreshProject(
+      projectId,
+      opts?.force ? 'manual' : 'nav_switch',
+      opts
+    )
+  }
+
+  private async refreshProject(
+    projectId: string,
+    trigger: RefreshTrigger,
+    opts?: { skipFlush?: boolean; force?: boolean; bypassCooldown?: boolean }
+  ): Promise<SyncRefreshResult> {
+    const cooldownMs =
+      trigger === 'manual'
+        ? MANUAL_REFRESH_COOLDOWN_MS
+        : trigger === 'focus'
+          ? FOCUS_SYNC_COOLDOWN_MS
+          : PROJECT_SELECT_COOLDOWN_MS
+    return await this.runScopedRefresh(
+      `project:${projectId}`,
+      cooldownMs,
+      async () =>
+        await this.syncProjectInternal(projectId, {
+          skipFlush: opts?.skipFlush,
+          forcePrs: trigger === 'manual' || Boolean(opts?.force)
+        }),
+      { bypassCooldown: opts?.bypassCooldown }
+    )
   }
 
   private async syncProjectInternal(
     projectId: string,
-    opts?: { skipFlush?: boolean; force?: boolean }
-  ): Promise<boolean> {
-    const existing = this.inFlightProjectSyncs.get(projectId)
-    if (existing) {
-      await existing
-      return !this.isAccountBackedOff(
-        this.db.listProjects().find((p) => p.id === projectId)?.accountLogin ?? ''
-      )
-    }
-
+    opts?: { skipFlush?: boolean; forcePrs?: boolean }
+  ): Promise<SyncRefreshResult> {
     const project = this.db.listProjects().find((p) => p.id === projectId)
-    if (!project) return true
+    if (!project) return { status: 'refreshed' }
 
     const account = this.db.listAccounts().find((a) => a.login === project.accountLogin)
-    if (account && !account.enabled) return true
+    if (account && !account.enabled) return { status: 'refreshed' }
 
-    if (!opts?.force && this.isAccountBackedOff(project.accountLogin)) {
-      return false
+    const retryAt = this.getEarliestRetryAt([project.accountLogin])
+    if (retryAt) {
+      return { status: 'rate_limited', retryAt }
     }
 
-    let succeeded = false
-    const promise = this.runTracked(async () => {
-      try {
-        if (!opts?.skipFlush) {
-          await this.flushOutbox()
-        }
-        await this.withToken(project.accountLogin, async (token) => {
-          const items = await fetchProjectItems(
-            token,
-            project.accountLogin,
-            project.id,
-            project.statusFieldId,
-            project.priorityFieldId
-          )
-          this.db.replaceProjectIssues(project.id, items)
-          try {
-            syncWorktreeLocksForIssues(this.db, items)
-          } catch {
-            // non-fatal: local git worktree lock sync must not fail project sync
-          }
-
-          const repoNames = new Set<string>()
-          if (project.defaultRepoNameWithOwner) {
-            repoNames.add(project.defaultRepoNameWithOwner)
-          }
-          for (const item of items) {
-            if (item.repoNameWithOwner) {
-              repoNames.add(item.repoNameWithOwner)
-            }
-          }
-          const reposToRefresh = Array.from(repoNames).slice(0, 4)
-          for (const repoName of reposToRefresh) {
-            const cacheKey = `${project.accountLogin}:${repoName.toLowerCase()}`
-            const lastPrAt = this.lastRepoPrSyncedAt.get(cacheKey) ?? 0
-            if (!opts?.force && Date.now() - lastPrAt < REPO_PR_REFRESH_INTERVAL_MS) {
-              continue
-            }
-            try {
-              const prs = await fetchRepoPullRequests(token, project.accountLogin, repoName)
-              this.db.replaceRepoPullRequests(project.accountLogin, repoName, prs)
-              this.lastRepoPrSyncedAt.set(cacheKey, Date.now())
-            } catch {
-              // non-fatal: PR listing failure must not abort project sync
-            }
-          }
-        })
-        this.dirtyProjectIds.delete(projectId)
-        this.lastProjectSyncedAt.set(project.id, Date.now())
-        this.db.setAccountSyncState(project.accountLogin, new Date().toISOString(), null)
-        succeeded = true
-      } catch (err) {
-        this.dirtyProjectIds.add(projectId)
-        this.recordSyncError(project.accountLogin, err)
-        succeeded = false
+    try {
+      if (!opts?.skipFlush) {
+        await this.flushOutbox()
       }
-    }).finally(() => {
-      this.inFlightProjectSyncs.delete(projectId)
-    })
+      await this.withToken(project.accountLogin, async (token) => {
+        const items = await fetchProjectItems(
+          token,
+          project.accountLogin,
+          project.id,
+          project.statusFieldId,
+          project.priorityFieldId
+        )
+        this.db.replaceProjectIssues(project.id, items)
+        try {
+          syncWorktreeLocksForIssues(this.db, items)
+        } catch {
+          // non-fatal: local git worktree lock sync must not fail project sync
+        }
 
-    this.inFlightProjectSyncs.set(projectId, promise)
-    await promise
-    return succeeded
+        const repoNames = new Set<string>()
+        if (project.defaultRepoNameWithOwner) {
+          repoNames.add(project.defaultRepoNameWithOwner)
+        }
+        for (const item of items) {
+          if (item.repoNameWithOwner) {
+            repoNames.add(item.repoNameWithOwner)
+          }
+        }
+        const reposToRefresh = Array.from(repoNames).slice(0, 4)
+        for (const repoName of reposToRefresh) {
+          const cacheKey = `${project.accountLogin}:${repoName.toLowerCase()}`
+          const lastPrAt = this.lastRepoPrSyncedAt.get(cacheKey) ?? 0
+          if (!opts?.forcePrs && Date.now() - lastPrAt < REPO_PR_REFRESH_INTERVAL_MS) {
+            continue
+          }
+          try {
+            const prs = await fetchRepoPullRequests(token, project.accountLogin, repoName)
+            this.db.replaceRepoPullRequests(project.accountLogin, repoName, prs)
+            this.lastRepoPrSyncedAt.set(cacheKey, Date.now())
+          } catch {
+            // non-fatal: PR listing failure must not abort project sync
+          }
+        }
+      })
+      this.lastSuccessAtByScope.set(`project:${project.id}`, Date.now())
+      this.db.setAccountSyncState(project.accountLogin, new Date().toISOString(), null)
+      return { status: 'refreshed' }
+    } catch (err) {
+      this.recordSyncError(project.accountLogin, err)
+      const nextRetry = this.getEarliestRetryAt([project.accountLogin])
+      if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
+      return { status: 'error' }
+    }
   }
 
   async loadIssueComments(accountLogin: string, issueId: string): Promise<IssueActivityPayload> {
@@ -574,47 +702,66 @@ export class RailSyncEngine {
     }
   }
 
-  async syncPullRequests(projectId?: string | null): Promise<void> {
-    await this.runTracked(async () => {
-      const targetRepos = new Map<string, { accountLogin: string; repoName: string }>()
-      const projects = this.db.listProjects().filter((p) => !p.closed)
-      const scopedProjects = projectId ? projects.filter((p) => p.id === projectId) : projects
-      const issues = this.db.listIssues()
+  async syncPullRequests(
+    projectId?: string | null,
+    opts?: { bypassCooldown?: boolean; skipRepoProbe?: boolean }
+  ): Promise<SyncRefreshResult> {
+    if (!projectId && !opts?.skipRepoProbe) {
+      return await this.refreshPullRequestsView('manual')
+    }
+    const scopeKey = projectId ? `prs:${projectId}` : 'prs:all'
+    return await this.runScopedRefresh(
+      scopeKey,
+      MANUAL_REFRESH_COOLDOWN_MS,
+      async () => {
+        const targetRepos = new Map<string, { accountLogin: string; repoName: string }>()
+        const projects = this.db.listProjects().filter((p) => !p.closed)
+        const scopedProjects = projectId ? projects.filter((p) => p.id === projectId) : projects
+        const targetAccountLogins = Array.from(new Set(scopedProjects.map((p) => p.accountLogin)))
 
-      for (const proj of scopedProjects) {
-        if (proj.defaultRepoNameWithOwner) {
-          const key = `${proj.accountLogin}:${proj.defaultRepoNameWithOwner.toLowerCase()}`
-          targetRepos.set(key, {
-            accountLogin: proj.accountLogin,
-            repoName: proj.defaultRepoNameWithOwner
-          })
-        }
-      }
-      for (const issue of issues) {
-        if (projectId && issue.projectId !== projectId) continue
-        if (!issue.repoNameWithOwner) continue
-        const key = `${issue.accountLogin}:${issue.repoNameWithOwner.toLowerCase()}`
-        if (!targetRepos.has(key)) {
-          targetRepos.set(key, {
-            accountLogin: issue.accountLogin,
-            repoName: issue.repoNameWithOwner
-          })
-        }
-      }
+        const retryAt = this.getEarliestRetryAt(targetAccountLogins)
+        if (retryAt) return { status: 'rate_limited', retryAt }
 
-      for (const [cacheKey, entry] of targetRepos.entries()) {
-        if (this.isAccountBackedOff(entry.accountLogin)) continue
-        try {
-          await this.withToken(entry.accountLogin, async (token) => {
-            const prs = await fetchRepoPullRequests(token, entry.accountLogin, entry.repoName)
-            this.db.replaceRepoPullRequests(entry.accountLogin, entry.repoName, prs)
-            this.lastRepoPrSyncedAt.set(cacheKey, Date.now())
-          })
-        } catch (err) {
-          this.recordSyncError(entry.accountLogin, err)
+        for (const proj of scopedProjects) {
+          if (proj.defaultRepoNameWithOwner) {
+            targetRepos.set(`${proj.accountLogin}:${proj.defaultRepoNameWithOwner.toLowerCase()}`, {
+              accountLogin: proj.accountLogin,
+              repoName: proj.defaultRepoNameWithOwner
+            })
+          }
         }
-      }
-    })
+        for (const issue of this.db.listIssues()) {
+          if (projectId && issue.projectId !== projectId) continue
+          if (!issue.repoNameWithOwner) continue
+          const key = `${issue.accountLogin}:${issue.repoNameWithOwner.toLowerCase()}`
+          if (!targetRepos.has(key)) {
+            targetRepos.set(key, { accountLogin: issue.accountLogin, repoName: issue.repoNameWithOwner })
+          }
+        }
+
+        let anySuccess = false
+        let anyError = false
+        for (const [cacheKey, entry] of targetRepos.entries()) {
+          if (this.isAccountBackedOff(entry.accountLogin)) continue
+          try {
+            await this.withToken(entry.accountLogin, async (token) => {
+              const prs = await fetchRepoPullRequests(token, entry.accountLogin, entry.repoName)
+              this.db.replaceRepoPullRequests(entry.accountLogin, entry.repoName, prs)
+              this.lastRepoPrSyncedAt.set(cacheKey, Date.now())
+            })
+            anySuccess = true
+          } catch (err) {
+            this.recordSyncError(entry.accountLogin, err)
+            anyError = true
+          }
+        }
+        if (anySuccess) return { status: 'refreshed' }
+        const nextRetry = this.getEarliestRetryAt(targetAccountLogins)
+        if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
+        return { status: anyError ? 'error' : 'refreshed' }
+      },
+      { bypassCooldown: opts?.bypassCooldown }
+    )
   }
 
   async mergePullRequest(input: MergePullRequestInput): Promise<{
@@ -634,7 +781,7 @@ export class RailSyncEngine {
         throw new Error('GitHub has not confirmed this merge. Check the refreshed pull request.')
       }
     } catch (error) {
-      await this.syncPullRequests(input.projectId).catch(() => {})
+      await this.syncPullRequests(input.projectId, { bypassCooldown: true, skipRepoProbe: true }).catch(() => {})
       throw error
     }
 
@@ -692,7 +839,7 @@ export class RailSyncEngine {
       }).catch(() => {})
     }
     if (input.projectId) {
-      void this.syncProject(input.projectId)
+      void this.syncProject(input.projectId, { force: true, bypassCooldown: true })
     }
 
     return { activity, affectedIssueIds: Array.from(targetIssueIds) }

@@ -46,7 +46,7 @@ export function App(): React.ReactElement {
     setSnapshot,
     initDock,
     setDockState,
-    syncAll,
+    refreshCurrentView,
     setActiveTab,
     setViewLayout,
     setFilterMenuOpen,
@@ -77,7 +77,7 @@ export function App(): React.ReactElement {
       setSnapshot: s.setSnapshot,
       initDock: s.initDock,
       setDockState: s.setDockState,
-      syncAll: s.syncAll,
+      refreshCurrentView: s.refreshCurrentView,
       setActiveTab: s.setActiveTab,
       setViewLayout: s.setViewLayout,
       setFilterMenuOpen: s.setFilterMenuOpen,
@@ -195,7 +195,7 @@ export function App(): React.ReactElement {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
         e.preventDefault()
-        void syncAll()
+        void refreshCurrentView()
         return
       }
 
@@ -289,7 +289,7 @@ export function App(): React.ReactElement {
     setViewLayout,
     settingsOpen,
     sidebarCollapsed,
-    syncAll,
+    refreshCurrentView,
     viewLayout
   ])
 
@@ -420,8 +420,10 @@ export function App(): React.ReactElement {
           <div className="flex items-center gap-1 shrink-0 no-drag">
             <DockPopover compact={compact} />
             <button
-              onClick={() => void syncAll()}
-              className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+              type="button"
+              disabled={syncing}
+              onClick={() => void refreshCurrentView()}
+              className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-60 transition-colors"
               title={t('app.syncTooltip')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--accent)]' : ''}`} />

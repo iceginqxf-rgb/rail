@@ -3,10 +3,11 @@ import {
   computeRateLimitBackoffUntil,
   FOCUS_SYNC_COOLDOWN_MS,
   isRateLimitMessage,
+  parseRetryAfterMs,
   PROJECT_SELECT_COOLDOWN_MS,
   RATE_LIMIT_DEFAULT_BACKOFF_MS,
-  RATE_LIMIT_MAX_BACKOFF_MS,
   selectProjectsToRefreshAfterProbe,
+  selectReposToRefreshPullRequests,
   shouldRunFocusSync,
   shouldRunOnDemandProjectSync
 } from '../src/shared/sync-policy'
@@ -37,22 +38,28 @@ describe('sync-policy', () => {
       inProgressProjectIds: new Set(['P_in_progress'])
     })
 
-    // Active project is always ordered first; P_inactive_unchanged, P_in_progress, P_closed_unchanged skipped
     expect(selected).toEqual(['P_active', 'P_inactive_changed', 'P_new'])
   })
 
-  it('selects updatedAt-changed and active in-progress projects in global views', () => {
-    const selected = selectProjectsToRefreshAfterProbe({
+  it('in overview skips unchanged in-progress projects on auto probe, and includes them on manual refresh', () => {
+    const autoSelected = selectProjectsToRefreshAfterProbe({
       incomingProjects: incoming,
       cachedProjectsById: cached,
       activeContext: { activeNav: 'all_active', projectId: 'P_active' },
-      inProgressProjectIds: new Set(['P_in_progress'])
+      inProgressProjectIds: new Set(['P_in_progress']),
+      includeInProgress: false
     })
+    expect(autoSelected).toEqual(['P_inactive_changed', 'P_new'])
 
-    expect(selected).toEqual(['P_inactive_changed', 'P_new', 'P_in_progress'])
-    expect(selected).not.toContain('P_active')
-    expect(selected).not.toContain('P_inactive_unchanged')
-    expect(selected).not.toContain('P_closed_unchanged')
+    const manualSelected = selectProjectsToRefreshAfterProbe({
+      incomingProjects: incoming,
+      cachedProjectsById: cached,
+      activeContext: { activeNav: 'all_active', projectId: 'P_active' },
+      inProgressProjectIds: new Set(['P_in_progress']),
+      includeInProgress: true
+    })
+    expect(manualSelected).toEqual(['P_inactive_changed', 'P_new', 'P_in_progress'])
+    expect(manualSelected).not.toContain('P_closed_unchanged')
   })
 
   it('includes open uncached projects on startup when includeUncached is true', () => {
@@ -85,6 +92,35 @@ describe('sync-policy', () => {
     expect(selected).toHaveLength(incoming.length)
   })
 
+  it('selects only changed, open-PR, or unsynced project repos in PR queue probe', () => {
+    const repos = selectReposToRefreshPullRequests({
+      incomingRepos: [
+        { nameWithOwner: 'acme/Dormant', updatedAt: '2026-11-01T00:00:00Z' },
+        { nameWithOwner: 'acme/Changed', updatedAt: '2026-12-10T01:00:00Z' },
+        { nameWithOwner: 'acme/OpenPr', updatedAt: '2026-11-01T00:00:00Z' },
+        { nameWithOwner: 'acme/UnlinkedChanged', updatedAt: '2026-12-10T02:00:00Z' }
+      ],
+      cachedRepoUpdatedAtByKey: new Map([
+        ['acme/dormant', '2026-11-01T00:00:00Z'],
+        ['acme/changed', '2026-12-09T00:00:00Z'],
+        ['acme/openpr', '2026-11-01T00:00:00Z'],
+        ['acme/never-synced', '2026-11-01T00:00:00Z']
+      ]),
+      knownProjectRepoKeys: new Set([
+        'acme/dormant',
+        'acme/changed',
+        'acme/openpr',
+        'acme/never-synced'
+      ]),
+      openPrRepoKeys: new Set(['acme/openpr']),
+      syncedPrRepoKeys: new Set(['acme/dormant', 'acme/changed', 'acme/openpr'])
+    })
+
+    expect(repos).toEqual(['acme/Changed', 'acme/OpenPr', 'acme/never-synced'])
+    expect(repos).not.toContain('acme/Dormant')
+    expect(repos).not.toContain('acme/UnlinkedChanged')
+  })
+
   it('enforces focus and on-demand project selection cooldowns', () => {
     expect(shouldRunFocusSync(0, 1_000)).toBe(true)
     expect(shouldRunFocusSync(10_000, 10_000 + FOCUS_SYNC_COOLDOWN_MS - 1)).toBe(false)
@@ -95,21 +131,33 @@ describe('sync-policy', () => {
     expect(shouldRunOnDemandProjectSync(5_000, 5_000 + PROJECT_SELECT_COOLDOWN_MS)).toBe(true)
   })
 
-  it('detects rate limit errors and computes bounded backoff timestamps', () => {
+  it('parses Retry-After and honors full GitHub wait deadlines (>15m) without early cap', () => {
     expect(isRateLimitMessage('API rate limit already exceeded', 403)).toBe(true)
     expect(isRateLimitMessage('Too many requests', 429)).toBe(true)
     expect(isRateLimitMessage('You have exceeded a secondary rate limit', 403)).toBe(true)
     expect(isRateLimitMessage('Network timeout', 504)).toBe(false)
 
     const nowMs = 1_700_000_000_000
+    expect(parseRetryAfterMs('90', nowMs)).toBe(nowMs + 90_000)
+    expect(parseRetryAfterMs(new Date(nowMs + 240_000).toUTCString(), nowMs)).toBe(nowMs + 240_000)
+    expect(parseRetryAfterMs('invalid', nowMs)).toBeNull()
+
     expect(computeRateLimitBackoffUntil({ resetEpochSec: null, nowMs })).toBe(
       nowMs + RATE_LIMIT_DEFAULT_BACKOFF_MS
     )
     expect(computeRateLimitBackoffUntil({ resetEpochSec: nowMs / 1000 + 45, nowMs })).toBe(
       nowMs + 47_000
     )
-    expect(computeRateLimitBackoffUntil({ resetEpochSec: nowMs / 1000 + 3600, nowMs })).toBe(
-      nowMs + RATE_LIMIT_MAX_BACKOFF_MS
+    // >15 minute reset must be honored directly
+    expect(computeRateLimitBackoffUntil({ resetEpochSec: nowMs / 1000 + 2400, nowMs })).toBe(
+      nowMs + 2_402_000
     )
+    expect(
+      computeRateLimitBackoffUntil({
+        resetEpochSec: nowMs / 1000 + 30,
+        retryAfterHeader: '300',
+        nowMs
+      })
+    ).toBe(nowMs + 300_000)
   })
 })

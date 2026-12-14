@@ -26,16 +26,22 @@ export class GitHubGraphQLError extends Error {
   status: number
   isRateLimit: boolean
   rateLimitResetAt: number | null
+  retryAfterHeader: string | null
   constructor(
     message: string,
     status = 200,
-    opts?: { isRateLimit?: boolean; rateLimitResetAt?: number | null }
+    opts?: {
+      isRateLimit?: boolean
+      rateLimitResetAt?: number | null
+      retryAfterHeader?: string | null
+    }
   ) {
     super(message)
     this.name = 'GitHubGraphQLError'
     this.status = status
     this.isRateLimit = Boolean(opts?.isRateLimit)
     this.rateLimitResetAt = opts?.rateLimitResetAt ?? null
+    this.retryAfterHeader = opts?.retryAfterHeader ?? null
   }
 }
 
@@ -63,6 +69,8 @@ async function graphqlRequest<T>(
       const resetHeader = res.headers.get('x-ratelimit-reset')
       const parsedReset = resetHeader ? Number(resetHeader) : NaN
       const rateLimitResetAt = Number.isFinite(parsedReset) ? parsedReset : null
+      const retryAfterHeader = res.headers.get('retry-after')
+      const quotaExhausted = res.headers.get('x-ratelimit-remaining') === '0'
 
       if (!res.ok) {
         if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < maxAttempts) {
@@ -70,10 +78,12 @@ async function graphqlRequest<T>(
           continue
         }
         const text = await res.text().catch(() => '')
-        const isRateLimit = isRateLimitMessage(text, res.status)
+        const isRateLimit =
+          quotaExhausted || Boolean(retryAfterHeader) || isRateLimitMessage(text, res.status)
         throw new GitHubGraphQLError(`GitHub API HTTP ${res.status}: ${text}`, res.status, {
           isRateLimit,
-          rateLimitResetAt
+          rateLimitResetAt,
+          retryAfterHeader
         })
       }
 
@@ -85,8 +95,15 @@ async function graphqlRequest<T>(
       if (json.errors && json.errors.length > 0) {
         const msg = json.errors.map((e) => e.message).join('; ')
         const isRateLimit =
-          json.errors.some((e) => e.type === 'RATE_LIMIT') || isRateLimitMessage(msg, res.status)
-        throw new GitHubGraphQLError(msg, res.status, { isRateLimit, rateLimitResetAt })
+          quotaExhausted ||
+          Boolean(retryAfterHeader) ||
+          json.errors.some((e) => e.type === 'RATE_LIMIT') ||
+          isRateLimitMessage(msg, res.status)
+        throw new GitHubGraphQLError(msg, res.status, {
+          isRateLimit,
+          rateLimitResetAt,
+          retryAfterHeader
+        })
       }
 
       if (!json.data) {

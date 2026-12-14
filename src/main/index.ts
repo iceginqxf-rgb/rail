@@ -91,7 +91,7 @@ function createWindow(): void {
   })
 
   win.on('focus', () => {
-    void syncEngine.syncScheduled({ reason: 'focus' })
+    void syncEngine.refreshCurrentView('focus')
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -128,14 +128,14 @@ function createWindow(): void {
 function registerIpc(): void {
   ipcMain.handle('rail:get-snapshot', () => syncEngine.getSnapshot())
 
-  ipcMain.handle('rail:sync-all', async () => {
-    await syncEngine.syncAll()
-    return syncEngine.getSnapshot()
+  ipcMain.handle('rail:refresh-current', async () => {
+    const result = await syncEngine.refreshCurrentView('manual')
+    return { result, snapshot: syncEngine.getSnapshot() }
   })
 
   ipcMain.handle('rail:sync-project', async (_e, projectId: string) => {
-    await syncEngine.syncProject(projectId)
-    return syncEngine.getSnapshot()
+    const result = await syncEngine.syncProject(projectId, { force: true })
+    return { result, snapshot: syncEngine.getSnapshot() }
   })
 
   ipcMain.handle(
@@ -165,8 +165,8 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:sync-pull-requests', async (_e, projectId?: string | null) => {
-    await syncEngine.syncPullRequests(projectId)
-    return syncEngine.getSnapshot()
+    const result = await syncEngine.syncPullRequests(projectId)
+    return { result, snapshot: syncEngine.getSnapshot() }
   })
 
   ipcMain.handle('rail:update-status', (_e, input: UpdateIssueStatusInput) => {
@@ -207,7 +207,7 @@ function registerIpc(): void {
   ipcMain.handle('rail:set-account-enabled', async (_e, login: string, enabled: boolean) => {
     db.setAccountEnabled(login, enabled)
     if (enabled) {
-      await syncEngine.syncAll()
+      await syncEngine.syncAccountCatalog(login)
     }
     return syncEngine.getSnapshot()
   })
@@ -240,11 +240,6 @@ function registerIpc(): void {
 
   ipcMain.handle('rail:remove-account', (_e, login: string) => {
     db.removeAccount(login)
-    return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle('rail:set-sync-interval', (_e, sec: number) => {
-    syncEngine.setSyncIntervalSec(sec)
     return syncEngine.getSnapshot()
   })
 
@@ -547,7 +542,6 @@ void app.whenReady().then(async () => {
   createWindow()
 
   void syncEngine.initAccounts().then(() => syncEngine.syncStartup())
-  syncEngine.startBackgroundSync()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

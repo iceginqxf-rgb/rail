@@ -68,7 +68,7 @@ export function CommandPalette(): React.ReactElement | null {
     setActiveTab,
     viewLayout,
     setViewLayout,
-    syncAll,
+    refreshCurrentView,
     setTheme,
     setFontSize,
     toggleAlwaysOnTop,
@@ -180,7 +180,7 @@ export function CommandPalette(): React.ReactElement | null {
         icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         shortcuts: ['⌘R'],
         run: () => {
-          void syncAll()
+          void refreshCurrentView()
           close()
         }
       },
@@ -304,7 +304,7 @@ export function CommandPalette(): React.ReactElement | null {
     setCreateProjectOpen,
     setViewLayout,
     setActiveTab,
-    syncAll,
+    refreshCurrentView,
     setTheme,
     setLanguage,
     setFontSize,

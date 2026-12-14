@@ -543,6 +543,12 @@ export interface DockOptionsInput {
   autoHideWithTarget?: boolean
 }
 
+export interface SyncRefreshResult {
+  status: 'refreshed' | 'cooldown' | 'rate_limited' | 'error'
+  cooldownRemainingSec?: number
+  retryAt?: number | null
+}
+
 export interface SyncStatus {
   syncing: boolean
   lastSyncAt: string | null
@@ -561,7 +567,6 @@ export interface RailSnapshot {
   pullRequests: RailPullRequest[]
   syncStatus: SyncStatus
   settings: {
-    syncIntervalSec: number
     alwaysOnTop: boolean
     compactMode: boolean
     theme: ThemePreference

@@ -29,6 +29,7 @@ import type {
   RemoveWorktreeResult,
   RunningAppsResponse,
   SetupWorkflowSyncInput,
+  SyncRefreshResult,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -41,8 +42,8 @@ import type {
 
 export interface RailApi {
   getSnapshot: () => Promise<RailSnapshot>
-  syncAll: () => Promise<RailSnapshot>
-  syncProject: (projectId: string) => Promise<RailSnapshot>
+  refreshCurrentView: () => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
+  syncProject: (projectId: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   setActiveContext: (context: ActiveSyncContext, triggerImmediateSync?: boolean) => Promise<boolean>
   loadComments: (accountLogin: string, issueId: string) => Promise<IssueActivityPayload>
   mergePullRequest: (
@@ -51,7 +52,9 @@ export interface RailApi {
   markPullRequestReady: (
     input: MarkPullRequestReadyInput
   ) => Promise<{ activity: IssueActivityPayload | null; snapshot: RailSnapshot }>
-  syncPullRequests: (projectId?: string | null) => Promise<RailSnapshot>
+  syncPullRequests: (
+    projectId?: string | null
+  ) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   updateStatus: (input: UpdateIssueStatusInput) => Promise<RailSnapshot>
   updatePriority: (input: UpdateIssuePriorityInput) => Promise<RailSnapshot>
   updateAssignees: (input: UpdateIssueAssigneesInput) => Promise<RailSnapshot>
@@ -76,7 +79,6 @@ export interface RailApi {
   setupProjectWorkflowSync: (input: SetupWorkflowSyncInput) => Promise<ProjectWorkflowSyncStatus>
   addPatAccount: (token: string) => Promise<RailSnapshot>
   removeAccount: (login: string) => Promise<RailSnapshot>
-  setSyncInterval: (sec: number) => Promise<RailSnapshot>
   setTheme: (theme: ThemePreference) => Promise<RailSnapshot>
   setFontSize: (fontSize: FontSizePreference) => Promise<RailSnapshot>
   toggleFavorite: (projectId: string) => Promise<RailSnapshot>
@@ -136,7 +138,7 @@ export interface RailApi {
 
 const api: RailApi = {
   getSnapshot: () => ipcRenderer.invoke('rail:get-snapshot'),
-  syncAll: () => ipcRenderer.invoke('rail:sync-all'),
+  refreshCurrentView: () => ipcRenderer.invoke('rail:refresh-current'),
   syncProject: (projectId) => ipcRenderer.invoke('rail:sync-project', projectId),
   setActiveContext: (context, triggerImmediateSync) =>
     ipcRenderer.invoke('rail:set-active-context', context, triggerImmediateSync),
@@ -164,7 +166,6 @@ const api: RailApi = {
   setupProjectWorkflowSync: (input) => ipcRenderer.invoke('rail:setup-workflow-sync', input),
   addPatAccount: (token) => ipcRenderer.invoke('rail:add-pat-account', token),
   removeAccount: (login) => ipcRenderer.invoke('rail:remove-account', login),
-  setSyncInterval: (sec) => ipcRenderer.invoke('rail:set-sync-interval', sec),
   setTheme: (theme) => ipcRenderer.invoke('rail:set-theme', theme),
   setFontSize: (fontSize) => ipcRenderer.invoke('rail:set-font-size', fontSize),
   toggleFavorite: (projectId) => ipcRenderer.invoke('rail:toggle-favorite', projectId),

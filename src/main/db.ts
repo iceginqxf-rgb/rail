@@ -365,7 +365,6 @@ export class RailDatabase {
       : null
 
     return {
-      syncIntervalSec: Number(this.getSetting('syncIntervalSec', '25')) || 25,
       alwaysOnTop: this.getSetting('alwaysOnTop', 'false') === 'true',
       compactMode: this.getSetting('compactMode', 'false') === 'true',
       theme,

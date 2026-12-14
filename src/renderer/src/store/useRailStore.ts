@@ -37,6 +37,7 @@ import type {
   RemoveWorktreeResult,
   RunningAppInfo,
   SetupWorkflowSyncInput,
+  SyncRefreshResult,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -48,7 +49,9 @@ import type {
 } from '../../../shared/types'
 import {
   loadLanguagePreference,
+  resolveLanguage,
   saveLanguagePreference,
+  translate,
   type LanguagePreference
 } from '../i18n'
 
@@ -276,8 +279,8 @@ interface RailState {
   // Actions
   setSnapshot: (snapshot: RailSnapshot) => void
   init: () => Promise<void>
-  syncAll: () => Promise<void>
-  syncProject: (projectId: string) => Promise<void>
+  refreshCurrentView: () => Promise<SyncRefreshResult>
+  syncProject: (projectId: string) => Promise<SyncRefreshResult>
   setActiveNav: (nav: NavMode) => void
   selectProject: (projectId: string | null) => void
   selectIssue: (projectItemId: string | null) => void
@@ -327,7 +330,7 @@ interface RailState {
   ) => Promise<void>
   mergePrFromList: (pr: RailPullRequest, mergeMethod: MergePullRequestInput['mergeMethod']) => Promise<void>
   markPrReadyFromList: (pr: RailPullRequest) => Promise<void>
-  syncPullRequests: (projectId?: string | null) => Promise<void>
+  syncPullRequests: (projectId?: string | null) => Promise<SyncRefreshResult>
   createIssue: (input: CreateIssueInput) => Promise<void>
   addComment: (accountLogin: string, issueId: string, body: string) => Promise<void>
   createProject: (input: CreateProjectInput) => Promise<{ projectId: string; url: string }>
@@ -348,7 +351,6 @@ interface RailState {
   ) => Promise<ProjectWorkflowSyncStatus | null>
   addPatAccount: (token: string) => Promise<void>
   removeAccount: (login: string) => Promise<void>
-  setSyncInterval: (sec: number) => Promise<void>
   setTheme: (theme: ThemePreference) => Promise<void>
   setFontSize: (fontSize: FontSizePreference) => Promise<void>
   setLanguage: (language: LanguagePreference) => void
@@ -401,6 +403,22 @@ interface RailState {
 }
 
 let toastTimer: number | null = null
+
+function notifyRefreshGuard(
+  result: SyncRefreshResult,
+  language: LanguagePreference,
+  showToast: (msg: string) => void
+): void {
+  const lang = resolveLanguage(language)
+  if (result.status === 'cooldown') {
+    showToast(translate(lang, 'toast.syncCooldown', { sec: result.cooldownRemainingSec ?? 10 }))
+  } else if (result.status === 'rate_limited') {
+    const time = result.retryAt
+      ? new Date(result.retryAt).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' })
+      : '—'
+    showToast(translate(lang, 'toast.syncRateLimited', { time }))
+  }
+}
 
 export const useRailStore = create<RailState>((set, get) => ({
   snapshot: null,
@@ -469,14 +487,18 @@ export const useRailStore = create<RailState>((set, get) => ({
     void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId }, false)
   },
 
-  syncAll: async () => {
-    const snap = await window.rail.syncAll()
-    get().setSnapshot(snap)
+  refreshCurrentView: async () => {
+    const res = await window.rail.refreshCurrentView()
+    get().setSnapshot(res.snapshot)
+    notifyRefreshGuard(res.result, get().language, get().showToast)
+    return res.result
   },
 
   syncProject: async (projectId) => {
-    const snap = await window.rail.syncProject(projectId)
-    get().setSnapshot(snap)
+    const res = await window.rail.syncProject(projectId)
+    get().setSnapshot(res.snapshot)
+    notifyRefreshGuard(res.result, get().language, get().showToast)
+    return res.result
   },
 
   setActiveNav: (activeNav) => {
@@ -720,8 +742,10 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   syncPullRequests: async (projectId) => {
-    const snap = await window.rail.syncPullRequests(projectId)
-    get().setSnapshot(snap)
+    const res = await window.rail.syncPullRequests(projectId)
+    get().setSnapshot(res.snapshot)
+    notifyRefreshGuard(res.result, get().language, get().showToast)
+    return res.result
   },
 
   updateStatus: async (input) => {
@@ -870,11 +894,6 @@ export const useRailStore = create<RailState>((set, get) => ({
 
   removeAccount: async (login) => {
     const snap = await window.rail.removeAccount(login)
-    get().setSnapshot(snap)
-  },
-
-  setSyncInterval: async (sec) => {
-    const snap = await window.rail.setSyncInterval(sec)
     get().setSnapshot(snap)
   },
 

@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   Bot,
@@ -21,6 +22,9 @@ import {
   XCircle
 } from 'lucide-react'
 import {
+  buildIssueByIdMap,
+  buildIssueRepoNumberLookup,
+  buildPrProjectIndex,
   isBotPullRequest,
   isPullRequestHeadOid,
   resolvePrLinkedIssues,
@@ -70,7 +74,18 @@ export function PullRequestListView({
     selectIssue,
     setActiveNav,
     setActiveTab
-  } = useRailStore()
+  } = useRailStore(
+    useShallow((s) => ({
+      snapshot: s.snapshot,
+      syncPullRequests: s.syncPullRequests,
+      mergePrFromList: s.mergePrFromList,
+      markPrReadyFromList: s.markPrReadyFromList,
+      selectProject: s.selectProject,
+      selectIssue: s.selectIssue,
+      setActiveNav: s.setActiveNav,
+      setActiveTab: s.setActiveTab
+    }))
+  )
   const isSyncing = Boolean(snapshot?.syncStatus.syncing)
 
   const [filterMode, setFilterMode] = useState<PrFilterMode>('open')
@@ -94,15 +109,13 @@ export function PullRequestListView({
   const allProjects = snapshot?.projects ?? []
   const allPullRequests = snapshot?.pullRequests ?? []
 
-  const { issuesById, issuesByRepoNum } = useMemo(() => {
-    const byId = new Map<string, (typeof allIssues)[number]>()
-    const byRepoNum = new Map<string, (typeof allIssues)[number]>()
-    for (const iss of allIssues) {
-      byId.set(iss.issueId, iss)
-      byRepoNum.set(`${(iss.repoNameWithOwner || '').toLowerCase()}#${iss.number}`, iss)
-    }
-    return { issuesById: byId, issuesByRepoNum: byRepoNum }
-  }, [allIssues])
+  const { issuesById, issuesByRepoNum } = useMemo(
+    () => ({
+      issuesById: buildIssueByIdMap(allIssues),
+      issuesByRepoNum: buildIssueRepoNumberLookup(allIssues)
+    }),
+    [allIssues]
+  )
 
   const resolvedMetaByPrId = useMemo(() => {
     const map = new Map<
@@ -113,13 +126,14 @@ export function PullRequestListView({
         isBot: boolean
       }
     >()
+    const prProjectIndex = buildPrProjectIndex(allProjects, allIssues)
     for (const pr of allPullRequests) {
-      const linkedIssues = resolvePrLinkedIssues(pr, allIssues)
-      const projects = resolvePrProjects(pr, linkedIssues, allProjects, allIssues)
+      const linkedIssues = resolvePrLinkedIssues(pr, allIssues, issuesByRepoNum)
+      const projects = resolvePrProjects(pr, linkedIssues, allProjects, allIssues, prProjectIndex)
       map.set(pr.id, { linkedIssues, projects, isBot: isBotPullRequest(pr) })
     }
     return map
-  }, [allPullRequests, allIssues, allProjects])
+  }, [allPullRequests, allIssues, allProjects, issuesByRepoNum])
 
   // Scope PRs either to the active project's repositories / issues or globally across all repos
   const scopedPullRequests = useMemo(() => {

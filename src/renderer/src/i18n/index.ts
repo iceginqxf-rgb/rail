@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { useRailStore } from '../store/useRailStore'
 import {
   LANGUAGE_PREF_KEY,
@@ -29,8 +30,11 @@ export function useI18n() {
   const resolvedLanguage = resolveLanguage(language)
   const isZh = resolvedLanguage === 'zh-CN'
 
-  const t = (key: MessageKey, vars?: Record<string, string | number>): string =>
-    translate(resolvedLanguage, key, vars)
+  const t = useCallback(
+    (key: MessageKey, vars?: Record<string, string | number>): string =>
+      translate(resolvedLanguage, key, vars),
+    [resolvedLanguage]
+  )
 
   return {
     language,

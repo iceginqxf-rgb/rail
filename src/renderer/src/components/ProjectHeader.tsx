@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   Box,
   ExternalLink,
@@ -11,7 +12,7 @@ import {
   Star,
   Zap
 } from 'lucide-react'
-import { resolvePrLinkedIssues } from '../../../shared/helpers'
+import { buildIssueRepoNumberLookup, resolvePrLinkedIssues } from '../../../shared/helpers'
 import type { ProjectFieldOption, RailIssue, RailProject } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore, type NavMode } from '../store/useRailStore'
@@ -50,7 +51,20 @@ export function ProjectHeader({
     setShowRightPanel,
     openCreateIssueModal,
     toggleFavorite
-  } = useRailStore()
+  } = useRailStore(
+    useShallow((s) => ({
+      snapshot: s.snapshot,
+      activeTab: s.activeTab,
+      setActiveTab: s.setActiveTab,
+      filters: s.filters,
+      filterMenuOpen: s.filterMenuOpen,
+      setFilterMenuOpen: s.setFilterMenuOpen,
+      showRightPanel: s.showRightPanel,
+      setShowRightPanel: s.setShowRightPanel,
+      openCreateIssueModal: s.openCreateIssueModal,
+      toggleFavorite: s.toggleFavorite
+    }))
+  )
 
   const [displayOpen, setDisplayOpen] = useState(false)
   const displayRef = useRef<HTMLDivElement>(null)
@@ -77,22 +91,31 @@ export function ProjectHeader({
   const isFavorited = project ? favorites.includes(project.id) : false
   const hasActiveFilter = filters.length > 0
 
-  const projectRepos = new Set<string>()
-  if (project?.defaultRepoNameWithOwner) projectRepos.add(project.defaultRepoNameWithOwner)
-  const projectIssueIds = new Set<string>()
-  for (const iss of issues) {
-    projectIssueIds.add(iss.issueId)
-    if (iss.repoNameWithOwner) projectRepos.add(iss.repoNameWithOwner)
-  }
-  const projectOpenPrCount = (snapshot?.pullRequests ?? []).filter(
-    (pr) =>
-      pr.state === 'OPEN' &&
-      (projectRepos.has(pr.repoNameWithOwner) ||
-        resolvePrLinkedIssues(pr, issues).some((ci) => projectIssueIds.has(ci.id)))
-  ).length
-  const globalOpenPrCount = (snapshot?.pullRequests ?? []).filter(
-    (pr) => pr.state === 'OPEN'
-  ).length
+  const pullRequests = snapshot?.pullRequests
+  const { projectOpenPrCount, globalOpenPrCount } = useMemo(() => {
+    const prs = pullRequests ?? []
+    const projectRepos = new Set<string>()
+    if (project?.defaultRepoNameWithOwner) projectRepos.add(project.defaultRepoNameWithOwner)
+    const projectIssueIds = new Set<string>()
+    for (const iss of issues) {
+      projectIssueIds.add(iss.issueId)
+      if (iss.repoNameWithOwner) projectRepos.add(iss.repoNameWithOwner)
+    }
+    const issueLookup = buildIssueRepoNumberLookup(issues)
+    let projectOpen = 0
+    let globalOpen = 0
+    for (const pr of prs) {
+      if (pr.state !== 'OPEN') continue
+      globalOpen += 1
+      if (
+        projectRepos.has(pr.repoNameWithOwner) ||
+        resolvePrLinkedIssues(pr, issues, issueLookup).some((ci) => projectIssueIds.has(ci.id))
+      ) {
+        projectOpen += 1
+      }
+    }
+    return { projectOpenPrCount: projectOpen, globalOpenPrCount: globalOpen }
+  }, [pullRequests, project?.defaultRepoNameWithOwner, issues])
 
   return (
     <header className="shrink-0 bg-[var(--bg-canvas)] select-none z-20">

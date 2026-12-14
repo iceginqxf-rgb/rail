@@ -2,6 +2,7 @@ import type {
   IssueBlockerRef,
   PullRequestClosingIssueRef,
   RailIssue,
+  RailLinkedPR,
   RailProject,
   RailPullRequest
 } from './types'
@@ -148,13 +149,36 @@ export function confirmedDispatchBlockers(
   return openIds.size === confirmed.size && [...openIds].every((id) => confirmed.has(id))
 }
 
+export function buildIssueByIdMap(allIssues: RailIssue[]): Map<string, RailIssue> {
+  const map = new Map<string, RailIssue>()
+  for (const issue of allIssues) {
+    map.set(issue.issueId, issue)
+  }
+  return map
+}
+
+export function buildIssueRepoNumberLookup(allIssues: RailIssue[]): Map<string, RailIssue> {
+  const map = new Map<string, RailIssue>()
+  for (const iss of allIssues) {
+    const k = `${(iss.repoNameWithOwner || '').toLowerCase()}#${iss.number}`
+    if (!map.has(k)) {
+      map.set(k, iss)
+    }
+  }
+  return map
+}
+
 export function getOpenBlockers(
   issue: Pick<RailIssue, 'blockedByJson'>,
-  allIssues?: RailIssue[]
+  allIssues?: RailIssue[] | ReadonlyMap<string, RailIssue>
 ): IssueBlockerRef[] {
   const blockers = parseBlockedBy(issue)
   if (blockers.length === 0) return []
-  const liveById = allIssues ? new Map(allIssues.map((i) => [i.issueId, i])) : null
+  const liveById = allIssues
+    ? allIssues instanceof Map || typeof (allIssues as ReadonlyMap<string, RailIssue>).get === 'function'
+      ? (allIssues as ReadonlyMap<string, RailIssue>)
+      : buildIssueByIdMap(allIssues as RailIssue[])
+    : null
   const result: IssueBlockerRef[] = []
   for (const blocker of blockers) {
     const live = liveById?.get(blocker.id)
@@ -207,7 +231,8 @@ const BRANCH_ISSUE_RE = /(?:^|[/_-])issue[-_/](\d+)(?=$|[^0-9])/i
  */
 export function resolvePrLinkedIssues(
   pr: Pick<RailPullRequest, 'repoNameWithOwner' | 'body' | 'headRefName' | 'closingIssues'>,
-  allIssues: RailIssue[]
+  allIssues: RailIssue[],
+  precomputedIssueLookup?: ReadonlyMap<string, RailIssue>
 ): PullRequestClosingIssueRef[] {
   const byKey = new Map<string, PullRequestClosingIssueRef>()
   const defaultRepoLower = (pr.repoNameWithOwner || '').toLowerCase()
@@ -222,14 +247,6 @@ export function resolvePrLinkedIssues(
 
   for (const ci of pr.closingIssues ?? []) {
     addRef(ci)
-  }
-
-  const issueLookup = new Map<string, RailIssue>()
-  for (const iss of allIssues) {
-    const k = `${(iss.repoNameWithOwner || '').toLowerCase()}#${iss.number}`
-    if (!issueLookup.has(k)) {
-      issueLookup.set(k, iss)
-    }
   }
 
   const candidatePairs: Array<{ repoLower: string; number: number }> = []
@@ -253,23 +270,79 @@ export function resolvePrLinkedIssues(
     }
   }
 
-  for (const pair of candidatePairs) {
-    const key = `${pair.repoLower}#${pair.number}`
-    if (byKey.has(key)) continue
-    const matched = issueLookup.get(key)
-    if (matched) {
-      addRef({
-        id: matched.issueId,
-        number: matched.number,
-        title: matched.title,
-        state: matched.state,
-        url: matched.url,
-        repoNameWithOwner: matched.repoNameWithOwner
-      })
+  if (candidatePairs.length > 0) {
+    const issueLookup = precomputedIssueLookup ?? buildIssueRepoNumberLookup(allIssues)
+    for (const pair of candidatePairs) {
+      const key = `${pair.repoLower}#${pair.number}`
+      if (byKey.has(key)) continue
+      const matched = issueLookup.get(key)
+      if (matched) {
+        addRef({
+          id: matched.issueId,
+          number: matched.number,
+          title: matched.title,
+          state: matched.state,
+          url: matched.url,
+          repoNameWithOwner: matched.repoNameWithOwner
+        })
+      }
     }
   }
 
   return Array.from(byKey.values()).sort((a, b) => a.number - b.number)
+}
+
+export interface PrProjectIndex {
+  projectById: Map<string, RailProject>
+  projectIdsByIssueId: Map<string, string[]>
+  projectIdsByRepoNum: Map<string, string[]>
+  defaultProjectIdsByRepo: Map<string, string[]>
+  issueProjectIdsByRepo: Map<string, string[]>
+}
+
+function appendUniqueMapList(map: Map<string, string[]>, key: string, value: string): void {
+  if (!key || !value) return
+  let list = map.get(key)
+  if (!list) {
+    list = [value]
+    map.set(key, list)
+  } else if (!list.includes(value)) {
+    list.push(value)
+  }
+}
+
+export function buildPrProjectIndex(allProjects: RailProject[], allIssues: RailIssue[]): PrProjectIndex {
+  const projectById = new Map<string, RailProject>()
+  const defaultProjectIdsByRepo = new Map<string, string[]>()
+  for (const p of allProjects) {
+    projectById.set(p.id, p)
+    if (p.defaultRepoNameWithOwner) {
+      appendUniqueMapList(defaultProjectIdsByRepo, p.defaultRepoNameWithOwner.toLowerCase(), p.id)
+    }
+  }
+
+  const projectIdsByIssueId = new Map<string, string[]>()
+  const projectIdsByRepoNum = new Map<string, string[]>()
+  const issueProjectIdsByRepo = new Map<string, string[]>()
+
+  for (const iss of allIssues) {
+    if (iss.issueId) {
+      appendUniqueMapList(projectIdsByIssueId, iss.issueId, iss.projectId)
+    }
+    const repoLower = (iss.repoNameWithOwner || '').toLowerCase()
+    appendUniqueMapList(projectIdsByRepoNum, `${repoLower}#${iss.number}`, iss.projectId)
+    if (repoLower) {
+      appendUniqueMapList(issueProjectIdsByRepo, repoLower, iss.projectId)
+    }
+  }
+
+  return {
+    projectById,
+    projectIdsByIssueId,
+    projectIdsByRepoNum,
+    defaultProjectIdsByRepo,
+    issueProjectIdsByRepo
+  }
 }
 
 /**
@@ -280,8 +353,40 @@ export function resolvePrProjects(
   pr: Pick<RailPullRequest, 'repoNameWithOwner'>,
   linkedIssues: PullRequestClosingIssueRef[],
   allProjects: RailProject[],
-  allIssues: RailIssue[]
+  allIssues: RailIssue[],
+  precomputedIndex?: PrProjectIndex
 ): RailProject[] {
+  if (precomputedIndex) {
+    const matched = new Map<string, RailProject>()
+    const addProjectIds = (ids: string[] | undefined) => {
+      if (!ids) return
+      for (const projectId of ids) {
+        const proj = precomputedIndex.projectById.get(projectId)
+        if (proj && !proj.closed && !matched.has(proj.id)) {
+          matched.set(proj.id, proj)
+        }
+      }
+    }
+
+    if (linkedIssues.length > 0) {
+      for (const ci of linkedIssues) {
+        addProjectIds(precomputedIndex.projectIdsByIssueId.get(ci.id))
+        const repoNumKey = `${(ci.repoNameWithOwner || '').toLowerCase()}#${ci.number}`
+        addProjectIds(precomputedIndex.projectIdsByRepoNum.get(repoNumKey))
+      }
+    }
+
+    if (matched.size === 0 && pr.repoNameWithOwner) {
+      const repoLower = pr.repoNameWithOwner.toLowerCase()
+      addProjectIds(precomputedIndex.defaultProjectIdsByRepo.get(repoLower))
+      if (matched.size === 0) {
+        addProjectIds(precomputedIndex.issueProjectIdsByRepo.get(repoLower))
+      }
+    }
+
+    return Array.from(matched.values())
+  }
+
   const projectById = new Map<string, RailProject>()
   for (const p of allProjects) {
     projectById.set(p.id, p)
@@ -327,6 +432,117 @@ export function resolvePrProjects(
   }
 
   return Array.from(matched.values())
+}
+
+export function prSortRank(pr: Pick<RailPullRequest, 'state' | 'isDraft'>): number {
+  if (pr.state === 'OPEN' && !pr.isDraft) return 0
+  if (pr.state === 'OPEN' && pr.isDraft) return 1
+  if (pr.state === 'MERGED') return 2
+  return 3
+}
+
+export interface IssuePullRequestsIndex {
+  byIssueId: Map<string, RailPullRequest[]>
+  byRepoNum: Map<string, RailPullRequest[]>
+}
+
+export const EMPTY_PULL_REQUESTS: RailPullRequest[] = []
+
+function appendPrBucket(map: Map<string, RailPullRequest[]>, key: string, pr: RailPullRequest): void {
+  if (!key) return
+  let list = map.get(key)
+  if (!list) {
+    list = [pr]
+    map.set(key, list)
+  } else {
+    list.push(pr)
+  }
+}
+
+export function buildIssuePullRequestsIndex(
+  allPullRequests: RailPullRequest[],
+  allIssues: RailIssue[],
+  precomputedIssueLookup?: ReadonlyMap<string, RailIssue>
+): IssuePullRequestsIndex {
+  const byIssueId = new Map<string, RailPullRequest[]>()
+  const byRepoNum = new Map<string, RailPullRequest[]>()
+  if (allPullRequests.length === 0) {
+    return { byIssueId, byRepoNum }
+  }
+
+  const issueLookup = precomputedIssueLookup ?? buildIssueRepoNumberLookup(allIssues)
+
+  for (const pr of allPullRequests) {
+    const linked = resolvePrLinkedIssues(pr, allIssues, issueLookup)
+    const seenIds = new Set<string>()
+    const seenRepoNums = new Set<string>()
+
+    for (const ci of pr.closingIssues ?? []) {
+      if (ci.id) seenIds.add(ci.id)
+    }
+    for (const ci of linked) {
+      if (ci.id) seenIds.add(ci.id)
+      const repoNumKey = `${(ci.repoNameWithOwner || pr.repoNameWithOwner || '').toLowerCase()}#${ci.number}`
+      seenRepoNums.add(repoNumKey)
+    }
+
+    for (const issueId of seenIds) {
+      appendPrBucket(byIssueId, issueId, pr)
+    }
+    for (const repoNumKey of seenRepoNums) {
+      appendPrBucket(byRepoNum, repoNumKey, pr)
+    }
+  }
+
+  return { byIssueId, byRepoNum }
+}
+
+export function lookupIssuePullRequests(
+  issue: Pick<RailIssue, 'issueId' | 'number' | 'accountLogin' | 'repoNameWithOwner' | 'updatedAt'>,
+  index: IssuePullRequestsIndex,
+  linkedPrsByIssueId: Record<string, RailLinkedPR[]>
+): RailPullRequest[] {
+  const byIdList = index.byIssueId.get(issue.issueId)
+  const repoNumKey = `${(issue.repoNameWithOwner || '').toLowerCase()}#${issue.number}`
+  const byRepoNumList = index.byRepoNum.get(repoNumKey)
+  const fallbackLinked = linkedPrsByIssueId[issue.issueId]
+
+  if (
+    (!byIdList || byIdList.length === 0) &&
+    (!byRepoNumList || byRepoNumList.length === 0) &&
+    (!fallbackLinked || fallbackLinked.length === 0)
+  ) {
+    return EMPTY_PULL_REQUESTS
+  }
+
+  const byId = new Map<string, RailPullRequest>()
+  if (byIdList) {
+    for (const pr of byIdList) byId.set(pr.id, pr)
+  }
+  if (byRepoNumList) {
+    for (const pr of byRepoNumList) byId.set(pr.id, pr)
+  }
+  if (fallbackLinked) {
+    for (const linked of fallbackLinked) {
+      if (!byId.has(linked.id)) {
+        byId.set(linked.id, {
+          ...linked,
+          accountLogin: issue.accountLogin,
+          repoNameWithOwner: issue.repoNameWithOwner,
+          body: '',
+          createdAt: linked.mergedAt ?? issue.updatedAt,
+          updatedAt: linked.mergedAt ?? issue.updatedAt,
+          closingIssues: []
+        })
+      }
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const rankDiff = prSortRank(a) - prSortRank(b)
+    if (rankDiff !== 0) return rankDiff
+    return b.number - a.number
+  })
 }
 
 export function isBotPullRequest(pr: Pick<RailPullRequest, 'authorLogin'>): boolean {

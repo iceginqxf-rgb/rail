@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { ChevronDown, EyeOff, FolderGit2, Layers, MessageSquare, Plus, ShieldAlert, X } from 'lucide-react'
 import { AGENT_PROVIDER_META } from '../../../shared/agent-sessions'
 import type {
@@ -7,9 +8,18 @@ import type {
   IssueLabel,
   ProjectFieldOption,
   RailIssue,
-  RailProject
+  RailProject,
+  RailPullRequest
 } from '../../../shared/types'
-import { getOpenBlockers, parseCachedAgentSessions, statusSortRank } from '../../../shared/helpers'
+import {
+  buildIssueByIdMap,
+  buildIssuePullRequestsIndex,
+  EMPTY_PULL_REQUESTS,
+  getOpenBlockers,
+  lookupIssuePullRequests,
+  parseCachedAgentSessions,
+  statusSortRank
+} from '../../../shared/helpers'
 import {
   compareIssuesWithDisplay,
   parseIssueJsonArray
@@ -19,7 +29,7 @@ import { useRailStore } from '../store/useRailStore'
 import { AgentProviderIcon, AgentSessionBadges } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { IssueContextMenu } from './IssueContextMenu'
-import { getIssuePullRequests, PullRequestPill } from './PullRequestPill'
+import { PullRequestPill } from './PullRequestPill'
 import {
   formatShortDate,
   formatTimeInStatus,
@@ -51,7 +61,10 @@ interface BoardColumn {
   items: RailIssue[]
 }
 
-export function IssueBoardView({
+const EMPTY_ISSUES: RailIssue[] = []
+const EMPTY_PRS: RailPullRequest[] = []
+
+export const IssueBoardView = memo(function IssueBoardView({
   project,
   issues,
   allProjectIssues,
@@ -79,7 +92,38 @@ export function IssueBoardView({
     updateAssignees,
     openCreateIssueModal,
     clearFilters
-  } = useRailStore()
+  } = useRailStore(
+    useShallow((s) => ({
+      snapshot: s.snapshot,
+      selectedIssueItemId: s.selectedIssueItemId,
+      selectIssue: s.selectIssue,
+      grouping: s.grouping,
+      groupingDirection: s.groupingDirection,
+      ordering: s.ordering,
+      orderingDirection: s.orderingDirection,
+      orderCompletedByRecency: s.orderCompletedByRecency,
+      showSubIssues: s.showSubIssues,
+      showEmptyGroups: s.showEmptyGroups,
+      displayProperties: s.displayProperties,
+      linkedPrsByIssueId: s.linkedPrsByIssueId,
+      updateStatus: s.updateStatus,
+      updatePriority: s.updatePriority,
+      updateAssignees: s.updateAssignees,
+      openCreateIssueModal: s.openCreateIssueModal,
+      clearFilters: s.clearFilters
+    }))
+  )
+
+  const allIssues = snapshot?.issues ?? EMPTY_ISSUES
+  const allPullRequests = snapshot?.pullRequests ?? EMPTY_PRS
+  const issueById = useMemo(() => buildIssueByIdMap(allIssues), [allIssues])
+  const issuePrIndex = useMemo(
+    () =>
+      displayProperties.pullRequests
+        ? buildIssuePullRequestsIndex(allPullRequests, allIssues)
+        : null,
+    [displayProperties.pullRequests, allPullRequests, allIssues]
+  )
 
   const assigneeCandidates = useMemo(() => collectAssigneeCandidates(snapshot), [snapshot])
 
@@ -597,15 +641,10 @@ export function IssueBoardView({
 
                       {/* Priority / ID / Progress / Amp / Blockers / PR / Repo chips */}
                       {(() => {
-                        const openBlockers = getOpenBlockers(issue, snapshot?.issues ?? [])
-                        const issuePrs = displayProperties.pullRequests
-                          ? getIssuePullRequests(
-                              issue,
-                              snapshot?.pullRequests ?? [],
-                              linkedPrsByIssueId,
-                              snapshot?.issues ?? []
-                            )
-                          : []
+                        const openBlockers = getOpenBlockers(issue, issueById)
+                        const issuePrs = issuePrIndex
+                          ? lookupIssuePullRequests(issue, issuePrIndex, linkedPrsByIssueId)
+                          : EMPTY_PULL_REQUESTS
                         const hasChips =
                           displayProperties.priority ||
                           displayProperties.id ||
@@ -940,4 +979,4 @@ export function IssueBoardView({
       )}
     </div>
   )
-}
+})

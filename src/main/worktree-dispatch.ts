@@ -35,6 +35,7 @@ import {
   getDispatchBlockers,
   getSyncedOpenBlockers,
   isCompletedStatus,
+  isPullRequestHeadOid,
   parseCachedAgentSessions
 } from '../shared/helpers'
 import type {
@@ -49,6 +50,7 @@ import type {
   IssueWorktreeRecord,
   LocalRepoValidation,
   RailIssue,
+  RailPullRequest,
   RemoveWorktreeInput,
   RemoveWorktreeResult,
   WorktreeLockInput,
@@ -749,24 +751,121 @@ function releaseDispatchReservation(reservationPath: string, tokenPath?: string)
   }
 }
 
+type MergedPullRequestEvidence = Pick<
+  RailPullRequest,
+  'repoNameWithOwner' | 'state' | 'headRefOid' | 'baseRefName'
+>
+
+function readWorktreeHeadOid(worktreePath: string): string | null {
+  const res = runGit(worktreePath, ['rev-parse', 'HEAD'])
+  if (!res.ok || !isPullRequestHeadOid(res.stdout)) return null
+  return res.stdout.toLowerCase()
+}
+
+function extractDefaultBranchName(defaultRef: string | null): string | null {
+  if (!defaultRef) return null
+  if (defaultRef.startsWith('refs/remotes/origin/')) {
+    return defaultRef.slice('refs/remotes/origin/'.length) || null
+  }
+  if (defaultRef.startsWith('refs/heads/')) {
+    return defaultRef.slice('refs/heads/'.length) || null
+  }
+  return null
+}
+
+function isWorktreeHeadMerged(
+  record: IssueWorktreeRecord,
+  opts?: {
+    defaultRef?: string | null
+    confirmedMergedHeadOids?: ReadonlySet<string>
+    mergedPullRequests?: MergedPullRequestEvidence[]
+  }
+): boolean {
+  const defaultRef = opts?.defaultRef ?? remoteDefaultRef(record.localRepoPath)
+  if (defaultRef && defaultRef !== `refs/remotes/origin/${record.branchName}`) {
+    const merged = runGit(record.worktreePath, ['merge-base', '--is-ancestor', 'HEAD', defaultRef])
+    if (merged.ok) return true
+  }
+
+  const localHeadOid = readWorktreeHeadOid(record.worktreePath)
+  if (!localHeadOid) return false
+
+  if (opts?.confirmedMergedHeadOids?.has(localHeadOid)) {
+    return true
+  }
+
+  const defaultBranchName = extractDefaultBranchName(defaultRef)
+  if (defaultBranchName && opts?.mergedPullRequests) {
+    const repoKey = normalizeRepoKey(record.repoNameWithOwner)
+    const matched = opts.mergedPullRequests.some(
+      (pr) =>
+        pr.state === 'MERGED' &&
+        normalizeRepoKey(pr.repoNameWithOwner) === repoKey &&
+        isPullRequestHeadOid(pr.headRefOid) &&
+        pr.headRefOid.toLowerCase() === localHeadOid &&
+        pr.baseRefName === defaultBranchName
+    )
+    if (matched) return true
+  }
+
+  return false
+}
+
+function isPathInsideOrEqual(candidatePath: string, canonicalPath: string, rawPath: string): boolean {
+  const canonicalPrefix = `${canonicalPath}${sep}`
+  const rawPrefix = `${rawPath}${sep}`
+  if (
+    candidatePath === canonicalPath ||
+    candidatePath.startsWith(canonicalPrefix) ||
+    candidatePath === rawPath ||
+    candidatePath.startsWith(rawPrefix)
+  ) {
+    return true
+  }
+  if (candidatePath === '/' || !candidatePath) return false
+  const normCandidate = normFsPath(candidatePath)
+  return normCandidate === canonicalPath || normCandidate.startsWith(canonicalPrefix)
+}
+
+function parseLsofCwdOutput(stdout: string, canonicalPath: string, rawPath: string): 'idle' | 'busy' | 'unknown' {
+  if (!stdout.trim()) return 'unknown'
+  let sawPid = false
+  for (const line of stdout.split('\n')) {
+    if (!line) continue
+    if (line.startsWith('p') && line.length > 1) {
+      sawPid = true
+    } else if (line.startsWith('n') && line.length > 1) {
+      const p = line.slice(1)
+      if (isPathInsideOrEqual(p, canonicalPath, rawPath)) {
+        return 'busy'
+      }
+    }
+  }
+  return sawPid ? 'idle' : 'unknown'
+}
+
 function worktreeOccupancy(worktreePath: string): 'idle' | 'busy' | 'unknown' {
+  const canonicalPath = normFsPath(worktreePath)
+  const rawPath = resolve(worktreePath)
   try {
-    // Field output keeps diagnostics enabled. lsof -t implicitly suppresses warnings.
+    // Query only process cwd entries (-d cwd) so large ignored trees like node_modules never stall lsof.
     const output = execFileSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof', [
-      '-nP', '-Fp', '+D', normFsPath(worktreePath)
+      '-nP', '-Fpn', '-d', 'cwd'
     ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
-    return output.trim() ? 'busy' : 'unknown'
+    return parseLsofCwdOutput(output, canonicalPath, rawPath)
   } catch (error) {
     const result = error as { status?: number; stdout?: string; stderr?: string }
-    if (result.stdout?.trim()) return 'busy'
-    // lsof exits 1 without output when it found no matching open files.
-    return result.status === 1 && !result.stderr?.trim() ? 'idle' : 'unknown'
+    if (result.stdout) {
+      const parsed = parseLsofCwdOutput(result.stdout, canonicalPath, rawPath)
+      if (parsed === 'busy') return 'busy'
+    }
+    return 'unknown'
   }
 }
 
 function cleanupStatus(worktreePath: string): ReturnType<typeof runGit> {
   return runGit(worktreePath, [
-    'status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none'
+    'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'
   ])
 }
 
@@ -776,10 +875,37 @@ export function cleanupIssueWorktree(opts: {
   deleteBranch?: boolean
   worktreesRoot?: string
   dispatchDir?: string
+  confirmedMergedHeadOids?: ReadonlySet<string>
+  mergedPullRequests?: MergedPullRequestEvidence[]
 }): RemoveWorktreeResult {
   const worktreesRoot = opts.worktreesRoot ?? getWorktreesRoot()
   const dispatchDir = opts.dispatchDir ?? getDispatchDir()
   const { record, force = false, deleteBranch = false } = opts
+
+  if (record.locked || record.blockerReason) {
+    return { removed: false, error: 'Worktree is held; clear the hold before removing it' }
+  }
+  if (!isStrictlyInsideDir(record.worktreePath, worktreesRoot)) {
+    return { removed: false, error: 'Worktree is outside its configured root' }
+  }
+
+  // Allow clearing stale DB records when the worktree directory was already removed on disk
+  if (!existsSync(record.worktreePath)) {
+    if (existsSync(record.localRepoPath)) {
+      const entry = readWorktreeEntry(record)
+      if (entry && readNativeLock(entry).locked) {
+        return { removed: false, error: 'Worktree is locked; unlock it before removing it' }
+      }
+      runGit(record.localRepoPath, ['worktree', 'prune'])
+    }
+    removeDispatchArtifacts(dispatchDir, record.repoNameWithOwner, record.issueNumber)
+    const deletedBranch = Boolean(
+      deleteBranch &&
+      existsSync(record.localRepoPath) &&
+      runGit(record.localRepoPath, ['branch', '-d', '--', record.branchName]).ok
+    )
+    return { removed: true, deletedBranch }
+  }
 
   const invalid = verifyCleanupWorktree(record, worktreesRoot)
   if (invalid) return { removed: false, error: invalid.error }
@@ -794,7 +920,16 @@ export function cleanupIssueWorktree(opts: {
     if (aheadCount === null) {
       return { removed: false, error: 'Git could not verify the base branch and local commits' }
     }
-    if (dirtyCount > 0 || aheadCount > 0) {
+    const effectiveAheadCount =
+      aheadCount > 0 &&
+      dirtyCount === 0 &&
+      isWorktreeHeadMerged(record, {
+        confirmedMergedHeadOids: opts.confirmedMergedHeadOids,
+        mergedPullRequests: opts.mergedPullRequests
+      })
+        ? 0
+        : aheadCount
+    if (dirtyCount > 0 || effectiveAheadCount > 0) {
       return { removed: false, needsForce: true, dirtyCount, aheadCount }
     }
   }
@@ -807,11 +942,11 @@ export function cleanupIssueWorktree(opts: {
   }
   try {
     const occupancy = worktreeOccupancy(record.worktreePath)
-    if (occupancy !== 'idle') {
-      return {
-        removed: false,
-        error: occupancy === 'busy' ? 'A process is using the worktree' : 'Could not verify worktree occupancy'
-      }
+    if (occupancy === 'busy') {
+      return { removed: false, error: 'A process is using the worktree' }
+    }
+    if (occupancy === 'unknown' && !force) {
+      return { removed: false, needsForce: true, error: 'Could not verify worktree occupancy' }
     }
 
     const args = ['worktree', 'remove', ...(force ? ['--force'] : []), '--', record.worktreePath]
@@ -842,7 +977,8 @@ export function removeRecordedIssueWorktree(
     force: input.force,
     deleteBranch: input.deleteBranch,
     worktreesRoot: getWorktreesRoot(homeDir),
-    dispatchDir: getDispatchDir(homeDir)
+    dispatchDir: getDispatchDir(homeDir),
+    mergedPullRequests: db.listPullRequests()
   })
   if (result.removed) db.removeIssueWorktree(record.repoNameWithOwner, record.issueNumber)
   return result
@@ -856,6 +992,8 @@ export function checkWorktreeSafeForAutoCleanup(
     worktreesRoot?: string
     minAgeMs?: number
     nowMs?: number
+    confirmedMergedHeadOids?: ReadonlySet<string>
+    mergedPullRequests?: MergedPullRequestEvidence[]
   }
 ): { safe: boolean; reason?: string } {
   const minAgeMs = opts?.minAgeMs ?? 0
@@ -875,8 +1013,15 @@ export function checkWorktreeSafeForAutoCleanup(
   if (!defaultRef || defaultRef === `refs/remotes/origin/${record.branchName}`) {
     return { safe: false, reason: 'unknown_default_branch' }
   }
-  const merged = runGit(record.worktreePath, ['merge-base', '--is-ancestor', 'HEAD', defaultRef])
-  if (!merged.ok) return { safe: false, reason: 'not_merged' }
+  if (
+    !isWorktreeHeadMerged(record, {
+      defaultRef,
+      confirmedMergedHeadOids: opts?.confirmedMergedHeadOids,
+      mergedPullRequests: opts?.mergedPullRequests
+    })
+  ) {
+    return { safe: false, reason: 'not_merged' }
+  }
 
   if (existsSync(dispatchReservationPath(record.worktreePath))) {
     return { safe: false, reason: 'occupied' }
@@ -894,6 +1039,7 @@ export function cleanupCompletedWorktrees(
     targetIssueId?: string
     minAgeMs?: number
     nowMs?: number
+    confirmedMergedHeadOids?: ReadonlySet<string>
   }
 ): BatchCleanupWorktreesResult {
   const worktrees = db.listIssueWorktrees()
@@ -909,6 +1055,7 @@ export function cleanupCompletedWorktrees(
   const homeDir = opts?.homeDir ?? homedir()
   const worktreesRoot = getWorktreesRoot(homeDir)
   const dispatchDir = getDispatchDir(homeDir)
+  const mergedPullRequests = db.listPullRequests().filter((pr) => pr.state === 'MERGED')
 
   const completedKeys = new Set<string>()
   const completedIssueIds = new Set<string>()
@@ -939,7 +1086,9 @@ export function cleanupCompletedWorktrees(
     const check = checkWorktreeSafeForAutoCleanup(record, {
       worktreesRoot,
       minAgeMs: opts?.minAgeMs ?? 0,
-      nowMs: opts?.nowMs
+      nowMs: opts?.nowMs,
+      confirmedMergedHeadOids: opts?.confirmedMergedHeadOids,
+      mergedPullRequests
     })
     if (!check.safe) {
       skippedReasons.push({
@@ -955,7 +1104,9 @@ export function cleanupCompletedWorktrees(
       force: false,
       deleteBranch: false,
       worktreesRoot,
-      dispatchDir
+      dispatchDir,
+      confirmedMergedHeadOids: opts?.confirmedMergedHeadOids,
+      mergedPullRequests
     })
     if (res.removed) {
       db.removeIssueWorktree(record.repoNameWithOwner, record.issueNumber)

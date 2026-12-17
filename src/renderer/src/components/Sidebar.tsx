@@ -15,7 +15,7 @@ import {
   Zap
 } from 'lucide-react'
 import { isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
-import { useI18n } from '../i18n'
+import { resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { RailLogo } from './RailLogo'
 
@@ -301,7 +301,7 @@ export function Sidebar({
                     {acc.syncError && (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"
-                        title={acc.syncError}
+                        title={t(resolveUserErrorMessageKey(acc.syncError, 'account_sync'))}
                       />
                     )}
                   </button>

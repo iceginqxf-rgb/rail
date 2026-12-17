@@ -1,4 +1,5 @@
 import { isPullRequestHeadOid } from '../../../shared/helpers'
+import type { WorkflowSyncErrorContext } from '../../../shared/error-messages'
 import { create } from 'zustand'
 import { makeWorktreeKey } from '../../../shared/agent-dispatch'
 import type {
@@ -262,7 +263,10 @@ interface RailState {
   language: LanguagePreference
   workflowSyncByProjectId: Record<string, ProjectWorkflowSyncStatus>
   workflowSyncBusyByProjectId: Record<string, 'checking' | 'setting_up' | undefined>
-  workflowSyncErrorByProjectId: Record<string, string | null>
+  workflowSyncErrorByProjectId: Record<
+    string,
+    { raw: string; context: WorkflowSyncErrorContext } | null
+  >
   toastMessage: string | null
   dispatchModalIssue: RailIssue | null
   dispatchEnv: DispatchEnvironment | null
@@ -831,7 +835,8 @@ export const useRailStore = create<RailState>((set, get) => ({
     const curState = get()
     if (!opts?.force) {
       if (curState.workflowSyncBusyByProjectId[projectId]) return
-      if (curState.workflowSyncByProjectId[projectId]?.repoNameWithOwner === expectedRepo) return
+      const cached = curState.workflowSyncByProjectId[projectId]
+      if (cached && !cached.error && cached.repoNameWithOwner === expectedRepo) return
     }
     set((s) => ({
       workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: 'checking' },
@@ -839,19 +844,39 @@ export const useRailStore = create<RailState>((set, get) => ({
     }))
     try {
       const res = await window.rail.checkProjectWorkflowSync(projectId)
-      set((s) => ({
-        workflowSyncByProjectId: { ...s.workflowSyncByProjectId, [projectId]: res },
-        workflowSyncErrorByProjectId: {
-          ...s.workflowSyncErrorByProjectId,
-          [projectId]: res.error ?? null
-        },
-        workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
-      }))
+      if (res.error) {
+        set((s) => {
+          const nextStatus = { ...s.workflowSyncByProjectId }
+          if (nextStatus[projectId]?.error) {
+            delete nextStatus[projectId]
+          }
+          return {
+            workflowSyncByProjectId: nextStatus,
+            workflowSyncErrorByProjectId: {
+              ...s.workflowSyncErrorByProjectId,
+              [projectId]: { raw: res.error!, context: 'workflow_check' }
+            },
+            workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
+          }
+        })
+      } else {
+        set((s) => ({
+          workflowSyncByProjectId: { ...s.workflowSyncByProjectId, [projectId]: res },
+          workflowSyncErrorByProjectId: {
+            ...s.workflowSyncErrorByProjectId,
+            [projectId]: null
+          },
+          workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
+        }))
+      }
     } catch (err) {
       set((s) => ({
         workflowSyncErrorByProjectId: {
           ...s.workflowSyncErrorByProjectId,
-          [projectId]: err instanceof Error ? err.message : String(err)
+          [projectId]: {
+            raw: err instanceof Error ? err.message : String(err),
+            context: 'workflow_check'
+          }
         },
         workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
       }))
@@ -866,20 +891,33 @@ export const useRailStore = create<RailState>((set, get) => ({
     }))
     try {
       const res = await window.rail.setupProjectWorkflowSync(input)
-      set((s) => ({
-        workflowSyncByProjectId: { ...s.workflowSyncByProjectId, [projectId]: res },
-        workflowSyncErrorByProjectId: {
-          ...s.workflowSyncErrorByProjectId,
-          [projectId]: res.error ?? null
-        },
-        workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
-      }))
+      if (res.error) {
+        set((s) => ({
+          workflowSyncErrorByProjectId: {
+            ...s.workflowSyncErrorByProjectId,
+            [projectId]: { raw: res.error!, context: 'workflow_setup' }
+          },
+          workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
+        }))
+      } else {
+        set((s) => ({
+          workflowSyncByProjectId: { ...s.workflowSyncByProjectId, [projectId]: res },
+          workflowSyncErrorByProjectId: {
+            ...s.workflowSyncErrorByProjectId,
+            [projectId]: null
+          },
+          workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
+        }))
+      }
       return res
     } catch (err) {
       set((s) => ({
         workflowSyncErrorByProjectId: {
           ...s.workflowSyncErrorByProjectId,
-          [projectId]: err instanceof Error ? err.message : String(err)
+          [projectId]: {
+            raw: err instanceof Error ? err.message : String(err),
+            context: 'workflow_setup'
+          }
         },
         workflowSyncBusyByProjectId: { ...s.workflowSyncBusyByProjectId, [projectId]: undefined }
       }))

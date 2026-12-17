@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Box, Calendar, ExternalLink, FolderGit2, PenSquare, Plus, RefreshCw } from 'lucide-react'
 import { buildIssueTreeForProject } from '../../../shared/helpers'
 import type { RailIssue, RailProject } from '../../../shared/types'
-import { useI18n } from '../i18n'
+import { resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { formatShortDate, PriorityBadge, ProgressRingPill, StatusIcon } from './StatusIcons'
 
@@ -168,7 +168,29 @@ export function ProjectOverview({
         </div>
 
         {wfError && (
-          <p className="text-[length:var(--fs-meta)] leading-snug text-red-500 break-words">{wfError}</p>
+          <div className="flex items-center gap-2 text-[length:var(--fs-meta)] leading-snug text-amber-600 dark:text-amber-400">
+            <span className="break-words">
+              {t(resolveUserErrorMessageKey(wfError.raw, wfError.context))}
+            </span>
+            <button
+              type="button"
+              disabled={Boolean(wfBusy)}
+              onClick={() => {
+                if (wfError.context === 'workflow_setup') {
+                  void setupProjectWorkflowSync({ projectId: project.id })
+                } else {
+                  void checkProjectWorkflowSync(project.id, {
+                    expectedRepo: project.defaultRepoNameWithOwner,
+                    force: true
+                  })
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-current/25 hover:bg-amber-500/10 font-medium shrink-0 disabled:opacity-45 transition-colors"
+            >
+              <RefreshCw className={`w-2.5 h-2.5 ${wfBusy ? 'animate-spin' : ''}`} />
+              <span>{t('common.retry')}</span>
+            </button>
+          </div>
         )}
 
         {/* Full-width Write project update card button */}

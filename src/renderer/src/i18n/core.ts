@@ -1,3 +1,8 @@
+import {
+  classifyGitHubError,
+  type GitHubErrorCategory,
+  type UserErrorContext
+} from '../../../shared/error-messages'
 import { MESSAGES, type MessageKey } from './messages'
 
 export type LanguagePreference = 'system' | 'zh-CN' | 'en-US'
@@ -48,6 +53,48 @@ export function translate(
     }
   }
   return text
+}
+
+const ERROR_KEY_BY_CONTEXT: Record<
+  UserErrorContext,
+  Partial<Record<GitHubErrorCategory, MessageKey>> & { default: MessageKey }
+> = {
+  workflow_check: {
+    network: 'error.wfCheck.network',
+    rate_limit: 'error.wfCheck.rateLimit',
+    auth_expired: 'error.wfCheck.auth',
+    permission: 'error.wfCheck.permission',
+    not_found: 'error.wfCheck.notFound',
+    server: 'error.wfCheck.server',
+    default: 'error.wfCheck.unknown'
+  },
+  workflow_setup: {
+    network: 'error.wfSetup.network',
+    workflow_scope: 'error.wfSetup.workflowScope',
+    gh_cli: 'error.wfSetup.ghCli',
+    auth_expired: 'error.wfSetup.auth',
+    rate_limit: 'error.wfSetup.rateLimit',
+    permission: 'error.wfSetup.permission',
+    server: 'error.wfSetup.server',
+    default: 'error.wfSetup.unknown'
+  },
+  account_sync: {
+    network: 'error.sync.network',
+    rate_limit: 'error.sync.rateLimit',
+    auth_expired: 'error.sync.auth',
+    permission: 'error.sync.permission',
+    server: 'error.sync.server',
+    default: 'error.sync.unknown'
+  }
+}
+
+export function resolveUserErrorMessageKey(
+  raw: string | null | undefined,
+  context: UserErrorContext
+): MessageKey {
+  const category = classifyGitHubError(raw)
+  const map = ERROR_KEY_BY_CONTEXT[context]
+  return map[category] ?? map.default
 }
 
 export { MESSAGES, type MessageKey }

@@ -171,32 +171,102 @@ export function computeWorkflowSyncStatus(input: {
   }
 }
 
-async function githubRest(
+const DEFAULT_REST_RETRY_DELAYS_MS = [400, 1000]
+const DEFAULT_REST_TIMEOUT_MS = 12_000
+
+export interface WorkflowSyncRequestDeps {
+  fetchImpl?: typeof fetch
+  retryDelaysMs?: number[]
+  timeoutMs?: number
+}
+
+interface GithubRestResponse {
+  status: number
+  json: Record<string, unknown> | null
+  rateLimited: boolean
+}
+
+function isRetryableRestStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504
+}
+
+export async function githubRest(
   token: string,
   path: string,
-  init?: RequestInit
-): Promise<{ status: number; json: Record<string, unknown> | null }> {
-  const res = await fetch(`https://api.github.com${path}`, {
-    ...init,
-    headers: {
-      Authorization: `bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'rail-desktop',
-      ...(init?.headers ?? {})
-    }
-  })
+  init?: RequestInit,
+  deps?: WorkflowSyncRequestDeps
+): Promise<GithubRestResponse> {
+  const fetchImpl = deps?.fetchImpl ?? fetch
+  const retryDelays = deps?.retryDelaysMs ?? DEFAULT_REST_RETRY_DELAYS_MS
+  const timeoutMs = deps?.timeoutMs ?? DEFAULT_REST_TIMEOUT_MS
+  const maxAttempts = retryDelays.length + 1
+  let lastError: unknown = null
 
-  const text = await res.text()
-  let json: Record<string, unknown> | null = null
-  if (text) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
-      json = JSON.parse(text) as Record<string, unknown>
-    } catch {
-      json = null
+      const res = await fetchImpl(`https://api.github.com${path}`, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          Authorization: `bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'rail-desktop',
+          ...(init?.headers ?? {})
+        }
+      })
+
+      if (isRetryableRestStatus(res.status) && attempt + 1 < maxAttempts) {
+        await res.text().catch(() => '')
+        await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 400))
+        continue
+      }
+
+      const text = await res.text()
+      let json: Record<string, unknown> | null = null
+      if (text) {
+        try {
+          json = JSON.parse(text) as Record<string, unknown>
+        } catch {
+          json = null
+        }
+      }
+      const rateLimited =
+        res.status === 429 ||
+        (res.status === 403 && res.headers?.get?.('x-ratelimit-remaining') === '0')
+      return { status: res.status, json, rateLimited }
+    } catch (err) {
+      lastError = err
+      if (attempt + 1 < maxAttempts) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 400))
+        continue
+      }
+      throw err
+    } finally {
+      clearTimeout(timer)
     }
   }
-  return { status: res.status, json }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
+}
+
+function assertCheckResponseOk(res: GithubRestResponse): void {
+  if (res.status === 200 || res.status === 404) return
+  if (res.rateLimited || res.status === 429) {
+    throw new Error('HTTP 429: GitHub API rate limit exceeded')
+  }
+  if (res.status === 401) {
+    throw new Error('HTTP 401: Unauthorized')
+  }
+  if (res.status === 403) {
+    throw new Error(`HTTP 403: ${String(res.json?.message ?? 'Forbidden')}`)
+  }
+  if (res.status >= 500) {
+    throw new Error(`HTTP ${res.status}: GitHub server error`)
+  }
+  throw new Error(`HTTP ${res.status}: ${String(res.json?.message ?? 'Request failed')}`)
 }
 
 async function upsertRepoVariable(
@@ -269,15 +339,42 @@ export async function checkRepoWorkflowSync(
   token: string,
   repoNameWithOwner: string,
   expectedProjectNumber: number,
-  expectedOwner: string
+  expectedOwner: string,
+  deps?: WorkflowSyncRequestDeps
 ): Promise<ProjectWorkflowSyncStatus> {
   try {
-    const [wfRes, secretRes, numVarRes, ownerVarRes] = await Promise.all([
-      githubRest(token, `/repos/${repoNameWithOwner}/contents/${RAIL_PROJECT_SYNC_WORKFLOW_PATH}`),
-      githubRest(token, `/repos/${repoNameWithOwner}/actions/secrets/PROJECT_TOKEN`),
-      githubRest(token, `/repos/${repoNameWithOwner}/actions/variables/RAIL_PROJECT_NUMBER`),
-      githubRest(token, `/repos/${repoNameWithOwner}/actions/variables/RAIL_PROJECT_OWNER`)
-    ])
+    // Run sequential REST checks so 4 concurrent TLS handshakes do not contend on proxies/VPNs
+    const wfRes = await githubRest(
+      token,
+      `/repos/${repoNameWithOwner}/contents/${RAIL_PROJECT_SYNC_WORKFLOW_PATH}`,
+      undefined,
+      deps
+    )
+    assertCheckResponseOk(wfRes)
+
+    const secretRes = await githubRest(
+      token,
+      `/repos/${repoNameWithOwner}/actions/secrets/PROJECT_TOKEN`,
+      undefined,
+      deps
+    )
+    assertCheckResponseOk(secretRes)
+
+    const numVarRes = await githubRest(
+      token,
+      `/repos/${repoNameWithOwner}/actions/variables/RAIL_PROJECT_NUMBER`,
+      undefined,
+      deps
+    )
+    assertCheckResponseOk(numVarRes)
+
+    const ownerVarRes = await githubRest(
+      token,
+      `/repos/${repoNameWithOwner}/actions/variables/RAIL_PROJECT_OWNER`,
+      undefined,
+      deps
+    )
+    assertCheckResponseOk(ownerVarRes)
 
     const hasWorkflow = wfRes.status === 200 && wfRes.json !== null
     let workflowUpToDate = false

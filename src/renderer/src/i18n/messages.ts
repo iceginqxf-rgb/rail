@@ -7,6 +7,7 @@ export const MESSAGES = {
   'common.edit': { zh: '编辑', en: 'Edit' },
   'common.close': { zh: '关闭', en: 'Close' },
   'common.clear': { zh: '清除', en: 'Clear' },
+  'common.retry': { zh: '重试', en: 'Retry' },
   'common.today': { zh: '今天', en: 'Today' },
   'common.sync': { zh: '同步', en: 'Sync' },
   'common.syncing': { zh: '同步中', en: 'Syncing' },
@@ -947,7 +948,95 @@ export const MESSAGES = {
   'prs.hideBots': { zh: '隐藏 Bot', en: 'Hide bots' },
   'prs.unassignedProject': { zh: '未归属项目', en: 'No linked project' },
   'prs.noLinkedIssue': { zh: '未关联 Issue', en: 'No linked issue' },
-  'prs.jumpToProjectTooltip': { zh: '跳转到项目「{project}」的 PR 列表', en: 'Open project "{project}" PRs' }
+  'prs.jumpToProjectTooltip': { zh: '跳转到项目「{project}」的 PR 列表', en: 'Open project "{project}" PRs' },
+
+  // User-facing Error Messages
+  'error.wfCheck.network': {
+    zh: '暂无法连接 GitHub 检测自动同步，请检查网络后重试',
+    en: "Couldn't reach GitHub to check auto-sync. Check your connection and retry."
+  },
+  'error.wfCheck.rateLimit': {
+    zh: 'GitHub API 请求频率受限，稍后可重试',
+    en: 'GitHub API rate limit reached. Try again shortly.'
+  },
+  'error.wfCheck.auth': {
+    zh: 'GitHub 登录凭证已失效，请重新授权后重试',
+    en: 'GitHub authentication expired. Re-authenticate and try again.'
+  },
+  'error.wfCheck.permission': {
+    zh: '当前账号缺少仓库 Actions 访问权限',
+    en: 'Missing GitHub Actions access permission for this repository.'
+  },
+  'error.wfCheck.notFound': {
+    zh: '未找到目标仓库或当前账号无访问权限',
+    en: 'Repository not found or inaccessible with this account.'
+  },
+  'error.wfCheck.server': {
+    zh: 'GitHub 服务暂时响应异常，请稍后重试',
+    en: 'GitHub is temporarily unavailable. Please try again shortly.'
+  },
+  'error.wfCheck.unknown': {
+    zh: '暂无法获取自动同步状态，请稍后重试',
+    en: "Couldn't check auto-sync status. Please try again."
+  },
+
+  'error.wfSetup.network': {
+    zh: '网络连接中断导致配置未完成，请重试',
+    en: 'Setup interrupted by a network issue. Please retry.'
+  },
+  'error.wfSetup.workflowScope': {
+    zh: '当前凭证缺少 workflow 权限，请填入含 workflow 权限的 PAT，或执行 gh auth refresh -s repo,project,workflow',
+    en: 'Token lacks the workflow scope. Use a PAT with repo, project, workflow scopes or run: gh auth refresh -s repo,project,workflow.'
+  },
+  'error.wfSetup.ghCli': {
+    zh: '写入仓库 Secret 失败，请确认本机 gh CLI 已正常登录',
+    en: "Couldn't save repository secret. Ensure gh CLI is signed in."
+  },
+  'error.wfSetup.auth': {
+    zh: 'GitHub 登录凭证已失效，请重新授权后再开启',
+    en: 'GitHub authentication expired. Re-authenticate and try again.'
+  },
+  'error.wfSetup.rateLimit': {
+    zh: 'GitHub API 请求频率受限，请稍后重试',
+    en: 'GitHub API rate limit reached. Please try again shortly.'
+  },
+  'error.wfSetup.permission': {
+    zh: '当前账号缺少修改该仓库 Actions 配置的权限',
+    en: 'Insufficient permission to configure Actions on this repository.'
+  },
+  'error.wfSetup.server': {
+    zh: 'GitHub 服务暂时响应异常，请稍后重试',
+    en: 'GitHub is temporarily unavailable. Please try again shortly.'
+  },
+  'error.wfSetup.unknown': {
+    zh: '自动同步配置未完成，请稍后重试',
+    en: "Auto-sync setup couldn't be completed. Please try again."
+  },
+
+  'error.sync.network': {
+    zh: '连接 GitHub 失败，请检查网络或代理后重试',
+    en: "Couldn't connect to GitHub. Check your network or proxy and retry."
+  },
+  'error.sync.rateLimit': {
+    zh: 'GitHub API 触发限流，已自动进入冷却期',
+    en: 'GitHub API rate limit reached. Sync will resume automatically.'
+  },
+  'error.sync.auth': {
+    zh: 'GitHub 凭证已失效，请重新授权或更新 PAT',
+    en: 'GitHub credentials expired. Re-authenticate or update your PAT.'
+  },
+  'error.sync.permission': {
+    zh: '缺少必要的 GitHub 权限（需 repo 与 project 权限）',
+    en: 'Missing required GitHub scopes (repo and project).'
+  },
+  'error.sync.server': {
+    zh: 'GitHub 服务暂时响应异常，稍后将自动重试',
+    en: 'GitHub returned a temporary server error. Retrying automatically.'
+  },
+  'error.sync.unknown': {
+    zh: '同步暂时受阻，请稍后重试',
+    en: 'Sync ran into an issue. Please try again shortly.'
+  }
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

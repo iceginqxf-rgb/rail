@@ -10,7 +10,7 @@ import type {
   RailProject,
   RepoSummary
 } from '../../../shared/types'
-import { useI18n } from '../i18n'
+import { resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import {
   formatShortDate,
@@ -477,7 +477,29 @@ export function ProjectPropertiesPanel({
                 )}
 
                 {wfError && (
-                  <p className="text-[11px] leading-snug text-red-500 break-words">{wfError}</p>
+                  <div className="flex items-start justify-between gap-2 text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+                    <span className="break-words">
+                      {t(resolveUserErrorMessageKey(wfError.raw, wfError.context))}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={Boolean(wfBusy)}
+                      onClick={() => {
+                        if (wfError.context === 'workflow_setup') {
+                          void handleSetupWorkflow(customPat)
+                        } else {
+                          void checkProjectWorkflowSync(project.id, {
+                            expectedRepo: project.defaultRepoNameWithOwner,
+                            force: true
+                          })
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-current/25 hover:bg-amber-500/10 font-medium shrink-0 disabled:opacity-45 transition-colors"
+                    >
+                      <RefreshCw className={`w-2.5 h-2.5 ${wfBusy ? 'animate-spin' : ''}`} />
+                      <span>{t('common.retry')}</span>
+                    </button>
+                  </div>
                 )}
               </div>
             )}

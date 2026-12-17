@@ -45,18 +45,24 @@ export class GitHubGraphQLError extends Error {
   }
 }
 
+const GRAPHQL_RETRY_DELAYS_MS = [400, 1000]
+const GRAPHQL_TIMEOUT_MS = 20_000
+
 async function graphqlRequest<T>(
   token: string,
   query: string,
   variables: Record<string, unknown> = {},
-  maxAttempts = 2
+  maxAttempts = 3
 ): Promise<T> {
   let lastError: unknown = null
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), GRAPHQL_TIMEOUT_MS)
     try {
       const res = await fetch(GITHUB_GRAPHQL_URL, {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           Authorization: `bearer ${token}`,
           'Content-Type': 'application/json',
@@ -74,7 +80,8 @@ async function graphqlRequest<T>(
 
       if (!res.ok) {
         if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 600))
+          await res.text().catch(() => '')
+          await new Promise((r) => setTimeout(r, GRAPHQL_RETRY_DELAYS_MS[attempt] ?? 600))
           continue
         }
         const text = await res.text().catch(() => '')
@@ -113,16 +120,14 @@ async function graphqlRequest<T>(
       return json.data
     } catch (err) {
       lastError = err
-      const msg = err instanceof Error ? err.message : String(err)
-      const isTransient =
-        attempt + 1 < maxAttempts &&
-        !(err instanceof GitHubGraphQLError) &&
-        (/ECONNRESET|ETIMEDOUT|fetch failed|network|socket/i.test(msg) || true)
+      const isTransient = attempt + 1 < maxAttempts && !(err instanceof GitHubGraphQLError)
       if (isTransient) {
-        await new Promise((r) => setTimeout(r, 600))
+        await new Promise((r) => setTimeout(r, GRAPHQL_RETRY_DELAYS_MS[attempt] ?? 600))
         continue
       }
       throw err
+    } finally {
+      clearTimeout(timer)
     }
   }
 

@@ -98,6 +98,27 @@ export function buildIssueTreeForProject(issues: RailIssue[]): {
   return { topLevel, childrenByParent }
 }
 
+export function isMilestoneCompleted(node: IssueTreeNode): boolean {
+  return (
+    node.issue.state === 'CLOSED' ||
+    isCompletedStatus(node.issue.statusName) ||
+    (node.progressTotal > 0 && node.progressCompleted >= node.progressTotal)
+  )
+}
+
+export function getProjectMilestones(issues: RailIssue[]): IssueTreeNode[] {
+  const rank = (node: IssueTreeNode): number => {
+    const closed = node.issue.state === 'CLOSED' || isCompletedStatus(node.issue.statusName)
+    if (closed) return 2
+    const allSubIssuesDone = node.progressTotal > 0 && node.progressCompleted >= node.progressTotal
+    return allSubIssuesDone ? 1 : 0
+  }
+
+  return buildIssueTreeForProject(issues)
+    .topLevel.filter((n) => n.progressTotal > 0 || n.children.length > 0)
+    .sort((a, b) => rank(a) - rank(b))
+}
+
 export function parseBlockedBy(issue: Pick<RailIssue, 'blockedByJson'>): IssueBlockerRef[] {
   if (!issue.blockedByJson) return []
   try {

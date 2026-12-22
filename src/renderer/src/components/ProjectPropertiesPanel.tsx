@@ -1,7 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Box, Calendar, ExternalLink, FolderOpen, KeyRound, Plus, RefreshCw, X } from 'lucide-react'
+import {
+  Box,
+  Calendar,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  FolderOpen,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  X
+} from 'lucide-react'
 import { compressHomePath, normalizeRepoKey } from '../../../shared/agent-dispatch'
-import { buildIssueTreeForProject, isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
+import {
+  getProjectMilestones,
+  isCompletedStatus,
+  isMilestoneCompleted,
+  normalizeStatusKey
+} from '../../../shared/helpers'
 import type {
   IssueAssignee,
   IssueLabel,
@@ -21,6 +37,8 @@ import {
 } from './StatusIcons'
 
 type BreakdownTab = 'assignees' | 'labels'
+
+const MILESTONE_PREVIEW_LIMIT = 4
 
 function parseJsonArray<T>(raw: string): T[] {
   try {
@@ -61,9 +79,14 @@ export function ProjectPropertiesPanel({
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
+  const [milestonesExpanded, setMilestonesExpanded] = useState(false)
   const [showCustomPat, setShowCustomPat] = useState(false)
   const [customPat, setCustomPat] = useState('')
   const { t, resolvedLanguage: lang } = useI18n()
+
+  useEffect(() => {
+    setMilestonesExpanded(false)
+  }, [project.id])
 
   const wfStatus = workflowSyncByProjectId[project.id] ?? null
   const wfBusy = workflowSyncBusyByProjectId[project.id]
@@ -112,13 +135,13 @@ export function ProjectPropertiesPanel({
     return { scope, started, completed, completedPct, startedPct }
   }, [issues])
 
-  const milestones = useMemo(
-    () =>
-      buildIssueTreeForProject(issues)
-        .topLevel.filter((n) => n.progressTotal > 0 || n.children.length > 0)
-        .slice(0, 4),
-    [issues]
-  )
+  const milestones = useMemo(() => getProjectMilestones(issues), [issues])
+  const hasMoreMilestones = milestones.length > MILESTONE_PREVIEW_LIMIT
+  const visibleMilestones =
+    hasMoreMilestones && !milestonesExpanded
+      ? milestones.slice(0, MILESTONE_PREVIEW_LIMIT)
+      : milestones
+  const hiddenMilestoneCount = Math.max(0, milestones.length - MILESTONE_PREVIEW_LIMIT)
 
   const assigneeRows = useMemo(() => {
     const map = new Map<
@@ -493,6 +516,11 @@ export function ProjectPropertiesPanel({
             className="inline-flex items-center gap-1.5 text-[length:var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]"
           >
             <span>{t('properties.milestones')}</span>
+            {milestones.length > 0 && (
+              <span className="text-[length:var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums">
+                {milestones.length}
+              </span>
+            )}
             <span className="text-[9px] text-[var(--text-muted)]">
               {collapsedSections.milestones ? '▸' : '▾'}
             </span>
@@ -514,27 +542,60 @@ export function ProjectPropertiesPanel({
             </p>
           ) : (
             <div className="space-y-1">
-              {milestones.map((node) => {
-                const pct =
-                  node.progressTotal > 0 ? node.progressCompleted / node.progressTotal : 0
-                return (
-                  <button
-                    key={node.issue.projectItemId}
-                    onClick={() => selectIssue(node.issue.projectItemId)}
-                    className="w-full px-1.5 py-1 -mx-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <MiniProgressRing pct={pct} size={13} />
-                      <span className="text-[length:var(--fs-ui)] font-medium tracking-[-0.006em] text-[var(--text-primary)] truncate">
-                        {node.issue.title}
+              <div
+                className={`-mx-1.5 px-1.5 space-y-1 ${
+                  milestonesExpanded ? 'max-h-[260px] overflow-y-auto' : ''
+                }`}
+              >
+                {visibleMilestones.map((node) => {
+                  const pct =
+                    node.progressTotal > 0 ? node.progressCompleted / node.progressTotal : 0
+                  const completed = isMilestoneCompleted(node)
+                  return (
+                    <button
+                      key={node.issue.projectItemId}
+                      onClick={() => selectIssue(node.issue.projectItemId)}
+                      title={node.issue.title}
+                      className="w-full px-1.5 py-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <MiniProgressRing pct={pct} size={13} />
+                        <span
+                          className={`text-[length:var(--fs-ui)] font-medium tracking-[-0.006em] truncate ${
+                            completed ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {node.issue.title}
+                        </span>
                       </span>
-                    </span>
-                    <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
-                      {node.progressCompleted}/{node.progressTotal}
-                    </span>
-                  </button>
-                )
-              })}
+                      <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
+                        {node.progressCompleted}/{node.progressTotal}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {hasMoreMilestones && (
+                <button
+                  type="button"
+                  onClick={() => setMilestonesExpanded((prev) => !prev)}
+                  aria-expanded={milestonesExpanded}
+                  className="w-full px-1.5 py-1 -mx-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  {milestonesExpanded ? (
+                    <>
+                      <ChevronUp className="w-3 h-3 shrink-0" />
+                      <span>{t('properties.milestonesShowLess')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3 h-3 shrink-0" />
+                      <span>{t('properties.milestonesShowMore', { count: hiddenMilestoneCount })}</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           )
         )}

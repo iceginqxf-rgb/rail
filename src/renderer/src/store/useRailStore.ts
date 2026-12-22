@@ -470,6 +470,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   commandPaletteOpen: false,
 
   setSnapshot: (snapshot) => {
+    const prevSnapshot = get().snapshot
     const prevProjectId = get().selectedProjectId
     set((state) => {
       let nextProjectId = state.selectedProjectId
@@ -478,6 +479,12 @@ export const useRailStore = create<RailState>((set, get) => ({
       }
       return { snapshot, selectedProjectId: nextProjectId }
     })
+    if (
+      prevSnapshot !== null &&
+      snapshot.syncStatus.uncertainOutbox > prevSnapshot.syncStatus.uncertainOutbox
+    ) {
+      get().showToast(translate(resolveLanguage(get().language), 'error.uncertainWrite'))
+    }
     const { activeNav, selectedProjectId } = get()
     if (selectedProjectId !== prevProjectId) {
       void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId }, false)

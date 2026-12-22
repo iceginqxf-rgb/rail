@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { classifyGitHubError, stripIpcErrorPrefix } from '../src/shared/error-messages'
+import {
+  UncertainGitHubWriteError,
+  classifyGitHubError,
+  isRetryableUserError,
+  stripIpcErrorPrefix
+} from '../src/shared/error-messages'
 import {
   MESSAGES,
   resolveUserErrorMessageKey,
@@ -39,6 +44,25 @@ describe('error-messages & user-facing formatting', () => {
     expect(classifyGitHubError('HTTP 404: Not Found')).toBe('not_found')
     expect(classifyGitHubError('HTTP 502: Bad Gateway')).toBe('server')
     expect(classifyGitHubError('something unexpected happened')).toBe('unknown')
+  })
+
+  it('classifies uncertain writes ahead of network/server patterns and marks them non-retryable', () => {
+    const err = new UncertainGitHubWriteError('graphql_mutation', 'fetch failed / HTTP 502')
+    expect(classifyGitHubError(err.message)).toBe('uncertain_write')
+    expect(
+      classifyGitHubError(`Error invoking remote method 'rail:create-project': Error: ${err.message}`)
+    ).toBe('uncertain_write')
+    expect(isRetryableUserError(err.message)).toBe(false)
+    expect(isRetryableUserError('fetch failed')).toBe(true)
+
+    for (const ctx of ['workflow_setup', 'account_sync', 'mutation'] as const) {
+      const key = resolveUserErrorMessageKey(err.message, ctx)
+      expect(key).toBe('error.uncertainWrite')
+      expect(translate('zh-CN', key)).toBe('提交结果未确认，请先检查 GitHub')
+      expect(translate('en-US', key)).toBe(
+        'Submission outcome unconfirmed. Please check GitHub first.'
+      )
+    }
   })
 
   it('resolves polished zh and en messages without leaking raw technical logs', () => {

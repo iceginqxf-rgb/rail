@@ -914,8 +914,12 @@ export const IssueListView = memo(function IssueListView({
             title={issue.title}
             isClosed={issue.state === 'CLOSED'}
             sessions={agentSessions}
-            pendingSync={issue.pendingSync}
-            pendingSyncTitle={t('common.pendingSync')}
+            pendingSync={issue.pendingSync || issue.syncOutcome === 'uncertain'}
+            pendingSyncTitle={
+              issue.syncOutcome === 'uncertain'
+                ? t('error.uncertainWrite')
+                : t('common.pendingSync')
+            }
             containerCompact={containerCompact}
             fontSize={fontSize}
             layoutTrigger={`${displayLayoutKey}:${opts.isChild ? 1 : 0}:${labels.length}:${showProgress ? 1 : 0}:${issue.commentsCount > 0 ? 1 : 0}:${assignee ? 1 : 0}`}
@@ -933,10 +937,14 @@ export const IssueListView = memo(function IssueListView({
               {issue.title}
             </span>
 
-            {issue.pendingSync && (
+            {(issue.pendingSync || issue.syncOutcome === 'uncertain') && (
               <span
                 className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#E5A00D]"
-                title={t('common.pendingSync')}
+                title={
+                  issue.syncOutcome === 'uncertain'
+                    ? t('error.uncertainWrite')
+                    : t('common.pendingSync')
+                }
               />
             )}
           </div>

@@ -1,4 +1,5 @@
 export type GitHubErrorCategory =
+  | 'uncertain_write'
   | 'network'
   | 'rate_limit'
   | 'auth_expired'
@@ -10,7 +11,39 @@ export type GitHubErrorCategory =
   | 'unknown'
 
 export type WorkflowSyncErrorContext = 'workflow_check' | 'workflow_setup'
-export type UserErrorContext = WorkflowSyncErrorContext | 'account_sync'
+export type UserErrorContext = WorkflowSyncErrorContext | 'account_sync' | 'mutation'
+
+export const UNCERTAIN_WRITE_ERROR_CODE = 'RAIL_UNCERTAIN_WRITE'
+
+export class UncertainGitHubWriteError extends Error {
+  readonly uncertainWrite = true
+  readonly operation: string
+  readonly causeError?: unknown
+
+  constructor(operation: string, detail: string, causeError?: unknown) {
+    super(`[${UNCERTAIN_WRITE_ERROR_CODE}] ${operation}: ${detail}`)
+    this.name = 'UncertainGitHubWriteError'
+    this.operation = operation
+    this.causeError = causeError
+  }
+}
+
+export function isUncertainWriteError(err: unknown): boolean {
+  if (err instanceof UncertainGitHubWriteError) return true
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { uncertainWrite?: unknown }).uncertainWrite === true
+  ) {
+    return true
+  }
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+  return classifyGitHubError(raw) === 'uncertain_write'
+}
+
+export function isRetryableUserError(raw: string | null | undefined): boolean {
+  return classifyGitHubError(raw) !== 'uncertain_write'
+}
 
 const IPC_ERROR_PREFIX_RE = /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i
 
@@ -22,6 +55,10 @@ export function classifyGitHubError(raw: string | null | undefined): GitHubError
   if (!raw || typeof raw !== 'string') return 'unknown'
   const cleaned = stripIpcErrorPrefix(raw)
   if (!cleaned) return 'unknown'
+
+  if (/\[RAIL_UNCERTAIN_WRITE\]/i.test(cleaned)) {
+    return 'uncertain_write'
+  }
 
   if (
     /workflow['"]?\s+scope/i.test(cleaned) ||

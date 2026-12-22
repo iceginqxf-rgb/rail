@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { UncertainGitHubWriteError, isUncertainWriteError } from '../shared/error-messages'
 import type { ProjectWorkflowSyncStatus } from '../shared/types'
 import { GH_EXEC_ENV } from './gh-auth'
 
@@ -178,12 +179,23 @@ export interface WorkflowSyncRequestDeps {
   fetchImpl?: typeof fetch
   retryDelaysMs?: number[]
   timeoutMs?: number
+  setSecretImpl?: (
+    authToken: string,
+    repoNameWithOwner: string,
+    secretName: string,
+    secretValue: string
+  ) => Promise<void>
 }
 
 interface GithubRestResponse {
   status: number
   json: Record<string, unknown> | null
   rateLimited: boolean
+}
+
+export function isRestReadMethod(method?: string): boolean {
+  const m = (method ?? 'GET').trim().toUpperCase()
+  return m === 'GET' || m === 'HEAD' || m === 'OPTIONS'
 }
 
 function isRetryableRestStatus(status: number): boolean {
@@ -199,7 +211,9 @@ export async function githubRest(
   const fetchImpl = deps?.fetchImpl ?? fetch
   const retryDelays = deps?.retryDelaysMs ?? DEFAULT_REST_RETRY_DELAYS_MS
   const timeoutMs = deps?.timeoutMs ?? DEFAULT_REST_TIMEOUT_MS
-  const maxAttempts = retryDelays.length + 1
+  const method = (init?.method ?? 'GET').trim().toUpperCase()
+  const isWrite = !isRestReadMethod(method)
+  const maxAttempts = isWrite ? 1 : retryDelays.length + 1
   let lastError: unknown = null
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -218,10 +232,19 @@ export async function githubRest(
         }
       })
 
-      if (isRetryableRestStatus(res.status) && attempt + 1 < maxAttempts) {
-        await res.text().catch(() => '')
-        await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 400))
-        continue
+      if (isRetryableRestStatus(res.status)) {
+        if (!isWrite && attempt + 1 < maxAttempts) {
+          await res.text().catch(() => '')
+          await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 400))
+          continue
+        }
+        if (isWrite) {
+          await res.text().catch(() => '')
+          throw new UncertainGitHubWriteError(
+            'rest_write',
+            `HTTP ${res.status} on ${method} ${path}`
+          )
+        }
       }
 
       const text = await res.text()
@@ -239,6 +262,16 @@ export async function githubRest(
       return { status: res.status, json, rateLimited }
     } catch (err) {
       lastError = err
+      if (err instanceof UncertainGitHubWriteError) {
+        throw err
+      }
+      if (isWrite) {
+        throw new UncertainGitHubWriteError(
+          'rest_write',
+          err instanceof Error ? err.message : String(err),
+          err
+        )
+      }
       if (attempt + 1 < maxAttempts) {
         await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 400))
         continue
@@ -269,29 +302,76 @@ function assertCheckResponseOk(res: GithubRestResponse): void {
   throw new Error(`HTTP ${res.status}: ${String(res.json?.message ?? 'Request failed')}`)
 }
 
+async function verifyRepoVariableValue(
+  token: string,
+  repoNameWithOwner: string,
+  name: string,
+  expectedValue: string,
+  deps?: WorkflowSyncRequestDeps
+): Promise<boolean> {
+  try {
+    const verify = await githubRest(
+      token,
+      `/repos/${repoNameWithOwner}/actions/variables/${encodeURIComponent(name)}`,
+      undefined,
+      deps
+    )
+    return verify.status === 200 && String(verify.json?.value ?? '') === expectedValue
+  } catch {
+    return false
+  }
+}
+
 async function upsertRepoVariable(
   token: string,
   repoNameWithOwner: string,
   name: string,
-  value: string
+  value: string,
+  deps?: WorkflowSyncRequestDeps
 ): Promise<void> {
-  const patchRes = await githubRest(
-    token,
-    `/repos/${repoNameWithOwner}/actions/variables/${encodeURIComponent(name)}`,
-    {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, value })
+  let patchRes: GithubRestResponse
+  try {
+    patchRes = await githubRest(
+      token,
+      `/repos/${repoNameWithOwner}/actions/variables/${encodeURIComponent(name)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, value })
+      },
+      deps
+    )
+  } catch (err) {
+    if (isUncertainWriteError(err)) {
+      if (await verifyRepoVariableValue(token, repoNameWithOwner, name, value, deps)) {
+        return
+      }
     }
-  )
+    throw err
+  }
   if (patchRes.status >= 200 && patchRes.status < 300) return
 
   if (patchRes.status === 404) {
-    const postRes = await githubRest(token, `/repos/${repoNameWithOwner}/actions/variables`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, value })
-    })
+    let postRes: GithubRestResponse
+    try {
+      postRes = await githubRest(
+        token,
+        `/repos/${repoNameWithOwner}/actions/variables`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, value })
+        },
+        deps
+      )
+    } catch (err) {
+      if (isUncertainWriteError(err)) {
+        if (await verifyRepoVariableValue(token, repoNameWithOwner, name, value, deps)) {
+          return
+        }
+      }
+      throw err
+    }
     if (postRes.status >= 200 && postRes.status < 300) return
     throw new Error(
       `Failed to set repository variable ${name} (HTTP ${postRes.status}): ${String(postRes.json?.message ?? '')}`
@@ -420,23 +500,35 @@ export async function checkRepoWorkflowSync(
   }
 }
 
-export async function setupRepoWorkflowSync(input: {
-  token: string
-  repoNameWithOwner: string
-  projectNumber: number
-  projectOwner: string
-  customSecretToken?: string
-}): Promise<ProjectWorkflowSyncStatus> {
+export async function setupRepoWorkflowSync(
+  input: {
+    token: string
+    repoNameWithOwner: string
+    projectNumber: number
+    projectOwner: string
+    customSecretToken?: string
+  },
+  deps?: WorkflowSyncRequestDeps
+): Promise<ProjectWorkflowSyncStatus> {
   const { token, repoNameWithOwner, projectNumber, projectOwner, customSecretToken } = input
   const secretValue = (customSecretToken ?? '').trim() || token
+  const setSecret = deps?.setSecretImpl ?? setRepoSecretWithGh
 
-  await upsertRepoVariable(token, repoNameWithOwner, 'RAIL_PROJECT_NUMBER', String(projectNumber))
-  await upsertRepoVariable(token, repoNameWithOwner, 'RAIL_PROJECT_OWNER', projectOwner)
-  await setRepoSecretWithGh(token, repoNameWithOwner, 'PROJECT_TOKEN', secretValue)
+  await upsertRepoVariable(
+    token,
+    repoNameWithOwner,
+    'RAIL_PROJECT_NUMBER',
+    String(projectNumber),
+    deps
+  )
+  await upsertRepoVariable(token, repoNameWithOwner, 'RAIL_PROJECT_OWNER', projectOwner, deps)
+  await setSecret(token, repoNameWithOwner, 'PROJECT_TOKEN', secretValue)
 
   const existing = await githubRest(
     token,
-    `/repos/${repoNameWithOwner}/contents/${RAIL_PROJECT_SYNC_WORKFLOW_PATH}`
+    `/repos/${repoNameWithOwner}/contents/${RAIL_PROJECT_SYNC_WORKFLOW_PATH}`,
+    undefined,
+    deps
   )
   let sha: string | undefined
   let alreadyUpToDate = false
@@ -458,15 +550,45 @@ export async function setupRepoWorkflowSync(input: {
     }
     if (sha) putBody.sha = sha
 
-    const putRes = await githubRest(
-      token,
-      `/repos/${repoNameWithOwner}/contents/${RAIL_PROJECT_SYNC_WORKFLOW_PATH}`,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(putBody)
+    let putRes: GithubRestResponse | null = null
+    try {
+      putRes = await githubRest(
+        token,
+        `/repos/${repoNameWithOwner}/contents/${RAIL_PROJECT_SYNC_WORKFLOW_PATH}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(putBody)
+        },
+        deps
+      )
+    } catch (err) {
+      if (isUncertainWriteError(err)) {
+        try {
+          const verify = await githubRest(
+            token,
+            `/repos/${repoNameWithOwner}/contents/${RAIL_PROJECT_SYNC_WORKFLOW_PATH}`,
+            undefined,
+            deps
+          )
+          if (verify.status === 200 && typeof verify.json?.content === 'string') {
+            const decoded = Buffer.from(verify.json.content.replace(/\n/g, ''), 'base64').toString(
+              'utf8'
+            )
+            if (
+              normalizeWorkflowContent(decoded) ===
+              normalizeWorkflowContent(RAIL_PROJECT_SYNC_WORKFLOW_YAML)
+            ) {
+              putRes = verify
+            }
+          }
+        } catch {
+          // Fall through to rethrow original uncertain write error
+        }
       }
-    )
+      if (!putRes) throw err
+    }
+
     if (putRes.status < 200 || putRes.status >= 300) {
       const msg = String(putRes.json?.message ?? '')
       if (putRes.status === 404 || putRes.status === 422 || /workflow/i.test(msg)) {
@@ -478,5 +600,5 @@ export async function setupRepoWorkflowSync(input: {
     }
   }
 
-  return await checkRepoWorkflowSync(token, repoNameWithOwner, projectNumber, projectOwner)
+  return await checkRepoWorkflowSync(token, repoNameWithOwner, projectNumber, projectOwner, deps)
 }

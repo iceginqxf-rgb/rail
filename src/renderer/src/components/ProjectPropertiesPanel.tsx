@@ -26,7 +26,7 @@ import type {
   RailProject,
   RepoSummary
 } from '../../../shared/types'
-import { resolveUserErrorMessageKey, useI18n } from '../i18n'
+import { isRetryableUserError, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import {
   formatShortDate,
@@ -504,24 +504,26 @@ export function ProjectPropertiesPanel({
                     <span className="break-words">
                       {t(resolveUserErrorMessageKey(wfError.raw, wfError.context))}
                     </span>
-                    <button
-                      type="button"
-                      disabled={Boolean(wfBusy)}
-                      onClick={() => {
-                        if (wfError.context === 'workflow_setup') {
-                          void handleSetupWorkflow(customPat)
-                        } else {
-                          void checkProjectWorkflowSync(project.id, {
-                            expectedRepo: project.defaultRepoNameWithOwner,
-                            force: true
-                          })
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-current/25 hover:bg-amber-500/10 font-medium shrink-0 disabled:opacity-45 transition-colors"
-                    >
-                      <RefreshCw className={`w-2.5 h-2.5 ${wfBusy ? 'animate-spin' : ''}`} />
-                      <span>{t('common.retry')}</span>
-                    </button>
+                    {isRetryableUserError(wfError.raw) && (
+                      <button
+                        type="button"
+                        disabled={Boolean(wfBusy)}
+                        onClick={() => {
+                          if (wfError.context === 'workflow_setup') {
+                            void handleSetupWorkflow(customPat)
+                          } else {
+                            void checkProjectWorkflowSync(project.id, {
+                              expectedRepo: project.defaultRepoNameWithOwner,
+                              force: true
+                            })
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-current/25 hover:bg-amber-500/10 font-medium shrink-0 disabled:opacity-45 transition-colors"
+                      >
+                        <RefreshCw className={`w-2.5 h-2.5 ${wfBusy ? 'animate-spin' : ''}`} />
+                        <span>{t('common.retry')}</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

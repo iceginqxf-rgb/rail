@@ -98,6 +98,14 @@ export function Sidebar({
               {syncStatus.pendingOutbox}
             </span>
           )}
+          {syncStatus.uncertainOutbox > 0 && (
+            <span
+              className="text-[length:var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400 font-medium tabular-nums"
+              title={t('sidebar.uncertainOutboxTooltip', { count: syncStatus.uncertainOutbox })}
+            >
+              ! {syncStatus.uncertainOutbox}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1">

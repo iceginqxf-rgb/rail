@@ -12,6 +12,7 @@ export const MESSAGES = {
   'common.sync': { zh: '同步', en: 'Sync' },
   'common.syncing': { zh: '同步中', en: 'Syncing' },
   'common.pendingSync': { zh: '待同步', en: 'Pending sync' },
+  'common.syncUnconfirmed': { zh: '结果未确认', en: 'Unconfirmed' },
   'common.noPriority': { zh: '无优先级', en: 'No priority' },
   'common.unassigned': { zh: '未分配', en: 'Unassigned' },
   'common.noLabel': { zh: '无标签', en: 'No label' },
@@ -53,6 +54,10 @@ export const MESSAGES = {
   'sidebar.searchTooltip': { zh: '全局搜索与命令 (⌘K)', en: 'Search & commands (⌘K)' },
   'sidebar.newIssueTooltip': { zh: '新建任务 (C)', en: 'New Issue (C)' },
   'sidebar.pendingSyncTooltip': { zh: '待推送到 GitHub', en: 'Pending push to GitHub' },
+  'sidebar.uncertainOutboxTooltip': {
+    zh: '有 {count} 条写入结果未确认，请先检查 GitHub（已暂停自动重发）',
+    en: '{count} submission outcome(s) unconfirmed — check GitHub first (auto-replay paused)'
+  },
   'sidebar.pinOnTop': { zh: '置顶悬浮在宿主窗口旁', en: 'Pin window above others' },
   'sidebar.unpinOnTop': { zh: '取消置顶悬浮', en: 'Unpin window' },
   'sidebar.toggleCompact': {
@@ -1038,6 +1043,10 @@ export const MESSAGES = {
   'error.sync.unknown': {
     zh: '同步暂时受阻，请稍后重试',
     en: 'Sync ran into an issue. Please try again shortly.'
+  },
+  'error.uncertainWrite': {
+    zh: '提交结果未确认，请先检查 GitHub',
+    en: 'Submission outcome unconfirmed. Please check GitHub first.'
   }
 } as const
 

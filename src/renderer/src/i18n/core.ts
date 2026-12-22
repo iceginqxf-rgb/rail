@@ -1,5 +1,6 @@
 import {
   classifyGitHubError,
+  isRetryableUserError,
   type GitHubErrorCategory,
   type UserErrorContext
 } from '../../../shared/error-messages'
@@ -69,6 +70,7 @@ const ERROR_KEY_BY_CONTEXT: Record<
     default: 'error.wfCheck.unknown'
   },
   workflow_setup: {
+    uncertain_write: 'error.uncertainWrite',
     network: 'error.wfSetup.network',
     workflow_scope: 'error.wfSetup.workflowScope',
     gh_cli: 'error.wfSetup.ghCli',
@@ -79,6 +81,16 @@ const ERROR_KEY_BY_CONTEXT: Record<
     default: 'error.wfSetup.unknown'
   },
   account_sync: {
+    uncertain_write: 'error.uncertainWrite',
+    network: 'error.sync.network',
+    rate_limit: 'error.sync.rateLimit',
+    auth_expired: 'error.sync.auth',
+    permission: 'error.sync.permission',
+    server: 'error.sync.server',
+    default: 'error.sync.unknown'
+  },
+  mutation: {
+    uncertain_write: 'error.uncertainWrite',
     network: 'error.sync.network',
     rate_limit: 'error.sync.rateLimit',
     auth_expired: 'error.sync.auth',
@@ -97,4 +109,4 @@ export function resolveUserErrorMessageKey(
   return map[category] ?? map.default
 }
 
-export { MESSAGES, type MessageKey }
+export { isRetryableUserError, MESSAGES, type MessageKey }

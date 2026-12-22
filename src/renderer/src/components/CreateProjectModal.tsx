@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
-import { useI18n } from '../i18n'
+import { resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
 export function CreateProjectModal(): React.ReactElement | null {
@@ -224,8 +224,8 @@ export function CreateProjectModal(): React.ReactElement | null {
           </div>
 
           {error && (
-            <div className="p-2 rounded bg-red-500/15 border border-red-500/30 text-[length:var(--fs-xs)] text-red-500">
-              {error}
+            <div className="p-2 rounded bg-amber-500/12 border border-amber-500/25 text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+              {t(resolveUserErrorMessageKey(error, 'mutation'))}
             </div>
           )}
 

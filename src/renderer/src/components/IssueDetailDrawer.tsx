@@ -651,10 +651,19 @@ export function IssueDetailDrawer({
             </span>
           )}
 
-          {issue.pendingSync && (
-            <span className="text-[length:var(--fs-xs)] px-1.5 py-0.5 rounded-full bg-amber-500/12 text-[#E5A00D] font-medium shrink-0">
-              {t('common.pendingSync')}
+          {issue.syncOutcome === 'uncertain' ? (
+            <span
+              className="text-[length:var(--fs-xs)] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium shrink-0"
+              title={t('error.uncertainWrite')}
+            >
+              {t('common.syncUnconfirmed')}
             </span>
+          ) : (
+            issue.pendingSync && (
+              <span className="text-[length:var(--fs-xs)] px-1.5 py-0.5 rounded-full bg-amber-500/12 text-[#E5A00D] font-medium shrink-0">
+                {t('common.pendingSync')}
+              </span>
+            )
           )}
 
           {issue.url && (
@@ -728,6 +737,11 @@ export function IssueDetailDrawer({
           >
             {/* Title + subtle Sub-issue of breadcrumb */}
             <div className="space-y-3">
+              {issue.syncOutcome === 'uncertain' && (
+                <div className="px-3 py-2 rounded-[8px] bg-amber-500/12 border border-amber-500/25 text-[length:var(--fs-meta)] text-amber-600 dark:text-amber-400">
+                  {t('error.uncertainWrite')}
+                </div>
+              )}
               {editingTitle ? (
                 <input
                   autoFocus

@@ -206,6 +206,8 @@ export const MESSAGES = {
     zh: '将带有子任务的父任务作为里程碑，在这里集中追踪阶段进度。',
     en: 'Add milestones to organize work within your project and track stage progress.'
   },
+  'properties.milestonesShowMore': { zh: '展开其余 {count} 个', en: 'Show {count} more' },
+  'properties.milestonesShowLess': { zh: '收起', en: 'Show less' },
   'properties.progress': { zh: '进度', en: 'Progress' },
   'properties.scope': { zh: '总数', en: 'Scope' },
   'properties.started': { zh: '进行中', en: 'Started' },

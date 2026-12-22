@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Box, Calendar, ExternalLink, FolderGit2, PenSquare, Plus, RefreshCw } from 'lucide-react'
-import { buildIssueTreeForProject } from '../../../shared/helpers'
+import { getProjectMilestones } from '../../../shared/helpers'
 import type { RailIssue, RailProject } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -44,13 +44,7 @@ export function ProjectOverview({
   const [editingDesc, setEditingDesc] = useState(false)
   const [draftDesc, setDraftDesc] = useState(currentDescription)
 
-  const milestones = useMemo(
-    () =>
-      buildIssueTreeForProject(issues).topLevel.filter(
-        (n) => n.progressTotal > 0 || n.children.length > 0
-      ),
-    [issues]
-  )
+  const milestones = useMemo(() => getProjectMilestones(issues), [issues])
 
   const saveDescription = () => {
     setProjectNote(project.id, draftDesc)

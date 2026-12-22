@@ -312,6 +312,7 @@ export interface RailIssue {
   blockedByJson?: string
   updatedAt: string
   pendingSync: boolean
+  syncOutcome?: 'synced' | 'pending' | 'uncertain'
 }
 
 export interface RailComment {
@@ -553,6 +554,7 @@ export interface SyncStatus {
   syncing: boolean
   lastSyncAt: string | null
   pendingOutbox: number
+  uncertainOutbox: number
   accountErrors: Record<string, string>
 }
 
@@ -593,6 +595,7 @@ export interface OutboxRecord {
   createdAt: string
   attempts: number
   lastError: string | null
+  state: 'pending' | 'uncertain'
 }
 
 export type SyncNavMode = 'all_active' | 'in_progress' | 'pull_requests' | 'project'

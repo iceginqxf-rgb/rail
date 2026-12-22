@@ -108,6 +108,10 @@ export class RailDatabase {
     if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
     }
+    const outboxColumns = this.queryAll<{ name: string }>('PRAGMA table_info(outbox)')
+    if (!outboxColumns.some((c) => c.name === 'state')) {
+      this.db.run("ALTER TABLE outbox ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
+    }
   }
 
   private createSchema(): void {
@@ -202,7 +206,8 @@ export class RailDatabase {
         payload_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT
+        last_error TEXT,
+        state TEXT NOT NULL DEFAULT 'pending'
       );
 
       CREATE TABLE IF NOT EXISTS settings (
@@ -807,34 +812,64 @@ export class RailDatabase {
       pending_sync: number
     }>('SELECT * FROM issues ORDER BY updated_at DESC, number DESC')
 
-    return rows.map((r) => ({
-      projectItemId: r.project_item_id,
-      issueId: r.issue_id,
-      projectId: r.project_id,
-      accountLogin: r.account_login,
-      repoId: r.repo_id,
-      repoNameWithOwner: r.repo_name,
-      number: Number(r.number),
-      title: r.title,
-      body: r.body,
-      url: r.url,
-      state: r.state,
-      stateReason: r.state_reason,
-      statusOptionId: r.status_option_id,
-      statusName: r.status_name,
-      priorityOptionId: r.priority_option_id,
-      priorityName: r.priority_name,
-      parentIssueId: r.parent_issue_id,
-      subIssuesTotal: Number(r.sub_issues_total) || 0,
-      subIssuesCompleted: Number(r.sub_issues_completed) || 0,
-      commentsCount: Number(r.comments_count) || 0,
-      labelsJson: r.labels_json,
-      assigneesJson: r.assignees_json,
-      agentSessionsJson: r.agent_sessions_json ?? '[]',
-      blockedByJson: r.blocked_by_json ?? '[]',
-      updatedAt: r.updated_at,
-      pendingSync: r.pending_sync === 1
-    }))
+    const uncertainRows = this.queryAll<{ payload_json: string }>(
+      "SELECT payload_json FROM outbox WHERE state = 'uncertain'"
+    )
+    const uncertainProjectItemIds = new Set<string>()
+    const uncertainIssueIds = new Set<string>()
+    for (const u of uncertainRows) {
+      try {
+        const payload = JSON.parse(u.payload_json) as Record<string, unknown>
+        if (typeof payload.tempProjectItemId === 'string') {
+          uncertainProjectItemIds.add(payload.tempProjectItemId)
+        }
+        if (typeof payload.projectItemId === 'string') {
+          uncertainProjectItemIds.add(payload.projectItemId)
+        }
+        if (typeof payload.tempIssueId === 'string') {
+          uncertainIssueIds.add(payload.tempIssueId)
+        }
+        if (typeof payload.issueId === 'string') {
+          uncertainIssueIds.add(payload.issueId)
+        }
+      } catch {
+        // ignore malformed outbox payload
+      }
+    }
+
+    return rows.map((r) => {
+      const isUncertain =
+        uncertainProjectItemIds.has(r.project_item_id) || uncertainIssueIds.has(r.issue_id)
+      return {
+        projectItemId: r.project_item_id,
+        issueId: r.issue_id,
+        projectId: r.project_id,
+        accountLogin: r.account_login,
+        repoId: r.repo_id,
+        repoNameWithOwner: r.repo_name,
+        number: Number(r.number),
+        title: r.title,
+        body: r.body,
+        url: r.url,
+        state: r.state,
+        stateReason: r.state_reason,
+        statusOptionId: r.status_option_id,
+        statusName: r.status_name,
+        priorityOptionId: r.priority_option_id,
+        priorityName: r.priority_name,
+        parentIssueId: r.parent_issue_id,
+        subIssuesTotal: Number(r.sub_issues_total) || 0,
+        subIssuesCompleted: Number(r.sub_issues_completed) || 0,
+        commentsCount: Number(r.comments_count) || 0,
+        labelsJson: r.labels_json,
+        assigneesJson: r.assignees_json,
+        agentSessionsJson: r.agent_sessions_json ?? '[]',
+        blockedByJson: r.blocked_by_json ?? '[]',
+        updatedAt: r.updated_at,
+        pendingSync: r.pending_sync === 1,
+        syncOutcome: isUncertain ? 'uncertain' : r.pending_sync === 1 ? 'pending' : 'synced'
+      }
+    })
   }
 
   optimisticUpdateIssueStatus(
@@ -1544,8 +1579,8 @@ export class RailDatabase {
     payload: Record<string, unknown>
   ): number {
     this.db.run(
-      `INSERT INTO outbox(account_login, op_type, payload_json, created_at, attempts, last_error)
-       VALUES(?, ?, ?, ?, 0, NULL)`,
+      `INSERT INTO outbox(account_login, op_type, payload_json, created_at, attempts, last_error, state)
+       VALUES(?, ?, ?, ?, 0, NULL, 'pending')`,
       [accountLogin, opType, JSON.stringify(payload), new Date().toISOString()]
     )
     const row = this.queryOne<{ id: number }>('SELECT last_insert_rowid() AS id')
@@ -1562,6 +1597,7 @@ export class RailDatabase {
       created_at: string
       attempts: number
       last_error: string | null
+      state: string
     }>('SELECT * FROM outbox ORDER BY id ASC')
 
     return rows.map((r) => ({
@@ -1571,7 +1607,32 @@ export class RailDatabase {
       payloadJson: r.payload_json,
       createdAt: r.created_at,
       attempts: Number(r.attempts),
-      lastError: r.last_error
+      lastError: r.last_error,
+      state: r.state === 'uncertain' ? 'uncertain' : 'pending'
+    }))
+  }
+
+  listPendingOutbox(): OutboxRecord[] {
+    const rows = this.queryAll<{
+      id: number
+      account_login: string
+      op_type: OutboxRecord['opType']
+      payload_json: string
+      created_at: string
+      attempts: number
+      last_error: string | null
+      state: string
+    }>("SELECT * FROM outbox WHERE state = 'pending' ORDER BY id ASC")
+
+    return rows.map((r) => ({
+      id: Number(r.id),
+      accountLogin: r.account_login,
+      opType: r.op_type,
+      payloadJson: r.payload_json,
+      createdAt: r.created_at,
+      attempts: Number(r.attempts),
+      lastError: r.last_error,
+      state: 'pending'
     }))
   }
 
@@ -1588,8 +1649,25 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
+  markOutboxUncertain(id: number, error: string): void {
+    this.db.run(
+      "UPDATE outbox SET state = 'uncertain', attempts = attempts + 1, last_error = ? WHERE id = ?",
+      [error, id]
+    )
+    this.schedulePersist()
+  }
+
   countOutbox(): number {
-    const row = this.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM outbox')
+    const row = this.queryOne<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM outbox WHERE state = 'pending'"
+    )
+    return Number(row?.cnt ?? 0)
+  }
+
+  countUncertainOutbox(): number {
+    const row = this.queryOne<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM outbox WHERE state = 'uncertain'"
+    )
     return Number(row?.cnt ?? 0)
   }
 
@@ -1617,6 +1695,7 @@ export class RailDatabase {
         syncing,
         lastSyncAt,
         pendingOutbox: this.countOutbox(),
+        uncertainOutbox: this.countUncertainOutbox(),
         accountErrors
       },
       settings: this.getAppSettings(resolvedTheme)

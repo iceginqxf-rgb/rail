@@ -15,7 +15,7 @@ import {
   Zap
 } from 'lucide-react'
 import { isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
-import { useI18n } from '../i18n'
+import { resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { RailLogo } from './RailLogo'
 
@@ -96,6 +96,14 @@ export function Sidebar({
               title={t('sidebar.pendingSyncTooltip')}
             >
               {syncStatus.pendingOutbox}
+            </span>
+          )}
+          {syncStatus.uncertainOutbox > 0 && (
+            <span
+              className="text-[length:var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400 font-medium tabular-nums"
+              title={t('sidebar.uncertainOutboxTooltip', { count: syncStatus.uncertainOutbox })}
+            >
+              ! {syncStatus.uncertainOutbox}
             </span>
           )}
         </div>
@@ -301,7 +309,7 @@ export function Sidebar({
                     {acc.syncError && (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"
-                        title={acc.syncError}
+                        title={t(resolveUserErrorMessageKey(acc.syncError, 'account_sync'))}
                       />
                     )}
                   </button>

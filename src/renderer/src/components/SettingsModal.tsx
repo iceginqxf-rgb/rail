@@ -29,7 +29,7 @@ import type {
   RailSkillStatus,
   ThemePreference
 } from '../../../shared/types'
-import { useI18n, type LanguagePreference } from '../i18n'
+import { resolveUserErrorMessageKey, useI18n, type LanguagePreference } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
 type SettingsTab = 'appearance' | 'accounts' | 'repos' | 'dispatch'
@@ -564,7 +564,9 @@ export function SettingsModal({
 
                         {acc.syncError && (
                           <div className="text-[length:var(--fs-xs)] text-red-500 bg-red-500/8 px-2.5 py-1.5 rounded-[6px]">
-                            {t('settings.syncErrorPrefix', { msg: acc.syncError })}
+                            {t('settings.syncErrorPrefix', {
+                              msg: t(resolveUserErrorMessageKey(acc.syncError, 'account_sync'))
+                            })}
                           </div>
                         )}
 

@@ -1,4 +1,5 @@
 import { extractAgentSessions } from '../shared/agent-sessions'
+import { isUncertainWriteError } from '../shared/error-messages'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
 import {
   computeRateLimitBackoffUntil,
@@ -70,6 +71,8 @@ export class RailSyncEngine {
   private activeContext: ActiveSyncContext = { activeNav: 'project', projectId: null }
   private lastRepoPrSyncedAt = new Map<string, number>()
   private rateLimitBackoffUntil = new Map<string, number>()
+  private outboxFlushPromise: Promise<void> | null = null
+  private outboxFlushQueued = false
   private listeners = new Set<SyncListener>()
 
   constructor(db: RailDatabase, getResolvedTheme: () => 'light' | 'dark' = () => 'dark') {
@@ -1186,7 +1189,27 @@ export class RailSyncEngine {
   }
 
   async flushOutbox(): Promise<void> {
-    const items = this.db.listOutbox()
+    if (this.outboxFlushPromise) {
+      this.outboxFlushQueued = true
+      await this.outboxFlushPromise
+      return
+    }
+    const run = (async () => {
+      do {
+        this.outboxFlushQueued = false
+        await this.flushPendingOutboxOnce()
+      } while (this.outboxFlushQueued)
+    })()
+    this.outboxFlushPromise = run
+    try {
+      await run
+    } finally {
+      this.outboxFlushPromise = null
+    }
+  }
+
+  private async flushPendingOutboxOnce(): Promise<void> {
+    const items = this.db.listPendingOutbox()
     for (const op of items) {
       try {
         const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
@@ -1267,7 +1290,9 @@ export class RailSyncEngine {
               statusFieldId: (payload.statusFieldId as string | null) ?? null,
               statusOptionId: (payload.statusOptionId as string | null) ?? null,
               priorityFieldId: (payload.priorityFieldId as string | null) ?? null,
-              priorityOptionId: (payload.priorityOptionId as string | null) ?? null
+              priorityOptionId: (payload.priorityOptionId as string | null) ?? null,
+              expectedAuthorLogin: op.accountLogin,
+              createdAfterIso: op.createdAt
             })
             const now = new Date().toISOString()
             const statusName = (payload.statusName as string) || 'Todo'
@@ -1309,13 +1334,21 @@ export class RailSyncEngine {
             if (issueId.startsWith('temp-')) {
               throw new Error('Waiting for issue creation to sync')
             }
-            const real = await addIssueComment(token, issueId, payload.body as string)
+            const real = await addIssueComment(token, issueId, payload.body as string, {
+              expectedAuthorLogin: op.accountLogin,
+              createdAfterIso: op.createdAt
+            })
             this.db.finalizeCreatedComment(payload.tempId as string, real)
           }
         })
         this.db.removeOutbox(op.id)
       } catch (err) {
-        this.db.markOutboxFailed(op.id, err instanceof Error ? err.message : String(err))
+        const msg = err instanceof Error ? err.message : String(err)
+        if (isUncertainWriteError(err)) {
+          this.db.markOutboxUncertain(op.id, msg)
+        } else {
+          this.db.markOutboxFailed(op.id, msg)
+        }
       }
     }
   }

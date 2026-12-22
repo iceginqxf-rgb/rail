@@ -4,6 +4,7 @@ import {
   extractCommentAgentSessions,
   type CommitAttributionSignal
 } from '../shared/agent-sessions'
+import { UncertainGitHubWriteError, isUncertainWriteError } from '../shared/error-messages'
 import { isRateLimitMessage } from '../shared/sync-policy'
 import type {
   AgentSession,
@@ -45,18 +46,49 @@ export class GitHubGraphQLError extends Error {
   }
 }
 
-async function graphqlRequest<T>(
+const GRAPHQL_RETRY_DELAYS_MS = [400, 1000]
+const GRAPHQL_TIMEOUT_MS = 20_000
+
+export interface GraphQLRequestDeps {
+  fetchImpl?: typeof fetch
+  retryDelaysMs?: number[]
+  timeoutMs?: number
+}
+
+export function isGraphQLMutation(document: string): boolean {
+  const withoutComments = document.replace(/#[^\n]*/g, '')
+  const trimmed = withoutComments.trim()
+  if (!trimmed) return true
+  if (/^mutation(?:\s|\(|$)/.test(trimmed)) return true
+  if (/^subscription(?:\s|\(|$)/.test(trimmed)) return true
+  if (/^query(?:\s|\(|$)|^\{/.test(trimmed)) {
+    const withoutStrings = trimmed.replace(/"(?:\\.|[^"\\])*"/g, '""')
+    return /(?:^|[\s}])mutation(?:\s|\(|$)/.test(withoutStrings)
+  }
+  return true
+}
+
+export async function graphqlRequest<T>(
   token: string,
   query: string,
   variables: Record<string, unknown> = {},
-  maxAttempts = 2
+  maxAttempts = 3,
+  deps?: GraphQLRequestDeps
 ): Promise<T> {
+  const fetchImpl = deps?.fetchImpl ?? fetch
+  const retryDelays = deps?.retryDelaysMs ?? GRAPHQL_RETRY_DELAYS_MS
+  const timeoutMs = deps?.timeoutMs ?? GRAPHQL_TIMEOUT_MS
+  const isWrite = isGraphQLMutation(query)
+  const effectiveMaxAttempts = isWrite ? 1 : Math.max(1, maxAttempts)
   let lastError: unknown = null
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+  for (let attempt = 0; attempt < effectiveMaxAttempts; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
-      const res = await fetch(GITHUB_GRAPHQL_URL, {
+      const res = await fetchImpl(GITHUB_GRAPHQL_URL, {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           Authorization: `bearer ${token}`,
           'Content-Type': 'application/json',
@@ -73,9 +105,25 @@ async function graphqlRequest<T>(
       const quotaExhausted = res.headers.get('x-ratelimit-remaining') === '0'
 
       if (!res.ok) {
-        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 600))
-          continue
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          const text = await res.text().catch(() => '')
+          if (!isWrite && attempt + 1 < effectiveMaxAttempts) {
+            await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 600))
+            continue
+          }
+          if (isWrite) {
+            throw new UncertainGitHubWriteError(
+              'graphql_mutation',
+              `GitHub API HTTP ${res.status}: ${text}`
+            )
+          }
+          const isRateLimit =
+            quotaExhausted || Boolean(retryAfterHeader) || isRateLimitMessage(text, res.status)
+          throw new GitHubGraphQLError(`GitHub API HTTP ${res.status}: ${text}`, res.status, {
+            isRateLimit,
+            rateLimitResetAt,
+            retryAfterHeader
+          })
         }
         const text = await res.text().catch(() => '')
         const isRateLimit =
@@ -107,22 +155,35 @@ async function graphqlRequest<T>(
       }
 
       if (!json.data) {
+        if (isWrite) {
+          throw new UncertainGitHubWriteError(
+            'graphql_mutation',
+            'GitHub GraphQL returned empty data'
+          )
+        }
         throw new GitHubGraphQLError('GitHub GraphQL returned empty data', res.status)
       }
 
       return json.data
     } catch (err) {
       lastError = err
-      const msg = err instanceof Error ? err.message : String(err)
-      const isTransient =
-        attempt + 1 < maxAttempts &&
-        !(err instanceof GitHubGraphQLError) &&
-        (/ECONNRESET|ETIMEDOUT|fetch failed|network|socket/i.test(msg) || true)
-      if (isTransient) {
-        await new Promise((r) => setTimeout(r, 600))
+      if (err instanceof UncertainGitHubWriteError || err instanceof GitHubGraphQLError) {
+        throw err
+      }
+      if (isWrite) {
+        throw new UncertainGitHubWriteError(
+          'graphql_mutation',
+          err instanceof Error ? err.message : String(err),
+          err
+        )
+      }
+      if (attempt + 1 < effectiveMaxAttempts) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 600))
         continue
       }
       throw err
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -1393,6 +1454,15 @@ export async function createPrivateRepository(
   }
 }
 
+interface CreatedIssueNode {
+  id: string
+  number: number
+  url: string
+  projectItems: {
+    nodes: Array<{ id: string; project: { id: string } } | null>
+  }
+}
+
 export async function createIssueInProject(
   token: string,
   input: {
@@ -1405,79 +1475,219 @@ export async function createIssueInProject(
     statusOptionId?: string | null
     priorityFieldId?: string | null
     priorityOptionId?: string | null
-  }
+    expectedAuthorLogin?: string
+    createdAfterIso?: string
+  },
+  deps?: GraphQLRequestDeps
 ): Promise<{
   issueId: string
   projectItemId: string
   number: number
   url: string
 }> {
-  const created = await graphqlRequest<{
-    createIssue: {
-      issue: {
-        id: string
-        number: number
-        url: string
-        projectItems: {
-          nodes: Array<{ id: string; project: { id: string } } | null>
-        }
+  const attemptStartedIso = input.createdAfterIso ?? new Date().toISOString()
+  const attemptStartedMs = Date.parse(attemptStartedIso)
+  const expectedBody = input.body ?? ''
+
+  let issue: CreatedIssueNode
+  try {
+    const created = await graphqlRequest<{
+      createIssue: {
+        issue: CreatedIssueNode
       }
-    }
-  }>(
-    token,
-    `mutation(
-      $repositoryId: ID!,
-      $title: String!,
-      $body: String,
-      $parentIssueId: ID,
-      $projectV2Ids: [ID!]
-    ) {
-      createIssue(input: {
-        repositoryId: $repositoryId,
-        title: $title,
-        body: $body,
-        parentIssueId: $parentIssueId,
-        projectV2Ids: $projectV2Ids
-      }) {
-        issue {
-          id
-          number
-          url
-          projectItems(first: 10) {
-            nodes {
-              id
-              project { id }
+    }>(
+      token,
+      `mutation(
+        $repositoryId: ID!,
+        $title: String!,
+        $body: String,
+        $parentIssueId: ID,
+        $projectV2Ids: [ID!]
+      ) {
+        createIssue(input: {
+          repositoryId: $repositoryId,
+          title: $title,
+          body: $body,
+          parentIssueId: $parentIssueId,
+          projectV2Ids: $projectV2Ids
+        }) {
+          issue {
+            id
+            number
+            url
+            projectItems(first: 10) {
+              nodes {
+                id
+                project { id }
+              }
             }
           }
         }
-      }
-    }`,
-    {
-      repositoryId: input.repositoryId,
-      title: input.title,
-      body: input.body ?? '',
-      parentIssueId: input.parentIssueId || null,
-      projectV2Ids: [input.projectId]
+      }`,
+      {
+        repositoryId: input.repositoryId,
+        title: input.title,
+        body: expectedBody,
+        parentIssueId: input.parentIssueId || null,
+        projectV2Ids: [input.projectId]
+      },
+      1,
+      deps
+    )
+    issue = created.createIssue.issue
+  } catch (err) {
+    if (!isUncertainWriteError(err)) {
+      throw err
     }
-  )
 
-  const issue = created.createIssue.issue
+    let confirmed: CreatedIssueNode | null = null
+    try {
+      const readBack = await graphqlRequest<{
+        node?: {
+          issues?: {
+            nodes?: Array<{
+              id: string
+              number: number
+              url: string
+              title: string
+              body?: string | null
+              createdAt: string
+              author?: { login: string } | null
+              parent?: { id: string } | null
+              projectItems?: {
+                nodes?: Array<{ id: string; project: { id: string } } | null>
+              } | null
+            } | null>
+          } | null
+        } | null
+      }>(
+        token,
+        `query($repositoryId: ID!) {
+          node(id: $repositoryId) {
+            ... on Repository {
+              issues(last: 10, orderBy: { field: CREATED_AT, direction: DESC }) {
+                nodes {
+                  id
+                  number
+                  url
+                  title
+                  body
+                  createdAt
+                  author { login }
+                  parent { id }
+                  projectItems(first: 10) {
+                    nodes {
+                      id
+                      project { id }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }`,
+        { repositoryId: input.repositoryId },
+        3,
+        deps
+      )
+
+      const nodes = readBack.node?.issues?.nodes ?? []
+      const matches = nodes.filter((n) => {
+        if (!n) return false
+        if (n.title !== input.title) return false
+        if ((n.body ?? '') !== expectedBody) return false
+        const parentMatches = input.parentIssueId
+          ? n.parent?.id === input.parentIssueId
+          : !n.parent?.id
+        if (!parentMatches) return false
+        if (input.expectedAuthorLogin && n.author?.login) {
+          if (n.author.login.toLowerCase() !== input.expectedAuthorLogin.toLowerCase()) {
+            return false
+          }
+        }
+        const createdMs = Date.parse(n.createdAt)
+        if (!Number.isFinite(createdMs) || !Number.isFinite(attemptStartedMs)) return false
+        return createdMs >= attemptStartedMs - 60_000
+      })
+
+      if (matches.length === 1 && matches[0]) {
+        const match = matches[0]
+        confirmed = {
+          id: match.id,
+          number: match.number,
+          url: match.url,
+          projectItems: { nodes: match.projectItems?.nodes ?? [] }
+        }
+      }
+    } catch {
+      // Read-back failed; fall through to rethrow original uncertain error
+    }
+
+    if (!confirmed) {
+      throw err
+    }
+    issue = confirmed
+  }
+
   let projectItemId =
     issue.projectItems.nodes.find((n) => n && n.project.id === input.projectId)?.id ?? ''
 
   if (!projectItemId) {
-    const added = await graphqlRequest<{
-      addProjectV2ItemById: { item: { id: string } }
-    }>(
-      token,
-      `mutation($projectId: ID!, $contentId: ID!) {
-        addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
-          item { id }
-        }
-      }`,
-      { projectId: input.projectId, contentId: issue.id }
-    )
-    projectItemId = added.addProjectV2ItemById.item.id
+    try {
+      const added = await graphqlRequest<{
+        addProjectV2ItemById: { item: { id: string } }
+      }>(
+        token,
+        `mutation($projectId: ID!, $contentId: ID!) {
+          addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
+            item { id }
+          }
+        }`,
+        { projectId: input.projectId, contentId: issue.id },
+        1,
+        deps
+      )
+      projectItemId = added.addProjectV2ItemById.item.id
+    } catch (err) {
+      if (!isUncertainWriteError(err)) {
+        throw err
+      }
+      try {
+        const itemReadBack = await graphqlRequest<{
+          node?: {
+            projectItems?: {
+              nodes?: Array<{ id: string; project: { id: string } } | null>
+            } | null
+          } | null
+        }>(
+          token,
+          `query($issueId: ID!) {
+            node(id: $issueId) {
+              ... on Issue {
+                projectItems(first: 10) {
+                  nodes {
+                    id
+                    project { id }
+                  }
+                }
+              }
+            }
+          }`,
+          { issueId: issue.id },
+          3,
+          deps
+        )
+        projectItemId =
+          itemReadBack.node?.projectItems?.nodes?.find(
+            (n) => n && n.project.id === input.projectId
+          )?.id ?? ''
+      } catch {
+        // Fall through to rethrow original uncertain error
+      }
+      if (!projectItemId) {
+        throw err
+      }
+    }
   }
 
   if (input.statusFieldId && input.statusOptionId) {
@@ -1486,7 +1696,8 @@ export async function createIssueInProject(
       input.projectId,
       projectItemId,
       input.statusFieldId,
-      input.statusOptionId
+      input.statusOptionId,
+      deps
     )
   }
 
@@ -1496,7 +1707,8 @@ export async function createIssueInProject(
       input.projectId,
       projectItemId,
       input.priorityFieldId,
-      input.priorityOptionId
+      input.priorityOptionId,
+      deps
     )
   }
 
@@ -1513,7 +1725,8 @@ export async function updateProjectItemSingleSelect(
   projectId: string,
   itemId: string,
   fieldId: string,
-  optionId: string | null
+  optionId: string | null,
+  deps?: GraphQLRequestDeps
 ): Promise<void> {
   if (optionId) {
     await graphqlRequest(
@@ -1528,7 +1741,9 @@ export async function updateProjectItemSingleSelect(
           projectV2Item { id }
         }
       }`,
-      { projectId, itemId, fieldId, optionId }
+      { projectId, itemId, fieldId, optionId },
+      1,
+      deps
     )
   } else {
     await graphqlRequest(
@@ -1542,7 +1757,9 @@ export async function updateProjectItemSingleSelect(
           projectV2Item { id }
         }
       }`,
-      { projectId, itemId, fieldId }
+      { projectId, itemId, fieldId },
+      1,
+      deps
     )
   }
 }
@@ -1623,47 +1840,126 @@ export async function setIssueState(
   }
 }
 
+interface CommentNode {
+  id: string
+  body: string
+  url: string
+  createdAt: string
+  updatedAt: string
+  author?: { login: string; avatarUrl: string } | null
+}
+
 export async function addIssueComment(
   token: string,
   subjectId: string,
-  body: string
+  body: string,
+  opts?: {
+    expectedAuthorLogin?: string
+    createdAfterIso?: string
+    deps?: GraphQLRequestDeps
+  }
 ): Promise<RailComment> {
-  const data = await graphqlRequest<{
-    addComment: {
-      commentEdge: {
-        node: {
-          id: string
-          body: string
-          url: string
-          createdAt: string
-          updatedAt: string
-          author?: { login: string; avatarUrl: string } | null
+  const attemptStartedIso = opts?.createdAfterIso ?? new Date().toISOString()
+  const attemptStartedMs = Date.parse(attemptStartedIso)
+
+  let node: CommentNode
+  try {
+    const data = await graphqlRequest<{
+      addComment: {
+        commentEdge: {
+          node: CommentNode
         }
       }
-    }
-  }>(
-    token,
-    `mutation($subjectId: ID!, $body: String!) {
-      addComment(input: { subjectId: $subjectId, body: $body }) {
-        commentEdge {
-          node {
-            id
-            body
-            url
-            createdAt
-            updatedAt
-            author {
-              login
-              avatarUrl
+    }>(
+      token,
+      `mutation($subjectId: ID!, $body: String!) {
+        addComment(input: { subjectId: $subjectId, body: $body }) {
+          commentEdge {
+            node {
+              id
+              body
+              url
+              createdAt
+              updatedAt
+              author {
+                login
+                avatarUrl
+              }
             }
           }
         }
-      }
-    }`,
-    { subjectId, body }
-  )
+      }`,
+      { subjectId, body },
+      1,
+      opts?.deps
+    )
+    node = data.addComment.commentEdge.node
+  } catch (err) {
+    if (!isUncertainWriteError(err)) {
+      throw err
+    }
 
-  const node = data.addComment.commentEdge.node
+    let confirmed: CommentNode | null = null
+    try {
+      const readBack = await graphqlRequest<{
+        node?: {
+          comments?: {
+            nodes?: Array<CommentNode | null>
+          } | null
+        } | null
+      }>(
+        token,
+        `query($subjectId: ID!) {
+          node(id: $subjectId) {
+            ... on Issue {
+              comments(last: 10) {
+                nodes {
+                  id
+                  body
+                  url
+                  createdAt
+                  updatedAt
+                  author {
+                    login
+                    avatarUrl
+                  }
+                }
+              }
+            }
+          }
+        }`,
+        { subjectId },
+        3,
+        opts?.deps
+      )
+
+      const nodes = readBack.node?.comments?.nodes ?? []
+      const matches = nodes.filter((c) => {
+        if (!c) return false
+        if (c.body !== body) return false
+        if (opts?.expectedAuthorLogin && c.author?.login) {
+          if (c.author.login.toLowerCase() !== opts.expectedAuthorLogin.toLowerCase()) {
+            return false
+          }
+        }
+        const createdMs = Date.parse(c.createdAt)
+        if (!Number.isFinite(createdMs) || !Number.isFinite(attemptStartedMs)) return false
+        return createdMs >= attemptStartedMs - 60_000
+      })
+
+      if (matches.length === 1 && matches[0]) {
+        confirmed = matches[0]
+      }
+    } catch {
+      // Read-back failed; fall through to rethrow original uncertain error
+    }
+
+    if (!confirmed) {
+      throw err
+    }
+    node = confirmed
+  }
+
   return {
     id: node.id,
     issueId: subjectId,

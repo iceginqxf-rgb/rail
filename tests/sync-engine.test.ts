@@ -3,20 +3,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
-import { fetchProjectItems } from '../src/main/github-graphql'
+import { readBoard } from '../src/main/board-read'
 import { RailSyncEngine } from '../src/main/sync-engine'
 import {
   FOCUS_SYNC_COOLDOWN_MS,
+  FULL_BOARD_READ_INTERVAL_MS,
   MANUAL_REFRESH_COOLDOWN_MS,
   OVERVIEW_SYNC_COOLDOWN_MS,
   PROJECT_SELECT_COOLDOWN_MS
 } from '../src/shared/sync-policy'
-import type { RailPullRequest } from '../src/shared/types'
+import type { RailIssue, RailPullRequest } from '../src/shared/types'
 
 interface GraphQLCall {
-  kind: 'viewer' | 'projects' | 'repos' | 'items' | 'prs' | 'other'
+  kind: 'viewer' | 'projects' | 'repos' | 'items' | 'content' | 'prs' | 'other'
   projectId?: string
   repoName?: string
+  ids?: string[]
 }
 
 function makeRemoteProject(id: string, number: number, updatedAt: string, closed = false) {
@@ -80,6 +82,16 @@ function makeRemoteItem(
   }
 }
 
+function makeStoredIssue(): RailIssue {
+  return {
+    projectItemId: 'PVTI_1', issueId: 'I_1', projectId: 'PVT_A', accountLogin: 'alice', repoId: 'R_1',
+    repoNameWithOwner: 'alice/demo', number: 1, title: 'Task', body: '', url: '', state: 'OPEN', stateReason: null,
+    statusOptionId: null, statusName: 'Todo', priorityOptionId: null, priorityName: null, parentIssueId: null,
+    subIssuesTotal: 0, subIssuesCompleted: 0, commentsCount: 0, labelsJson: '[]', assigneesJson: '[]',
+    updatedAt: '2026-12-08T01:00:00Z', pendingSync: false
+  }
+}
+
 function makePullRequest(): RailPullRequest {
   return {
     id: 'PR_1', number: 9, title: 'Fix', body: '', url: '', state: 'OPEN', isDraft: false,
@@ -88,6 +100,12 @@ function makePullRequest(): RailPullRequest {
     authorLogin: 'alice', authorAvatarUrl: '', mergedAt: null, accountLogin: 'alice',
     repoNameWithOwner: 'alice/demo', createdAt: '', updatedAt: '', closingIssues: [], agentSessions: []
   }
+}
+
+/** What a board index returns for an issue: no body and none of the nested lists. */
+function summaryOf(content: ReturnType<typeof makeRemoteItem>['content']) {
+  const { __typename, id, number, title, url, state, stateReason, updatedAt, repository, parent, subIssuesSummary } = content
+  return { __typename, id, number, title, url, state, stateReason, updatedAt, repository, parent, subIssuesSummary }
 }
 
 describe('RailSyncEngine unified on-demand sync', () => {
@@ -187,12 +205,17 @@ describe('RailSyncEngine unified on-demand sync', () => {
               headers: { 'content-type': 'application/json', ...(errSpec.headers ?? {}) }
             })
           }
-          const nodes = remoteItemsByProject[projectId] ?? []
+          const board = remoteItemsByProject[projectId] ?? []
+          const nodes = query.includes('query RailBoardIndex')
+            ? board.map((i) => ({ ...i, content: summaryOf(i.content) }))
+            : structuredClone(board)
           return new Response(
             JSON.stringify({
               data: {
                 node: {
+                  updatedAt: remoteProjects.find((p) => p.id === projectId)?.updatedAt,
                   items: {
+                    totalCount: nodes.length,
                     pageInfo: { hasNextPage: false, endCursor: null },
                     nodes
                   }
@@ -201,6 +224,13 @@ describe('RailSyncEngine unified on-demand sync', () => {
             }),
             { status: 200, headers: { 'content-type': 'application/json' } }
           )
+        }
+
+        if (query.includes('query RailIssueContents')) {
+          const ids = parsed.variables?.ids as string[]
+          calls.push({ kind: 'content', ids })
+          const contents = Object.values(remoteItemsByProject).flat().map((i) => i.content)
+          return Response.json({ data: { nodes: ids.map((id) => contents.find((c) => c.id === id) ?? null) } })
         }
 
         calls.push({ kind: 'other' })
@@ -312,7 +342,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
     })
     expect(calls).toEqual([
       { kind: 'projects' },
-      { kind: 'items', projectId: 'PVT_B' }
+      { kind: 'items', projectId: 'PVT_B' },
+      { kind: 'content', ids: ['I_PVT_B_9'] }
     ])
 
     // Manual refresh after 10s cooldown also refreshes repos & In Progress PVT_A, while still skipping dormant PVT_C
@@ -437,6 +468,164 @@ describe('RailSyncEngine unified on-demand sync', () => {
     expect(bySource.other).toBeUndefined()
   })
 
+  describe('reading only what changed', () => {
+    const CONTENT_FIELDS = { body: 'Details', labels: { nodes: [{ name: 'bug', color: 'f00' }] } }
+    const stored = (id: string) => db.listIssues().find((i) => i.projectItemId === id)!
+    async function openBoard(): Promise<void> {
+      engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+      await engine.syncStartup()
+      calls = []
+    }
+    async function refresh(): Promise<GraphQLCall[]> {
+      calls = []
+      nowMs += FOCUS_SYNC_COOLDOWN_MS
+      await engine.refreshCurrentView('focus')
+      return calls.filter((c) => c.kind === 'items' || c.kind === 'content')
+    }
+    /** Holds the next board read open until `release` is called, with the data as it was then. */
+    function holdNextBoardRead(): { started: Promise<void>; release: () => void } {
+      const inner = globalThis.fetch
+      let release = (): void => {}
+      let markStarted = (): void => {}
+      const started = new Promise<void>((r) => (markStarted = r))
+      const gate = new Promise<void>((r) => (release = r))
+      let held = false
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const res = await inner(url, init)
+        if (!held && String(init?.body).includes('node(id: $projectId)')) {
+          held = true
+          markStarted()
+          await gate
+        }
+        return res
+      })
+      return { started, release }
+    }
+
+    beforeEach(() => {
+      Object.assign(remoteItemsByProject.PVT_A[0].content, structuredClone(CONTENT_FIELDS))
+      remoteItemsByProject.PVT_A.push(makeRemoteItem('PVT_A', 2, 'Second', { statusName: 'Todo' }))
+    })
+
+    it('spends one request on a board where nothing changed', async () => {
+      await openBoard()
+      expect(await refresh()).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
+      expect(stored('PVTI_PVT_A_1')).toMatchObject({ body: 'Details', title: 'Alpha task' })
+    })
+
+    it('takes status and priority from the index and reads content only for the issue that changed', async () => {
+      await openBoard()
+      const [first, second] = remoteItemsByProject.PVT_A
+      first.status = { optionId: 'OPT_Done', name: 'Done' }
+      first.priority = { optionId: 'OPT_High', name: 'High' }
+      Object.assign(second.content, { title: 'Second, renamed', body: 'New text', updatedAt: '2026-12-08T05:00:00Z' })
+      expect(await refresh()).toEqual([
+        { kind: 'items', projectId: 'PVT_A' },
+        { kind: 'content', ids: ['I_PVT_A_2'] }
+      ])
+      expect(stored('PVTI_PVT_A_1')).toMatchObject({ statusName: 'Done', priorityName: 'High', body: 'Details' })
+      expect(stored('PVTI_PVT_A_2')).toMatchObject({ title: 'Second, renamed', body: 'New text' })
+    })
+
+    it('ends with the same cards as a full read', async () => {
+      await openBoard()
+      const items = remoteItemsByProject.PVT_A
+      items.splice(1, 1)
+      Object.assign(items[0].content, { body: 'Edited', state: 'CLOSED', stateReason: 'COMPLETED', updatedAt: '2026-12-08T06:00:00Z' })
+      const added = makeRemoteItem('PVT_A', 3, 'Third')
+      Object.assign(added.content, structuredClone(CONTENT_FIELDS))
+      items.push(added)
+      await refresh()
+      const incremental = db.listIssues().filter((i) => i.projectId === 'PVT_A')
+
+      nowMs += FULL_BOARD_READ_INTERVAL_MS
+      expect(await refresh()).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
+      expect(incremental.map((i) => i.number).sort()).toEqual([1, 3])
+      expect(db.listIssues().filter((i) => i.projectId === 'PVT_A')).toEqual(incremental)
+    })
+
+    it.each(['still queued', 'already saved'])('never lets a read that began earlier undo an edit (%s)', async (when) => {
+      await openBoard()
+      const { started, release } = holdNextBoardRead()
+      const reading = refresh()
+      await started
+      if (when === 'still queued') vi.spyOn(engine, 'flushOutbox').mockResolvedValue()
+      engine.updateIssuePriority({
+        projectId: 'PVT_A',
+        projectItemId: 'PVTI_PVT_A_1',
+        issueId: 'I_PVT_A_1',
+        priorityOptionId: 'OPT_Urgent',
+        priorityName: 'Urgent'
+      })
+      if (when === 'already saved') await vi.waitFor(() => expect(stored('PVTI_PVT_A_1').pendingSync).toBe(false))
+      release()
+      await reading
+      expect(stored('PVTI_PVT_A_1').priorityName).toBe('Urgent')
+    })
+
+    it('keeps a card protected until every edit of it is saved', async () => {
+      await openBoard()
+      const inner = globalThis.fetch
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        if (String(init?.body).includes('OPT_Urgent')) return new Response('Server hiccup', { status: 500 })
+        return await inner(url, init)
+      })
+      db.setProjectDefaultRepo('PVT_A', 'R_1', 'alice/demo')
+      vi.spyOn(db, 'listProjects').mockImplementation(() =>
+        RailDatabase.prototype.listProjects.call(db).map((p) => ({ ...p, priorityFieldId: 'FLD_PRIORITY' }))
+      )
+      const target = { projectId: 'PVT_A', projectItemId: 'PVTI_PVT_A_1', issueId: 'I_PVT_A_1' }
+      engine.updateIssueStatus({ ...target, statusOptionId: 'OPT_Todo', statusName: 'Todo' })
+      engine.updateIssuePriority({ ...target, priorityOptionId: 'OPT_Urgent', priorityName: 'Urgent' })
+      await engine.flushOutbox()
+      expect(engine.getSnapshot().syncStatus.pendingOutbox).toBe(1)
+      await refresh()
+      expect(stored('PVTI_PVT_A_1')).toMatchObject({ pendingSync: true, priorityName: 'Urgent' })
+    })
+
+    it('tries a changed board again when reading its cards was cut short', async () => {
+      await openBoard()
+      engine.setActiveContext({ activeNav: 'all_active', projectId: null }, { triggerImmediateSync: false })
+      remoteProjects = [
+        makeRemoteProject('PVT_A', 1, '2026-12-08T00:00:00Z'),
+        makeRemoteProject('PVT_B', 2, '2026-12-08T02:00:00Z'),
+        makeRemoteProject('PVT_C', 3, '2026-12-08T00:00:00Z')
+      ]
+      remoteItemsByProject.PVT_B[0].status = { optionId: 'OPT_Done', name: 'Done' }
+      nextItemsErrorByProject.PVT_B = { status: 403, body: 'API rate limit already exceeded' }
+      await refresh()
+      expect(stored('PVTI_PVT_B_1').statusName).not.toBe('Done')
+      nowMs += 10 * 60_000
+      expect(await refresh()).toEqual([{ kind: 'items', projectId: 'PVT_B' }])
+      expect(stored('PVTI_PVT_B_1').statusName).toBe('Done')
+      expect(await refresh()).toEqual([])
+    })
+
+    it('follows blockers: from the index on this board, by reading again when they are elsewhere', async () => {
+      const [first, second] = remoteItemsByProject.PVT_A
+      const blockedBy = (id: string) => ({
+        blockedBy: { pageInfo: { hasNextPage: false }, nodes: [{ id, number: 2, title: 'Blocker', state: 'OPEN' }] }
+      })
+      Object.assign(first.content, blockedBy(second.content.id))
+      await openBoard()
+      second.content.state = 'CLOSED'
+      expect(await refresh()).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
+      expect(JSON.parse(stored('PVTI_PVT_A_1').blockedByJson!)).toMatchObject([{ state: 'CLOSED' }])
+
+      Object.assign(first.content, blockedBy('I_ELSEWHERE'), { updatedAt: '2026-12-08T07:00:00Z' })
+      await refresh()
+      expect((await refresh()).at(-1)).toEqual({ kind: 'content', ids: ['I_PVT_A_1'] })
+    })
+
+    it('does not drop cards when the pages of an index do not add up', () => {
+      db.replaceProjectIssues('PVT_A', [{ ...makeStoredIssue(), projectItemId: 'KEEP' }])
+      db.applyProjectIndex('PVT_A', [], { since: db.getLocalRevision(), complete: false })
+      expect(db.listIssues().map((i) => i.projectItemId)).toContain('KEEP')
+      db.applyProjectIndex('PVT_A', [], { since: db.getLocalRevision(), complete: true })
+      expect(db.listIssues().map((i) => i.projectItemId)).not.toContain('KEEP')
+    })
+  })
+
   describe('rate-limit notice state', () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }))
     afterEach(() => vi.useRealTimers())
@@ -541,7 +730,11 @@ it('retains dependency evidence when PR attribution falls back and treats incomp
   })
   vi.stubGlobal('fetch', fetchStub)
   try {
-    const issues = await fetchProjectItems('test-token', 'alice', 'PVT_A', null, null)
+    const { issues } = await readBoard(
+      'test-token',
+      { id: 'PVT_A', accountLogin: 'alice', statusFieldId: null, priorityFieldId: null },
+      'full'
+    )
     expect(fetchStub).toHaveBeenCalledTimes(2)
     expect(JSON.parse(issues[0].blockedByJson ?? 'null')).toMatchObject([{ id: 'I_BLOCKER', state: 'OPEN' }])
     expect(issues.slice(1).map((issue) => issue.blockedByJson)).toEqual(['null', 'null'])

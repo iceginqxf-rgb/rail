@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import initSqlJs from 'sql.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import { parseGhAuthStatus } from '../src/main/gh-auth'
@@ -22,6 +23,29 @@ describe('RailDatabase & Helpers', () => {
   afterEach(() => {
     db.close()
     rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('opens a database from before incremental board reads and plans one full read per board', async () => {
+    db.replaceAccountProjects('alice', [
+      { id: 'PVT_1', number: 1, title: 'P', shortDescription: '', url: '', closed: false, statusFieldId: null, priorityFieldId: null, updatedAt: '2026-12-08T00:00:00Z', fields: [] }
+    ])
+    db.close()
+    const SQL = await initSqlJs()
+    const raw = new SQL.Database(readFileSync(dbPath))
+    raw.run('ALTER TABLE projects DROP COLUMN items_version')
+    raw.run('ALTER TABLE projects DROP COLUMN full_synced_at')
+    raw.run('ALTER TABLE issues DROP COLUMN content_updated_at')
+    raw.run('DROP TABLE api_usage')
+    writeFileSync(dbPath, Buffer.from(raw.export()))
+    raw.close()
+
+    db = new RailDatabase(dbPath)
+    await db.init()
+    expect(db.listProjects().map((p) => p.id)).toEqual(['PVT_1'])
+    // The stored cards count as current, so opening the overview does not reread every board.
+    expect(db.getProjectSyncState('PVT_1')).toEqual({ itemsVersion: '2026-12-08T00:00:00Z', fullSyncedAt: null })
+    db.recordApiUsage({ login: 'alice', source: 'manual', operation: 'RailBoard', points: 1 })
+    expect(db.summarizeApiUsage('alice', 0)).toHaveLength(1)
   })
 
   it('persists accounts, projects, fields, and issues to SQLite across reload', async () => {

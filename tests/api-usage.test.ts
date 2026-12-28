@@ -10,7 +10,8 @@ import {
   type GraphQLUsage
 } from '../src/main/api-usage'
 import { RailDatabase } from '../src/main/db'
-import { fetchProjectItems, fetchViewer } from '../src/main/github-graphql'
+import { readBoard, type BoardSource } from '../src/main/board-read'
+import { fetchViewer } from '../src/main/github-graphql'
 import { RailSyncEngine } from '../src/main/sync-engine'
 
 const HOUR = 60 * 60_000
@@ -121,6 +122,7 @@ describe('usage history', () => {
 })
 
 describe('lean board reads', () => {
+  const board: BoardSource = { id: 'PVT_1', accountLogin: 'alice', statusFieldId: 'F0', priorityFieldId: null }
   const page = (fieldNames: string[], status: string | null, cursor: string | null = null) => ({
     data: {
       node: {
@@ -147,7 +149,7 @@ describe('lean board reads', () => {
       queries.push((JSON.parse(String(init.body)) as { query: string }).query)
       return Response.json(page(['Status'], 'In Progress', queries.length === 1 ? 'c1' : null))
     })
-    const issues = await fetchProjectItems('test-token', 'alice', 'PVT_1', 'F0', null, { includePrAttribution: false })
+    const { issues } = await readBoard('test-token', board, 'lean')
     expect(issues[0]).toMatchObject({ statusName: 'In Progress', statusOptionId: 'OPT', priorityName: null })
     expect(queries).toHaveLength(2)
     for (const q of queries) expect(q).not.toMatch(/closedByPullRequestsReferences|fieldValues\(/)
@@ -162,7 +164,7 @@ describe('lean board reads', () => {
       asked.push(variables.statusField)
       return Response.json(page(['Stage'], variables.statusField === 'Stage' ? 'In Review' : null))
     })
-    const issues = await fetchProjectItems('test-token', 'alice', 'PVT_1', 'F0', null, { statusFieldName: 'Status' })
+    const { issues } = await readBoard('test-token', { ...board, statusFieldName: 'Status' }, 'index')
     expect(asked).toEqual(['Status', 'Stage'])
     expect(issues.map((i) => i.statusName)).toEqual(['In Review'])
   })

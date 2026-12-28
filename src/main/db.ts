@@ -20,6 +20,7 @@ import type {
   DispatchTerminalId,
   FontSizePreference,
   GitHubAccount,
+  IssueBlockerRef,
   IssueWorktreeRecord,
   OutboxRecord,
   ProjectField,
@@ -42,7 +43,51 @@ function resolveSqlWasmPath(): string {
   return require.resolve('sql.js/dist/sql-wasm.wasm')
 }
 
+interface StoredCard {
+  project_item_id: string
+  content_updated_at: string | null
+  updated_at: string
+  agent_sessions_json: string | null
+  blocked_by_json: string | null
+  pending_sync: number
+}
+
+function parseAgentSessions(json: string | null | undefined): AgentSession[] | null {
+  try {
+    const parsed: unknown = json ? JSON.parse(json) : null
+    return Array.isArray(parsed) ? (parsed as AgentSession[]) : null
+  } catch {
+    return null
+  }
+}
+
+/** Blockers on the same board take their state from its index; an open one elsewhere cannot. */
+function refreshBlockers(
+  json: string | null,
+  byIssueId: Map<string, RailIssue>
+): { blockedByJson: string; waitsOutside: boolean } {
+  const original = json ?? '[]'
+  let refs: IssueBlockerRef[] | null
+  try {
+    refs = JSON.parse(original) as IssueBlockerRef[] | null
+  } catch {
+    refs = null
+  }
+  // `null` means the blockers are not fully known, which only a content read can change.
+  if (!Array.isArray(refs) || refs.length === 0) return { blockedByJson: original, waitsOutside: false }
+  const next = refs.map((ref) => {
+    const current = byIssueId.get(ref.id)
+    return current ? { ...ref, state: current.state, title: current.title } : ref
+  })
+  return {
+    blockedByJson: JSON.stringify(next),
+    waitsOutside: next.some((ref) => ref.state === 'OPEN' && !byIssueId.has(ref.id))
+  }
+}
+
 export class RailDatabase {
+  private localRevision = 0
+  private lastEditByItemId = new Map<string, number>()
   private SQL!: SqlJsStatic
   private db!: Database
   private dbPath: string
@@ -108,6 +153,15 @@ export class RailDatabase {
     if (!wtColumns.some((c) => c.name === 'native_lock_token')) {
       this.db.run('ALTER TABLE issue_worktrees ADD COLUMN native_lock_token TEXT')
     }
+    if (!columns.some((c) => c.name === 'content_updated_at')) {
+      this.db.run('ALTER TABLE issues ADD COLUMN content_updated_at TEXT')
+    }
+    const projectColumns = this.queryAll<{ name: string }>('PRAGMA table_info(projects)')
+    if (!projectColumns.some((c) => c.name === 'items_version')) {
+      this.db.run("ALTER TABLE projects ADD COLUMN items_version TEXT NOT NULL DEFAULT ''")
+      this.db.run('ALTER TABLE projects ADD COLUMN full_synced_at TEXT')
+      this.db.run('UPDATE projects SET items_version = updated_at')
+    }
     const prColumns = this.queryAll<{ name: string }>('PRAGMA table_info(pull_requests)')
     if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
@@ -144,7 +198,9 @@ export class RailDatabase {
         default_repo_name TEXT,
         status_field_id TEXT,
         priority_field_id TEXT,
-        updated_at TEXT NOT NULL DEFAULT ''
+        updated_at TEXT NOT NULL DEFAULT '',
+        items_version TEXT NOT NULL DEFAULT '',
+        full_synced_at TEXT
       );
 
       CREATE TABLE IF NOT EXISTS project_fields (
@@ -181,7 +237,8 @@ export class RailDatabase {
         agent_sessions_json TEXT NOT NULL DEFAULT '[]',
         blocked_by_json TEXT NOT NULL DEFAULT '[]',
         updated_at TEXT NOT NULL DEFAULT '',
-        pending_sync INTEGER NOT NULL DEFAULT 0
+        pending_sync INTEGER NOT NULL DEFAULT 0,
+        content_updated_at TEXT
       );
 
       CREATE TABLE IF NOT EXISTS comments (
@@ -648,6 +705,27 @@ export class RailDatabase {
     }))
   }
 
+  /** Which version of a board its stored cards reflect, unlike `updatedAt`, which the catalog sets. */
+  getProjectSyncState(projectId: string): { itemsVersion: string; fullSyncedAt: string | null } {
+    const row = this.queryOne<{ items_version: string; full_synced_at: string | null }>(
+      'SELECT items_version, full_synced_at FROM projects WHERE id = ?',
+      [projectId]
+    )
+    return { itemsVersion: row?.items_version ?? '', fullSyncedAt: row?.full_synced_at ?? null }
+  }
+
+  /** Call only once every card of that version is stored, so an interrupted read is retried. */
+  markProjectItemsSynced(
+    projectId: string,
+    state: { itemsVersion: string; fullSyncedAt?: string }
+  ): void {
+    this.db.run(
+      'UPDATE projects SET items_version = ?, full_synced_at = COALESCE(?, full_synced_at) WHERE id = ?',
+      [state.itemsVersion, state.fullSyncedAt ?? null, projectId]
+    )
+    this.schedulePersist()
+  }
+
   listProjectFields(): ProjectField[] {
     const rows = this.queryAll<{
       id: string
@@ -693,105 +771,102 @@ export class RailDatabase {
     return byIssueId
   }
 
+  /**
+   * Local edits are numbered. A read notes the number before it starts and passes it back as
+   * `since`, so data fetched before an edit can never overwrite that edit.
+   */
+  getLocalRevision(): number {
+    return this.localRevision
+  }
+
+  private touchIssues(column: 'project_item_id' | 'issue_id', id: string): void {
+    this.localRevision += 1
+    for (const row of this.queryAll<{ project_item_id: string }>(
+      `SELECT project_item_id FROM issues WHERE ${column} = ?`,
+      [id]
+    )) {
+      this.lastEditByItemId.set(row.project_item_id, this.localRevision)
+    }
+  }
+
+  private isProtected(projectItemId: string, pending: boolean, since: number | undefined): boolean {
+    return pending || (since !== undefined && (this.lastEditByItemId.get(projectItemId) ?? 0) > since)
+  }
+
+  private listStoredCards(projectId: string): Map<string, StoredCard> {
+    return new Map(
+      this.queryAll<StoredCard>(
+        `SELECT project_item_id, content_updated_at, updated_at, agent_sessions_json,
+                blocked_by_json, pending_sync
+         FROM issues WHERE project_id = ?`,
+        [projectId]
+      ).map((row) => [row.project_item_id, row])
+    )
+  }
+
+  private removeMissingCards(
+    stored: Map<string, StoredCard>,
+    issues: RailIssue[],
+    since: number | undefined
+  ): void {
+    const present = new Set(issues.map((i) => i.projectItemId))
+    for (const [itemId, row] of stored) {
+      if (present.has(itemId) || this.isProtected(itemId, row.pending_sync === 1, since)) continue
+      this.db.run('DELETE FROM issues WHERE project_item_id = ?', [itemId])
+    }
+  }
+
+  /** Stores a complete read of a board: every issue with its content, and nothing else. */
   replaceProjectIssues(
     projectId: string,
     issues: RailIssue[],
-    /** Set when `issues` was read without its linked PRs, so agents found earlier must be kept. */
-    opts?: { keepKnownAgents?: boolean }
-  ): void {
-    const agentsByClosingIssue = opts?.keepKnownAgents ? this.listAgentsByClosingIssue() : null
-    const existingByItemId = new Map<string, { updatedAt: string; sessions: AgentSession[] }>()
-    for (const row of this.queryAll<{
-      project_item_id: string
-      updated_at: string
-      agent_sessions_json: string | null
-    }>(
-      'SELECT project_item_id, updated_at, agent_sessions_json FROM issues WHERE project_id = ? AND pending_sync = 0',
-      [projectId]
-    )) {
-      let sessions: AgentSession[] = []
-      try {
-        const parsed: unknown = row.agent_sessions_json ? JSON.parse(row.agent_sessions_json) : []
-        if (Array.isArray(parsed)) sessions = parsed as AgentSession[]
-      } catch {
-        sessions = []
-      }
-      existingByItemId.set(row.project_item_id, { updatedAt: row.updated_at, sessions })
+    opts?: {
+      since?: number
+      /** Set when `issues` was read without its linked PRs, so agents found earlier must be kept. */
+      keepKnownAgents?: boolean
     }
+  ): void {
+    const stored = this.listStoredCards(projectId)
+    this.removeMissingCards(stored, issues, opts?.since)
+    this.storeIssueContents(issues, stored, opts)
+    this.inferDefaultRepo(projectId, issues)
+    this.schedulePersist()
+  }
 
-    // Preserve optimistic local items that haven't synced yet
-    this.db.run('DELETE FROM issues WHERE project_id = ? AND pending_sync = 0', [projectId])
+  /**
+   * Stores a board index: statuses, titles and which cards exist. Returns the cards whose content
+   * has to be read again because it is new or changed, or because it waits on an issue outside this
+   * board, whose closing would not show up here.
+   */
+  applyProjectIndex(
+    projectId: string,
+    index: RailIssue[],
+    opts: { since: number; complete: boolean }
+  ): RailIssue[] {
+    const stored = this.listStoredCards(projectId)
+    if (opts.complete) this.removeMissingCards(stored, index, opts.since)
+    const byIssueId = new Map(index.map((i) => [i.issueId, i]))
+    const needContent: RailIssue[] = []
 
-    for (const issue of issues) {
-      let incomingSessions: AgentSession[]
-      try {
-        incomingSessions = issue.agentSessionsJson
-          ? (JSON.parse(issue.agentSessionsJson) as AgentSession[])
-          : extractAgentSessions(issue.body ?? '')
-      } catch {
-        incomingSessions = extractAgentSessions(issue.body ?? '')
+    for (const issue of index) {
+      const row = stored.get(issue.projectItemId)
+      if (!row) {
+        this.upsertIssue(issue, { sessionsJson: '[]', contentUpdatedAt: null })
+        needContent.push(issue)
+        continue
       }
-      const prev = existingByItemId.get(issue.projectItemId)
-      const unchanged = prev?.updatedAt === issue.updatedAt
-      let finalSessions = incomingSessions
-      if (agentsByClosingIssue) {
-        finalSessions = mergeAgentSessions(
-          finalSessions,
-          agentsByClosingIssue.get(issue.issueId) ?? []
-        )
-      }
-      if (prev && (unchanged || agentsByClosingIssue)) {
-        // The issue moved on, so who worked on it still holds but "running" may not.
-        const known = unchanged
-          ? prev.sessions
-          : prev.sessions.map((s) => (s.status === 'running' ? { ...s, status: null } : s))
-        finalSessions = mergeAgentSessions(finalSessions, known)
-      }
-      const sessionsJson = JSON.stringify(finalSessions)
-      const blockedByJson = issue.blockedByJson ?? '[]'
+      if (this.isProtected(issue.projectItemId, row.pending_sync === 1, opts.since)) continue
+
+      const { blockedByJson, waitsOutside } = refreshBlockers(row.blocked_by_json, byIssueId)
       this.db.run(
-        `INSERT INTO issues(
-          project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
-          number, title, body, url, state, state_reason,
-          status_option_id, status_name, priority_option_id, priority_name,
-          parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-          labels_json, assignees_json, agent_sessions_json, blocked_by_json, updated_at, pending_sync
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(project_item_id) DO UPDATE SET
-          issue_id = excluded.issue_id,
-          repo_id = excluded.repo_id,
-          repo_name = excluded.repo_name,
-          number = excluded.number,
-          title = excluded.title,
-          body = excluded.body,
-          url = excluded.url,
-          state = excluded.state,
-          state_reason = excluded.state_reason,
-          status_option_id = excluded.status_option_id,
-          status_name = excluded.status_name,
-          priority_option_id = excluded.priority_option_id,
-          priority_name = excluded.priority_name,
-          parent_issue_id = excluded.parent_issue_id,
-          sub_issues_total = excluded.sub_issues_total,
-          sub_issues_completed = excluded.sub_issues_completed,
-          comments_count = excluded.comments_count,
-          labels_json = excluded.labels_json,
-          assignees_json = excluded.assignees_json,
-          agent_sessions_json = excluded.agent_sessions_json,
-          blocked_by_json = excluded.blocked_by_json,
-          updated_at = excluded.updated_at,
-          pending_sync = 0
-        WHERE issues.pending_sync = 0`,
+        `UPDATE issues SET
+           title = ?, url = ?, state = ?, state_reason = ?,
+           status_option_id = ?, status_name = ?, priority_option_id = ?, priority_name = ?,
+           parent_issue_id = ?, sub_issues_total = ?, sub_issues_completed = ?,
+           repo_id = ?, repo_name = ?, number = ?, blocked_by_json = ?, updated_at = ?
+         WHERE project_item_id = ?`,
         [
-          issue.projectItemId,
-          issue.issueId,
-          issue.projectId,
-          issue.accountLogin,
-          issue.repoId,
-          issue.repoNameWithOwner,
-          issue.number,
           issue.title,
-          issue.body,
           issue.url,
           issue.state,
           issue.stateReason,
@@ -802,34 +877,139 @@ export class RailDatabase {
           issue.parentIssueId,
           issue.subIssuesTotal,
           issue.subIssuesCompleted,
-          issue.commentsCount,
-          issue.labelsJson,
-          issue.assigneesJson,
-          sessionsJson,
+          issue.repoId,
+          issue.repoNameWithOwner,
+          issue.number,
           blockedByJson,
           issue.updatedAt,
-          0
+          issue.projectItemId
         ]
       )
+      if (row.content_updated_at !== issue.updatedAt || waitsOutside) needContent.push(issue)
     }
 
-    // Auto-infer default repo for project if unset and items share a repo
-    const proj = this.queryOne<{ default_repo_id: string | null }>(
-      'SELECT default_repo_id FROM projects WHERE id = ?',
-      [projectId]
-    )
-    if (proj && !proj.default_repo_id && issues.length > 0) {
-      const firstRepo = issues.find((i) => i.repoId && i.repoNameWithOwner)
-      if (firstRepo) {
-        this.db.run('UPDATE projects SET default_repo_id = ?, default_repo_name = ? WHERE id = ?', [
-          firstRepo.repoId,
-          firstRepo.repoNameWithOwner,
-          projectId
-        ])
-      }
-    }
-
+    this.inferDefaultRepo(projectId, index)
     this.schedulePersist()
+    return needContent
+  }
+
+  /** Stores the content of some cards after an index, leaving the rest of the board alone. */
+  applyIssueContents(projectId: string, issues: RailIssue[], opts: { since: number }): void {
+    this.storeIssueContents(issues, this.listStoredCards(projectId), {
+      since: opts.since,
+      keepKnownAgents: true
+    })
+    this.schedulePersist()
+  }
+
+  private storeIssueContents(
+    issues: RailIssue[],
+    stored: Map<string, StoredCard>,
+    opts?: { since?: number; keepKnownAgents?: boolean }
+  ): void {
+    const agentsByClosingIssue = opts?.keepKnownAgents ? this.listAgentsByClosingIssue() : null
+    for (const issue of issues) {
+      const row = stored.get(issue.projectItemId)
+      if (row && this.isProtected(issue.projectItemId, row.pending_sync === 1, opts?.since)) continue
+
+      let sessions = parseAgentSessions(issue.agentSessionsJson) ?? extractAgentSessions(issue.body ?? '')
+      if (agentsByClosingIssue) {
+        sessions = mergeAgentSessions(sessions, agentsByClosingIssue.get(issue.issueId) ?? [])
+      }
+      const unchanged = (row?.content_updated_at ?? row?.updated_at) === issue.updatedAt
+      if (row && (unchanged || agentsByClosingIssue)) {
+        // Once the issue moved on, who worked on it still holds but "running" may not.
+        const known = (parseAgentSessions(row.agent_sessions_json) ?? []).map((s) =>
+          !unchanged && s.status === 'running' ? { ...s, status: null } : s
+        )
+        sessions = mergeAgentSessions(sessions, known)
+      }
+      this.upsertIssue(issue, {
+        sessionsJson: JSON.stringify(sessions),
+        contentUpdatedAt: issue.updatedAt
+      })
+    }
+  }
+
+  private upsertIssue(
+    issue: RailIssue,
+    stored: { sessionsJson: string; contentUpdatedAt: string | null }
+  ): void {
+    this.db.run(
+      `INSERT INTO issues(
+        project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
+        number, title, body, url, state, state_reason,
+        status_option_id, status_name, priority_option_id, priority_name,
+        parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
+        labels_json, assignees_json, agent_sessions_json, blocked_by_json, updated_at,
+        content_updated_at, pending_sync
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(project_item_id) DO UPDATE SET
+        issue_id = excluded.issue_id,
+        project_id = excluded.project_id,
+        repo_id = excluded.repo_id,
+        repo_name = excluded.repo_name,
+        number = excluded.number,
+        title = excluded.title,
+        body = excluded.body,
+        url = excluded.url,
+        state = excluded.state,
+        state_reason = excluded.state_reason,
+        status_option_id = excluded.status_option_id,
+        status_name = excluded.status_name,
+        priority_option_id = excluded.priority_option_id,
+        priority_name = excluded.priority_name,
+        parent_issue_id = excluded.parent_issue_id,
+        sub_issues_total = excluded.sub_issues_total,
+        sub_issues_completed = excluded.sub_issues_completed,
+        comments_count = excluded.comments_count,
+        labels_json = excluded.labels_json,
+        assignees_json = excluded.assignees_json,
+        agent_sessions_json = excluded.agent_sessions_json,
+        blocked_by_json = excluded.blocked_by_json,
+        updated_at = excluded.updated_at,
+        content_updated_at = excluded.content_updated_at
+      WHERE issues.pending_sync = 0`,
+      [
+        issue.projectItemId,
+        issue.issueId,
+        issue.projectId,
+        issue.accountLogin,
+        issue.repoId,
+        issue.repoNameWithOwner,
+        issue.number,
+        issue.title,
+        issue.body,
+        issue.url,
+        issue.state,
+        issue.stateReason,
+        issue.statusOptionId,
+        issue.statusName,
+        issue.priorityOptionId,
+        issue.priorityName,
+        issue.parentIssueId,
+        issue.subIssuesTotal,
+        issue.subIssuesCompleted,
+        issue.commentsCount,
+        issue.labelsJson,
+        issue.assigneesJson,
+        stored.sessionsJson,
+        issue.blockedByJson ?? '[]',
+        issue.updatedAt,
+        stored.contentUpdatedAt
+      ]
+    )
+  }
+
+  /** Uses the repo of the board's first issue when the project has none set. */
+  private inferDefaultRepo(projectId: string, issues: RailIssue[]): void {
+    const firstRepo = issues.find((i) => i.repoId && i.repoNameWithOwner)
+    if (!firstRepo) return
+    this.db.run(
+      `UPDATE projects SET default_repo_id = ?, default_repo_name = ?
+       WHERE id = ? AND (default_repo_id IS NULL OR default_repo_id = '')`,
+      [firstRepo.repoId, firstRepo.repoNameWithOwner, projectId]
+    )
   }
 
   listIssues(): RailIssue[] {
@@ -936,6 +1116,7 @@ export class RailDatabase {
        WHERE project_item_id = ?`,
       [statusOptionId, statusName, nextState, nextStateReason, new Date().toISOString(), projectItemId]
     )
+    this.touchIssues('project_item_id', projectItemId)
     this.schedulePersist()
   }
 
@@ -950,6 +1131,7 @@ export class RailDatabase {
        WHERE project_item_id = ?`,
       [priorityOptionId, priorityName, new Date().toISOString(), projectItemId]
     )
+    this.touchIssues('project_item_id', projectItemId)
     this.schedulePersist()
   }
 
@@ -960,6 +1142,7 @@ export class RailDatabase {
        WHERE issue_id = ?`,
       [assigneesJson, new Date().toISOString(), issueId]
     )
+    this.touchIssues('issue_id', issueId)
     this.schedulePersist()
   }
 
@@ -983,6 +1166,7 @@ export class RailDatabase {
         issueId
       ])
     }
+    this.touchIssues('issue_id', issueId)
     if (body !== undefined) {
       this.refreshIssueAgentSessions(issueId)
     }
@@ -1108,16 +1292,39 @@ export class RailDatabase {
         realIssue.updatedAt
       ]
     )
+    this.touchIssues('project_item_id', realIssue.projectItemId)
     this.schedulePersist()
   }
 
+  /** Clears the unsaved mark once no queued edit of these cards is left. */
   markIssueSynced(projectItemId: string): void {
-    this.db.run('UPDATE issues SET pending_sync = 0 WHERE project_item_id = ?', [projectItemId])
-    this.schedulePersist()
+    this.settleIssues('project_item_id', projectItemId)
   }
 
   markIssueSyncedByIssueId(issueId: string): void {
-    this.db.run('UPDATE issues SET pending_sync = 0 WHERE issue_id = ?', [issueId])
+    this.settleIssues('issue_id', issueId)
+  }
+
+  private settleIssues(column: 'project_item_id' | 'issue_id', id: string): void {
+    // GitHub has the edit now, but a read that began earlier still carries the old value.
+    this.touchIssues(column, id)
+    const queued = new Set<string>()
+    for (const op of this.listOutbox()) {
+      if (op.opType === 'add_comment' || op.opType === 'create_issue') continue
+      const payload = JSON.parse(op.payloadJson) as { projectItemId?: string; issueId?: string }
+      // Edits of a card name the card; edits of the issue itself apply to it on every board.
+      if (payload.projectItemId) queued.add(payload.projectItemId)
+      else if (payload.issueId) queued.add(payload.issueId)
+    }
+    for (const row of this.queryAll<{ project_item_id: string; issue_id: string }>(
+      `SELECT project_item_id, issue_id FROM issues WHERE ${column} = ?`,
+      [id]
+    )) {
+      if (queued.has(row.project_item_id) || queued.has(row.issue_id)) continue
+      this.db.run('UPDATE issues SET pending_sync = 0 WHERE project_item_id = ?', [
+        row.project_item_id
+      ])
+    }
     this.schedulePersist()
   }
 
@@ -1455,8 +1662,26 @@ export class RailDatabase {
     this.db.run('DELETE FROM pull_requests WHERE LOWER(repo_name) = ?', [repoKey])
     for (const pr of prs) {
       this.upsertPullRequest({ ...pr, accountLogin })
+      if (!pr.agentSessions?.length) continue
+      for (const ref of pr.closingIssues) this.addIssueAgents(ref.id, pr.agentSessions)
     }
     this.schedulePersist()
+  }
+
+  /** Board refreshes skip unchanged issues, so agents found on a new PR are added here. */
+  private addIssueAgents(issueId: string, sessions: AgentSession[]): void {
+    for (const row of this.queryAll<{ project_item_id: string; agent_sessions_json: string }>(
+      'SELECT project_item_id, agent_sessions_json FROM issues WHERE issue_id = ?',
+      [issueId]
+    )) {
+      const known = parseAgentSessions(row.agent_sessions_json) ?? []
+      const merged = mergeAgentSessions(known, sessions)
+      if (merged.length === known.length) continue
+      this.db.run('UPDATE issues SET agent_sessions_json = ? WHERE project_item_id = ?', [
+        JSON.stringify(merged),
+        row.project_item_id
+      ])
+    }
   }
 
   upsertPullRequest(pr: RailPullRequest): void {

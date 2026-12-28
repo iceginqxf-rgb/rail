@@ -5,6 +5,11 @@ export const PROJECT_SELECT_COOLDOWN_MS = 10_000
 export const OVERVIEW_SYNC_COOLDOWN_MS = 30_000
 export const FOCUS_SYNC_COOLDOWN_MS = 30_000
 export const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
+/** Some changes, such as a renamed label, leave no trace in a board index; a full read finds them. */
+export const FULL_BOARD_READ_INTERVAL_MS = 24 * 60 * 60_000
+/** Up to this many issues, reading their linked PRs too still costs a single point. */
+export const FULL_DETAIL_MAX_ISSUES = 14
+export const CONTENT_BATCH_SIZE = 50
 export const RATE_LIMIT_DEFAULT_BACKOFF_MS = 120_000
 export const RATE_LIMIT_MAX_FALLBACK_BACKOFF_MS = 60 * 60_000
 /** A new rate limit this soon after the last one ended counts as the same episode. */
@@ -60,6 +65,11 @@ export function pickPrimaryRateLimit(
   const active = rateLimits.find((r) => r.login === activeLogin)
   if (active) return active
   return rateLimits.reduce((min, r) => (r.retryAt < min.retryAt ? r : min))
+}
+
+export function isFullBoardReadDue(lastFullAt: string | null, nowMs: number): boolean {
+  const last = lastFullAt ? Date.parse(lastFullAt) : NaN
+  return !(nowMs - last < FULL_BOARD_READ_INTERVAL_MS)
 }
 
 export function shouldRunFocusSync(

@@ -3,7 +3,10 @@ import { isUncertainWriteError } from '../shared/error-messages'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
 import {
   computeRateLimitBackoffUntil,
+  CONTENT_BATCH_SIZE,
   FOCUS_SYNC_COOLDOWN_MS,
+  FULL_DETAIL_MAX_ISSUES,
+  isFullBoardReadDue,
   isRateLimitMessage,
   MANUAL_REFRESH_COOLDOWN_MS,
   OVERVIEW_SYNC_COOLDOWN_MS,
@@ -28,6 +31,7 @@ import type {
   ProjectWorkflowSyncStatus,
   RailComment,
   RailIssue,
+  RailProject,
   RailSnapshot,
   RepoSummary,
   SetupWorkflowSyncInput,
@@ -43,6 +47,7 @@ import {
   withApiUsage,
   type GraphQLUsage
 } from './api-usage'
+import { readBoard, readIssueContents, type BoardDetail, type BoardSource } from './board-read'
 import { RailDatabase } from './db'
 import { discoverGhAccounts, getGhTokenForUser } from './gh-auth'
 import {
@@ -52,7 +57,6 @@ import {
   createPrivateRepository,
   createProject,
   fetchIssueDetails,
-  fetchProjectItems,
   fetchRepoPullRequests,
   fetchUserNodeId,
   fetchViewer,
@@ -701,7 +705,10 @@ export class RailSyncEngine {
       this.db
         .listProjects()
         .filter((p) => p.accountLogin === login)
-        .map((p) => [p.id, { updatedAt: p.updatedAt, itemCount: p.itemCount }])
+        .map((p) => [
+          p.id,
+          { updatedAt: this.db.getProjectSyncState(p.id).itemsVersion, itemCount: p.itemCount }
+        ])
     )
 
     try {
@@ -804,26 +811,10 @@ export class RailSyncEngine {
         await this.flushOutbox()
       }
       await this.withToken(project.accountLogin, async (token) => {
-        const fieldName = (fieldId: string | null): string | undefined =>
-          this.db.listProjectFields().find((f) => f.id === fieldId)?.name
-        // Reading every linked PR costs more than the rest of the board together, so it happens
-        // once per board; later reads keep the agents already recognised.
-        const isFirstLoad = project.itemCount === 0
-        const items = await fetchProjectItems(
-          token,
-          project.accountLogin,
-          project.id,
-          project.statusFieldId,
-          project.priorityFieldId,
-          {
-            statusFieldName: fieldName(project.statusFieldId),
-            priorityFieldName: fieldName(project.priorityFieldId),
-            includePrAttribution: isFirstLoad
-          }
-        )
-        this.db.replaceProjectIssues(project.id, items, { keepKnownAgents: !isFirstLoad })
+        await this.syncBoardCards(token, project)
+        const issues = this.db.listIssues().filter((i) => i.projectId === project.id)
         try {
-          syncWorktreeLocksForIssues(this.db, items)
+          syncWorktreeLocksForIssues(this.db, issues)
         } catch {
           // non-fatal: local git worktree lock sync must not fail project sync
         }
@@ -832,9 +823,9 @@ export class RailSyncEngine {
         if (project.defaultRepoNameWithOwner) {
           repoNames.add(project.defaultRepoNameWithOwner)
         }
-        for (const item of items) {
-          if (item.repoNameWithOwner) {
-            repoNames.add(item.repoNameWithOwner)
+        for (const issue of issues) {
+          if (issue.repoNameWithOwner) {
+            repoNames.add(issue.repoNameWithOwner)
           }
         }
         const reposToRefresh = Array.from(repoNames).slice(0, 4)
@@ -864,6 +855,60 @@ export class RailSyncEngine {
       if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
       return { status: 'error' }
     }
+  }
+
+  /**
+   * Brings a board's cards up to date: a one-point index first, then only the issues whose content
+   * changed. A full read runs once a day to catch what GitHub does not count as an update.
+   */
+  private async syncBoardCards(token: string, project: RailProject): Promise<void> {
+    const fields = this.db.listProjectFields()
+    const board: BoardSource = {
+      id: project.id,
+      accountLogin: project.accountLogin,
+      statusFieldId: project.statusFieldId,
+      priorityFieldId: project.priorityFieldId,
+      statusFieldName: fields.find((f) => f.id === project.statusFieldId)?.name,
+      priorityFieldName: fields.find((f) => f.id === project.priorityFieldId)?.name
+    }
+    const since = this.db.getLocalRevision()
+    const startedAt = new Date(Date.now()).toISOString()
+    const { fullSyncedAt } = this.db.getProjectSyncState(project.id)
+
+    if (isFullBoardReadDue(fullSyncedAt, Date.now())) {
+      // Linked PRs cost more than the rest of the board together, so only the very first read
+      // includes them; after that the agents already recognised are kept.
+      const isFirstLoad = fullSyncedAt === null && project.itemCount === 0
+      const read = await readBoard(token, board, isFirstLoad ? 'full' : 'lean')
+      this.db.replaceProjectIssues(project.id, read.issues, {
+        since,
+        keepKnownAgents: !isFirstLoad
+      })
+      this.db.markProjectItemsSynced(project.id, {
+        itemsVersion: read.updatedAt ?? project.updatedAt,
+        fullSyncedAt: startedAt
+      })
+      return
+    }
+
+    const index = await readBoard(token, board, 'index')
+    const changed = this.db.applyProjectIndex(project.id, index.issues, {
+      since,
+      complete: index.complete
+    })
+    if (changed.length > 0) {
+      this.emitSnapshot()
+      const detail: BoardDetail = changed.length <= FULL_DETAIL_MAX_ISSUES ? 'full' : 'lean'
+      for (let i = 0; i < changed.length; i += CONTENT_BATCH_SIZE) {
+        const batch = changed.slice(i, i + CONTENT_BATCH_SIZE)
+        this.db.applyIssueContents(project.id, await readIssueContents(token, batch, detail), {
+          since
+        })
+      }
+    }
+    this.db.markProjectItemsSynced(project.id, {
+      itemsVersion: index.updatedAt ?? project.updatedAt
+    })
   }
 
   async loadIssueComments(accountLogin: string, issueId: string): Promise<IssueActivityPayload> {
@@ -1458,7 +1503,6 @@ export class RailSyncEngine {
                 (payload.nextStateReason as 'COMPLETED' | 'NOT_PLANNED' | null) ?? null
               )
             }
-            this.db.markIssueSynced(payload.projectItemId as string)
           } else if (op.opType === 'update_priority') {
             const priorityFieldId = payload.priorityFieldId as string | null
             if (priorityFieldId) {
@@ -1470,7 +1514,6 @@ export class RailSyncEngine {
                 (payload.priorityOptionId as string | null) ?? null
               )
             }
-            this.db.markIssueSynced(payload.projectItemId as string)
           } else if (op.opType === 'update_assignees') {
             const issueId = payload.issueId as string
             if (issueId.startsWith('temp-')) {
@@ -1491,13 +1534,11 @@ export class RailSyncEngine {
               }
             }
             await updateIssueAssignees(token, issueId, resolvedIds)
-            this.db.markIssueSyncedByIssueId(issueId)
           } else if (op.opType === 'update_issue_content') {
             await updateIssueContent(token, payload.issueId as string, {
               title: payload.title as string | undefined,
               body: payload.body as string | undefined
             })
-            this.db.markIssueSyncedByIssueId(payload.issueId as string)
           } else if (op.opType === 'create_issue') {
             const parentIssueId = payload.parentIssueId as string | null
             if (parentIssueId && parentIssueId.startsWith('temp-')) {
@@ -1564,6 +1605,12 @@ export class RailSyncEngine {
           }
         })
         this.db.removeOutbox(op.id)
+        // Only after the edit left the queue, so a card with more edits waiting stays protected.
+        if (op.opType === 'update_status' || op.opType === 'update_priority') {
+          this.db.markIssueSynced(payload.projectItemId as string)
+        } else if (op.opType === 'update_assignees' || op.opType === 'update_issue_content') {
+          this.db.markIssueSyncedByIssueId(payload.issueId as string)
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         if (isUncertainWriteError(err)) {

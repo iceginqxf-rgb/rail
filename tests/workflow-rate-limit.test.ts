@@ -6,22 +6,27 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RAIL_PROJECT_SYNC_WORKFLOW_YAML } from '../src/main/workflow-sync'
 
 const START = 1_800_000_000
-const FIELDS = JSON.stringify({
-  fields: [
-    {
-      id: 'F_STATUS',
-      name: 'Status',
-      options: [
-        { id: 'O_BACKLOG', name: 'Backlog' },
-        { id: 'O_TODO', name: 'Todo' },
-        { id: 'O_PROGRESS', name: 'In Progress' },
-        { id: 'O_REVIEW', name: 'In Review' },
-        { id: 'O_DONE', name: 'Done' },
-        { id: 'O_CANCELED', name: 'Canceled' }
-      ]
+const DEFAULT_OPTIONS = ['Backlog', 'Todo', 'In Progress', 'In Review', 'Done', 'Canceled']
+const STEPS = ['Plan the update', 'Prepare rate-limit handling', 'Load Project v2 metadata', 'Update issue cards']
+
+function boardFields(options: string[], statusName = 'Status'): string {
+  const id = (name: string): string => `O_${name.toUpperCase().replace('IN ', '').replace(' ', '_')}`
+  return JSON.stringify({
+    data: {
+      repositoryOwner: {
+        projectV2: {
+          id: 'PVT_1',
+          fields: {
+            nodes: [
+              {},
+              { id: 'F_STATUS', name: statusName, options: options.map((name) => ({ id: id(name), name })) }
+            ]
+          }
+        }
+      }
     }
-  ]
-})
+  })
+}
 
 /** Reads one step's `run: |` script straight out of the shipped template. */
 function stepScript(name: string): string {
@@ -37,31 +42,9 @@ function stepScript(name: string): string {
 
 const hasJq = spawnSync('jq', ['--version']).status === 0
 
-// A fake `gh`, plus a clock that only moves when the script sleeps.
-const FAKE_GH = `#!/bin/bash
-now=$(cat "$SIM/clock"); args="$*"
-echo "$args" >> "$SIM/calls"
-if [ "$args" = "\${args#api rate_limit}" ]; then :; else
-  left=4000; [ "$now" -ge "$LIMIT_UNTIL" ] || left=0
-  [ -z "$SECONDARY" ] || left=4000
-  echo "$left \${QUOTA_RESET:-$LIMIT_UNTIL}"; exit 0
-fi
-case "$args" in
-  *issues/404*) echo "GraphQL: Could not resolve to a Resource with the URL" >&2; exit 1 ;;
-  "api repos/"*"/issues/"*state_reason*) echo "$STATE_REASON"; exit 0 ;;
-  "api repos/"*) echo "$LIVE_STATE"; exit 0 ;;
-esac
-if [ "$now" -lt "$LIMIT_UNTIL" ]; then echo "$LIMIT_MESSAGE" >&2; exit 1; fi
-if [ -n "$FLAKY" ] && [ ! -e "$SIM/flaked" ]; then : > "$SIM/flaked"; echo "$FLAKY" >&2; exit 1; fi
-case "$args" in
-  "project view"*) echo PVT_1 ;;
-  "project field-list"*) cat "$SIM/fields" ;;
-  "project item-add"*) echo ITEM ;;
-  "api graphql"*) echo "$CARD_STATUS" ;;
-  "project item-edit"*) echo "$args" >> "$SIM/edits" ;;
-esac
-`
+const FAKE_GH = readFileSync(join(__dirname, 'fixtures/fake-gh.sh'), 'utf8')
 
+// The clock only moves when the script sleeps, so waits can be asserted without waiting.
 describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
   let sim: string
 
@@ -75,8 +58,8 @@ describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
     bin('date', '#!/bin/bash\ncat "$SIM/clock"\n')
     bin('sleep', '#!/bin/bash\necho $(( $(cat "$SIM/clock") + $1 )) > "$SIM/clock.next" && mv "$SIM/clock.next" "$SIM/clock"\n')
     writeFileSync(join(sim, 'clock'), String(START))
-    writeFileSync(join(sim, 'fields'), FIELDS)
-    for (const f of ['calls', 'edits', 'env', 'output']) writeFileSync(join(sim, f), '')
+    writeFileSync(join(sim, 'fields'), boardFields(DEFAULT_OPTIONS))
+    for (const f of ['calls', 'points', 'edits', 'env', 'output']) writeFileSync(join(sim, f), '')
   })
 
   afterEach(() => rmSync(sim, { recursive: true, force: true }))
@@ -99,11 +82,17 @@ describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
       RUNNER_ENVIRONMENT: 'github-hosted',
       REPO_PRIVATE: 'false',
       MAX_WAIT_MINUTES: '',
+      GH_TOKEN: 'test-token',
+      EVENT: event === 'issue' ? 'issues' : 'pull_request',
+      EVENT_ISSUE_ID: event === 'issue' ? 'I_7' : '',
+      ISSUE_STATE_REASON: '',
+      PR_DRAFT: '',
+      PR_MERGED: '',
+      PR_BODY: '',
       RAIL_PROJECT_NUMBER: '1',
       RAIL_PROJECT_OWNER: 'acme',
       REPO: 'acme/demo',
       ISSUE_NUMBER: '7',
-      ISSUE_URL: 'https://github.com/acme/demo/issues/7',
       PR_NUMBER: '9',
       LIMIT_UNTIL: '0',
       LIMIT_MESSAGE: 'GraphQL: API rate limit already exceeded for user ID 1.',
@@ -116,13 +105,11 @@ describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
     }
     let log = ''
     let status = 0
-    for (const step of [
-      'Prepare rate-limit handling',
-      'Load Project v2 metadata',
-      event === 'issue' ? 'Sync issue lifecycle event' : 'Sync pull request referenced issues'
-    ]) {
+    for (const step of STEPS) {
+      if (step !== STEPS[0] && pairs('output').needed !== 'true') break
+      if (step === 'Update issue cards' && pairs('output').ready !== 'true') break
       const out = Object.fromEntries(
-        Object.entries(pairs('output')).map(([k, v]) => [k.toUpperCase(), v])
+        Object.entries(pairs('output')).map(([k, v]) => [k.toUpperCase(), v.trim()])
       )
       const res = spawnSync('bash', ['-e', '-c', stepScript(step)], {
         encoding: 'utf8',
@@ -135,18 +122,15 @@ describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
     return {
       status,
       log,
+      calls: read('calls').split('\n').filter(Boolean),
+      points: read('points').split('\n').filter(Boolean).length,
       edits: read('edits').split('\n').filter(Boolean),
       waitedSec: Number(read('clock')) - START
     }
   }
 
   it('is valid bash in every step', () => {
-    for (const step of [
-      'Prepare rate-limit handling',
-      'Load Project v2 metadata',
-      'Sync issue lifecycle event',
-      'Sync pull request referenced issues'
-    ]) {
+    for (const step of STEPS) {
       execFileSync('bash', ['-n', '-c', stepScript(step)])
     }
   })
@@ -154,40 +138,70 @@ describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
   it('adds no wait when GitHub answers normally', () => {
     const res = run('issue', { EVENT_ACTION: 'closed', ISSUE_STATE_REASON: 'completed' })
     expect(res).toMatchObject({ status: 0, waitedSec: 0 })
-    expect(res.edits).toHaveLength(1)
-    expect(res.edits[0]).toContain('--single-select-option-id O_DONE')
+    expect(res.edits).toEqual(['ITEM_I_7 O_DONE'])
   })
 
-  const PR_READY = { PR_ACTION: 'ready_for_review', PR_DRAFT: 'false', PR_BODY: 'Closes #3' }
-  const CANCELED = { EVENT_ACTION: 'closed', ISSUE_STATE_REASON: 'not_planned' }
-  const without = (...names: string[]): string =>
-    JSON.stringify({
-      fields: JSON.parse(FIELDS).fields.map((f: { options: Array<{ name: string }> }) => ({
-        ...f,
-        options: f.options.filter((o) => !names.includes(o.name))
-      }))
-    })
-  const reversed = JSON.stringify({
-    fields: JSON.parse(FIELDS).fields.map((f: { options: unknown[] }) => ({
-      ...f,
-      options: [...f.options].reverse()
-    }))
+  it('spends about 3 points per issue event and never asks for whole boards', () => {
+    const res = run('issue', { EVENT_ACTION: 'opened' })
+    expect(res.points).toBe(3)
+    expect(res.edits).toEqual(['ITEM_I_7 O_BACKLOG'])
+    expect(res.calls.join('\n')).not.toMatch(/project (view|field-list|item-list|item-add|item-edit)/)
+
+    expect(run('issue', { EVENT_ACTION: 'closed', CARD_STATUS: 'O_DONE' }).edits).toHaveLength(1)
   })
 
   it.each([
-    ['a PR ready for review goes to In Review', 'pr', PR_READY, FIELDS, 'O_REVIEW'],
+    ['opened', { EVENT_ACTION: 'opened', PR_DRAFT: 'true', PR_BODY: 'Closes #3' }],
+    ['closed without merging', { EVENT_ACTION: 'closed', PR_MERGED: 'false', PR_BODY: 'Closes #3' }],
+    ['without issue references', { EVENT_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Tidy up' }],
+    ['without a token', { EVENT_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', GH_TOKEN: '' }]
+  ])('calls GitHub zero times for a pull request %s', (_name, env) => {
+    expect(run('pr', env)).toMatchObject({ status: 0, calls: [], edits: [] })
+  })
+
+  it('looks pull request issues up over REST and spends 1 + 2 points per issue', () => {
+    const res = run('pr', { EVENT_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3\nRefs #12, fixes #77' })
+    expect(res.edits).toEqual(['ITEM_I_3 O_REVIEW', 'ITEM_I_12 O_REVIEW'])
+    expect(res.points).toBe(5)
+  })
+
+  it.each([
+    ['issue', { EVENT_ACTION: 'opened', CARD_STATUS: 'O_PROGRESS' }, []],
+    ['issue', { EVENT_ACTION: 'reopened', CARD_STATUS: 'O_PROGRESS' }, []],
+    ['issue', { EVENT_ACTION: 'reopened', CARD_STATUS: 'O_CANCELED' }, ['ITEM_I_7 O_BACKLOG']],
+    ['issue', { EVENT_ACTION: 'closed', CARD_STATUS: 'O_DONE' }, []],
+    ['issue', { EVENT_ACTION: 'closed', ISSUE_STATE_REASON: 'not_planned' }, ['ITEM_I_7 O_CANCELED']],
+    ['pr', { EVENT_ACTION: 'opened', PR_BODY: 'Refs #3', CARD_STATUS: 'O_DONE' }, []],
+    ['pr', { EVENT_ACTION: 'ready_for_review', PR_DRAFT: 'false', PR_BODY: 'Refs #3', CARD_STATUS: 'O_PROGRESS' }, ['ITEM_I_3 O_REVIEW']]
+  ] as const)('respects where the card already is: %s %j', (event, env, edits) => {
+    expect(run(event, env)).toMatchObject({ status: 0, edits })
+  })
+
+  it('says so when the board has no matching column', () => {
+    writeFileSync(join(sim, 'fields'), boardFields(['Shipped']))
+    const res = run('issue', { EVENT_ACTION: 'opened' })
+    expect(res).toMatchObject({ status: 0, edits: [] })
+    expect(res.log).toContain("no Status option for 'opened'")
+  })
+
+  const PR_READY = { EVENT_ACTION: 'ready_for_review', PR_DRAFT: 'false', PR_BODY: 'Closes #3' }
+  const CANCELED = { EVENT_ACTION: 'closed', ISSUE_STATE_REASON: 'not_planned' }
+  const without = (name: string): string => boardFields(DEFAULT_OPTIONS.filter((o) => o !== name))
+  const reversed = boardFields([...DEFAULT_OPTIONS].reverse(), 'status')
+
+  it.each([
+    ['a PR ready for review goes to In Review', 'pr', PR_READY, boardFields(DEFAULT_OPTIONS), 'O_REVIEW'],
     ['column order does not change that', 'pr', PR_READY, reversed, 'O_REVIEW'],
     ['without In Review it falls back to In Progress', 'pr', PR_READY, without('In Review'), 'O_PROGRESS'],
-    ['a not-planned issue goes to Canceled', 'issue', CANCELED, FIELDS, 'O_CANCELED'],
+    ['a not-planned issue goes to Canceled', 'issue', CANCELED, boardFields(DEFAULT_OPTIONS), 'O_CANCELED'],
     ['without Canceled it falls back to Done', 'issue', CANCELED, without('Canceled'), 'O_DONE'],
-    ['a new issue goes to Backlog', 'issue', { EVENT_ACTION: 'opened' }, FIELDS, 'O_BACKLOG'],
+    ['a new issue goes to Backlog', 'issue', { EVENT_ACTION: 'opened' }, boardFields(DEFAULT_OPTIONS), 'O_BACKLOG'],
     ['without Backlog it goes to Todo', 'issue', { EVENT_ACTION: 'opened' }, without('Backlog'), 'O_TODO']
   ] as const)('%s', (_name, event, env, fields, expected) => {
     writeFileSync(join(sim, 'fields'), fields)
     const res = run(event, env)
     expect(res.status).toBe(0)
-    expect(res.edits).toHaveLength(1)
-    expect(res.edits[0]).toContain(`--single-select-option-id ${expected}`)
+    expect(res.edits).toEqual([`ITEM_I_${event === 'pr' ? 3 : 7} ${expected}`])
   })
 
   it.each(['GraphQL: API rate limit already exceeded for user ID 1.', 'unknown owner type'])(
@@ -250,12 +264,11 @@ describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
     ['issue', { EVENT_ACTION: 'opened', LIVE_STATE: 'closed' }, 0],
     ['issue', { EVENT_ACTION: 'closed', LIVE_STATE: 'open' }, 0],
     ['issue', { EVENT_ACTION: 'reopened', CARD_STATUS: 'O_DONE' }, 1],
-    ['issue', { EVENT_ACTION: 'reopened', CARD_STATUS: 'O_CANCELED' }, 1],
-    ['pr', { PR_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', LIVE_STATE: 'closed' }, 0],
-    ['pr', { PR_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', CARD_STATUS: 'O_DONE' }, 0],
-    ['pr', { PR_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', CARD_STATUS: 'O_PROGRESS' }, 1],
-    ['pr', { PR_ACTION: 'closed', PR_MERGED: 'true', PR_BODY: 'Closes #3', STATE_REASON: 'reopened' }, 0],
-    ['pr', { PR_ACTION: 'closed', PR_MERGED: 'true', PR_BODY: 'Closes #3', STATE_REASON: 'completed' }, 1]
+    ['pr', { EVENT_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', LIVE_STATE: 'closed' }, 0],
+    ['pr', { EVENT_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', CARD_STATUS: 'O_DONE' }, 0],
+    ['pr', { EVENT_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', CARD_STATUS: 'O_PROGRESS' }, 1],
+    ['pr', { EVENT_ACTION: 'closed', PR_MERGED: 'true', PR_BODY: 'Closes #3', STATE_REASON: 'reopened' }, 0],
+    ['pr', { EVENT_ACTION: 'closed', PR_MERGED: 'true', PR_BODY: 'Closes #3', STATE_REASON: 'completed' }, 1]
   ] as const)('after a wait, %s %j makes %i edit(s)', (event, env, edits) => {
     const res = run(event, { ...env, LIMIT_UNTIL: String(START + 600) })
     expect(res.status).toBe(0)
@@ -263,9 +276,9 @@ describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
   })
 
   it('syncs every other issue and warns about one that does not exist', () => {
-    const res = run('pr', { PR_ACTION: 'closed', PR_MERGED: 'true', PR_BODY: 'Closes #3, fixes #404, refs #5' })
+    const res = run('pr', { EVENT_ACTION: 'closed', PR_MERGED: 'true', PR_BODY: 'Closes #3, fixes #404, refs #5' })
     expect(res.status).toBe(0)
-    expect(res.edits).toHaveLength(2)
+    expect(res.edits).toEqual(['ITEM_I_3 O_DONE', 'ITEM_I_5 O_DONE'])
     expect(res.log).toContain('::warning::#404 was not found')
   })
 })

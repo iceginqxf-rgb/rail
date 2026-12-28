@@ -11,6 +11,7 @@ import {
   OVERVIEW_SYNC_COOLDOWN_MS,
   PROJECT_SELECT_COOLDOWN_MS
 } from '../src/shared/sync-policy'
+import type { RailPullRequest } from '../src/shared/types'
 
 interface GraphQLCall {
   kind: 'viewer' | 'projects' | 'repos' | 'items' | 'prs' | 'other'
@@ -53,11 +54,10 @@ function makeRemoteItem(
   return {
     id: `PVTI_${projectId}_${issueNumber}`,
     updatedAt: '2026-12-08T01:00:00Z',
-    fieldValues: {
-      nodes: opts?.statusName
-        ? [{ __typename: 'ProjectV2ItemFieldSingleSelectValue', field: { id: `FLD_STATUS_${projectId}` }, optionId: `OPT_${opts.statusName}`, name: opts.statusName }]
-        : []
-    },
+    status: opts?.statusName
+      ? { optionId: `OPT_${opts.statusName}`, name: opts.statusName }
+      : null,
+    priority: null as { optionId: string; name: string } | null,
     content: {
       __typename: 'Issue',
       id: `I_${projectId}_${issueNumber}`,
@@ -77,6 +77,16 @@ function makeRemoteItem(
       labels: { nodes: [] },
       assignees: { nodes: [] }
     }
+  }
+}
+
+function makePullRequest(): RailPullRequest {
+  return {
+    id: 'PR_1', number: 9, title: 'Fix', body: '', url: '', state: 'OPEN', isDraft: false,
+    mergeable: 'MERGEABLE', mergeStateStatus: null, headRefName: 'fix', headRefOid: null, baseRefName: 'main',
+    additions: 0, deletions: 0, changedFiles: 0, reviewDecision: null, checksState: null,
+    authorLogin: 'alice', authorAvatarUrl: '', mergedAt: null, accountLogin: 'alice',
+    repoNameWithOwner: 'alice/demo', createdAt: '', updatedAt: '', closingIssues: [], agentSessions: []
   }
 }
 
@@ -374,6 +384,57 @@ describe('RailSyncEngine unified on-demand sync', () => {
     const recovered = await engine.refreshCurrentView('manual')
     expect(recovered).toEqual({ status: 'refreshed' })
     expect(db.listAccounts()[0].syncError).toBeNull()
+  })
+
+  it('reads linked PRs once per board, keeps the agents it found, and learns new ones from the PR list', async () => {
+    const itemQueries: string[] = []
+    const inner = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const { query } = JSON.parse(String(init?.body ?? '{}')) as { query?: string }
+      if (query?.includes('node(id: $projectId)')) itemQueries.push(query)
+      return await inner(url, init)
+    })
+    const providers = (): string[] => {
+      const issue = db.listIssues().find((i) => i.projectId === 'PVT_A')!
+      return (JSON.parse(issue.agentSessionsJson ?? '[]') as Array<{ provider: string }>).map((s) => s.provider)
+    }
+    const item = remoteItemsByProject.PVT_A[0]
+    item.content.closedByPullRequestsReferences = {
+      nodes: [{ body: '', author: { login: 'claude[bot]' }, commits: { nodes: [] } }]
+    } as never
+
+    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+    await engine.syncStartup()
+    // Three boards, each read in full exactly once.
+    expect(itemQueries.filter((q) => q.includes('closedByPullRequestsReferences'))).toHaveLength(3)
+    expect(providers()).toEqual(['claude'])
+
+    itemQueries.length = 0
+    item.content.updatedAt = '2026-12-08T02:00:00Z'
+    db.replaceRepoPullRequests('alice', 'alice/demo', [
+      { ...makePullRequest(), closingIssues: [{ id: item.content.id, number: 1, title: '', state: 'OPEN', url: '', repoNameWithOwner: 'alice/demo' }], agentSessions: [{ provider: 'codex', label: 'Codex', url: null, source: 'bot' }] }
+    ])
+    nowMs += FOCUS_SYNC_COOLDOWN_MS
+    expect(await engine.refreshCurrentView('focus')).toEqual({ status: 'refreshed' })
+    expect(itemQueries).toHaveLength(1)
+    expect(itemQueries[0]).not.toContain('closedByPullRequestsReferences')
+    expect(providers().sort()).toEqual(['claude', 'codex'])
+  })
+
+  it('attributes what it spends to the trigger behind it', async () => {
+    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+    await engine.syncStartup()
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS
+    await engine.refreshCurrentView('manual')
+    engine.updateIssuePriority({ projectId: 'PVT_A', projectItemId: 'PVTI_PVT_A_1', issueId: 'I_PVT_A_1', priorityOptionId: null, priorityName: null })
+    await engine.flushOutbox()
+    engine.updateIssueContent({ projectItemId: 'PVTI_PVT_A_1', issueId: 'I_PVT_A_1', title: 'New', body: '' })
+    await engine.flushOutbox()
+    const bySource = Object.fromEntries(db.summarizeApiUsage('alice', 0).map((r) => [r.source, r.requests]))
+    // Board + PR list for the refresh; one write for the title.
+    expect(bySource).toMatchObject({ manual: 2, write: 1 })
+    expect(bySource.startup).toBeGreaterThan(2)
+    expect(bySource.other).toBeUndefined()
   })
 
   describe('rate-limit notice state', () => {

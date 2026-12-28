@@ -15,8 +15,11 @@ import {
   selectReposToRefreshPullRequests
 } from '../shared/sync-policy'
 import type {
+  AccountApiQuota,
+  AccountApiUsage,
   AccountRateLimit,
   ActiveSyncContext,
+  ApiUsageSource,
   CreateIssueInput,
   CreateProjectInput,
   IssueActivityPayload,
@@ -34,6 +37,12 @@ import type {
   UpdateIssuePriorityInput,
   UpdateIssueStatusInput
 } from '../shared/types'
+import {
+  currentApiUsageSource,
+  fetchGraphQLQuota,
+  withApiUsage,
+  type GraphQLUsage
+} from './api-usage'
 import { RailDatabase } from './db'
 import { discoverGhAccounts, getGhTokenForUser } from './gh-auth'
 import {
@@ -64,6 +73,9 @@ import { cleanupCompletedWorktrees, syncWorktreeLocksForIssues } from './worktre
 export type SyncListener = (snapshot: RailSnapshot) => void
 export type RefreshTrigger = 'manual' | 'focus' | 'nav_switch'
 
+/** GitHub counts GraphQL points in fixed one-hour windows. */
+const QUOTA_WINDOW_MS = 60 * 60_000
+
 export class RailSyncEngine {
   private db: RailDatabase
   private getResolvedTheme: () => 'light' | 'dark'
@@ -76,6 +88,7 @@ export class RailSyncEngine {
   private rateLimitBackoffUntil = new Map<string, number>()
   private rateLimitEpisodes = new Map<string, { until: number; streak: number; resumed: boolean }>()
   private rateLimitResumeTimer: NodeJS.Timeout | null = null
+  private apiQuotaByLogin = new Map<string, AccountApiQuota>()
   private outboxFlushPromise: Promise<void> | null = null
   private outboxFlushQueued = false
   private listeners = new Set<SyncListener>()
@@ -191,8 +204,10 @@ export class RailSyncEngine {
     this.scheduleRateLimitResume()
     if (!recovered) return
     try {
-      await this.flushOutboxAndEmit()
-      await this.refreshCurrentView('focus')
+      await withApiUsage({ source: 'resume' }, async () => {
+        await this.flushOutboxAndEmit()
+        await this.refreshCurrentView('focus')
+      })
     } catch {
       // Errors are already recorded per account; the next focus or manual refresh retries.
     }
@@ -278,7 +293,61 @@ export class RailSyncEngine {
     return null
   }
 
-  private async withToken<T>(login: string, fn: (token: string) => Promise<T>): Promise<T> {
+  private readonly recordApiUsage = (
+    login: string,
+    source: ApiUsageSource,
+    usage: GraphQLUsage
+  ): void => {
+    if (usage.cost > 0) {
+      this.db.recordApiUsage({ login, source, operation: usage.operation, points: usage.cost })
+    }
+    if (usage.limit && usage.remaining !== null && usage.resetAt !== null) {
+      this.apiQuotaByLogin.set(login, {
+        limit: usage.limit,
+        used: Math.max(0, usage.limit - usage.remaining),
+        remaining: usage.remaining,
+        resetAt: usage.resetAt
+      })
+    }
+  }
+
+  /** Hourly quota per account and what Rail itself spent of it. Asking GitHub for this is free. */
+  async getApiUsage(): Promise<AccountApiUsage[]> {
+    const accounts = this.db.listAccounts().filter((a) => a.enabled)
+    return await Promise.all(
+      accounts.map(async ({ login }) => {
+        const fresh = await this.withToken(login, (token) => fetchGraphQLQuota(token)).catch(
+          () => null
+        )
+        if (fresh) this.apiQuotaByLogin.set(login, fresh)
+        const known = this.apiQuotaByLogin.get(login) ?? null
+        const nowMs = Date.now()
+        const quota = known && known.resetAt > nowMs ? known : null
+        const bySource = this.db.summarizeApiUsage(
+          login,
+          (quota?.resetAt ?? nowMs) - QUOTA_WINDOW_MS
+        )
+        return {
+          login,
+          quota,
+          railPoints: bySource.reduce((sum, row) => sum + row.points, 0),
+          railRequests: bySource.reduce((sum, row) => sum + row.requests, 0),
+          bySource
+        }
+      })
+    )
+  }
+
+  private withToken<T>(login: string, fn: (token: string) => Promise<T>): Promise<T> {
+    return withApiUsage({ login, record: this.recordApiUsage }, () =>
+      this.callWithToken(login, fn)
+    )
+  }
+
+  private async callWithToken<T>(
+    login: string,
+    fn: (token: string) => Promise<T>
+  ): Promise<T> {
     const token = await this.resolveToken(login, false)
     if (!token) {
       throw new Error(`No GitHub token found for account "${login}"`)
@@ -297,6 +366,12 @@ export class RailSyncEngine {
   }
 
   async initAccounts(): Promise<void> {
+    return await withApiUsage({ source: 'startup' }, () =>
+      this.discoverAccounts()
+    )
+  }
+
+  private async discoverAccounts(): Promise<void> {
     const ghAccounts = await discoverGhAccounts()
     for (const acc of ghAccounts) {
       this.db.upsertAccount({
@@ -377,7 +452,18 @@ export class RailSyncEngine {
     return job
   }
 
+  /** The catch-up after a rate limit reuses the focus rules but is reported on its own. */
+  private usageSourceFor(trigger: RefreshTrigger): ApiUsageSource {
+    return currentApiUsageSource() === 'resume' ? 'resume' : trigger
+  }
+
   async refreshCurrentView(trigger: RefreshTrigger = 'manual'): Promise<SyncRefreshResult> {
+    return await withApiUsage({ source: this.usageSourceFor(trigger) }, () =>
+      this.refreshActiveView(trigger)
+    )
+  }
+
+  private async refreshActiveView(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
     if (this.activeContext.activeNav === 'project' && this.activeContext.projectId) {
       return await this.refreshProject(this.activeContext.projectId, trigger)
     }
@@ -388,6 +474,12 @@ export class RailSyncEngine {
   }
 
   async syncAccountCatalog(login: string): Promise<void> {
+    return await withApiUsage({ source: 'account' }, () =>
+      this.runAccountCatalogSync(login)
+    )
+  }
+
+  private async runAccountCatalogSync(login: string): Promise<void> {
     await this.runTracked(async () => {
       await this.flushOutbox()
       const acc = this.db.listAccounts().find((a) => a.login === login && a.enabled)
@@ -400,6 +492,12 @@ export class RailSyncEngine {
   }
 
   async syncStartup(): Promise<void> {
+    return await withApiUsage({ source: 'startup' }, () =>
+      this.runStartupSync()
+    )
+  }
+
+  private async runStartupSync(): Promise<void> {
     await this.runTracked(async () => {
       await this.flushOutbox()
       const accounts = this.db.listAccounts().filter((a) => a.enabled)
@@ -657,10 +755,9 @@ export class RailSyncEngine {
     projectId: string,
     opts?: { skipFlush?: boolean; force?: boolean; bypassCooldown?: boolean }
   ): Promise<SyncRefreshResult> {
-    return await this.refreshProject(
-      projectId,
-      opts?.force ? 'manual' : 'nav_switch',
-      opts
+    const trigger = opts?.force ? 'manual' : 'nav_switch'
+    return await withApiUsage({ source: trigger }, () =>
+      this.refreshProject(projectId, trigger, opts)
     )
   }
 
@@ -707,14 +804,24 @@ export class RailSyncEngine {
         await this.flushOutbox()
       }
       await this.withToken(project.accountLogin, async (token) => {
+        const fieldName = (fieldId: string | null): string | undefined =>
+          this.db.listProjectFields().find((f) => f.id === fieldId)?.name
+        // Reading every linked PR costs more than the rest of the board together, so it happens
+        // once per board; later reads keep the agents already recognised.
+        const isFirstLoad = project.itemCount === 0
         const items = await fetchProjectItems(
           token,
           project.accountLogin,
           project.id,
           project.statusFieldId,
-          project.priorityFieldId
+          project.priorityFieldId,
+          {
+            statusFieldName: fieldName(project.statusFieldId),
+            priorityFieldName: fieldName(project.priorityFieldId),
+            includePrAttribution: isFirstLoad
+          }
         )
-        this.db.replaceProjectIssues(project.id, items)
+        this.db.replaceProjectIssues(project.id, items, { keepKnownAgents: !isFirstLoad })
         try {
           syncWorktreeLocksForIssues(this.db, items)
         } catch {
@@ -760,6 +867,12 @@ export class RailSyncEngine {
   }
 
   async loadIssueComments(accountLogin: string, issueId: string): Promise<IssueActivityPayload> {
+    return await withApiUsage({ source: 'issue' }, () =>
+      this.readIssueActivity(accountLogin, issueId)
+    )
+  }
+
+  private async readIssueActivity(accountLogin: string, issueId: string): Promise<IssueActivityPayload> {
     if (issueId.startsWith('temp-')) {
       return { comments: this.db.listIssueComments(issueId), events: [], linkedPrs: [] }
     }
@@ -778,6 +891,15 @@ export class RailSyncEngine {
   }
 
   async syncPullRequests(
+    projectId?: string | null,
+    opts?: { bypassCooldown?: boolean; skipRepoProbe?: boolean }
+  ): Promise<SyncRefreshResult> {
+    return await withApiUsage({ source: 'manual' }, () =>
+      this.runPullRequestSync(projectId, opts)
+    )
+  }
+
+  private async runPullRequestSync(
     projectId?: string | null,
     opts?: { bypassCooldown?: boolean; skipRepoProbe?: boolean }
   ): Promise<SyncRefreshResult> {
@@ -843,6 +965,15 @@ export class RailSyncEngine {
     activity: IssueActivityPayload | null
     affectedIssueIds: string[]
   }> {
+    return await withApiUsage({ source: 'merge' }, () =>
+      this.confirmAndMergePullRequest(input)
+    )
+  }
+
+  private async confirmAndMergePullRequest(input: MergePullRequestInput): Promise<{
+    activity: IssueActivityPayload | null
+    affectedIssueIds: string[]
+  }> {
     if (!isPullRequestHeadOid(input.expectedHeadOid)) {
       throw new Error('Review and confirm a GitHub commit before merging')
     }
@@ -856,7 +987,7 @@ export class RailSyncEngine {
         throw new Error('GitHub has not confirmed this merge. Check the refreshed pull request.')
       }
     } catch (error) {
-      await this.syncPullRequests(input.projectId, { bypassCooldown: true, skipRepoProbe: true }).catch(() => {})
+      await this.runPullRequestSync(input.projectId, { bypassCooldown: true, skipRepoProbe: true }).catch(() => {})
       throw error
     }
 
@@ -901,7 +1032,7 @@ export class RailSyncEngine {
     }
 
     const activity = input.issueId
-      ? await this.loadIssueComments(input.accountLogin, input.issueId)
+      ? await this.readIssueActivity(input.accountLogin, input.issueId)
       : null
 
     if (cachedPr?.repoNameWithOwner) {
@@ -914,7 +1045,10 @@ export class RailSyncEngine {
       }).catch(() => {})
     }
     if (input.projectId) {
-      void this.syncProject(input.projectId, { force: true, bypassCooldown: true })
+      void this.refreshProject(input.projectId, 'manual', {
+        force: true,
+        bypassCooldown: true
+      })
     }
 
     return { activity, affectedIssueIds: Array.from(targetIssueIds) }
@@ -969,13 +1103,21 @@ export class RailSyncEngine {
   async markPullRequestReady(
     input: MarkPullRequestReadyInput
   ): Promise<IssueActivityPayload | null> {
+    return await withApiUsage({ source: 'merge' }, () =>
+      this.confirmPullRequestReady(input)
+    )
+  }
+
+  private async confirmPullRequestReady(
+    input: MarkPullRequestReadyInput
+  ): Promise<IssueActivityPayload | null> {
     await this.withToken(input.accountLogin, (token) =>
       markPullRequestReady(token, input.pullRequestId)
     )
     this.db.updatePullRequestState(input.pullRequestId, { isDraft: false })
     this.emitSnapshot()
     if (input.issueId) {
-      return await this.loadIssueComments(input.accountLogin, input.issueId)
+      return await this.readIssueActivity(input.accountLogin, input.issueId)
     }
     return null
   }
@@ -1174,6 +1316,12 @@ export class RailSyncEngine {
   }
 
   async createProjectReverse(input: CreateProjectInput): Promise<{ projectId: string; url: string }> {
+    return await withApiUsage({ source: 'write' }, () =>
+      this.createRemoteProject(input)
+    )
+  }
+
+  private async createRemoteProject(input: CreateProjectInput): Promise<{ projectId: string; url: string }> {
     const account = this.db.listAccounts().find((a) => a.login === input.accountLogin)
     if (!account) {
       throw new Error(`Account "${input.accountLogin}" not found`)
@@ -1269,7 +1417,7 @@ export class RailSyncEngine {
     const run = (async () => {
       do {
         this.outboxFlushQueued = false
-        await this.flushPendingOutboxOnce()
+        await withApiUsage({ source: 'write' }, () => this.flushPendingOutboxOnce())
       } while (this.outboxFlushQueued)
     })()
     this.outboxFlushPromise = run

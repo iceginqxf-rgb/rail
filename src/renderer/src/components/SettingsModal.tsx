@@ -31,6 +31,7 @@ import type {
 } from '../../../shared/types'
 import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n, type LanguagePreference } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
+import { ApiUsageSection } from './ApiUsageSection'
 
 type SettingsTab = 'appearance' | 'accounts' | 'repos' | 'dispatch'
 
@@ -635,6 +636,8 @@ export function SettingsModal({
                   </button>
                 </form>
                 {patError && <div className="text-[length:var(--fs-xs)] text-red-500 mt-2">{patError}</div>}
+
+                <ApiUsageSection />
               </div>
             )}
 

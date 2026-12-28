@@ -276,9 +276,9 @@ export function syncRailSkill(opts?: {
       mkdirSync(dirname(canonicalDir), { recursive: true })
       rmSync(canonicalDir, { recursive: true, force: true })
       cpSync(bundledDir, canonicalDir, { recursive: true })
-      const bootstrapScript = join(canonicalDir, 'scripts', 'bootstrap-project.sh')
-      if (existsSync(bootstrapScript)) {
-        chmodSync(bootstrapScript, 0o755)
+      const scriptsDir = join(canonicalDir, 'scripts')
+      for (const name of existsSync(scriptsDir) ? readdirSync(scriptsDir) : []) {
+        if (name.endsWith('.sh')) chmodSync(join(scriptsDir, name), 0o755)
       }
     }
 

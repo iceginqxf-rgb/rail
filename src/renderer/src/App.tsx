@@ -430,21 +430,23 @@ export function App(): React.ReactElement {
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0 no-drag">
-            <StuckWritesNotice compact={compact} />
-            <RateLimitNotice compact={compact} activeLogin={activeAccount?.login ?? null} />
+          {/* Notices grow to the left, so Attach and Sync stay where they are */}
+          <div className="flex items-center gap-1 min-w-0 no-drag">
+            <StuckWritesNotice compact={windowWidth < 760} />
+            <RateLimitNotice compact={windowWidth < 760} activeLogin={activeAccount?.login ?? null} />
             <DockPopover compact={compact} />
-            {!compact && <LastUpdated />}
             <button
               type="button"
               disabled={syncing}
+              aria-busy={syncing}
               onClick={() => void refreshCurrentView()}
-              className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-60 transition-colors"
+              className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-60 transition-colors shrink-0"
               title={t('app.syncTooltip')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--accent)]' : ''}`} />
-              {!compact && <span>{syncing ? t('common.syncing') : t('common.sync')}</span>}
+              {!compact && <span>{t('common.sync')}</span>}
             </button>
+            {!compact && <LastUpdated />}
           </div>
         </div>
       </div>

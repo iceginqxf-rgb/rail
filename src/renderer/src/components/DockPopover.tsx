@@ -157,7 +157,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
     dockState?.status === 'docked' ? 'bg-emerald-500/80' : 'bg-[var(--text-muted)]'
 
   return (
-    <div ref={containerRef} className="relative no-drag">
+    <div ref={containerRef} className="relative shrink-0 no-drag">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

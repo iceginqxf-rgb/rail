@@ -3,13 +3,17 @@ import { formatRelativeTime } from './StatusIcons'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
-/** Age of the data on screen, next to the Sync button. Says why when refreshing has slowed down. */
-export function LastUpdated(): React.ReactElement | null {
+/**
+ * What Sync is doing, right after its button: running now, or how old the data on screen is.
+ * Says why when refreshing has slowed down.
+ */
+export function LastUpdated(): React.ReactElement {
   const { t, resolvedLanguage } = useI18n()
   const syncedAt = useRailStore((s) => {
     if (s.activeNav !== 'project') return s.snapshot?.syncStatus.lastSyncAt ?? null
     return s.snapshot?.projects.find((p) => p.id === s.selectedProjectId)?.syncedAt ?? null
   })
+  const syncing = useRailStore((s) => s.snapshot?.syncStatus.syncing ?? false)
   const tier = useRailStore((s) => s.snapshot?.syncStatus.budgetTier ?? 'normal')
   const [, tick] = useState(0)
 
@@ -18,24 +22,39 @@ export function LastUpdated(): React.ReactElement | null {
     return () => clearInterval(timer)
   }, [])
 
-  if (!syncedAt) return null
-  const time = new Date(syncedAt).toLocaleTimeString(resolvedLanguage, {
-    hour: '2-digit',
-    minute: '2-digit'
-  })
   const slowed =
     tier === 'critical'
       ? t('app.refreshPaused')
       : tier === 'saving'
         ? t('app.refreshSlowed')
         : null
+  const updatedAt =
+    syncedAt &&
+    t('app.updatedAt', {
+      time: new Date(syncedAt).toLocaleTimeString(resolvedLanguage, {
+        hour: '2-digit',
+        minute: '2-digit'
+      })
+    })
+  const label = syncing
+    ? t('common.syncing')
+    : syncedAt
+      ? t('app.updatedAgo', { time: formatRelativeTime(syncedAt, resolvedLanguage) })
+      : t('app.notUpdatedYet')
+  // The longest labels, laid out unseen, hold the width so Sync never moves when the text changes.
+  const widest = [t('time.justNow'), t('time.minutesAgo', { n: 59 })]
 
   return (
     <span
-      className="px-1 text-[length:var(--fs-xs)] tabular-nums text-[var(--text-muted)] whitespace-nowrap"
-      title={[t('app.updatedAt', { time }), slowed].filter(Boolean).join('\n')}
+      className="grid min-w-0 px-1 text-[length:var(--fs-xs)] tabular-nums text-[var(--text-muted)] whitespace-nowrap"
+      title={[updatedAt, slowed].filter(Boolean).join('\n')}
     >
-      {t('app.updatedAgo', { time: formatRelativeTime(syncedAt, resolvedLanguage) })}
+      <span className="[grid-area:1/1] truncate">{label}</span>
+      {widest.map((time) => (
+        <span key={time} aria-hidden className="[grid-area:1/1] h-0 overflow-hidden invisible">
+          {t('app.updatedAgo', { time })}
+        </span>
+      ))}
     </span>
   )
 }

@@ -36,7 +36,7 @@ export function HeaderNotice({
   }, [open])
 
   return (
-    <div ref={containerRef} className="relative no-drag">
+    <div ref={containerRef} className="relative shrink-0 no-drag">
       <button
         type="button"
         aria-expanded={open}

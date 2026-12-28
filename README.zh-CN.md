@@ -129,7 +129,7 @@ npx skills add iceginqxf-rgb/rail
 ### 环境要求
 
 - **macOS**（Apple Silicon / Intel）
-- **Node.js** 20+ 与 **pnpm**
+- **Node.js** 22.12+ 与 **pnpm** 10.26+
 - 已登录的 **GitHub CLI（`gh`）**（需包含 `repo` 与 `project` 权限）：
   ```bash
   gh auth login -s project,repo
@@ -143,6 +143,8 @@ cd rail
 pnpm install
 pnpm dev
 ```
+
+首次运行 `pnpm dev` 或 `pnpm install:mac` 时会下载 Electron。如果访问 GitHub 较慢，可以把 `ELECTRON_MIRROR` 设为你信任的镜像地址。
 
 ### 打包并安装到 `/Applications/Rail.app`
 

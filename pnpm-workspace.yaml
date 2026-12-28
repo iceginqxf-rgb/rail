@@ -1,0 +1,3 @@
+# Dependencies allowed to run install scripts. pnpm 11+ reads this only here, not in package.json.
+allowBuilds:
+  esbuild: true

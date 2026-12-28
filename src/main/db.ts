@@ -162,6 +162,13 @@ export class RailDatabase {
       this.db.run('ALTER TABLE projects ADD COLUMN full_synced_at TEXT')
       this.db.run('UPDATE projects SET items_version = updated_at')
     }
+    if (!projectColumns.some((c) => c.name === 'items_synced_at')) {
+      this.db.run('ALTER TABLE projects ADD COLUMN items_synced_at TEXT')
+    }
+    const accountColumns = this.queryAll<{ name: string }>('PRAGMA table_info(accounts)')
+    if (!accountColumns.some((c) => c.name === 'paused_until')) {
+      this.db.run('ALTER TABLE accounts ADD COLUMN paused_until INTEGER')
+    }
     const prColumns = this.queryAll<{ name: string }>('PRAGMA table_info(pull_requests)')
     if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
@@ -183,7 +190,8 @@ export class RailDatabase {
         enabled INTEGER NOT NULL DEFAULT 1,
         template_project_id TEXT,
         last_sync_at TEXT,
-        sync_error TEXT
+        sync_error TEXT,
+        paused_until INTEGER
       );
 
       CREATE TABLE IF NOT EXISTS projects (
@@ -200,7 +208,8 @@ export class RailDatabase {
         priority_field_id TEXT,
         updated_at TEXT NOT NULL DEFAULT '',
         items_version TEXT NOT NULL DEFAULT '',
-        full_synced_at TEXT
+        full_synced_at TEXT,
+        items_synced_at TEXT
       );
 
       CREATE TABLE IF NOT EXISTS project_fields (
@@ -532,6 +541,18 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
+  /** Rate-limit pauses outlive a restart, so relaunching Rail never calls GitHub too early. */
+  setAccountPausedUntil(login: string, untilMs: number | null): void {
+    this.db.run('UPDATE accounts SET paused_until = ? WHERE login = ?', [untilMs, login])
+    this.schedulePersist()
+  }
+
+  listPausedAccounts(): Array<{ login: string; until: number }> {
+    return this.queryAll<{ login: string; until: number }>(
+      'SELECT login, paused_until AS until FROM accounts WHERE paused_until IS NOT NULL'
+    ).map((r) => ({ login: r.login, until: Number(r.until) }))
+  }
+
   getPatToken(login: string): string | null {
     const row = this.queryOne<{ pat_token: string | null }>(
       'SELECT pat_token FROM accounts WHERE login = ?',
@@ -680,6 +701,7 @@ export class RailDatabase {
       status_field_id: string | null
       priority_field_id: string | null
       updated_at: string
+      items_synced_at: string | null
       item_count: number
     }>(`
       SELECT p.*,
@@ -701,7 +723,8 @@ export class RailDatabase {
       statusFieldId: r.status_field_id,
       priorityFieldId: r.priority_field_id,
       updatedAt: r.updated_at,
-      itemCount: Number(r.item_count) || 0
+      itemCount: Number(r.item_count) || 0,
+      syncedAt: r.items_synced_at
     }))
   }
 
@@ -717,11 +740,12 @@ export class RailDatabase {
   /** Call only once every card of that version is stored, so an interrupted read is retried. */
   markProjectItemsSynced(
     projectId: string,
-    state: { itemsVersion: string; fullSyncedAt?: string }
+    state: { itemsVersion: string; syncedAt: string; full: boolean }
   ): void {
     this.db.run(
-      'UPDATE projects SET items_version = ?, full_synced_at = COALESCE(?, full_synced_at) WHERE id = ?',
-      [state.itemsVersion, state.fullSyncedAt ?? null, projectId]
+      `UPDATE projects SET items_version = ?, items_synced_at = ?, full_synced_at = COALESCE(?, full_synced_at)
+       WHERE id = ?`,
+      [state.itemsVersion, state.syncedAt, state.full ? state.syncedAt : null, projectId]
     )
     this.schedulePersist()
   }
@@ -2005,7 +2029,8 @@ export class RailDatabase {
         pendingOutbox: this.countOutbox(),
         uncertainOutbox: this.countUncertainOutbox(),
         accountErrors,
-        rateLimits: []
+        rateLimits: [],
+        budgetTier: 'normal'
       },
       settings: this.getAppSettings(resolvedTheme)
     }

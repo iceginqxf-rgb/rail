@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  budgetTier,
   computeRateLimitBackoffUntil,
   FOCUS_SYNC_COOLDOWN_MS,
   isRateLimitMessage,
+  isSecondaryRateLimit,
+  MANUAL_REFRESH_COOLDOWN_MS,
   parseRetryAfterMs,
   pickPrimaryRateLimit,
   PROJECT_SELECT_COOLDOWN_MS,
   RATE_LIMIT_DEFAULT_BACKOFF_MS,
+  refreshCooldownMs,
   selectProjectsToRefreshAfterProbe,
   selectReposToRefreshPullRequests,
   shouldRunFocusSync,
@@ -175,5 +179,33 @@ describe('sync-policy', () => {
     expect(pickPrimaryRateLimit(limits, 'alice')?.login).toBe('alice')
     expect(pickPrimaryRateLimit(limits, 'carol')?.login).toBe('bob')
     expect(pickPrimaryRateLimit(limits, null)?.login).toBe('bob')
+  })
+})
+
+describe('refresh budget', () => {
+  const nowMs = 1_800_000_000_000
+  const quota = (remaining: number, resetAt = nowMs + 60_000) => ({ limit: 5000, used: 5000 - remaining, remaining, resetAt })
+
+  it('grades what is left, and treats an unknown or expired quota as plenty', () => {
+    expect([5000, 2501, 2500, 1000, 999, 0].map((r) => budgetTier(quota(r), nowMs))).toEqual([
+      'normal', 'normal', 'saving', 'saving', 'critical', 'critical'
+    ])
+    expect(budgetTier(null, nowMs)).toBe('normal')
+    expect(budgetTier(quota(0, nowMs), nowMs)).toBe('normal')
+  })
+
+  it('never holds back a manual refresh', () => {
+    for (const tier of ['normal', 'saving', 'critical'] as const) {
+      expect(refreshCooldownMs('manual', 'project', tier)).toBe(MANUAL_REFRESH_COOLDOWN_MS)
+    }
+    expect(refreshCooldownMs('poll', 'overview', 'critical')).toBeNull()
+    expect(refreshCooldownMs('poll', 'pull_requests', 'saving')).toBe(5 * 60_000)
+  })
+
+  it('tells burst limits from an empty hourly quota', () => {
+    expect(isSecondaryRateLimit('You have exceeded a secondary rate limit', null)).toBe(true)
+    expect(isSecondaryRateLimit('Rate limited', 3000)).toBe(true)
+    expect(isSecondaryRateLimit('API rate limit exceeded', 0)).toBe(false)
+    expect(isSecondaryRateLimit('API rate limit exceeded', null)).toBe(false)
   })
 })

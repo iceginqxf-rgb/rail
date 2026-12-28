@@ -5,7 +5,7 @@ import {
   type CommitAttributionSignal
 } from '../shared/agent-sessions'
 import { UncertainGitHubWriteError, isUncertainWriteError } from '../shared/error-messages'
-import { isRateLimitMessage } from '../shared/sync-policy'
+import { isRateLimitMessage, isSecondaryRateLimit } from '../shared/sync-policy'
 import { readGraphQLUsage, reportGraphQLUsage, withRateLimitSelection } from './api-usage'
 import type {
   AgentSession,
@@ -104,7 +104,11 @@ export async function graphqlRequest<T>(
       const parsedReset = resetHeader ? Number(resetHeader) : NaN
       const rateLimitResetAt = Number.isFinite(parsedReset) ? parsedReset : null
       const retryAfterHeader = res.headers.get('retry-after')
-      const quotaExhausted = res.headers.get('x-ratelimit-remaining') === '0'
+      const remainingHeader = res.headers.get('x-ratelimit-remaining')
+      const remaining = remainingHeader ? Number(remainingHeader) : null
+      const quotaExhausted = remaining === 0
+      const resetFor = (message: string): number | null =>
+        isSecondaryRateLimit(message, remaining) ? null : rateLimitResetAt
 
       if (!res.ok) {
         reportGraphQLUsage(readGraphQLUsage(query, res.headers, null, false))
@@ -124,7 +128,7 @@ export async function graphqlRequest<T>(
             quotaExhausted || Boolean(retryAfterHeader) || isRateLimitMessage(text, res.status)
           throw new GitHubGraphQLError(`GitHub API HTTP ${res.status}: ${text}`, res.status, {
             isRateLimit,
-            rateLimitResetAt,
+            rateLimitResetAt: resetFor(text),
             retryAfterHeader
           })
         }
@@ -133,7 +137,7 @@ export async function graphqlRequest<T>(
           quotaExhausted || Boolean(retryAfterHeader) || isRateLimitMessage(text, res.status)
         throw new GitHubGraphQLError(`GitHub API HTTP ${res.status}: ${text}`, res.status, {
           isRateLimit,
-          rateLimitResetAt,
+          rateLimitResetAt: resetFor(text),
           retryAfterHeader
         })
       }
@@ -160,7 +164,7 @@ export async function graphqlRequest<T>(
           isRateLimitMessage(msg, res.status)
         throw new GitHubGraphQLError(msg, res.status, {
           isRateLimit,
-          rateLimitResetAt,
+          rateLimitResetAt: resetFor(msg),
           retryAfterHeader
         })
       }

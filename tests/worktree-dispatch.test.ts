@@ -558,7 +558,7 @@ describe('worktree-dispatch integration', () => {
 
   it('protects locked or ahead worktrees on manual cleanup and computes ahead/behind preflight status', () => {
     const bareRemote = join(tmpRoot, 'remote-guard.git')
-    execFileSync('git', ['init', '--bare', bareRemote], { encoding: 'utf8' })
+    execFileSync('git', ['init', '--bare', '-b', 'main', bareRemote], { encoding: 'utf8' })
     git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
     git(repoDir, ['push', '-u', 'origin', 'main'])
     git(repoDir, ['remote', 'set-head', 'origin', 'main'])

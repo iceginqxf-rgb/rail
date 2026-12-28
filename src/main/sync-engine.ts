@@ -2,20 +2,22 @@ import { extractAgentSessions } from '../shared/agent-sessions'
 import { isUncertainWriteError } from '../shared/error-messages'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
 import {
+  budgetTier,
   computeRateLimitBackoffUntil,
   CONTENT_BATCH_SIZE,
-  FOCUS_SYNC_COOLDOWN_MS,
   FULL_DETAIL_MAX_ISSUES,
   isFullBoardReadDue,
   isRateLimitMessage,
-  MANUAL_REFRESH_COOLDOWN_MS,
-  OVERVIEW_SYNC_COOLDOWN_MS,
-  PROJECT_SELECT_COOLDOWN_MS,
+  POLL_INTERVAL_MS,
   RATE_LIMIT_EPISODE_GAP_MS,
   RATE_LIMIT_RESUME_TICK_MS,
+  refreshCooldownMs,
   REPO_PR_REFRESH_INTERVAL_MS,
   selectProjectsToRefreshAfterProbe,
-  selectReposToRefreshPullRequests
+  selectReposToRefreshPullRequests,
+  MANUAL_REFRESH_COOLDOWN_MS,
+  type RefreshScope,
+  type RefreshTrigger
 } from '../shared/sync-policy'
 import type {
   AccountApiQuota,
@@ -23,8 +25,10 @@ import type {
   AccountRateLimit,
   ActiveSyncContext,
   ApiUsageSource,
+  BudgetTier,
   CreateIssueInput,
   CreateProjectInput,
+  GitHubAccount,
   IssueActivityPayload,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
@@ -75,7 +79,6 @@ import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
 import { cleanupCompletedWorktrees, syncWorktreeLocksForIssues } from './worktree-dispatch'
 
 export type SyncListener = (snapshot: RailSnapshot) => void
-export type RefreshTrigger = 'manual' | 'focus' | 'nav_switch'
 
 /** GitHub counts GraphQL points in fixed one-hour windows. */
 const QUOTA_WINDOW_MS = 60 * 60_000
@@ -93,6 +96,11 @@ export class RailSyncEngine {
   private rateLimitEpisodes = new Map<string, { until: number; streak: number; resumed: boolean }>()
   private rateLimitResumeTimer: NodeJS.Timeout | null = null
   private apiQuotaByLogin = new Map<string, AccountApiQuota>()
+  private boardReads = new Map<string, Promise<SyncRefreshResult>>()
+  private accountProbes = new Map<string, Promise<boolean>>()
+  private launch: Promise<void> | null = null
+  private pollTimer: NodeJS.Timeout | null = null
+  private windowVisible = true
   private outboxFlushPromise: Promise<void> | null = null
   private outboxFlushQueued = false
   private listeners = new Set<SyncListener>()
@@ -100,13 +108,22 @@ export class RailSyncEngine {
   constructor(db: RailDatabase, getResolvedTheme: () => 'light' | 'dark' = () => 'dark') {
     this.db = db
     this.getResolvedTheme = getResolvedTheme
+    this.restoreRateLimits()
   }
 
   private get isSyncing(): boolean {
     return this.activeSyncCount > 0
   }
 
-  private async runTracked<T>(fn: () => Promise<T>): Promise<T> {
+  private async runTracked<T>(fn: () => Promise<T>, opts?: { quiet?: boolean }): Promise<T> {
+    if (opts?.quiet) {
+      // Background checks do not spin the Sync button; they only publish what they found.
+      try {
+        return await fn()
+      } finally {
+        this.emitSnapshot()
+      }
+    }
     this.activeSyncCount += 1
     this.emitSnapshot()
     try {
@@ -122,6 +139,7 @@ export class RailSyncEngine {
     if (!until) return false
     if (nowMs >= until) {
       this.rateLimitBackoffUntil.delete(login)
+      this.db.setAccountPausedUntil(login, null)
       return false
     }
     return true
@@ -170,6 +188,21 @@ export class RailSyncEngine {
     )
     this.rateLimitBackoffUntil.set(login, until)
     this.rateLimitEpisodes.set(login, { until, streak, resumed: false })
+    this.db.setAccountPausedUntil(login, until)
+    this.scheduleRateLimitResume()
+  }
+
+  private restoreRateLimits(): void {
+    const nowMs = Date.now()
+    for (const { login, until } of this.db.listPausedAccounts()) {
+      // GitHub never asks for more than an hour; anything longer means the clock was changed.
+      if (until <= nowMs || until > nowMs + 2 * QUOTA_WINDOW_MS) {
+        this.db.setAccountPausedUntil(login, null)
+        continue
+      }
+      this.rateLimitBackoffUntil.set(login, until)
+      this.rateLimitEpisodes.set(login, { until, streak: 0, resumed: false })
+    }
     this.scheduleRateLimitResume()
   }
 
@@ -250,16 +283,39 @@ export class RailSyncEngine {
   getSnapshot(): RailSnapshot {
     const snapshot = this.db.getSnapshot(this.isSyncing, this.getResolvedTheme())
     snapshot.syncStatus.rateLimits = this.listActiveRateLimits()
+    snapshot.syncStatus.budgetTier = this.tierOnScreen(snapshot)
     return snapshot
   }
 
+  /** While the window can be seen, looks for changes made elsewhere. Unchanged boards cost 1 point. */
   startBackgroundSync(): void {
-    // Background polling timer removed in favor of on-demand view/focus refresh
+    if (this.pollTimer) return
+    this.pollTimer = setInterval(() => void this.poll(), POLL_INTERVAL_MS)
+    this.pollTimer.unref?.()
   }
 
   stopBackgroundSync(): void {
+    if (this.pollTimer) clearInterval(this.pollTimer)
+    this.pollTimer = null
     if (this.rateLimitResumeTimer) clearTimeout(this.rateLimitResumeTimer)
     this.rateLimitResumeTimer = null
+  }
+
+  setWindowVisible(visible: boolean): void {
+    const appeared = visible && !this.windowVisible
+    this.windowVisible = visible
+    if (appeared) void this.refreshCurrentView('focus')
+  }
+
+  private async poll(): Promise<void> {
+    if (!this.windowVisible) return
+    try {
+      // Saving edits does not depend on how much budget is left for refreshing.
+      if (this.db.countOutbox() > 0) await this.flushOutboxAndEmit()
+      await this.refreshCurrentView('poll')
+    } catch {
+      // Errors are already recorded per account; the next round tries again.
+    }
   }
 
   setActiveContext(
@@ -369,6 +425,19 @@ export class RailSyncEngine {
     }
   }
 
+  /** Signs in and loads the first view. Refreshes asked for meanwhile wait and reuse its result. */
+  start(): Promise<void> {
+    this.launch ??= (async () => {
+      try {
+        await this.initAccounts()
+        await this.syncStartup()
+      } finally {
+        this.launch = null
+      }
+    })()
+    return this.launch
+  }
+
   async initAccounts(): Promise<void> {
     return await withApiUsage({ source: 'startup' }, () =>
       this.discoverAccounts()
@@ -387,7 +456,7 @@ export class RailSyncEngine {
     const allAccounts = this.db.listAccounts()
     await Promise.all(
       allAccounts.map(async (acc) => {
-        if (!acc.enabled) return
+        if (!acc.enabled || this.isAccountBackedOff(acc.login)) return
         try {
           const viewer = await this.withToken(acc.login, (token) => fetchViewer(token))
           this.db.upsertAccount({
@@ -424,10 +493,10 @@ export class RailSyncEngine {
     scopeKey: string,
     cooldownMs: number,
     fn: () => Promise<SyncRefreshResult>,
-    opts?: { bypassCooldown?: boolean }
+    opts?: { bypassCooldown?: boolean; quiet?: boolean }
   ): Promise<SyncRefreshResult> {
     const existing = this.inFlightByScope.get(scopeKey)
-    if (existing) return existing
+    if (existing && !opts?.bypassCooldown) return existing
 
     const nowMs = Date.now()
     if (!opts?.bypassCooldown && cooldownMs > 0) {
@@ -441,7 +510,7 @@ export class RailSyncEngine {
       }
     }
 
-    const job = this.runTracked(fn)
+    const job = this.runTracked(fn, { quiet: opts?.quiet })
       .then((res) => {
         if (res.status === 'refreshed') {
           this.lastSuccessAtByScope.set(scopeKey, Date.now())
@@ -449,7 +518,7 @@ export class RailSyncEngine {
         return res
       })
       .finally(() => {
-        this.inFlightByScope.delete(scopeKey)
+        if (this.inFlightByScope.get(scopeKey) === job) this.inFlightByScope.delete(scopeKey)
       })
 
     this.inFlightByScope.set(scopeKey, job)
@@ -468,6 +537,7 @@ export class RailSyncEngine {
   }
 
   private async refreshActiveView(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
+    if (this.launch && trigger !== 'manual') await this.launch.catch(() => {})
     if (this.activeContext.activeNav === 'project' && this.activeContext.projectId) {
       return await this.refreshProject(this.activeContext.projectId, trigger)
     }
@@ -525,7 +595,8 @@ export class RailSyncEngine {
           this.db.listProjects().find((p) => !p.closed)?.id ??
           this.db.listProjects()[0]?.id ??
           null
-        if (targetId) {
+        // An account seen for the first time already had its boards read above.
+        if (targetId && !this.lastSuccessAtByScope.has(`project:${targetId}`)) {
           await this.syncProjectInternal(targetId, { skipFlush: true })
         }
       } else if (this.activeContext.activeNav === 'pull_requests') {
@@ -536,19 +607,49 @@ export class RailSyncEngine {
     })
   }
 
-  async syncScheduled(opts?: { reason?: 'focus' | 'nav_switch' }): Promise<SyncRefreshResult> {
-    return await this.refreshCurrentView(opts?.reason ?? 'focus')
+  /** The budget behind the view on screen; across accounts, the lowest one. */
+  private tierOnScreen(snapshot: RailSnapshot): BudgetTier {
+    const project =
+      this.activeContext.activeNav === 'project'
+        ? snapshot.projects.find((p) => p.id === this.activeContext.projectId)
+        : undefined
+    const logins = project
+      ? [project.accountLogin]
+      : snapshot.accounts.filter((a) => a.enabled).map((a) => a.login)
+    const tiers = logins.map((login) => this.tierOf(login))
+    return tiers.includes('critical') ? 'critical' : tiers.includes('saving') ? 'saving' : 'normal'
+  }
+
+  private tierOf(login: string): BudgetTier {
+    return budgetTier(this.apiQuotaByLogin.get(login), Date.now())
+  }
+
+  /** Accounts whose budget still allows `trigger`; one low account must not hold back the others. */
+  private accountsAllowed(trigger: RefreshTrigger, scope: RefreshScope): GitHubAccount[] {
+    return this.db
+      .listAccounts()
+      .filter((a) => a.enabled && refreshCooldownMs(trigger, scope, this.tierOf(a.login)) !== null)
+  }
+
+  private async refreshAcrossAccounts(
+    scope: 'overview' | 'pull_requests',
+    trigger: RefreshTrigger,
+    fn: () => Promise<SyncRefreshResult>
+  ): Promise<SyncRefreshResult> {
+    const cooldowns = this.accountsAllowed(trigger, scope).map(
+      (a) => refreshCooldownMs(trigger, scope, this.tierOf(a.login)) ?? 0
+    )
+    if (cooldowns.length === 0 && this.db.listAccounts().some((a) => a.enabled)) {
+      return { status: 'cooldown' }
+    }
+    return await this.runScopedRefresh(scope, Math.max(0, ...cooldowns), fn, {
+      quiet: trigger === 'poll'
+    })
   }
 
   private async refreshOverview(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
-    const cooldownMs =
-      trigger === 'manual'
-        ? MANUAL_REFRESH_COOLDOWN_MS
-        : trigger === 'focus'
-          ? FOCUS_SYNC_COOLDOWN_MS
-          : OVERVIEW_SYNC_COOLDOWN_MS
-    return await this.runScopedRefresh('overview', cooldownMs, async () =>
-      await this.refreshOverviewInternal(trigger)
+    return await this.refreshAcrossAccounts('overview', trigger, () =>
+      this.refreshOverviewInternal(trigger)
     )
   }
 
@@ -559,7 +660,7 @@ export class RailSyncEngine {
     if (!opts?.skipFlush) {
       await this.flushOutbox()
     }
-    const accounts = this.db.listAccounts().filter((a) => a.enabled)
+    const accounts = this.accountsAllowed(trigger, 'overview')
     const retryAt = this.getEarliestRetryAt(accounts.map((a) => a.login))
     if (retryAt) {
       return { status: 'rate_limited', retryAt }
@@ -586,25 +687,19 @@ export class RailSyncEngine {
   }
 
   private async refreshPullRequestsView(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
-    const cooldownMs =
-      trigger === 'manual'
-        ? MANUAL_REFRESH_COOLDOWN_MS
-        : trigger === 'focus'
-          ? FOCUS_SYNC_COOLDOWN_MS
-          : OVERVIEW_SYNC_COOLDOWN_MS
-    return await this.runScopedRefresh('pull_requests', cooldownMs, async () =>
-      await this.refreshPullRequestsViewInternal(trigger)
+    return await this.refreshAcrossAccounts('pull_requests', trigger, () =>
+      this.refreshPullRequestsViewInternal(trigger)
     )
   }
 
   private async refreshPullRequestsViewInternal(
-    _trigger: RefreshTrigger,
+    trigger: RefreshTrigger,
     opts?: { skipFlush?: boolean }
   ): Promise<SyncRefreshResult> {
     if (!opts?.skipFlush) {
       await this.flushOutbox()
     }
-    const accounts = this.db.listAccounts().filter((a) => a.enabled)
+    const accounts = this.accountsAllowed(trigger, 'pull_requests')
     const retryAt = this.getEarliestRetryAt(accounts.map((a) => a.login))
     if (retryAt) {
       return { status: 'rate_limited', retryAt }
@@ -693,6 +788,20 @@ export class RailSyncEngine {
   private async probeAccountMetadata(
     login: string,
     existingNodeId: string,
+    opts: { includeUncached?: boolean; forceRepos?: boolean; includeInProgress?: boolean }
+  ): Promise<boolean> {
+    const running = this.accountProbes.get(login)
+    if (running) return await running
+    const probe = this.readAccountMetadata(login, existingNodeId, opts).finally(() =>
+      this.accountProbes.delete(login)
+    )
+    this.accountProbes.set(login, probe)
+    return await probe
+  }
+
+  private async readAccountMetadata(
+    login: string,
+    existingNodeId: string,
     opts: {
       includeUncached?: boolean
       forceRepos?: boolean
@@ -773,25 +882,49 @@ export class RailSyncEngine {
     trigger: RefreshTrigger,
     opts?: { skipFlush?: boolean; force?: boolean; bypassCooldown?: boolean }
   ): Promise<SyncRefreshResult> {
-    const cooldownMs =
-      trigger === 'manual'
-        ? MANUAL_REFRESH_COOLDOWN_MS
-        : trigger === 'focus'
-          ? FOCUS_SYNC_COOLDOWN_MS
-          : PROJECT_SELECT_COOLDOWN_MS
+    const project = this.db.listProjects().find((p) => p.id === projectId)
+    const neverLoaded = project !== undefined && project.syncedAt === null && project.itemCount === 0
+    const cooldownMs = refreshCooldownMs(
+      trigger,
+      'project',
+      // Opening a board for the first time has nothing to fall back on, so it always loads.
+      project && !neverLoaded ? this.tierOf(project.accountLogin) : 'normal'
+    )
+    if (cooldownMs === null) return { status: 'cooldown' }
     return await this.runScopedRefresh(
       `project:${projectId}`,
       cooldownMs,
       async () =>
         await this.syncProjectInternal(projectId, {
           skipFlush: opts?.skipFlush,
-          forcePrs: trigger === 'manual' || Boolean(opts?.force)
+          forcePrs: trigger === 'manual' || Boolean(opts?.force),
+          afterCurrent: opts?.bypassCooldown
         }),
-      { bypassCooldown: opts?.bypassCooldown }
+      { bypassCooldown: opts?.bypassCooldown, quiet: trigger === 'poll' }
     )
   }
 
+  /** Every way to refresh a board ends here, and a board is never read twice at the same time. */
   private async syncProjectInternal(
+    projectId: string,
+    opts?: { skipFlush?: boolean; forcePrs?: boolean; afterCurrent?: boolean }
+  ): Promise<SyncRefreshResult> {
+    const running = this.boardReads.get(projectId)
+    if (running) {
+      if (!opts?.afterCurrent) return await running
+      // The read under way may predate the change the caller wants to see.
+      await running
+      const next = this.boardReads.get(projectId)
+      if (next) return await next
+    }
+    const read = this.readProject(projectId, opts).finally(() => {
+      if (this.boardReads.get(projectId) === read) this.boardReads.delete(projectId)
+    })
+    this.boardReads.set(projectId, read)
+    return await read
+  }
+
+  private async readProject(
     projectId: string,
     opts?: { skipFlush?: boolean; forcePrs?: boolean }
   ): Promise<SyncRefreshResult> {
@@ -886,7 +1019,8 @@ export class RailSyncEngine {
       })
       this.db.markProjectItemsSynced(project.id, {
         itemsVersion: read.updatedAt ?? project.updatedAt,
-        fullSyncedAt: startedAt
+        syncedAt: startedAt,
+        full: true
       })
       return
     }
@@ -907,7 +1041,9 @@ export class RailSyncEngine {
       }
     }
     this.db.markProjectItemsSynced(project.id, {
-      itemsVersion: index.updatedAt ?? project.updatedAt
+      itemsVersion: index.updatedAt ?? project.updatedAt,
+      syncedAt: startedAt,
+      full: false
     })
   }
 

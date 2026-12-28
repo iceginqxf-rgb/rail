@@ -10,7 +10,9 @@ import {
   FULL_BOARD_READ_INTERVAL_MS,
   MANUAL_REFRESH_COOLDOWN_MS,
   OVERVIEW_SYNC_COOLDOWN_MS,
-  PROJECT_SELECT_COOLDOWN_MS
+  POLL_INTERVAL_MS,
+  PROJECT_SELECT_COOLDOWN_MS,
+  SAVING_REFRESH_INTERVAL_MS
 } from '../src/shared/sync-policy'
 import type { RailIssue, RailPullRequest } from '../src/shared/types'
 
@@ -231,6 +233,11 @@ describe('RailSyncEngine unified on-demand sync', () => {
           calls.push({ kind: 'content', ids })
           const contents = Object.values(remoteItemsByProject).flat().map((i) => i.content)
           return Response.json({ data: { nodes: ids.map((id) => contents.find((c) => c.id === id) ?? null) } })
+        }
+
+        if (query.includes('query RailViewer')) {
+          calls.push({ kind: 'viewer' })
+          return Response.json({ data: { viewer: { id: 'U_alice', login: 'alice', avatarUrl: '' } } })
         }
 
         calls.push({ kind: 'other' })
@@ -623,6 +630,198 @@ describe('RailSyncEngine unified on-demand sync', () => {
       expect(db.listIssues().map((i) => i.projectItemId)).toContain('KEEP')
       db.applyProjectIndex('PVT_A', [], { since: db.getLocalRevision(), complete: true })
       expect(db.listIssues().map((i) => i.projectItemId)).not.toContain('KEEP')
+    })
+  })
+
+  describe('when to refresh', () => {
+    const onProject = (projectId: string): void =>
+      engine.setActiveContext({ activeNav: 'project', projectId }, { triggerImmediateSync: false })
+    const boards = (): string[] => calls.filter((c) => c.kind === 'items').map((c) => c.projectId!)
+    /** Every response from now on reports this much of the hourly quota as left. */
+    function setRemaining(remaining: number): void {
+      const inner = globalThis.fetch
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const res = await inner(url, init)
+        const headers = new Headers(res.headers)
+        headers.set('x-ratelimit-limit', '5000')
+        headers.set('x-ratelimit-remaining', String(remaining))
+        headers.set('x-ratelimit-reset', String(Math.floor(nowMs / 1000) + 3000))
+        return new Response(res.body, { status: res.status, headers })
+      })
+    }
+
+    it('reads the board on screen once at launch, however many triggers fire meanwhile', async () => {
+      onProject('PVT_A')
+      await engine.start()
+      calls = []
+      const relaunched = new RailSyncEngine(db, () => 'dark')
+      const launch = relaunched.start()
+      // The window gets focus before the renderer has said which project it shows.
+      const focused = relaunched.refreshCurrentView('focus')
+      relaunched.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+      await Promise.all([launch, focused, relaunched.refreshCurrentView('focus')])
+      expect(calls.map((c) => c.kind)).toEqual(['viewer', 'items', 'prs'])
+      relaunched.stopBackgroundSync()
+    })
+
+    it('reads a new account\'s board once, not once for the catalog and once for the view', async () => {
+      onProject('PVT_A')
+      await engine.start()
+      expect(boards().sort()).toEqual(['PVT_A', 'PVT_B', 'PVT_C'])
+    })
+
+    it('joins a read already under way, but reads again after a change that needs fresh data', async () => {
+      onProject('PVT_A')
+      await engine.start()
+      calls = []
+      nowMs += FOCUS_SYNC_COOLDOWN_MS
+      const catalog = engine.syncAccountCatalog('alice')
+      await vi.waitFor(() => expect(boards()).toEqual(['PVT_A']))
+      await Promise.all([catalog, engine.refreshCurrentView('focus')])
+      expect(boards()).toEqual(['PVT_A'])
+
+      calls = []
+      nowMs += FOCUS_SYNC_COOLDOWN_MS
+      const focus = engine.refreshCurrentView('focus')
+      await vi.waitFor(() => expect(boards()).toEqual(['PVT_A']))
+      // What a merge does once GitHub confirmed it.
+      await Promise.all([focus, engine.syncProject('PVT_A', { force: true, bypassCooldown: true })])
+      expect(boards()).toEqual(['PVT_A', 'PVT_A'])
+    })
+
+    it('polls only while the window can be seen, and catches up when it reappears', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      try {
+        onProject('PVT_A')
+        await engine.start()
+        engine.startBackgroundSync()
+        const syncing: boolean[] = []
+        const off = engine.onSnapshot((snap) => syncing.push(snap.syncStatus.syncing))
+        const pass = async (): Promise<void> => {
+          calls = []
+          nowMs += POLL_INTERVAL_MS
+          vi.advanceTimersByTime(POLL_INTERVAL_MS)
+          await new Promise((r) => setTimeout(r, 20))
+        }
+        await pass()
+        expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
+        // Quiet: the Sync button does not spin for a background check.
+        expect(syncing).not.toContain(true)
+        off()
+
+        engine.setWindowVisible(false)
+        await pass()
+        expect(calls).toEqual([])
+
+        engine.setWindowVisible(true)
+        await vi.waitFor(() => expect(boards()).toEqual(['PVT_A']))
+        expect(db.summarizeApiUsage('alice', 0).map((r) => r.source)).toContain('poll')
+      } finally {
+        engine.stopBackgroundSync()
+        vi.useRealTimers()
+      }
+    })
+
+    it('slows down below half of the quota', async () => {
+      setRemaining(2000)
+      onProject('PVT_A')
+      await engine.start()
+      expect(engine.getSnapshot().syncStatus.budgetTier).toBe('saving')
+      calls = []
+      nowMs += FOCUS_SYNC_COOLDOWN_MS
+      expect(await engine.refreshCurrentView('focus')).toMatchObject({ status: 'cooldown' })
+      expect(await engine.refreshCurrentView('poll')).toMatchObject({ status: 'cooldown' })
+      nowMs += SAVING_REFRESH_INTERVAL_MS
+      expect(await engine.refreshCurrentView('focus')).toEqual({ status: 'refreshed' })
+      expect(boards()).toEqual(['PVT_A'])
+    })
+
+    it('below a fifth, lets through only edits, manual refreshes and boards never opened', async () => {
+      setRemaining(500)
+      onProject('PVT_A')
+      await engine.start()
+      db.replaceProjectIssues('PVT_B', [])
+      vi.spyOn(db, 'listProjects').mockImplementation(() =>
+        RailDatabase.prototype.listProjects.call(db).map((p) => (p.id === 'PVT_B' ? { ...p, syncedAt: null } : p))
+      )
+      calls = []
+      nowMs += 10 * 60_000
+      for (const trigger of ['focus', 'nav_switch', 'poll'] as const) {
+        expect(await engine.refreshCurrentView(trigger)).toEqual({ status: 'cooldown' })
+      }
+      engine.setActiveContext({ activeNav: 'all_active', projectId: null }, { triggerImmediateSync: false })
+      expect(await engine.refreshCurrentView('focus')).toEqual({ status: 'cooldown' })
+      expect(calls).toEqual([])
+
+      onProject('PVT_B')
+      expect(await engine.refreshCurrentView('nav_switch')).toEqual({ status: 'refreshed' })
+      onProject('PVT_A')
+      engine.updateIssueContent({ projectItemId: 'PVTI_PVT_A_1', issueId: 'I_PVT_A_1', title: 'Edit', body: '' })
+      await engine.flushOutbox()
+      expect(calls.some((c) => c.kind === 'other')).toBe(true)
+      expect(await engine.refreshCurrentView('manual')).toEqual({ status: 'refreshed' })
+      expect(boards()).toEqual(['PVT_B', 'PVT_A'])
+
+      // The quota window is over: back to normal without having to ask GitHub first.
+      nowMs += 60 * 60_000
+      expect(engine.getSnapshot().syncStatus.budgetTier).toBe('normal')
+    })
+
+    it('waits out a burst limit for as long as GitHub says, not until the hourly reset', async () => {
+      onProject('PVT_A')
+      await engine.start()
+      nextItemsErrorByProject.PVT_A = {
+        status: 403,
+        body: 'You have exceeded a secondary rate limit',
+        headers: { 'retry-after': '60', 'x-ratelimit-remaining': '4200', 'x-ratelimit-reset': String(nowMs / 1000 + 3000) }
+      }
+      nowMs += MANUAL_REFRESH_COOLDOWN_MS
+      expect(await engine.refreshCurrentView('manual')).toEqual({ status: 'rate_limited', retryAt: nowMs + 60_000 })
+    })
+
+    it('keeps waiting after a restart, then resumes', async () => {
+      onProject('PVT_A')
+      await engine.start()
+      const resetEpochSec = Math.floor(nowMs / 1000) + 2400
+      nextItemsErrorByProject.PVT_A = {
+        status: 403,
+        body: 'API rate limit already exceeded',
+        headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(resetEpochSec) }
+      }
+      nowMs += MANUAL_REFRESH_COOLDOWN_MS
+      await engine.refreshCurrentView('manual')
+      engine.stopBackgroundSync()
+
+      calls = []
+      const relaunched = new RailSyncEngine(db, () => 'dark')
+      relaunched.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+      await relaunched.start()
+      await relaunched.refreshCurrentView('manual')
+      expect(calls).toEqual([])
+      expect(relaunched.getSnapshot().syncStatus.rateLimits).toEqual([{ login: 'alice', retryAt: resetEpochSec * 1000 + 2_000 }])
+
+      nowMs = resetEpochSec * 1000 + 3_000
+      expect(await relaunched.refreshCurrentView('manual')).toEqual({ status: 'refreshed' })
+      expect(db.listPausedAccounts()).toEqual([])
+      relaunched.stopBackgroundSync()
+    })
+
+    it('ignores a stored pause that only a changed clock can explain', async () => {
+      db.setAccountPausedUntil('alice', nowMs + 5 * 60 * 60_000)
+      const relaunched = new RailSyncEngine(db, () => 'dark')
+      expect(relaunched.getSnapshot().syncStatus.rateLimits).toEqual([])
+      relaunched.stopBackgroundSync()
+    })
+
+    it('publishes when each board was last read', async () => {
+      onProject('PVT_A')
+      await engine.start()
+      const readAt = new Date(nowMs).toISOString()
+      expect(engine.getSnapshot().projects.find((p) => p.id === 'PVT_A')?.syncedAt).toBe(readAt)
+      nextItemsErrorByProject.PVT_A = { status: 500, body: 'Server hiccup' }
+      nowMs += FOCUS_SYNC_COOLDOWN_MS
+      await engine.refreshCurrentView('focus')
+      expect(engine.getSnapshot().projects.find((p) => p.id === 'PVT_A')?.syncedAt).toBe(readAt)
     })
   })
 

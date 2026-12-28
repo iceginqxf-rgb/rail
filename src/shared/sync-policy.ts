@@ -1,9 +1,15 @@
-import type { AccountRateLimit, ActiveSyncContext } from './types'
+import type { AccountApiQuota, AccountRateLimit, ActiveSyncContext, BudgetTier } from './types'
 
 export const MANUAL_REFRESH_COOLDOWN_MS = 10_000
 export const PROJECT_SELECT_COOLDOWN_MS = 10_000
 export const OVERVIEW_SYNC_COOLDOWN_MS = 30_000
 export const FOCUS_SYNC_COOLDOWN_MS = 30_000
+/** How often a visible window looks for changes, and how old its data must be to do so. */
+export const POLL_INTERVAL_MS = 90_000
+export const POLL_MIN_AGE_MS = 60_000
+/** Pull request lists take one request per repository, so they are polled less often. */
+export const PULL_REQUESTS_POLL_MIN_AGE_MS = 5 * 60_000
+export const SAVING_REFRESH_INTERVAL_MS = 3 * 60_000
 export const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
 /** Some changes, such as a renamed label, leave no trace in a board index; a full read finds them. */
 export const FULL_BOARD_READ_INTERVAL_MS = 24 * 60 * 60_000
@@ -16,6 +22,14 @@ export const RATE_LIMIT_MAX_FALLBACK_BACKOFF_MS = 60 * 60_000
 export const RATE_LIMIT_EPISODE_GAP_MS = 10 * 60_000
 /** Re-check the clock at least this often so a sleeping Mac still recovers promptly on wake. */
 export const RATE_LIMIT_RESUME_TICK_MS = 30_000
+
+/**
+ * GitHub's short-term limits on bursts. They pass within a minute or so, so the hourly reset time
+ * that comes with the response does not apply to them.
+ */
+export function isSecondaryRateLimit(message: string, remaining: number | null): boolean {
+  return /secondary rate limit|abuse detection/i.test(message) || (remaining !== null && remaining > 0)
+}
 
 export function isRateLimitMessage(message: string, status?: number): boolean {
   if (status === 429) return true
@@ -65,6 +79,40 @@ export function pickPrimaryRateLimit(
   const active = rateLimits.find((r) => r.login === activeLogin)
   if (active) return active
   return rateLimits.reduce((min, r) => (r.retryAt < min.retryAt ? r : min))
+}
+
+export type RefreshTrigger = 'manual' | 'focus' | 'nav_switch' | 'poll'
+export type RefreshScope = 'project' | 'overview' | 'pull_requests'
+
+/** What is left of the shared hourly quota decides how freely Rail refreshes on its own. */
+export function budgetTier(quota: AccountApiQuota | null | undefined, nowMs: number): BudgetTier {
+  if (!quota || quota.limit <= 0 || nowMs >= quota.resetAt) return 'normal'
+  const left = quota.remaining / quota.limit
+  return left > 0.5 ? 'normal' : left >= 0.2 ? 'saving' : 'critical'
+}
+
+/**
+ * How old the data must be before `trigger` may refresh it, or null when it must not refresh at
+ * all. Saving edits and refreshing by hand are never held back by the budget.
+ */
+export function refreshCooldownMs(
+  trigger: RefreshTrigger,
+  scope: RefreshScope,
+  tier: BudgetTier
+): number | null {
+  if (trigger === 'manual') return MANUAL_REFRESH_COOLDOWN_MS
+  if (tier === 'critical') return null
+  const normal =
+    trigger === 'focus'
+      ? FOCUS_SYNC_COOLDOWN_MS
+      : trigger === 'poll'
+        ? scope === 'pull_requests'
+          ? PULL_REQUESTS_POLL_MIN_AGE_MS
+          : POLL_MIN_AGE_MS
+        : scope === 'project'
+          ? PROJECT_SELECT_COOLDOWN_MS
+          : OVERVIEW_SYNC_COOLDOWN_MS
+  return tier === 'saving' ? Math.max(normal, SAVING_REFRESH_INTERVAL_MS) : normal
 }
 
 export function isFullBoardReadDue(lastFullAt: string | null, nowMs: number): boolean {

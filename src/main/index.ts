@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
@@ -48,6 +48,15 @@ let mainWindow: BrowserWindow | null = null
 let db: RailDatabase
 let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
+
+// Rail is often docked beside another app, so being visible counts, not having focus.
+let pageVisible = true
+let screenLocked = false
+
+function setScreenLocked(locked: boolean): void {
+  screenLocked = locked
+  syncEngine.setWindowVisible(pageVisible && !screenLocked)
+}
 
 function notifyWorktreesAutoCleaned(numbers: number[]): void {
   const win = getLiveWindow(mainWindow)
@@ -236,6 +245,11 @@ function registerIpc(): void {
   ipcMain.handle('rail:add-pat-account', async (_e, token: string) => {
     await syncEngine.addPatAccount(token)
     return syncEngine.getSnapshot()
+  })
+
+  ipcMain.on('rail:window-visible', (_e, visible: boolean) => {
+    pageVisible = Boolean(visible)
+    syncEngine.setWindowVisible(pageVisible && !screenLocked)
   })
 
   ipcMain.handle('rail:get-api-usage', async () => await syncEngine.getApiUsage())
@@ -543,7 +557,10 @@ void app.whenReady().then(async () => {
   registerIpc()
   createWindow()
 
-  void syncEngine.initAccounts().then(() => syncEngine.syncStartup())
+  void syncEngine.start()
+  syncEngine.startBackgroundSync()
+  powerMonitor.on('lock-screen', () => setScreenLocked(true))
+  powerMonitor.on('unlock-screen', () => setScreenLocked(false))
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

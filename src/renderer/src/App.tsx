@@ -16,6 +16,7 @@ import { ProjectHeader } from './components/ProjectHeader'
 import { ProjectActivity } from './components/ProjectActivity'
 import { ProjectOverview } from './components/ProjectOverview'
 import { ProjectPropertiesPanel } from './components/ProjectPropertiesPanel'
+import { LastUpdated } from './components/LastUpdated'
 import { RateLimitNotice } from './components/RateLimitNotice'
 import { PullRequestListView } from './components/PullRequestListView'
 import { SettingsModal } from './components/SettingsModal'
@@ -112,6 +113,14 @@ export function App(): React.ReactElement {
       unsubscribeDock()
     }
   }, [init, initDock, setSnapshot, setDockState])
+
+  // Rail only looks for changes while its window can be seen
+  useEffect(() => {
+    const report = (): void => window.rail.setWindowVisible(document.visibilityState === 'visible')
+    report()
+    document.addEventListener('visibilitychange', report)
+    return () => document.removeEventListener('visibilitychange', report)
+  }, [])
 
   // Apply resolved Light/Dark theme, font size, and language to <html>
   const { resolvedLanguage, t } = useI18n()
@@ -423,6 +432,7 @@ export function App(): React.ReactElement {
           <div className="flex items-center gap-1 shrink-0 no-drag">
             <RateLimitNotice compact={compact} activeLogin={activeAccount?.login ?? null} />
             <DockPopover compact={compact} />
+            {!compact && <LastUpdated />}
             <button
               type="button"
               disabled={syncing}

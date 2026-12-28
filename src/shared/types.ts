@@ -40,6 +40,8 @@ export interface RailProject {
   priorityFieldId: string | null
   updatedAt: string
   itemCount: number
+  /** When Rail last read this board successfully. */
+  syncedAt: string | null
 }
 
 export interface IssueLabel {
@@ -562,6 +564,7 @@ export type ApiUsageSource =
   | 'focus'
   | 'nav_switch'
   | 'manual'
+  | 'poll'
   | 'resume'
   | 'issue'
   | 'write'
@@ -574,6 +577,9 @@ export interface ApiUsageSourceTotal {
   requests: number
   points: number
 }
+
+/** What is left of the hourly quota: over half, 20 to 50 percent, or less. */
+export type BudgetTier = 'normal' | 'saving' | 'critical'
 
 /** The account's hourly GraphQL quota, shared by every tool signed in as that user. */
 export interface AccountApiQuota {
@@ -602,6 +608,8 @@ export interface SyncStatus {
   accountErrors: Record<string, string>
   /** Accounts GitHub is currently rate limiting, earliest recovery first. */
   rateLimits: AccountRateLimit[]
+  /** How freely the view on screen refreshes by itself, given what is left of the hourly quota. */
+  budgetTier: BudgetTier
 }
 
 export interface RailSnapshot {

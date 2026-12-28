@@ -20,6 +20,16 @@ export const MESSAGES = {
 
   // App shell
   'app.toggleSidebarTooltip': { zh: '收起/展开侧边栏 (⌘\\)', en: 'Toggle sidebar (⌘\\)' },
+  'app.updatedAgo': { zh: '{time}更新', en: 'Updated {time}' },
+  'app.updatedAt': { zh: '上次更新 {time}', en: 'Last updated {time}' },
+  'app.refreshSlowed': {
+    zh: 'GitHub 额度剩余不多，自动刷新已放慢',
+    en: 'The GitHub quota is running low, so automatic refresh has slowed down'
+  },
+  'app.refreshPaused': {
+    zh: 'GitHub 额度快用完了，自动刷新已暂停，仍可手动刷新',
+    en: 'The GitHub quota is almost used up. Automatic refresh is paused; you can still sync by hand'
+  },
   'app.syncTooltip': { zh: '刷新当前视图 (⌘R)', en: 'Refresh current view (⌘R)' },
   'app.loadingProjects': { zh: '正在加载 GitHub 项目...', en: 'Loading GitHub Projects...' },
   'app.emptyProjectsHint': {
@@ -538,6 +548,7 @@ export const MESSAGES = {
   'settings.usageSource.focus': { zh: '切回窗口', en: 'window focus' },
   'settings.usageSource.nav_switch': { zh: '切换页面', en: 'switching views' },
   'settings.usageSource.manual': { zh: '手动刷新', en: 'manual refresh' },
+  'settings.usageSource.poll': { zh: '定时检查', en: 'background check' },
   'settings.usageSource.resume': { zh: '限流恢复', en: 'after a limit' },
   'settings.usageSource.issue': { zh: '打开任务', en: 'opening issues' },
   'settings.usageSource.write': { zh: '保存修改', en: 'saving changes' },

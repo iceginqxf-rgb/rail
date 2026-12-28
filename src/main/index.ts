@@ -142,6 +142,11 @@ function registerIpc(): void {
     return { result, snapshot: syncEngine.getSnapshot() }
   })
 
+  ipcMain.handle('rail:sync-account', async (_e, login: string) => {
+    const result = await syncEngine.syncAccount(login)
+    return { result, snapshot: syncEngine.getSnapshot() }
+  })
+
   ipcMain.handle('rail:sync-project', async (_e, projectId: string) => {
     const result = await syncEngine.syncProject(projectId, { force: true })
     return { result, snapshot: syncEngine.getSnapshot() }

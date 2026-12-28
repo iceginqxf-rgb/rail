@@ -9,6 +9,7 @@ import type {
   IssueFilterCondition,
   SortDirection
 } from '../../../shared/issue-filters'
+import type { IssueReadTrigger } from '../../../shared/sync-policy'
 import type {
   BatchCleanupWorktreesResult,
   CreateIssueInput,
@@ -24,6 +25,7 @@ import type {
   FontSizePreference,
   InstallAgentCliInput,
   InstallAgentCliResult,
+  IssueActivityPayload,
   LocalRepoValidation,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
@@ -235,6 +237,12 @@ function saveDisplayPrefs(state: Pick<RailState, keyof StoredDisplayPrefs>): voi
 
 const initialDisplayPrefs = loadDisplayPrefs()
 
+/** How the last read of an issue's comments and activity went. */
+interface IssueActivityState {
+  readAt: number | null
+  status: SyncRefreshResult['status']
+}
+
 interface RailState {
   snapshot: RailSnapshot | null
   activeNav: NavMode
@@ -259,6 +267,7 @@ interface RailState {
   timelineByIssueId: Record<string, RailTimelineEvent[]>
   linkedPrsByIssueId: Record<string, RailLinkedPR[]>
   loadingCommentsFor: string | null
+  activityStateByIssueId: Record<string, IssueActivityState>
   projectUpdates: Record<string, ProjectUpdateItem[]>
   projectNotes: Record<string, string>
   dockState: DockState | null
@@ -326,7 +335,11 @@ interface RailState {
   removeFilter: (id: string) => void
   toggleFilterOperator: (id: string) => void
   clearFilters: () => void
-  loadComments: (accountLogin: string, issueId: string) => Promise<void>
+  loadComments: (
+    accountLogin: string,
+    issueId: string,
+    trigger?: IssueReadTrigger
+  ) => Promise<void>
 
   updateStatus: (input: UpdateIssueStatusInput) => Promise<void>
   updatePriority: (input: UpdateIssuePriorityInput) => Promise<void>
@@ -431,6 +444,22 @@ function notifyRefreshGuard(
   }
 }
 
+function withActivity(
+  s: RailState,
+  issueId: string,
+  activity: IssueActivityPayload
+): Partial<RailState> {
+  return {
+    commentsByIssueId: { ...s.commentsByIssueId, [issueId]: activity.comments },
+    timelineByIssueId: { ...s.timelineByIssueId, [issueId]: activity.events },
+    linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: activity.linkedPrs },
+    activityStateByIssueId: {
+      ...s.activityStateByIssueId,
+      [issueId]: { readAt: activity.readAt, status: activity.result.status }
+    }
+  }
+}
+
 export const useRailStore = create<RailState>((set, get) => ({
   snapshot: null,
   activeNav: 'project',
@@ -455,6 +484,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   timelineByIssueId: {},
   linkedPrsByIssueId: {},
   loadingCommentsFor: null,
+  activityStateByIssueId: {},
   projectUpdates: initialActivityData.projectUpdates,
   projectNotes: initialActivityData.projectNotes,
   dockState: null,
@@ -697,17 +727,18 @@ export const useRailStore = create<RailState>((set, get) => ({
     })),
   clearFilters: () => set({ filters: [] }),
 
-  loadComments: async (accountLogin, issueId) => {
+  loadComments: async (accountLogin, issueId, trigger = 'open') => {
+    const show = (payload: IssueActivityPayload): void => set((s) => withActivity(s, issueId, payload))
     set({ loadingCommentsFor: issueId })
     try {
-      const payload = await window.rail.loadComments(accountLogin, issueId)
-      set((s) => ({
-        commentsByIssueId: { ...s.commentsByIssueId, [issueId]: payload.comments },
-        timelineByIssueId: { ...s.timelineByIssueId, [issueId]: payload.events },
-        linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: payload.linkedPrs },
-        loadingCommentsFor: s.loadingCommentsFor === issueId ? null : s.loadingCommentsFor
-      }))
+      // What Rail already has is on screen at once; GitHub only adds to it.
+      if (trigger === 'open') show(await window.rail.getIssueActivity(issueId))
+      const payload = await window.rail.loadComments(accountLogin, issueId, trigger)
+      show(payload)
+      if (trigger === 'manual') notifyRefreshGuard(payload.result, get().language, get().showToast)
     } catch {
+      // The drawer keeps showing what it has.
+    } finally {
       set((s) => ({
         loadingCommentsFor: s.loadingCommentsFor === issueId ? null : s.loadingCommentsFor
       }))
@@ -723,11 +754,7 @@ export const useRailStore = create<RailState>((set, get) => ({
     const activity = res.activity
     const issueId = input.issueId
     if (activity && issueId) {
-      set((s) => ({
-        commentsByIssueId: { ...s.commentsByIssueId, [issueId]: activity.comments },
-        timelineByIssueId: { ...s.timelineByIssueId, [issueId]: activity.events },
-        linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: activity.linkedPrs }
-      }))
+      set((s) => withActivity(s, issueId, activity))
     }
   },
 
@@ -736,11 +763,7 @@ export const useRailStore = create<RailState>((set, get) => ({
     get().setSnapshot(res.snapshot)
     const activity = res.activity
     if (activity) {
-      set((s) => ({
-        commentsByIssueId: { ...s.commentsByIssueId, [issueId]: activity.comments },
-        timelineByIssueId: { ...s.timelineByIssueId, [issueId]: activity.events },
-        linkedPrsByIssueId: { ...s.linkedPrsByIssueId, [issueId]: activity.linkedPrs }
-      }))
+      set((s) => withActivity(s, issueId, activity))
     }
   },
 
@@ -870,7 +893,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       workflowSyncErrorByProjectId: { ...s.workflowSyncErrorByProjectId, [projectId]: null }
     }))
     try {
-      const res = await window.rail.checkProjectWorkflowSync(projectId)
+      const res = await window.rail.checkProjectWorkflowSync(projectId, opts?.force)
       if (res.error) {
         set((s) => {
           const nextStatus = { ...s.workflowSyncByProjectId }

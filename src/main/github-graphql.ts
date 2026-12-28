@@ -767,19 +767,27 @@ export async function fetchIssueDetails(
                       mergedAt
                       author { login avatarUrl }`
 
+  // A smaller query helps when GitHub rejects or chokes on this one, not when it cannot be reached.
+  const rethrowUnlessSmallerHelps = (err: unknown): void => {
+    if (!(err instanceof GitHubGraphQLError) || err.isRateLimit || err.status === 401) throw err
+  }
+
   let data: IssueDetailsResponse
   try {
     data = await graphqlRequest<IssueDetailsResponse>(token, buildTimelineQuery(fullPrSelection), {
       issueId
     })
-  } catch {
+  } catch (err) {
+    rethrowUnlessSmallerHelps(err)
     try {
       data = await graphqlRequest<IssueDetailsResponse>(
         token,
         buildTimelineQuery(simplifiedPrSelection),
-        { issueId }
+        { issueId },
+        1
       )
-    } catch {
+    } catch (err) {
+      rethrowUnlessSmallerHelps(err)
       data = await graphqlRequest<IssueDetailsResponse>(
         token,
         `query RailIssueComments($issueId: ID!) {
@@ -808,7 +816,8 @@ export async function fetchIssueDetails(
             }
           }
         }`,
-        { issueId }
+        { issueId },
+        1
       )
     }
   }

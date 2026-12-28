@@ -388,8 +388,10 @@ export const MESSAGES = {
   },
   'drawer.merged': { zh: '已合并', en: 'Merged' },
   'drawer.closed': { zh: '已关闭', en: 'Closed' },
-  'drawer.loadingActivity': { zh: '加载讨论中...', en: 'Loading discussion...' },
   'drawer.activitySection': { zh: '讨论与动态', en: 'Activity' },
+  'drawer.refreshActivity': { zh: '刷新讨论与动态', en: 'Refresh activity' },
+  'drawer.activityPaused': { zh: '限流中，{time} 恢复', en: 'Rate limited until {time}' },
+  'drawer.activityFailed': { zh: '未能更新', en: 'Could not update' },
   'drawer.viewCommentOnGithub': { zh: '在 GitHub 中查看评论', en: 'View comment on GitHub' },
   'drawer.commentPlaceholder': {
     zh: '发表评论、验收反馈或补充说明...',
@@ -1098,6 +1100,10 @@ export const MESSAGES = {
   'error.sync.unknown': {
     zh: '同步暂时受阻，请稍后重试',
     en: 'Sync ran into an issue. Please try again shortly.'
+  },
+  'error.action.rateLimit': {
+    zh: 'GitHub 限流中，这次没有执行，恢复后再试',
+    en: 'GitHub is rate limiting this account. Nothing was changed; try again once it recovers.'
   },
   'stuckWrites.pill': { zh: '{count} 项未保存', en: '{count} not saved' },
   'stuckWrites.pillCompact': { zh: '{count}', en: '{count}' },

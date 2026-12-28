@@ -40,6 +40,7 @@ import type {
   WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../shared/types'
+import type { IssueReadTrigger } from '../shared/sync-policy'
 
 export interface RailApi {
   getSnapshot: () => Promise<RailSnapshot>
@@ -47,7 +48,12 @@ export interface RailApi {
   syncAccount: (login: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   syncProject: (projectId: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   setActiveContext: (context: ActiveSyncContext, triggerImmediateSync?: boolean) => Promise<boolean>
-  loadComments: (accountLogin: string, issueId: string) => Promise<IssueActivityPayload>
+  getIssueActivity: (issueId: string) => Promise<IssueActivityPayload>
+  loadComments: (
+    accountLogin: string,
+    issueId: string,
+    trigger?: IssueReadTrigger
+  ) => Promise<IssueActivityPayload>
   mergePullRequest: (
     input: MergePullRequestInput
   ) => Promise<{ activity: IssueActivityPayload | null; snapshot: RailSnapshot }>
@@ -77,7 +83,10 @@ export interface RailApi {
     repoId: string | null,
     repoName: string | null
   ) => Promise<RailSnapshot>
-  checkProjectWorkflowSync: (projectId: string) => Promise<ProjectWorkflowSyncStatus>
+  checkProjectWorkflowSync: (
+    projectId: string,
+    force?: boolean
+  ) => Promise<ProjectWorkflowSyncStatus>
   setupProjectWorkflowSync: (input: SetupWorkflowSyncInput) => Promise<ProjectWorkflowSyncStatus>
   addPatAccount: (token: string) => Promise<RailSnapshot>
   getApiUsage: () => Promise<AccountApiUsage[]>
@@ -148,8 +157,9 @@ const api: RailApi = {
   syncProject: (projectId) => ipcRenderer.invoke('rail:sync-project', projectId),
   setActiveContext: (context, triggerImmediateSync) =>
     ipcRenderer.invoke('rail:set-active-context', context, triggerImmediateSync),
-  loadComments: (accountLogin, issueId) =>
-    ipcRenderer.invoke('rail:load-comments', accountLogin, issueId),
+  getIssueActivity: (issueId) => ipcRenderer.invoke('rail:get-issue-activity', issueId),
+  loadComments: (accountLogin, issueId, trigger) =>
+    ipcRenderer.invoke('rail:load-comments', accountLogin, issueId, trigger),
   mergePullRequest: (input) => ipcRenderer.invoke('rail:merge-pr', input),
   markPullRequestReady: (input) => ipcRenderer.invoke('rail:mark-pr-ready', input),
   syncPullRequests: (projectId) => ipcRenderer.invoke('rail:sync-pull-requests', projectId),
@@ -167,8 +177,8 @@ const api: RailApi = {
     ipcRenderer.invoke('rail:set-account-template', login, projectId),
   setProjectDefaultRepo: (projectId, repoId, repoName) =>
     ipcRenderer.invoke('rail:set-project-default-repo', projectId, repoId, repoName),
-  checkProjectWorkflowSync: (projectId) =>
-    ipcRenderer.invoke('rail:check-workflow-sync', projectId),
+  checkProjectWorkflowSync: (projectId, force) =>
+    ipcRenderer.invoke('rail:check-workflow-sync', projectId, force),
   setupProjectWorkflowSync: (input) => ipcRenderer.invoke('rail:setup-workflow-sync', input),
   addPatAccount: (token) => ipcRenderer.invoke('rail:add-pat-account', token),
   getApiUsage: () => ipcRenderer.invoke('rail:get-api-usage'),

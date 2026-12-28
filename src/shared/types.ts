@@ -415,6 +415,10 @@ export interface IssueActivityPayload {
   comments: RailComment[]
   events: RailTimelineEvent[]
   linkedPrs: RailLinkedPR[]
+  /** Epoch milliseconds of the last read from GitHub in this session, or null when there was none. */
+  readAt: number | null
+  /** What became of the read; anything but `refreshed` means this is what Rail already had. */
+  result: SyncRefreshResult
 }
 
 export interface RepoSummary {

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  AccountApiUsage,
   ActiveSyncContext,
   BatchCleanupWorktreesResult,
   CreateIssueInput,
@@ -78,6 +79,7 @@ export interface RailApi {
   checkProjectWorkflowSync: (projectId: string) => Promise<ProjectWorkflowSyncStatus>
   setupProjectWorkflowSync: (input: SetupWorkflowSyncInput) => Promise<ProjectWorkflowSyncStatus>
   addPatAccount: (token: string) => Promise<RailSnapshot>
+  getApiUsage: () => Promise<AccountApiUsage[]>
   removeAccount: (login: string) => Promise<RailSnapshot>
   setTheme: (theme: ThemePreference) => Promise<RailSnapshot>
   setFontSize: (fontSize: FontSizePreference) => Promise<RailSnapshot>
@@ -165,6 +167,7 @@ const api: RailApi = {
     ipcRenderer.invoke('rail:check-workflow-sync', projectId),
   setupProjectWorkflowSync: (input) => ipcRenderer.invoke('rail:setup-workflow-sync', input),
   addPatAccount: (token) => ipcRenderer.invoke('rail:add-pat-account', token),
+  getApiUsage: () => ipcRenderer.invoke('rail:get-api-usage'),
   removeAccount: (login) => ipcRenderer.invoke('rail:remove-account', login),
   setTheme: (theme) => ipcRenderer.invoke('rail:set-theme', theme),
   setFontSize: (fontSize) => ipcRenderer.invoke('rail:set-font-size', fontSize),

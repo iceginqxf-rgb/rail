@@ -160,12 +160,34 @@ if [[ -n "$REPO" ]]; then
   gh project link "$RESOLVED_NUMBER" --owner "$OWNER" --repo "$OWNER/$REPO" >/dev/null 2>&1 || true
 fi
 
-PROJ_VIEW_JSON="$(gh project view "$RESOLVED_NUMBER" --owner "$OWNER" --format json)"
-PROJECT_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$PROJ_VIEW_JSON")"
-PROJECT_URL="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["url"])' "$PROJ_VIEW_JSON")"
-PROJECT_TITLE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["title"])' "$PROJ_VIEW_JSON")"
+# Reads the board's id, url and single-select fields for 1 GraphQL point. `gh project view` and
+# `gh project field-list` also count every card, about 100 points each.
+read_board() {
+  gh api graphql -f owner="$OWNER" -F number="$RESOLVED_NUMBER" -f query='
+    query RailBoardFields($owner: String!, $number: Int!) {
+      repositoryOwner(login: $owner) {
+        ... on ProjectV2Owner {
+          projectV2(number: $number) {
+            id
+            url
+            title
+            fields(first: 50) {
+              nodes { ... on ProjectV2SingleSelectField { id name options { id name color description } } }
+            }
+          }
+        }
+      }
+    }' | python3 -c '
+import json, sys
+board = json.load(sys.stdin)["data"]["repositoryOwner"]["projectV2"]
+board["fields"] = [f for f in board["fields"]["nodes"] if f and f.get("id")]
+print(json.dumps(board))'
+}
 
-FIELDS_JSON="$(gh project field-list "$RESOLVED_NUMBER" --owner "$OWNER" --format json)"
+FIELDS_JSON="$(read_board)"
+PROJECT_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$FIELDS_JSON")"
+PROJECT_URL="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["url"])' "$FIELDS_JSON")"
+PROJECT_TITLE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["title"])' "$FIELDS_JSON")"
 
 # Ensure canonical Status options while preserving existing option names/descriptions/colors
 STATUS_MUTATION_PAYLOAD="$(python3 - "$FIELDS_JSON" "$PROJECT_ID" <<'PY'
@@ -278,7 +300,10 @@ if [[ "$HAS_PRIORITY" == "0" ]]; then
     --single-select-options "Urgent,High,Medium,Low" >/dev/null
 fi
 
-FINAL_FIELDS_JSON="$(gh project field-list "$RESOLVED_NUMBER" --owner "$OWNER" --format json)"
+FINAL_FIELDS_JSON="$FIELDS_JSON"
+if [[ -n "$STATUS_MUTATION_PAYLOAD" || "$HAS_PRIORITY" == "0" ]]; then
+  FINAL_FIELDS_JSON="$(read_board)"
+fi
 
 WORKFLOW_SYNC_JSON=""
 if [[ "$INSTALL_WORKFLOW" -eq 1 && -n "$REPO" ]]; then

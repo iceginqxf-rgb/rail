@@ -76,7 +76,6 @@ Turn the user's requirements into a concise, verifiable issue tree:
    - Capture output URLs from `gh issue create`:
      ```bash
      ISSUE_URL=$(gh issue create -R "$OWNER/$REPO" --title "<title>" --body "<body>")
-     ITEM_ID=$(gh project item-add "<PROJECT_NUMBER>" --owner "$OWNER" --url "$ISSUE_URL" --format json --jq '.id')
      ```
 2. **Link Sub-Issues Natively (Fishbone Tree in Rail)**:
    Fetch each issue's GraphQL `id` via `gh issue view <num> -R "$OWNER/$REPO" --json id --jq '.id'`, then link child → parent:
@@ -90,11 +89,12 @@ Turn the user's requirements into a concise, verifiable issue tree:
      }' -f parentId="$PARENT_NODE_ID" -f subId="$SUB_NODE_ID"
    ```
 3. **Set `Status` & `Priority`**:
-   Use the IDs returned by `bootstrap-project.sh`:
+   Use the bundled script for every move, now and later. It adds the issue to the board if needed:
    ```bash
-   gh project item-edit --project-id "$PROJECT_ID" --id "$ITEM_ID" \
-     --field-id "$STATUS_FIELD_ID" --single-select-option-id "$OPTION_ID"
+   bash skills/rail-kanban/scripts/set-status.sh --owner "$OWNER" --project-number "$PROJECT_NUMBER" \
+     --issue "$ISSUE_URL" --status "In Progress" --priority "High"
    ```
+   It costs 2 GraphQL points (3 when it adds the card). The quota is 5,000 points an hour, shared by Rail, every agent and the sync workflow, so **do not** use `gh project field-list`, `item-list`, `view`, or `item-edit` in a loop: they count or list every card and cost about 100 points per call. To read one issue, use `gh api "repos/$OWNER/$REPO/issues/<num>"`, which has its own quota.
 
 ---
 
@@ -127,5 +127,5 @@ Rail renders crisp full-color / adaptive brand badges and live status dots direc
 
 - **Link PRs for One-Click Merge in Rail**: Include `Closes #<num>` or `Refs #<num>` in every PR body so Rail displays the Linked PR card, CI check badge, `Ready for review`, and `Merge / Squash / Rebase` buttons inside the issue drawer.
 - **Never Skip Human Review**:
-  - When an agent finishes implementation and local checks pass, set Project v2 `Status` to **`In Review`**, post a verification comment (tests/build run + summary + `<!-- rail:agent {..., "status":"review"} -->`), and wait for the human to inspect or click Merge in Rail.
+  - When an agent finishes implementation and local checks pass, set Project v2 `Status` to **`In Review`** with `set-status.sh`, post a verification comment (tests/build run + summary + `<!-- rail:agent {..., "status":"review"} -->`), and wait for the human to inspect or click Merge in Rail.
   - Only move to `Done` and run `gh issue close <num> --reason completed` after human acceptance or PR merge.

@@ -14,6 +14,8 @@ import {
 } from '../shared/agent-dispatch'
 import type {
   AgentSession,
+  ApiUsageSource,
+  ApiUsageSourceTotal,
   DispatchAgentCliId,
   DispatchTerminalId,
   FontSizePreference,
@@ -33,6 +35,8 @@ import type {
 } from '../shared/types'
 
 const require = createRequire(import.meta.url)
+
+const API_USAGE_RETENTION_MINUTES = 24 * 60
 
 function resolveSqlWasmPath(): string {
   return require.resolve('sql.js/dist/sql-wasm.wasm')
@@ -268,6 +272,16 @@ export class RailDatabase {
         agent_sessions_json TEXT NOT NULL DEFAULT '[]'
       );
 
+      CREATE TABLE IF NOT EXISTS api_usage (
+        minute INTEGER NOT NULL,
+        account_login TEXT NOT NULL,
+        source TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        requests INTEGER NOT NULL DEFAULT 0,
+        points INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (minute, account_login, source, operation)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_issues_project ON issues(project_id);
       CREATE INDEX IF NOT EXISTS idx_issues_issue_id ON issues(issue_id);
       CREATE INDEX IF NOT EXISTS idx_comments_issue_id ON comments(issue_id);
@@ -474,6 +488,7 @@ export class RailDatabase {
     this.db.run('DELETE FROM projects WHERE account_login = ?', [login])
     this.db.run('DELETE FROM issues WHERE account_login = ?', [login])
     this.db.run('DELETE FROM repos WHERE account_login = ?', [login])
+    this.db.run('DELETE FROM api_usage WHERE account_login = ?', [login])
     this.schedulePersist()
   }
 
@@ -660,7 +675,31 @@ export class RailDatabase {
   }
 
   // ---- Issues ----
-  replaceProjectIssues(projectId: string, issues: RailIssue[]): void {
+  /** Agents recognised on the PRs that close an issue, from the pull request lists we already hold. */
+  private listAgentsByClosingIssue(): Map<string, AgentSession[]> {
+    const byIssueId = new Map<string, AgentSession[]>()
+    for (const row of this.queryAll<{ closing_issues_json: string; agent_sessions_json: string }>(
+      "SELECT closing_issues_json, agent_sessions_json FROM pull_requests WHERE agent_sessions_json <> '[]'"
+    )) {
+      try {
+        const sessions = JSON.parse(row.agent_sessions_json) as AgentSession[]
+        for (const ref of JSON.parse(row.closing_issues_json) as PullRequestClosingIssueRef[]) {
+          byIssueId.set(ref.id, mergeAgentSessions(byIssueId.get(ref.id) ?? [], sessions))
+        }
+      } catch {
+        // ignore malformed cache rows
+      }
+    }
+    return byIssueId
+  }
+
+  replaceProjectIssues(
+    projectId: string,
+    issues: RailIssue[],
+    /** Set when `issues` was read without its linked PRs, so agents found earlier must be kept. */
+    opts?: { keepKnownAgents?: boolean }
+  ): void {
+    const agentsByClosingIssue = opts?.keepKnownAgents ? this.listAgentsByClosingIssue() : null
     const existingByItemId = new Map<string, { updatedAt: string; sessions: AgentSession[] }>()
     for (const row of this.queryAll<{
       project_item_id: string
@@ -693,10 +732,21 @@ export class RailDatabase {
         incomingSessions = extractAgentSessions(issue.body ?? '')
       }
       const prev = existingByItemId.get(issue.projectItemId)
-      const finalSessions =
-        prev && prev.updatedAt === issue.updatedAt
-          ? mergeAgentSessions(incomingSessions, prev.sessions)
-          : incomingSessions
+      const unchanged = prev?.updatedAt === issue.updatedAt
+      let finalSessions = incomingSessions
+      if (agentsByClosingIssue) {
+        finalSessions = mergeAgentSessions(
+          finalSessions,
+          agentsByClosingIssue.get(issue.issueId) ?? []
+        )
+      }
+      if (prev && (unchanged || agentsByClosingIssue)) {
+        // The issue moved on, so who worked on it still holds but "running" may not.
+        const known = unchanged
+          ? prev.sessions
+          : prev.sessions.map((s) => (s.status === 'running' ? { ...s, status: null } : s))
+        finalSessions = mergeAgentSessions(finalSessions, known)
+      }
       const sessionsJson = JSON.stringify(finalSessions)
       const blockedByJson = issue.blockedByJson ?? '[]'
       this.db.run(
@@ -1570,6 +1620,39 @@ export class RailDatabase {
         agentSessions
       }
     })
+  }
+
+  // ---- GitHub API usage ----
+  recordApiUsage(entry: {
+    login: string
+    source: ApiUsageSource
+    operation: string
+    points: number
+    atMs?: number
+  }): void {
+    const minute = Math.floor((entry.atMs ?? Date.now()) / 60_000)
+    this.db.run(
+      `INSERT INTO api_usage(minute, account_login, source, operation, requests, points)
+       VALUES(?, ?, ?, ?, 1, ?)
+       ON CONFLICT(minute, account_login, source, operation) DO UPDATE SET
+         requests = requests + 1,
+         points = points + excluded.points`,
+      [minute, entry.login, entry.source, entry.operation, entry.points]
+    )
+    this.db.run('DELETE FROM api_usage WHERE minute < ?', [minute - API_USAGE_RETENTION_MINUTES])
+    this.schedulePersist()
+  }
+
+  /** Rail's own requests since `sinceMs`, most expensive trigger first. */
+  summarizeApiUsage(login: string, sinceMs: number): ApiUsageSourceTotal[] {
+    return this.queryAll<{ source: ApiUsageSource; requests: number; points: number }>(
+      `SELECT source, SUM(requests) AS requests, SUM(points) AS points
+       FROM api_usage
+       WHERE account_login = ? AND minute >= ?
+       GROUP BY source
+       ORDER BY points DESC, requests DESC, source ASC`,
+      [login, Math.ceil(sinceMs / 60_000)]
+    ).map((r) => ({ source: r.source, requests: Number(r.requests), points: Number(r.points) }))
   }
 
   // ---- Outbox ----

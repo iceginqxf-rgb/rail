@@ -6,6 +6,7 @@ import {
 } from '../shared/agent-sessions'
 import { UncertainGitHubWriteError, isUncertainWriteError } from '../shared/error-messages'
 import { isRateLimitMessage } from '../shared/sync-policy'
+import { readGraphQLUsage, reportGraphQLUsage, withRateLimitSelection } from './api-usage'
 import type {
   AgentSession,
   IssueBlockerRef,
@@ -80,6 +81,7 @@ export async function graphqlRequest<T>(
   const timeoutMs = deps?.timeoutMs ?? GRAPHQL_TIMEOUT_MS
   const isWrite = isGraphQLMutation(query)
   const effectiveMaxAttempts = isWrite ? 1 : Math.max(1, maxAttempts)
+  const document = isWrite ? query : withRateLimitSelection(query)
   let lastError: unknown = null
 
   for (let attempt = 0; attempt < effectiveMaxAttempts; attempt++) {
@@ -95,7 +97,7 @@ export async function graphqlRequest<T>(
           'GraphQL-Features': 'sub_issues',
           'User-Agent': 'Rail-Desktop/0.1.0'
         },
-        body: JSON.stringify({ query, variables })
+        body: JSON.stringify({ query: document, variables })
       })
 
       const resetHeader = res.headers.get('x-ratelimit-reset')
@@ -105,6 +107,7 @@ export async function graphqlRequest<T>(
       const quotaExhausted = res.headers.get('x-ratelimit-remaining') === '0'
 
       if (!res.ok) {
+        reportGraphQLUsage(readGraphQLUsage(query, res.headers, null, false))
         if (res.status === 502 || res.status === 503 || res.status === 504) {
           const text = await res.text().catch(() => '')
           if (!isWrite && attempt + 1 < effectiveMaxAttempts) {
@@ -139,6 +142,14 @@ export async function graphqlRequest<T>(
         data?: T
         errors?: Array<{ message: string; type?: string }>
       }
+      reportGraphQLUsage(
+        readGraphQLUsage(
+          query,
+          res.headers,
+          (json.data as { rateLimit?: unknown } | undefined)?.rateLimit,
+          Boolean(json.data)
+        )
+      )
 
       if (json.errors && json.errors.length > 0) {
         const msg = json.errors.map((e) => e.message).join('; ')
@@ -197,7 +208,7 @@ export async function fetchViewer(
     viewer: { id: string; login: string; avatarUrl: string }
   }>(
     token,
-    `query {
+    `query RailViewer {
       viewer {
         id
         login
@@ -246,7 +257,7 @@ export async function fetchViewerProjects(token: string): Promise<SyncedProjectD
     }
   }>(
     token,
-    `query {
+    `query RailProjects {
       viewer {
         projectsV2(first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
           nodes {
@@ -331,26 +342,33 @@ export async function fetchProjectItems(
   accountLogin: string,
   projectId: string,
   statusFieldId: string | null,
-  priorityFieldId: string | null
+  priorityFieldId: string | null,
+  opts: {
+    statusFieldName?: string
+    priorityFieldName?: string
+    /** Off skips the PRs linked to each issue, which cost more than the rest of the board together. */
+    includePrAttribution?: boolean
+  } = {}
 ): Promise<RailIssue[]> {
+  interface SingleSelectValue {
+    name?: string
+    optionId?: string
+  }
+
   const issues: RailIssue[] = []
   let hasNextPage = true
   let cursor: string | null = null
 
   interface ProjectItemsResponse {
     node: {
+      fields?: { nodes: Array<{ id?: string; name?: string } | null> }
       items?: {
         pageInfo: { hasNextPage: boolean; endCursor: string | null }
         nodes: Array<{
           id: string
           updatedAt: string
-          fieldValues: {
-            nodes: Array<{
-              name?: string
-              optionId?: string
-              field?: { id?: string; name?: string } | null
-            } | null>
-          }
+          status?: SingleSelectValue | null
+          priority?: SingleSelectValue | null
           content: {
             __typename?: string
             id?: string
@@ -452,12 +470,24 @@ ${dependencySelection}`,
     dependencySelection,
     ''
   ]
-  let selectionIndex = 0
+  let selectionIndex = opts.includePrAttribution === false ? 1 : 0
+  // Asking for the two fields by name avoids a nested list per card, which GitHub bills per card.
+  const fieldNamesSelection = `fields(first: 50) {
+              nodes {
+                ... on ProjectV2SingleSelectField {
+                  id
+                  name
+                }
+              }
+            }`
+  let statusField = opts.statusFieldName ?? 'Status'
+  let priorityField = opts.priorityFieldName ?? 'Priority'
 
   while (hasNextPage) {
-    const buildQuery = (extraPrSelection: string): string => `query($projectId: ID!, $cursor: String) {
+    const buildQuery = (extraPrSelection: string): string => `query RailBoard($projectId: ID!, $cursor: String, $statusField: String!, $priorityField: String!) {
         node(id: $projectId) {
           ... on ProjectV2 {
+            ${cursor ? '' : fieldNamesSelection}
             items(first: 100, after: $cursor) {
               pageInfo {
                 hasNextPage
@@ -466,18 +496,16 @@ ${dependencySelection}`,
               nodes {
                 id
                 updatedAt
-                fieldValues(first: 20) {
-                  nodes {
-                    ... on ProjectV2ItemFieldSingleSelectValue {
-                      name
-                      optionId
-                      field {
-                        ... on ProjectV2FieldCommon {
-                          id
-                          name
-                        }
-                      }
-                    }
+                status: fieldValueByName(name: $statusField) {
+                  ... on ProjectV2ItemFieldSingleSelectValue {
+                    name
+                    optionId
+                  }
+                }
+                priority: fieldValueByName(name: $priorityField) {
+                  ... on ProjectV2ItemFieldSingleSelectValue {
+                    name
+                    optionId
                   }
                 }
                 content {
@@ -541,7 +569,7 @@ ${dependencySelection}`,
         data = await graphqlRequest<ProjectItemsResponse>(
           token,
           buildQuery(optionalSelections[selectionIndex]),
-          { projectId, cursor }
+          { projectId, cursor, statusField, priorityField }
         )
         break
       } catch (err) {
@@ -555,6 +583,25 @@ ${dependencySelection}`,
     const items = data.node?.items
     if (!items) break
 
+    // A field renamed on GitHub would read as empty for every card: pick up its new name first.
+    if (!cursor) {
+      const fields = (data.node?.fields?.nodes ?? []).filter(
+        (f): f is { id: string; name: string } => Boolean(f?.id && f.name)
+      )
+      const currentName = (fieldId: string | null, defaultName: string): string | undefined =>
+        (
+          fields.find((f) => fieldId !== null && f.id === fieldId) ??
+          fields.find((f) => f.name.toLowerCase() === defaultName)
+        )?.name
+      const nextStatus = currentName(statusFieldId, 'status') ?? statusField
+      const nextPriority = currentName(priorityFieldId, 'priority') ?? priorityField
+      if (nextStatus !== statusField || nextPriority !== priorityField) {
+        statusField = nextStatus
+        priorityField = nextPriority
+        continue
+      }
+    }
+
     for (const item of items.nodes) {
       if (!item || !item.content || item.content.__typename !== 'Issue' || !item.content.id) {
         continue
@@ -567,17 +614,13 @@ ${dependencySelection}`,
       let priorityOptionId: string | null = null
       let priorityName: string | null = null
 
-      for (const fv of item.fieldValues.nodes) {
-        if (!fv || !fv.field?.id) continue
-        const fId = fv.field.id
-        const fName = (fv.field.name ?? '').toLowerCase()
-        if ((statusFieldId && fId === statusFieldId) || fName === 'status') {
-          statusOptionId = fv.optionId ?? null
-          if (fv.name) statusName = fv.name
-        } else if ((priorityFieldId && fId === priorityFieldId) || fName === 'priority') {
-          priorityOptionId = fv.optionId ?? null
-          priorityName = fv.name ?? null
-        }
+      if (item.status) {
+        statusOptionId = item.status.optionId ?? null
+        if (item.status.name) statusName = item.status.name
+      }
+      if (item.priority) {
+        priorityOptionId = item.priority.optionId ?? null
+        priorityName = item.priority.name ?? null
       }
 
       const labels = (c.labels?.nodes ?? []).filter((l): l is { name: string; color: string } => Boolean(l))
@@ -915,7 +958,7 @@ export async function fetchIssueDetails(
     } | null
   }
 
-  const buildTimelineQuery = (prSelection: string): string => `query($issueId: ID!) {
+  const buildTimelineQuery = (prSelection: string): string => `query RailIssueActivity($issueId: ID!) {
         node(id: $issueId) {
           ... on Issue {
             body
@@ -1104,7 +1147,7 @@ export async function fetchIssueDetails(
     } catch {
       data = await graphqlRequest<IssueDetailsResponse>(
         token,
-        `query($issueId: ID!) {
+        `query RailIssueComments($issueId: ID!) {
           node(id: $issueId) {
             ... on Issue {
               body
@@ -1276,7 +1319,7 @@ export async function fetchViewerRepos(
     }
   }>(
     token,
-    `query {
+    `query RailRepos {
       viewer {
         repositories(first: 100, affiliations: [OWNER, COLLABORATOR], orderBy: { field: UPDATED_AT, direction: DESC }) {
           nodes {
@@ -1313,7 +1356,7 @@ export async function createProject(
     }
   }>(
     token,
-    `mutation($ownerId: ID!, $title: String!) {
+    `mutation RailCreateProject($ownerId: ID!, $title: String!) {
       createProjectV2(input: { ownerId: $ownerId, title: $title }) {
         projectV2 {
           id
@@ -1381,7 +1424,7 @@ export async function copyProjectFromTemplate(
     }
   }>(
     token,
-    `mutation($ownerId: ID!, $projectId: ID!, $title: String!) {
+    `mutation RailCopyProject($ownerId: ID!, $projectId: ID!, $title: String!) {
       copyProjectV2(input: {
         ownerId: $ownerId,
         projectId: $projectId,
@@ -1427,7 +1470,7 @@ export async function createPrivateRepository(
     }
   }>(
     token,
-    `mutation($name: String!, $description: String) {
+    `mutation RailCreateRepository($name: String!, $description: String) {
       createRepository(input: {
         name: $name,
         visibility: PRIVATE,
@@ -1497,7 +1540,7 @@ export async function createIssueInProject(
       }
     }>(
       token,
-      `mutation(
+      `mutation RailCreateIssue(
         $repositoryId: ID!,
         $title: String!,
         $body: String,
@@ -1562,7 +1605,7 @@ export async function createIssueInProject(
         } | null
       }>(
         token,
-        `query($repositoryId: ID!) {
+        `query RailConfirmIssue($repositoryId: ID!) {
           node(id: $repositoryId) {
             ... on Repository {
               issues(last: 10, orderBy: { field: CREATED_AT, direction: DESC }) {
@@ -1638,7 +1681,7 @@ export async function createIssueInProject(
         addProjectV2ItemById: { item: { id: string } }
       }>(
         token,
-        `mutation($projectId: ID!, $contentId: ID!) {
+        `mutation RailAddToBoard($projectId: ID!, $contentId: ID!) {
           addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
             item { id }
           }
@@ -1661,7 +1704,7 @@ export async function createIssueInProject(
           } | null
         }>(
           token,
-          `query($issueId: ID!) {
+          `query RailConfirmBoardItem($issueId: ID!) {
             node(id: $issueId) {
               ... on Issue {
                 projectItems(first: 10) {
@@ -1731,7 +1774,7 @@ export async function updateProjectItemSingleSelect(
   if (optionId) {
     await graphqlRequest(
       token,
-      `mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+      `mutation RailSetField($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
         updateProjectV2ItemFieldValue(input: {
           projectId: $projectId,
           itemId: $itemId,
@@ -1748,7 +1791,7 @@ export async function updateProjectItemSingleSelect(
   } else {
     await graphqlRequest(
       token,
-      `mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!) {
+      `mutation RailClearField($projectId: ID!, $itemId: ID!, $fieldId: ID!) {
         clearProjectV2ItemFieldValue(input: {
           projectId: $projectId,
           itemId: $itemId,
@@ -1771,7 +1814,7 @@ export async function updateIssueContent(
 ): Promise<void> {
   await graphqlRequest(
     token,
-    `mutation($id: ID!, $title: String, $body: String) {
+    `mutation RailUpdateIssue($id: ID!, $title: String, $body: String) {
       updateIssue(input: { id: $id, title: $title, body: $body }) {
         issue { id }
       }
@@ -1785,7 +1828,7 @@ export async function fetchUserNodeId(token: string, login: string): Promise<str
     user: { id: string } | null
   }>(
     token,
-    `query($login: String!) {
+    `query RailUser($login: String!) {
       user(login: $login) {
         id
       }
@@ -1802,7 +1845,7 @@ export async function updateIssueAssignees(
 ): Promise<void> {
   await graphqlRequest(
     token,
-    `mutation($id: ID!, $assigneeIds: [ID!]) {
+    `mutation RailSetAssignees($id: ID!, $assigneeIds: [ID!]) {
       updateIssue(input: { id: $id, assigneeIds: $assigneeIds }) {
         issue { id }
       }
@@ -1820,7 +1863,7 @@ export async function setIssueState(
   if (state === 'CLOSED') {
     await graphqlRequest(
       token,
-      `mutation($issueId: ID!, $stateReason: IssueClosedStateReason) {
+      `mutation RailCloseIssue($issueId: ID!, $stateReason: IssueClosedStateReason) {
         closeIssue(input: { issueId: $issueId, stateReason: $stateReason }) {
           issue { id }
         }
@@ -1830,7 +1873,7 @@ export async function setIssueState(
   } else {
     await graphqlRequest(
       token,
-      `mutation($issueId: ID!) {
+      `mutation RailReopenIssue($issueId: ID!) {
         reopenIssue(input: { issueId: $issueId }) {
           issue { id }
         }
@@ -1872,7 +1915,7 @@ export async function addIssueComment(
       }
     }>(
       token,
-      `mutation($subjectId: ID!, $body: String!) {
+      `mutation RailAddComment($subjectId: ID!, $body: String!) {
         addComment(input: { subjectId: $subjectId, body: $body }) {
           commentEdge {
             node {
@@ -1909,7 +1952,7 @@ export async function addIssueComment(
         } | null
       }>(
         token,
-        `query($subjectId: ID!) {
+        `query RailConfirmComment($subjectId: ID!) {
           node(id: $subjectId) {
             ... on Issue {
               comments(last: 10) {
@@ -1990,7 +2033,7 @@ export async function mergePullRequest(
     mergePullRequest: { pullRequest: PullRequestMergeReceipt | null } | null
   }>(
     token,
-    `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!, $expectedHeadOid: GitObjectID!) {
+    `mutation RailMergePullRequest($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!, $expectedHeadOid: GitObjectID!) {
       mergePullRequest(input: {
         pullRequestId: $pullRequestId, mergeMethod: $mergeMethod, expectedHeadOid: $expectedHeadOid
       }) {
@@ -2022,7 +2065,7 @@ export async function fetchIssuesClosedByMerge(
         } | null> }
       } | null> }
     }) | null
-  }>(token, `query($pullRequestId: ID!) {
+  }>(token, `query RailClosedByMerge($pullRequestId: ID!) {
     node(id: $pullRequestId) {
       ... on PullRequest {
         id state merged mergedAt headRefOid baseRefName
@@ -2069,7 +2112,7 @@ export async function fetchIssuesClosedByMerge(
 export async function markPullRequestReady(token: string, pullRequestId: string): Promise<void> {
   await graphqlRequest(
     token,
-    `mutation($pullRequestId: ID!) {
+    `mutation RailMarkReady($pullRequestId: ID!) {
       markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) {
         pullRequest {
           id
@@ -2146,7 +2189,7 @@ export async function fetchRepoPullRequests(
 
   const data = await graphqlRequest<RepoPrResponse>(
     token,
-    `query($owner: String!, $name: String!) {
+    `query RailPullRequests($owner: String!, $name: String!) {
       repository(owner: $owner, name: $name) {
         pullRequests(first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
           nodes {

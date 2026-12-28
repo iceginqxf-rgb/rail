@@ -527,6 +527,23 @@ export const MESSAGES = {
     zh: '添加 GitHub PAT Token（需 repo + project 权限）...',
     en: 'Add GitHub PAT Token (requires repo + project scopes)...'
   },
+  'settings.usageTitle': { zh: 'GitHub API 用量', en: 'GitHub API usage' },
+  'settings.usageDesc': {
+    zh: '每小时额度由 Rail、Agent 和自动更新共用，蓝色是 Rail 用掉的部分。',
+    en: 'Rail, agents and the sync workflow share one hourly quota. Blue is Rail’s part.'
+  },
+  'settings.usageResets': { zh: '{time} 重置', en: 'resets {time}' },
+  'settings.usageRail': { zh: 'Rail {points}', en: 'Rail {points}' },
+  'settings.usageSource.startup': { zh: '启动', en: 'launch' },
+  'settings.usageSource.focus': { zh: '切回窗口', en: 'window focus' },
+  'settings.usageSource.nav_switch': { zh: '切换页面', en: 'switching views' },
+  'settings.usageSource.manual': { zh: '手动刷新', en: 'manual refresh' },
+  'settings.usageSource.resume': { zh: '限流恢复', en: 'after a limit' },
+  'settings.usageSource.issue': { zh: '打开任务', en: 'opening issues' },
+  'settings.usageSource.write': { zh: '保存修改', en: 'saving changes' },
+  'settings.usageSource.merge': { zh: '合并 PR', en: 'merging PRs' },
+  'settings.usageSource.account': { zh: '账号同步', en: 'account sync' },
+  'settings.usageSource.other': { zh: '其他', en: 'other' },
   'settings.addPatBtn': { zh: '添加', en: 'Add' },
   'settings.reposTitle': { zh: '默认任务仓库', en: 'Default Issue Repositories' },
   'settings.reposDesc': {

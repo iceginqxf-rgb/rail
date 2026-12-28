@@ -556,6 +556,44 @@ export interface AccountRateLimit {
   retryAt: number
 }
 
+/** What made Rail call GitHub. */
+export type ApiUsageSource =
+  | 'startup'
+  | 'focus'
+  | 'nav_switch'
+  | 'manual'
+  | 'resume'
+  | 'issue'
+  | 'write'
+  | 'merge'
+  | 'account'
+  | 'other'
+
+export interface ApiUsageSourceTotal {
+  source: ApiUsageSource
+  requests: number
+  points: number
+}
+
+/** The account's hourly GraphQL quota, shared by every tool signed in as that user. */
+export interface AccountApiQuota {
+  limit: number
+  used: number
+  remaining: number
+  /** Epoch milliseconds. */
+  resetAt: number
+}
+
+export interface AccountApiUsage {
+  login: string
+  /** Null until GitHub has reported the quota at least once in the current hourly window. */
+  quota: AccountApiQuota | null
+  /** Points Rail spent since the current window started (or in the last hour when it is unknown). */
+  railPoints: number
+  railRequests: number
+  bySource: ApiUsageSourceTotal[]
+}
+
 export interface SyncStatus {
   syncing: boolean
   lastSyncAt: string | null

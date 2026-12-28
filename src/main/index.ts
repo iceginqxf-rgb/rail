@@ -238,6 +238,8 @@ function registerIpc(): void {
     return syncEngine.getSnapshot()
   })
 
+  ipcMain.handle('rail:get-api-usage', async () => await syncEngine.getApiUsage())
+
   ipcMain.handle('rail:remove-account', (_e, login: string) => {
     db.removeAccount(login)
     return syncEngine.getSnapshot()

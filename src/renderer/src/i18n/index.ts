@@ -3,6 +3,7 @@ import { useRailStore } from '../store/useRailStore'
 import {
   LANGUAGE_PREF_KEY,
   MESSAGES,
+  formatRecoveryTime,
   isRetryableUserError,
   loadLanguagePreference,
   resolveLanguage,
@@ -17,6 +18,7 @@ import {
 export {
   LANGUAGE_PREF_KEY,
   MESSAGES,
+  formatRecoveryTime,
   isRetryableUserError,
   loadLanguagePreference,
   resolveLanguage,

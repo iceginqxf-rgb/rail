@@ -49,6 +49,7 @@ import type {
   WorktreeRuntimeStatus
 } from '../../../shared/types'
 import {
+  formatRecoveryTime,
   loadLanguagePreference,
   resolveLanguage,
   saveLanguagePreference,
@@ -56,6 +57,8 @@ import {
   type LanguagePreference
 } from '../i18n'
 
+/** `done` confirms something happened; `waiting` reports a pause such as a rate limit. */
+export type ToastTone = 'done' | 'waiting'
 export type NavMode = 'project' | 'all_active' | 'in_progress' | 'pull_requests'
 export type ActiveTab = 'overview' | 'activity' | 'issues' | 'prs'
 export type ViewLayout = 'list' | 'board'
@@ -268,6 +271,7 @@ interface RailState {
     { raw: string; context: WorkflowSyncErrorContext } | null
   >
   toastMessage: string | null
+  toastTone: ToastTone
   dispatchModalIssue: RailIssue | null
   dispatchEnv: DispatchEnvironment | null
   worktreeStatusByKey: Record<string, WorktreeRuntimeStatus>
@@ -375,7 +379,7 @@ interface RailState {
   setCreateProjectOpen: (open: boolean) => void
   setSettingsOpen: (open: boolean) => void
   setCommandPaletteOpen: (open: boolean) => void
-  showToast: (message: string) => void
+  showToast: (message: string, tone?: ToastTone) => void
 
   loadDispatchEnv: (forceRefresh?: boolean) => Promise<DispatchEnvironment>
   installAgentCli: (input: InstallAgentCliInput) => Promise<InstallAgentCliResult>
@@ -411,16 +415,14 @@ let toastTimer: number | null = null
 function notifyRefreshGuard(
   result: SyncRefreshResult,
   language: LanguagePreference,
-  showToast: (msg: string) => void
+  showToast: (msg: string, tone?: ToastTone) => void
 ): void {
   const lang = resolveLanguage(language)
   if (result.status === 'cooldown') {
     showToast(translate(lang, 'toast.syncCooldown', { sec: result.cooldownRemainingSec ?? 10 }))
   } else if (result.status === 'rate_limited') {
-    const time = result.retryAt
-      ? new Date(result.retryAt).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' })
-      : '—'
-    showToast(translate(lang, 'toast.syncRateLimited', { time }))
+    const time = result.retryAt ? formatRecoveryTime(result.retryAt, lang) : '—'
+    showToast(translate(lang, 'toast.syncRateLimited', { time }), 'waiting')
   }
 }
 
@@ -458,6 +460,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   workflowSyncBusyByProjectId: {},
   workflowSyncErrorByProjectId: {},
   toastMessage: null,
+  toastTone: 'done',
   dispatchModalIssue: null,
   dispatchEnv: null,
   worktreeStatusByKey: {},
@@ -957,11 +960,11 @@ export const useRailStore = create<RailState>((set, get) => ({
     set({ language })
   },
 
-  showToast: (message) => {
+  showToast: (message, tone = 'done') => {
     if (toastTimer !== null) {
       window.clearTimeout(toastTimer)
     }
-    set({ toastMessage: message })
+    set({ toastMessage: message, toastTone: tone })
     toastTimer = window.setTimeout(() => {
       toastTimer = null
       set({ toastMessage: null })

@@ -12,6 +12,7 @@ permissions:
 jobs:
   sync-project-status:
     runs-on: ubuntu-latest
+    timeout-minutes: 80
     env:
       GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
       RAIL_PROJECT_NUMBER: ${{ vars.RAIL_PROJECT_NUMBER }}
@@ -27,15 +28,101 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Prepare rate-limit handling
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          MAX_WAIT_MINUTES: ${{ vars.RAIL_SYNC_MAX_WAIT_MINUTES }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          # GraphQL quota resets hourly. Waiting is free on public repos and self-hosted runners;
+          # on GitHub-hosted runners a private repo pays per minute, so keep that wait short.
+          case "$MAX_WAIT_MINUTES" in
+            ''|*[!0-9]*)
+              MAX_WAIT_MINUTES=65
+              if [ "$REPO_PRIVATE" = "true" ] && [ "$RUNNER_ENVIRONMENT" != "self-hosted" ]; then
+                MAX_WAIT_MINUTES=15
+              fi ;;
+          esac
+          echo "RAIL_SYNC_DEADLINE=$(( $(date +%s) + MAX_WAIT_MINUTES * 60 ))" >> "$GITHUB_ENV"
+
+          cat > "$RUNNER_TEMP/rail-sync.sh" <<'LIB'
+          # Run a repeatable gh command: wait out rate limits, retry brief failures.
+          # Returns 2 when GitHub says the target does not exist, 1 when it gives up.
+          rail_gh() {
+            local tries=0 pause=60 out msg quota left reset now until
+            while :; do
+              if out=$(gh "$@" 2>"$RUNNER_TEMP/rail-sync.err"); then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              msg=$(tr '\r\n' '  ' < "$RUNNER_TEMP/rail-sync.err")
+              echo "gh failed: $msg" >&2
+              if printf '%s' "$msg" | grep -qiE 'could not resolve to|not found'; then return 2; fi
+
+              # gh can hide a rate limit behind "unknown owner type", so ask for the quota itself.
+              # This endpoint is free and keeps answering while GraphQL is limited.
+              quota=$(gh api rate_limit --jq '.resources.graphql | "\(.remaining) \(.reset)"' 2>/dev/null) || quota=""
+              left=${quota%% *}
+              reset=${quota##* }
+              now=$(date +%s)
+              until=0
+              if [ -n "$quota" ] && [ "$left" -eq 0 ] && [ "$reset" -gt "$now" ]; then
+                until=$((reset + 5 + RANDOM % 25))
+              elif printf '%s' "$msg" | grep -qiE 'rate limit|abuse detection|HTTP 429'; then
+                if [ -n "$quota" ] && [ "$left" -lt 100 ] && [ "$reset" -gt "$now" ]; then
+                  until=$((reset + 5 + RANDOM % 25))
+                else
+                  until=$((now + pause))
+                  pause=$((pause * 2))
+                fi
+              fi
+
+              if [ "$until" -eq 0 ]; then
+                tries=$((tries + 1))
+                if [ "$tries" -ge 3 ]; then
+                  echo "::error title=Rail board not updated::GitHub call failed 3 times: $msg" >&2
+                  return 1
+                fi
+                sleep $((tries * 10))
+                continue
+              fi
+
+              local at
+              at=$(jq -rn --argjson t "$until" '$t | strftime("%H:%M UTC")')
+              if [ "$until" -gt "$RAIL_SYNC_DEADLINE" ]; then
+                echo "::error title=Rail board not updated::GitHub rate limit lasts until $at, longer than this job may wait. Re-run this job after that. (Repository variable RAIL_SYNC_MAX_WAIT_MINUTES changes the wait.)" >&2
+                return 1
+              fi
+              echo "::notice title=Rail Project Sync is waiting::GitHub rate limit reached. Retrying at $at." >&2
+              : > "$RUNNER_TEMP/rail-sync.waited"
+              sleep $((until - now))
+            done
+          }
+
+          # True once this job has waited: its event may be stale, so check before moving a card.
+          rail_waited() { [ -e "$RUNNER_TEMP/rail-sync.waited" ]; }
+
+          rail_card_status() {
+            rail_gh api graphql -f id="$1" -f query='query($id: ID!) { node(id: $id) { ... on ProjectV2Item { fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { optionId } } } } }' \
+              --jq '.data.node.fieldValueByName.optionId // ""'
+          }
+
+          rail_set_status() {
+            rail_gh project item-edit --project-id "$PROJECT_ID" --id "$1" \
+              --field-id "$STATUS_FIELD_ID" --single-select-option-id "$2" > /dev/null
+          }
+          LIB
+
       - name: Load Project v2 metadata
         if: steps.config.outputs.enabled == 'true'
         id: project
         run: |
-          PROJECT_ID=$(gh project view "$RAIL_PROJECT_NUMBER" --owner "$RAIL_PROJECT_OWNER" --format json --jq '.id')
-          FIELDS=$(gh project field-list "$RAIL_PROJECT_NUMBER" --owner "$RAIL_PROJECT_OWNER" --format json)
+          . "$RUNNER_TEMP/rail-sync.sh"
+          PROJECT_ID=$(rail_gh project view "$RAIL_PROJECT_NUMBER" --owner "$RAIL_PROJECT_OWNER" --format json --jq '.id')
+          FIELDS=$(rail_gh project field-list "$RAIL_PROJECT_NUMBER" --owner "$RAIL_PROJECT_OWNER" --format json)
           STATUS_FIELD_ID=$(echo "$FIELDS" | jq -r '.fields[] | select((.name | ascii_downcase) == "status") | .id // empty')
           if [ -z "$PROJECT_ID" ] || [ -z "$STATUS_FIELD_ID" ]; then
-            echo "Could not resolve Project v2 Status field; skipping."
+            echo "::warning title=Rail board not updated::The Project has no Status field."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -69,6 +156,8 @@ jobs:
         env:
           EVENT_ACTION: ${{ github.event.action }}
           ISSUE_URL: ${{ github.event.issue.html_url }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
           ISSUE_STATE_REASON: ${{ github.event.issue.state_reason }}
           PROJECT_ID: ${{ steps.project.outputs.project_id }}
           STATUS_FIELD_ID: ${{ steps.project.outputs.status_field_id }}
@@ -76,8 +165,8 @@ jobs:
           OPT_DONE: ${{ steps.project.outputs.opt_done }}
           OPT_CANCELED: ${{ steps.project.outputs.opt_canceled }}
         run: |
-          ITEM_ID=$(gh project item-add "$RAIL_PROJECT_NUMBER" --owner "$RAIL_PROJECT_OWNER" --url "$ISSUE_URL" --format json --jq '.id')
-          [ -n "$ITEM_ID" ] || exit 0
+          . "$RUNNER_TEMP/rail-sync.sh"
+          ITEM_ID=$(rail_gh project item-add "$RAIL_PROJECT_NUMBER" --owner "$RAIL_PROJECT_OWNER" --url "$ISSUE_URL" --format json --jq '.id')
 
           TARGET_OPT=""
           if [ "$EVENT_ACTION" = "closed" ]; then
@@ -90,15 +179,38 @@ jobs:
             TARGET_OPT="$OPT_TODO"
           fi
 
-          if [ -n "$TARGET_OPT" ]; then
-            gh project item-edit --project-id "$PROJECT_ID" --id "$ITEM_ID" \
-              --field-id "$STATUS_FIELD_ID" --single-select-option-id "$TARGET_OPT"
+          if [ -z "$TARGET_OPT" ]; then
+            echo "::warning title=Rail board not updated::The Project has no Status option for '$EVENT_ACTION'."
+            exit 0
           fi
+
+          if rail_waited; then
+            ISSUE_STATE=$(rail_gh api "repos/$REPO/issues/$ISSUE_NUMBER" --jq '.state')
+            KEEP=""
+            if [ "$EVENT_ACTION" = "closed" ]; then
+              [ "$ISSUE_STATE" = "closed" ] || KEEP=1
+            elif [ "$ISSUE_STATE" = "closed" ]; then
+              KEEP=1
+            else
+              CURRENT=$(rail_card_status "$ITEM_ID")
+              case "$CURRENT" in
+                ''|"$OPT_DONE"|"$OPT_CANCELED") ;;
+                *) KEEP=1 ;;
+              esac
+            fi
+            if [ -n "$KEEP" ]; then
+              echo "::notice::#$ISSUE_NUMBER changed while this job waited; keeping its newer status."
+              exit 0
+            fi
+          fi
+
+          rail_set_status "$ITEM_ID" "$TARGET_OPT"
 
       - name: Sync pull request referenced issues
         if: steps.config.outputs.enabled == 'true' && steps.project.outputs.ready == 'true' && github.event_name == 'pull_request'
         env:
           PR_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           PR_MERGED: ${{ github.event.pull_request.merged }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -107,7 +219,9 @@ jobs:
           STATUS_FIELD_ID: ${{ steps.project.outputs.status_field_id }}
           OPT_REVIEW: ${{ steps.project.outputs.opt_review }}
           OPT_DONE: ${{ steps.project.outputs.opt_done }}
+          OPT_CANCELED: ${{ steps.project.outputs.opt_canceled }}
         run: |
+          . "$RUNNER_TEMP/rail-sync.sh"
           TARGET_OPT=""
           if [ "$PR_ACTION" = "closed" ] && [ "$PR_MERGED" = "true" ]; then
             TARGET_OPT="$OPT_DONE"
@@ -120,11 +234,45 @@ jobs:
           NUMS=$(printf '%s\n' "$PR_BODY" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?|refs?):?\s+#[0-9]+' | grep -oE '[0-9]+' | sort -u || true)
           [ -n "$NUMS" ] || exit 0
 
-          for NUM in $NUMS; do
-            ISSUE_URL="https://github.com/${REPO}/issues/${NUM}"
-            ITEM_ID=$(gh project item-add "$RAIL_PROJECT_NUMBER" --owner "$RAIL_PROJECT_OWNER" --url "$ISSUE_URL" --format json --jq '.id' 2>/dev/null || true)
-            if [ -n "$ITEM_ID" ]; then
-              gh project item-edit --project-id "$PROJECT_ID" --id "$ITEM_ID" \
-                --field-id "$STATUS_FIELD_ID" --single-select-option-id "$TARGET_OPT"
+          # A PR closed during the wait has its own run; do not move its issues back to review.
+          if rail_waited && [ "$PR_ACTION" != "closed" ]; then
+            PR_STATE=$(rail_gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.state')
+            if [ "$PR_STATE" = "closed" ]; then
+              echo "::notice::PR #$PR_NUMBER closed while this job waited; keeping the newer status."
+              exit 0
             fi
+          fi
+
+          # Finish every issue that can be synced, then fail if any was left behind.
+          sync_issue() {
+            local item code=0 current
+            item=$(rail_gh project item-add "$RAIL_PROJECT_NUMBER" --owner "$RAIL_PROJECT_OWNER" --url "https://github.com/${REPO}/issues/$1" --format json --jq '.id') || code=$?
+            if [ "$code" -eq 2 ]; then
+              echo "::warning::#$1 was not found on GitHub; skipped."
+              return 0
+            fi
+            [ "$code" -eq 0 ] || return 1
+
+            if rail_waited; then
+              if [ "$PR_ACTION" = "closed" ]; then
+                current=$(rail_gh api "repos/$REPO/issues/$1" --jq '.state_reason // ""') || return 1
+                [ "$current" != "reopened" ] || { echo "::notice::#$1 was reopened; keeping its newer status."; return 0; }
+              else
+                current=$(rail_card_status "$item") || return 1
+                case "$current" in
+                  '') ;;
+                  "$OPT_DONE"|"$OPT_CANCELED") echo "::notice::#$1 is already finished; keeping its status."; return 0 ;;
+                esac
+              fi
+            fi
+            rail_set_status "$item" "$TARGET_OPT"
+          }
+
+          MISSED=""
+          for NUM in $NUMS; do
+            sync_issue "$NUM" || MISSED="$MISSED #$NUM"
           done
+          if [ -n "$MISSED" ]; then
+            echo "::error title=Rail board not updated::Not synced:$MISSED. Re-run this job to try again."
+            exit 1
+          fi

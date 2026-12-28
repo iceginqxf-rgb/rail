@@ -56,6 +56,15 @@ export function translate(
   return text
 }
 
+/** Clock time of a rate-limit recovery, rounded up so the UI never promises it a minute early. */
+export function formatRecoveryTime(retryAt: number, lang: ResolvedLanguage): string {
+  const minute = 60_000
+  return new Date(Math.ceil(retryAt / minute) * minute).toLocaleTimeString(lang, {
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+}
+
 const ERROR_KEY_BY_CONTEXT: Record<
   UserErrorContext,
   Partial<Record<GitHubErrorCategory, MessageKey>> & { default: MessageKey }

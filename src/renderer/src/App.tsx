@@ -16,6 +16,7 @@ import { ProjectHeader } from './components/ProjectHeader'
 import { ProjectActivity } from './components/ProjectActivity'
 import { ProjectOverview } from './components/ProjectOverview'
 import { ProjectPropertiesPanel } from './components/ProjectPropertiesPanel'
+import { RateLimitNotice } from './components/RateLimitNotice'
 import { PullRequestListView } from './components/PullRequestListView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
@@ -56,7 +57,8 @@ export function App(): React.ReactElement {
     setFontSize,
     refreshWorktreeStatuses,
     showToast,
-    toastMessage
+    toastMessage,
+    toastTone
   } = useRailStore(
     useShallow((s) => ({
       snapshot: s.snapshot,
@@ -87,7 +89,8 @@ export function App(): React.ReactElement {
       setFontSize: s.setFontSize,
       refreshWorktreeStatuses: s.refreshWorktreeStatuses,
       showToast: s.showToast,
-      toastMessage: s.toastMessage
+      toastMessage: s.toastMessage,
+      toastTone: s.toastTone
     }))
   )
 
@@ -418,6 +421,7 @@ export function App(): React.ReactElement {
           </div>
 
           <div className="flex items-center gap-1 shrink-0 no-drag">
+            <RateLimitNotice compact={compact} activeLogin={activeAccount?.login ?? null} />
             <DockPopover compact={compact} />
             <button
               type="button"
@@ -545,7 +549,11 @@ export function App(): React.ReactElement {
       <DispatchAgentModal compact={compact} />
       {toastMessage && (
         <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">
-          <Check className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
+          {toastTone === 'waiting' ? (
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--status-progress)] shrink-0" />
+          ) : (
+            <Check className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
+          )}
           <span>{toastMessage}</span>
         </div>
       )}

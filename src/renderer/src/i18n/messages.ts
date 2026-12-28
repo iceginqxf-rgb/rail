@@ -58,6 +58,19 @@ export const MESSAGES = {
     zh: '有 {count} 条写入结果未确认，请先检查 GitHub（已暂停自动重发）',
     en: '{count} submission outcome(s) unconfirmed — check GitHub first (auto-replay paused)'
   },
+  'sidebar.rateLimitedTooltip': {
+    zh: 'GitHub 限流中，预计 {time} 恢复同步',
+    en: 'GitHub rate limit reached, sync resumes around {time}'
+  },
+  'rateLimit.pill': { zh: 'GitHub 限流 · {time} 恢复', en: 'Rate limited · resumes {time}' },
+  'rateLimit.pillCompact': { zh: '{time} 恢复', en: 'Paused until {time}' },
+  'rateLimit.title': { zh: 'GitHub 限流中', en: 'GitHub rate limit reached' },
+  'rateLimit.body': {
+    zh: '同步已暂停，到点后自动继续。这期间对任务的修改会先存在本地。',
+    en: 'Sync is paused and resumes on its own. Issue edits stay on this Mac until then.'
+  },
+  'rateLimit.resumesAt': { zh: '预计恢复', en: 'Resumes around' },
+  'rateLimit.pending': { zh: '等待推送的修改', en: 'Edits waiting to push' },
   'sidebar.pinOnTop': { zh: '置顶悬浮在宿主窗口旁', en: 'Pin window above others' },
   'sidebar.unpinOnTop': { zh: '取消置顶悬浮', en: 'Unpin window' },
   'sidebar.toggleCompact': {
@@ -500,6 +513,10 @@ export const MESSAGES = {
     en: 'Manage connected GitHub accounts and choose templates for new projects.'
   },
   'settings.removePatTooltip': { zh: '移除 PAT 账号', en: 'Remove PAT account' },
+  'settings.rateLimited': {
+    zh: 'GitHub 限流中，同步已暂停，预计 {time} 自动恢复',
+    en: 'GitHub rate limit reached. Sync is paused and resumes around {time}.'
+  },
   'settings.syncErrorPrefix': { zh: '同步报错：{msg}', en: 'Sync error: {msg}' },
   'settings.templateLabel': { zh: '新建项目复用模板', en: 'Project template' },
   'settings.defaultColumns': {

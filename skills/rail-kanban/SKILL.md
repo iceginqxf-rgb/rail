@@ -62,6 +62,7 @@ During project bootstrap, ask the user once if they want server-side GitHub Acti
   gh variable set RAIL_PROJECT_OWNER --repo "$OWNER/$REPO" --body "$OWNER"
   gh auth token -u "$OWNER" | gh secret set PROJECT_TOKEN --repo "$OWNER/$REPO"
   ```
+- **Rate Limits**: The workflow shares its token owner's GraphQL quota. When that runs out it waits for the reset and retries: up to 65 minutes on public repositories and self-hosted runners, and 15 minutes on GitHub-hosted runners in private repositories, where waiting is billed. Set the repository variable `RAIL_SYNC_MAX_WAIT_MINUTES` to change this (`0` never waits). If the wait would be too long, the run fails and says when to re-run it.
 - **Security & Opt-Out**: Never echo or print the token in stdout or logs. If the user prefers to skip server-side sync or already enabled it in Rail Desktop, skip this step cleanly — Rail works 100% without it. *(If `PROJECT_TOKEN` is absent, the workflow exits `0` cleanly and never breaks CI.)*
 
 ---

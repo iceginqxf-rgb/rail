@@ -1,4 +1,4 @@
-import type { ActiveSyncContext } from './types'
+import type { AccountRateLimit, ActiveSyncContext } from './types'
 
 export const MANUAL_REFRESH_COOLDOWN_MS = 10_000
 export const PROJECT_SELECT_COOLDOWN_MS = 10_000
@@ -6,6 +6,11 @@ export const OVERVIEW_SYNC_COOLDOWN_MS = 30_000
 export const FOCUS_SYNC_COOLDOWN_MS = 30_000
 export const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
 export const RATE_LIMIT_DEFAULT_BACKOFF_MS = 120_000
+export const RATE_LIMIT_MAX_FALLBACK_BACKOFF_MS = 60 * 60_000
+/** A new rate limit this soon after the last one ended counts as the same episode. */
+export const RATE_LIMIT_EPISODE_GAP_MS = 10 * 60_000
+/** Re-check the clock at least this often so a sleeping Mac still recovers promptly on wake. */
+export const RATE_LIMIT_RESUME_TICK_MS = 30_000
 
 export function isRateLimitMessage(message: string, status?: number): boolean {
   if (status === 429) return true
@@ -28,8 +33,10 @@ export function computeRateLimitBackoffUntil(params: {
   resetEpochSec?: number | null
   retryAfterHeader?: string | null
   nowMs: number
+  /** How many times in a row the wait already ended in another rate limit. */
+  streak?: number
 }): number {
-  const { resetEpochSec, retryAfterHeader, nowMs } = params
+  const { resetEpochSec, retryAfterHeader, nowMs, streak = 0 } = params
   const retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowMs) ?? 0
   const resetMs =
     typeof resetEpochSec === 'number' &&
@@ -38,7 +45,21 @@ export function computeRateLimitBackoffUntil(params: {
       ? resetEpochSec * 1000 + 2_000
       : 0
   const explicitDeadline = Math.max(retryAfterMs, resetMs)
-  return explicitDeadline > nowMs ? explicitDeadline : nowMs + RATE_LIMIT_DEFAULT_BACKOFF_MS
+  if (explicitDeadline > nowMs) return explicitDeadline
+  // GitHub gave no deadline: widen the guess each time so automatic resumes never hammer the API.
+  const fallbackMs = RATE_LIMIT_DEFAULT_BACKOFF_MS * 2 ** Math.min(Math.max(streak, 0), 10)
+  return nowMs + Math.min(fallbackMs, RATE_LIMIT_MAX_FALLBACK_BACKOFF_MS)
+}
+
+/** The limit to surface first: the account on screen when it is limited, else the earliest to recover. */
+export function pickPrimaryRateLimit(
+  rateLimits: AccountRateLimit[],
+  activeLogin?: string | null
+): AccountRateLimit | null {
+  if (rateLimits.length === 0) return null
+  const active = rateLimits.find((r) => r.login === activeLogin)
+  if (active) return active
+  return rateLimits.reduce((min, r) => (r.retryAt < min.retryAt ? r : min))
 }
 
 export function shouldRunFocusSync(

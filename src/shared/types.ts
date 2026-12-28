@@ -550,6 +550,17 @@ export interface SyncRefreshResult {
   status: 'refreshed' | 'cooldown' | 'rate_limited' | 'error'
   cooldownRemainingSec?: number
   retryAt?: number | null
+  /** Boards that changed but were left for later, because the quota is nearly used up. */
+  boardsSkipped?: number
+}
+
+/** Syncing one account from the sidebar. */
+export interface AccountSyncState {
+  login: string
+  syncing: boolean
+  /** Epoch milliseconds before which another sync by hand would be turned down, if any. */
+  readyAt: number | null
+  budgetTier: BudgetTier
 }
 
 export interface AccountRateLimit {
@@ -611,6 +622,7 @@ export interface SyncStatus {
   rateLimits: AccountRateLimit[]
   /** How freely the view on screen refreshes by itself, given what is left of the hourly quota. */
   budgetTier: BudgetTier
+  accountSync: AccountSyncState[]
 }
 
 export interface RailSnapshot {

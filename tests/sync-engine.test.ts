@@ -6,6 +6,10 @@ import { RailDatabase } from '../src/main/db'
 import { readBoard } from '../src/main/board-read'
 import { RailSyncEngine } from '../src/main/sync-engine'
 import {
+  CATALOG_FOCUS_MIN_AGE_MS,
+  CATALOG_MANUAL_COOLDOWN_MS,
+  CATALOG_POLL_MIN_AGE_MS,
+  CATALOG_SAVING_MIN_AGE_MS,
   FOCUS_SYNC_COOLDOWN_MS,
   FULL_BOARD_READ_INTERVAL_MS,
   MANUAL_REFRESH_COOLDOWN_MS,
@@ -660,7 +664,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
       const focused = relaunched.refreshCurrentView('focus')
       relaunched.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
       await Promise.all([launch, focused, relaunched.refreshCurrentView('focus')])
-      expect(calls.map((c) => c.kind)).toEqual(['viewer', 'items', 'prs'])
+      // The last one looks for boards made while Rail was closed.
+      expect(calls.map((c) => c.kind)).toEqual(['viewer', 'items', 'prs', 'projects'])
       relaunched.stopBackgroundSync()
     })
 
@@ -822,6 +827,260 @@ describe('RailSyncEngine unified on-demand sync', () => {
       nowMs += FOCUS_SYNC_COOLDOWN_MS
       await engine.refreshCurrentView('focus')
       expect(engine.getSnapshot().projects.find((p) => p.id === 'PVT_A')?.syncedAt).toBe(readAt)
+    })
+  })
+
+  describe('the boards of one account', () => {
+    const kinds = (): string[] => calls.map((c) => c.kind)
+    const boards = (): string[] => calls.filter((c) => c.kind === 'items').map((c) => c.projectId!)
+    const accountState = (login = 'alice') =>
+      engine.getSnapshot().syncStatus.accountSync.find((a) => a.login === login)
+    const titles = (): string[] => db.listProjects().map((p) => p.id).sort()
+
+    function setRemaining(remaining: number): void {
+      const inner = globalThis.fetch
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const res = await inner(url, init)
+        const headers = new Headers(res.headers)
+        headers.set('x-ratelimit-limit', '5000')
+        headers.set('x-ratelimit-remaining', String(remaining))
+        headers.set('x-ratelimit-reset', String(Math.floor(nowMs / 1000) + 3000))
+        return new Response(res.body, { status: res.status, headers })
+      })
+    }
+
+    function addBoardOnGitHub(id: string): void {
+      remoteProjects = [makeRemoteProject(id, 9, '2026-12-09T00:00:00Z'), ...remoteProjects]
+      remoteItemsByProject[id] = [makeRemoteItem(id, 1, `${id} task`)]
+    }
+
+    beforeEach(async () => {
+      engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+      await engine.start()
+      calls = []
+      nowMs += MANUAL_REFRESH_COOLDOWN_MS
+    })
+
+    describe('synced by hand', () => {
+      it('reads the list and the board on screen when nothing changed', async () => {
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'refreshed' })
+        expect(calls).toEqual([{ kind: 'projects' }, { kind: 'items', projectId: 'PVT_A' }])
+      })
+
+      it('loads new boards and boards that changed, and leaves the others and closed ones alone', async () => {
+        addBoardOnGitHub('PVT_NEW')
+        remoteProjects = remoteProjects.map((p) => (p.id === 'PVT_B' ? { ...p, updatedAt: '2026-12-09T00:00:00Z' } : p))
+        remoteProjects.push(makeRemoteProject('PVT_OLD', 8, '2026-12-09T00:00:00Z', true))
+        await engine.syncAccount('alice')
+        expect(boards()).toEqual(['PVT_A', 'PVT_NEW', 'PVT_B'])
+        expect(db.listIssues().some((i) => i.title === 'PVT_NEW task')).toBe(true)
+        expect(calls.filter((c) => c.kind === 'repos')).toEqual([])
+      })
+
+      it('shares one run between repeated presses, then waits before the next', async () => {
+        const seen: boolean[] = []
+        const header: boolean[] = []
+        const off = engine.onSnapshot((s) => {
+          seen.push(s.syncStatus.accountSync[0].syncing)
+          header.push(s.syncStatus.syncing)
+        })
+        await Promise.all([engine.syncAccount('alice'), engine.syncAccount('alice'), engine.syncAccount('alice')])
+        off()
+        expect(kinds().filter((k) => k === 'projects')).toHaveLength(1)
+        expect(seen[0]).toBe(true)
+        expect(seen.at(-1)).toBe(false)
+        expect(header).not.toContain(true)
+        expect(accountState()).toMatchObject({ syncing: false, readyAt: nowMs + CATALOG_MANUAL_COOLDOWN_MS })
+
+        calls = []
+        nowMs += CATALOG_MANUAL_COOLDOWN_MS - 1_000
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'cooldown', cooldownRemainingSec: 1 })
+        expect(calls).toEqual([])
+        nowMs += 1_000
+        expect(accountState()?.readyAt).toBeNull()
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'refreshed' })
+      })
+
+      it('builds on a background check instead of reading the list twice', async () => {
+        nowMs += CATALOG_POLL_MIN_AGE_MS
+        remoteProjects = remoteProjects.map((p) => (p.id === 'PVT_B' ? { ...p, updatedAt: '2026-12-09T00:00:00Z' } : p))
+        const poll = engine.refreshCurrentView('poll')
+        await vi.waitFor(() => expect(kinds()).toContain('projects'))
+        await Promise.all([poll, engine.syncAccount('alice')])
+        expect(kinds().filter((k) => k === 'projects')).toHaveLength(1)
+        // The background check leaves a known board alone; the press still brings it up to date.
+        expect(boards()).toContain('PVT_B')
+      })
+
+      it('builds on an overview refresh already under way', async () => {
+        engine.setActiveContext({ activeNav: 'all_active', projectId: null }, { triggerImmediateSync: false })
+        nowMs += OVERVIEW_SYNC_COOLDOWN_MS
+        addBoardOnGitHub('PVT_NEW')
+        const overview = engine.refreshCurrentView('focus')
+        await vi.waitFor(() => expect(kinds()).toContain('projects'))
+        await Promise.all([overview, engine.syncAccount('alice')])
+        expect(calls.filter((c) => c.kind === 'projects' || c.kind === 'items')).toEqual([
+          { kind: 'projects' },
+          { kind: 'items', projectId: 'PVT_NEW' }
+        ])
+      })
+
+      it('reads only the list when little quota is left, and says what it skipped', async () => {
+        setRemaining(500)
+        addBoardOnGitHub('PVT_NEW')
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'refreshed', boardsSkipped: 1 })
+        expect(calls).toEqual([{ kind: 'projects' }])
+        expect(titles()).toContain('PVT_NEW')
+        expect(accountState()?.budgetTier).toBe('critical')
+
+        // Opening the board still loads it.
+        engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_NEW' }, { triggerImmediateSync: true })
+        await vi.waitFor(() => expect(boards()).toEqual(['PVT_NEW']))
+      })
+
+      it('stops reading boards once the first ones used up what was left', async () => {
+        addBoardOnGitHub('PVT_N1')
+        addBoardOnGitHub('PVT_N2')
+        const inner = globalThis.fetch
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+          const res = await inner(url, init)
+          if (boards().includes('PVT_N2')) {
+            const headers = new Headers(res.headers)
+            headers.set('x-ratelimit-limit', '5000')
+            headers.set('x-ratelimit-remaining', '900')
+            headers.set('x-ratelimit-reset', String(Math.floor(nowMs / 1000) + 3000))
+            return new Response(res.body, { status: res.status, headers })
+          }
+          return res
+        })
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'refreshed', boardsSkipped: 1 })
+        expect(boards()).toEqual(['PVT_A', 'PVT_N2'])
+      })
+
+      it('makes no request while rate limited, and gives the recovery time', async () => {
+        nextItemsErrorByProject.PVT_A = { status: 429, body: 'rate limit', headers: { 'retry-after': '600' } }
+        const retryAt = nowMs + 600_000
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'rate_limited', retryAt })
+        calls = []
+        nowMs += CATALOG_MANUAL_COOLDOWN_MS
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'rate_limited', retryAt })
+        expect(calls).toEqual([])
+      })
+
+      it('can be tried again at once after a failure, and carries on with the other boards', async () => {
+        nextItemsErrorByProject.PVT_A = { status: 500, body: 'Server hiccup' }
+        addBoardOnGitHub('PVT_NEW')
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'error' })
+        expect(boards()).toEqual(['PVT_A', 'PVT_NEW'])
+        expect(accountState()).toMatchObject({ syncing: false, readyAt: null })
+        calls = []
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'refreshed' })
+        // The list is seconds old, so it is not read again.
+        expect(kinds()).not.toContain('projects')
+      })
+
+      it('reports a lost connection or an expired sign-in on that account', async () => {
+        const online = globalThis.fetch
+        vi.stubGlobal('fetch', async () => new Response('Bad credentials', { status: 401 }))
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'error' })
+        expect(engine.getSnapshot().syncStatus.accountErrors.alice).toContain('401')
+        vi.stubGlobal('fetch', online)
+        expect(await engine.syncAccount('alice')).toEqual({ status: 'refreshed' })
+        expect(engine.getSnapshot().syncStatus.accountErrors).toEqual({})
+      })
+
+      it('keeps an edit that is still waiting to be sent', async () => {
+        const inner = globalThis.fetch
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+          String(init.body).includes('mutation') ? new Response('', { status: 503 }) : await inner(url, init)
+        )
+        engine.updateIssueContent({ projectItemId: 'PVTI_PVT_A_1', issueId: 'I_PVT_A_1', title: 'My edit', body: '' })
+        await engine.syncAccount('alice')
+        expect(db.listIssues().find((i) => i.projectItemId === 'PVTI_PVT_A_1')?.title).toBe('My edit')
+        expect(boards()).toEqual(['PVT_A'])
+        expect(engine.getSnapshot().syncStatus.pendingOutbox).toBe(1)
+      })
+
+      it('treats two accounts apart: own list, own progress, own wait', async () => {
+        db.upsertAccount({ login: 'bob', nodeId: 'U_bob', avatarUrl: '', source: 'pat', patToken: 'pat_bob', enabled: true })
+        const inner = globalThis.fetch
+        const lists: string[] = []
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+          const { query } = JSON.parse(String(init.body)) as { query: string }
+          if (!query.includes('projectsV2(first: 50')) return await inner(url, init)
+          const isBob = String((init.headers as Record<string, string>).Authorization).includes('pat_bob')
+          lists.push(isBob ? 'bob' : 'alice')
+          return isBob
+            ? Response.json({ data: { viewer: { projectsV2: { nodes: [makeRemoteProject('PVT_BOB', 1, '2026-12-09T00:00:00Z')] } } } })
+            : await inner(url, init)
+        })
+        const both = Promise.all([engine.syncAccount('alice'), engine.syncAccount('bob')])
+        expect([accountState('alice')?.syncing, accountState('bob')?.syncing]).toEqual([true, true])
+        expect(await both).toEqual([{ status: 'refreshed' }, { status: 'refreshed' }])
+        expect(lists.sort()).toEqual(['alice', 'bob'])
+        expect(db.listProjects().find((p) => p.id === 'PVT_BOB')?.accountLogin).toBe('bob')
+        expect(titles()).toContain('PVT_A')
+      })
+
+      it('counts what it spends as account sync', async () => {
+        await engine.syncAccount('alice')
+        expect(db.summarizeApiUsage('alice', 0).map((r) => r.source)).toContain('account')
+      })
+    })
+
+    describe('found while a project is on screen', () => {
+      it('looks for new boards on the timer, but not on every round', async () => {
+        addBoardOnGitHub('PVT_NEW')
+        remoteProjects = remoteProjects.map((p) => (p.id === 'PVT_B' ? { ...p, updatedAt: '2026-12-09T00:00:00Z' } : p))
+        nowMs += POLL_INTERVAL_MS
+        await engine.refreshCurrentView('poll')
+        expect(kinds()).not.toContain('projects')
+
+        nowMs += CATALOG_POLL_MIN_AGE_MS
+        calls = []
+        await engine.refreshCurrentView('poll')
+        // The new board is loaded; the known one that changed waits until it is opened.
+        expect(calls.filter((c) => c.kind !== 'prs')).toEqual([
+          { kind: 'items', projectId: 'PVT_A' },
+          { kind: 'projects' },
+          { kind: 'items', projectId: 'PVT_NEW' }
+        ])
+        calls = []
+        nowMs += POLL_INTERVAL_MS
+        await engine.refreshCurrentView('poll')
+        expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
+      })
+
+      it('looks sooner when the window gets focus, also from the pull requests', async () => {
+        addBoardOnGitHub('PVT_NEW')
+        engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: false })
+        nowMs += CATALOG_FOCUS_MIN_AGE_MS
+        await engine.refreshCurrentView('focus')
+        expect(titles()).toContain('PVT_NEW')
+      })
+
+      it('looks less often below half of the quota, for the list alone, and not at all below a fifth', async () => {
+        setRemaining(2000)
+        await engine.refreshCurrentView('manual')
+        addBoardOnGitHub('PVT_NEW')
+        nowMs += CATALOG_SAVING_MIN_AGE_MS - MANUAL_REFRESH_COOLDOWN_MS - 1_000
+        calls = []
+        await engine.refreshCurrentView('focus')
+        expect(kinds()).not.toContain('projects')
+        nowMs += 1_000
+        await engine.refreshCurrentView('focus')
+        expect(kinds()).toContain('projects')
+        expect(boards()).not.toContain('PVT_NEW')
+        expect(titles()).toContain('PVT_NEW')
+
+        setRemaining(500)
+        nowMs += MANUAL_REFRESH_COOLDOWN_MS
+        await engine.refreshCurrentView('manual')
+        calls = []
+        nowMs += 40 * 60_000
+        await engine.refreshCurrentView('poll')
+        expect(calls).toEqual([])
+      })
     })
   })
 

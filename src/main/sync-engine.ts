@@ -3,6 +3,7 @@ import { isUncertainWriteError } from '../shared/error-messages'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
 import {
   budgetTier,
+  CATALOG_REUSE_MS,
   computeRateLimitBackoffUntil,
   CONTENT_BATCH_SIZE,
   FULL_DETAIL_MAX_ISSUES,
@@ -13,6 +14,7 @@ import {
   RATE_LIMIT_RESUME_TICK_MS,
   refreshCooldownMs,
   REPO_PR_REFRESH_INTERVAL_MS,
+  selectOutdatedBoards,
   selectProjectsToRefreshAfterProbe,
   selectReposToRefreshPullRequests,
   MANUAL_REFRESH_COOLDOWN_MS,
@@ -23,6 +25,7 @@ import type {
   AccountApiQuota,
   AccountApiUsage,
   AccountRateLimit,
+  AccountSyncState,
   ActiveSyncContext,
   ApiUsageSource,
   BudgetTier,
@@ -76,7 +79,8 @@ import {
   GitHubGraphQLError,
   markPullRequestReady,
   mergePullRequest,
-  fetchIssuesClosedByMerge
+  fetchIssuesClosedByMerge,
+  type SyncedProjectData
 } from './github-graphql'
 import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
 import { cleanupCompletedWorktrees, syncWorktreeLocksForIssues } from './worktree-dispatch'
@@ -101,6 +105,9 @@ export class RailSyncEngine {
   private apiQuotaByLogin = new Map<string, AccountApiQuota>()
   private boardReads = new Map<string, Promise<SyncRefreshResult>>()
   private accountProbes = new Map<string, Promise<boolean>>()
+  private catalogReads = new Map<string, Promise<SyncedProjectData[]>>()
+  private lastCatalogs = new Map<string, { readAt: number; boards: SyncedProjectData[] }>()
+  private syncingAccounts = new Set<string>()
   private launch: Promise<void> | null = null
   private pollTimer: NodeJS.Timeout | null = null
   private windowVisible = true
@@ -288,7 +295,25 @@ export class RailSyncEngine {
     const snapshot = this.db.getSnapshot(this.isSyncing, this.getResolvedTheme())
     snapshot.syncStatus.rateLimits = this.listActiveRateLimits()
     snapshot.syncStatus.budgetTier = this.tierOnScreen(snapshot)
+    snapshot.syncStatus.accountSync = snapshot.accounts
+      .filter((a) => a.enabled)
+      .map((a) => this.accountSyncState(a.login))
     return snapshot
+  }
+
+  private accountSyncState(login: string): AccountSyncState {
+    const tier = this.tierOf(login)
+    const lastSuccess = this.lastSuccessAtByScope.get(`account:${login}`)
+    const readyAt =
+      lastSuccess === undefined
+        ? 0
+        : lastSuccess + (refreshCooldownMs('manual', 'catalog', tier) ?? 0)
+    return {
+      login,
+      syncing: this.syncingAccounts.has(login),
+      readyAt: readyAt > Date.now() ? readyAt : null,
+      budgetTier: tier
+    }
   }
 
   /** While the window can be seen, looks for changes made elsewhere. Unchanged boards cost 1 point. */
@@ -541,13 +566,152 @@ export class RailSyncEngine {
 
   private async refreshActiveView(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
     if (this.launch && trigger !== 'manual') await this.launch.catch(() => {})
-    if (this.activeContext.activeNav === 'project' && this.activeContext.projectId) {
-      return await this.refreshProject(this.activeContext.projectId, trigger)
+    const { activeNav, projectId } = this.activeContext
+    if (activeNav !== 'pull_requests' && !(activeNav === 'project' && projectId)) {
+      return await this.refreshOverview(trigger)
     }
-    if (this.activeContext.activeNav === 'pull_requests') {
-      return await this.refreshPullRequestsView(trigger)
+    const result =
+      activeNav === 'project' && projectId
+        ? await this.refreshProject(projectId, trigger)
+        : await this.refreshPullRequestsView(trigger)
+    // The overview reads every account's list of boards anyway; these two views do not.
+    if (trigger === 'poll' || trigger === 'focus') await this.discoverBoards(trigger)
+    return result
+  }
+
+  /**
+   * Finds boards made elsewhere: the list of boards alone, plus the cards of boards never loaded
+   * while the quota is plentiful. Known boards are left for when they are opened.
+   */
+  private async discoverBoards(trigger: RefreshTrigger): Promise<void> {
+    const accounts = this.accountsAllowed(trigger, 'catalog')
+    await Promise.all(
+      accounts.map(async ({ login }) => {
+        const minAgeMs = refreshCooldownMs(trigger, 'catalog', this.tierOf(login))
+        const readAt = this.lastCatalogs.get(login)?.readAt
+        if (minAgeMs === null || this.isAccountBackedOff(login)) return
+        if (readAt !== undefined && Date.now() - readAt < minAgeMs) return
+        try {
+          const boards = await this.readCatalog(login)
+          this.emitSnapshot()
+          for (const board of this.outdatedBoards(boards)) {
+            if (this.tierOf(login) !== 'normal' || this.isAccountBackedOff(login)) break
+            if (this.db.getProjectSyncState(board.id).itemsVersion !== '') continue
+            await this.syncProjectInternal(board.id, { skipFlush: true })
+          }
+        } catch (err) {
+          // Nothing on screen depends on this look, so only a rate limit is worth reporting.
+          this.noteRateLimit(login, err)
+        }
+        this.emitSnapshot()
+      })
+    )
+  }
+
+  /** Reads and stores an account's list of boards; callers at the same time share one request. */
+  private async readCatalog(login: string): Promise<SyncedProjectData[]> {
+    const running = this.catalogReads.get(login)
+    if (running) return await running
+    const read = this.withToken(login, (token) => fetchViewerProjects(token))
+      .then((boards) => {
+        this.db.replaceAccountProjects(login, boards)
+        this.lastCatalogs.set(login, { readAt: Date.now(), boards })
+        return boards
+      })
+      .finally(() => this.catalogReads.delete(login))
+    this.catalogReads.set(login, read)
+    return await read
+  }
+
+  private isDueOnScreen(projectId: string): boolean {
+    if (this.activeContext.activeNav !== 'project') return false
+    const lastRead = this.lastSuccessAtByScope.get(`project:${projectId}`)
+    return lastRead === undefined || Date.now() - lastRead >= MANUAL_REFRESH_COOLDOWN_MS
+  }
+
+  private outdatedBoards(boards: SyncedProjectData[]): SyncedProjectData[] {
+    return selectOutdatedBoards(
+      boards,
+      (board) => this.db.getProjectSyncState(board.id).itemsVersion,
+      this.activeContext.projectId
+    )
+  }
+
+  /** The sync button beside an account: its list of boards, then only the boards that changed. */
+  async syncAccount(login: string): Promise<SyncRefreshResult> {
+    return await withApiUsage({ source: 'account' }, () => this.refreshAccount(login))
+  }
+
+  private async refreshAccount(login: string): Promise<SyncRefreshResult> {
+    if (!this.db.listAccounts().some((a) => a.login === login && a.enabled)) {
+      return { status: 'error' }
     }
-    return await this.refreshOverview(trigger)
+    const retryAt = this.getEarliestRetryAt([login])
+    if (retryAt) return { status: 'rate_limited', retryAt }
+
+    return await this.runScopedRefresh(
+      `account:${login}`,
+      refreshCooldownMs('manual', 'catalog', this.tierOf(login)) ?? 0,
+      async () => {
+        this.syncingAccounts.add(login)
+        this.emitSnapshot()
+        try {
+          return await this.readAccountBoards(login)
+        } finally {
+          this.syncingAccounts.delete(login)
+        }
+      },
+      // The button shows its own progress; the header speaks for the view on screen.
+      { quiet: true }
+    )
+  }
+
+  private async readAccountBoards(login: string): Promise<SyncRefreshResult> {
+    try {
+      // An overview refresh under way reads the same list and boards, so wait and build on it.
+      await this.accountProbes.get(login)
+      await this.flushOutbox()
+      const pausedUntil = this.getEarliestRetryAt([login])
+      if (pausedUntil) return { status: 'rate_limited', retryAt: pausedUntil }
+
+      const recent = this.lastCatalogs.get(login)
+      const boards =
+        recent && Date.now() - recent.readAt < CATALOG_REUSE_MS
+          ? recent.boards
+          : await this.readCatalog(login)
+      this.emitSnapshot()
+
+      const outdated = this.outdatedBoards(boards)
+      const queue = [...outdated]
+      const onScreen = boards.find((b) => b.id === this.activeContext.projectId && !b.closed)
+      if (onScreen && !outdated.includes(onScreen) && this.isDueOnScreen(onScreen.id)) {
+        // An edited title or comment does not touch the board, so the one on screen is always read.
+        queue.unshift(onScreen)
+      }
+
+      let boardsSkipped = 0
+      let anyFailed = false
+      for (const board of queue) {
+        // Checked before every board: reading the first ones may use up what was left.
+        if (this.tierOf(login) === 'critical') {
+          if (outdated.includes(board)) boardsSkipped += 1
+          continue
+        }
+        const res = await this.syncProjectInternal(board.id, { skipFlush: true })
+        if (res.status === 'rate_limited') return res
+        if (res.status !== 'refreshed') anyFailed = true
+        this.emitSnapshot()
+      }
+      if (anyFailed) return { status: 'error' }
+      // Only a sync that left nothing out makes the cards on screen as recent as now.
+      const syncedAt = boardsSkipped === 0 ? new Date(Date.now()).toISOString() : null
+      this.db.setAccountSyncState(login, syncedAt, null)
+      return boardsSkipped > 0 ? { status: 'refreshed', boardsSkipped } : { status: 'refreshed' }
+    } catch (err) {
+      this.recordSyncError(login, err)
+      const retryAt = this.getEarliestRetryAt([login])
+      return retryAt ? { status: 'rate_limited', retryAt } : { status: 'error' }
+    }
   }
 
   async syncAccountCatalog(login: string): Promise<void> {
@@ -836,13 +1000,11 @@ export class RailSyncEngine {
           })
         }
 
-        const projects = await fetchViewerProjects(token)
+        const projects = await this.readCatalog(login)
         if (opts.forceRepos) {
           const repos = await fetchViewerRepos(token, login)
           this.db.replaceAccountRepos(login, repos)
         }
-
-        this.db.replaceAccountProjects(login, projects)
 
         const selectedIds = selectProjectsToRefreshAfterProbe({
           incomingProjects: projects,

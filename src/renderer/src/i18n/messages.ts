@@ -70,6 +70,14 @@ export const MESSAGES = {
     zh: 'GitHub 限流中，预计 {time} 恢复同步',
     en: 'GitHub rate limit reached, sync resumes around {time}'
   },
+  'sidebar.syncAccountLabel': { zh: '同步 {login} 的项目', en: 'Sync projects of {login}' },
+  'sidebar.syncAccount': { zh: '同步此账号的项目', en: 'Sync this account’s projects' },
+  'sidebar.syncAccountListOnly': {
+    zh: 'GitHub 额度剩余不多，只同步项目列表',
+    en: 'The GitHub quota is running low, so this only syncs the project list'
+  },
+  'sidebar.syncingAccount': { zh: '正在同步此账号...', en: 'Syncing this account...' },
+  'sidebar.boardNotLoaded': { zh: '打开后加载任务', en: 'Issues load when you open it' },
   'rateLimit.pill': { zh: 'GitHub 限流 · {time} 恢复', en: 'Rate limited · resumes {time}' },
   'rateLimit.pillCompact': { zh: '{time} 恢复', en: 'Paused until {time}' },
   'rateLimit.title': { zh: 'GitHub 限流中', en: 'GitHub rate limit reached' },
@@ -731,6 +739,10 @@ export const MESSAGES = {
   'toast.syncCooldown': {
     zh: '刚刚已同步，{sec} 秒后再试',
     en: 'Just synced — try again in {sec}s'
+  },
+  'toast.syncListOnly': {
+    zh: 'GitHub 额度剩余不多，只更新了项目列表',
+    en: 'The GitHub quota is running low, so only the project list was updated'
   },
   'toast.syncRateLimited': {
     zh: 'GitHub 限流中，预计 {time} 后恢复',

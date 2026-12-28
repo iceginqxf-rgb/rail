@@ -10,6 +10,16 @@ export const POLL_MIN_AGE_MS = 60_000
 /** Pull request lists take one request per repository, so they are polled less often. */
 export const PULL_REQUESTS_POLL_MIN_AGE_MS = 5 * 60_000
 export const SAVING_REFRESH_INTERVAL_MS = 3 * 60_000
+/**
+ * An account's list of boards takes 1 point however many boards it has. Coming back to the window
+ * is when a board just made on GitHub is expected to show up, so focus looks sooner than the timer.
+ */
+export const CATALOG_MANUAL_COOLDOWN_MS = 30_000
+export const CATALOG_FOCUS_MIN_AGE_MS = 60_000
+export const CATALOG_POLL_MIN_AGE_MS = 5 * 60_000
+export const CATALOG_SAVING_MIN_AGE_MS = 15 * 60_000
+/** Syncing an account by hand reuses a list this recent, such as one a background check just read. */
+export const CATALOG_REUSE_MS = 5_000
 export const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
 /** Some changes, such as a renamed label, leave no trace in a board index; a full read finds them. */
 export const FULL_BOARD_READ_INTERVAL_MS = 24 * 60 * 60_000
@@ -82,7 +92,8 @@ export function pickPrimaryRateLimit(
 }
 
 export type RefreshTrigger = 'manual' | 'focus' | 'nav_switch' | 'poll'
-export type RefreshScope = 'project' | 'overview' | 'pull_requests'
+/** `catalog` is an account's list of boards, without their cards. */
+export type RefreshScope = 'project' | 'overview' | 'pull_requests' | 'catalog'
 
 /** What is left of the shared hourly quota decides how freely Rail refreshes on its own. */
 export function budgetTier(quota: AccountApiQuota | null | undefined, nowMs: number): BudgetTier {
@@ -100,8 +111,14 @@ export function refreshCooldownMs(
   scope: RefreshScope,
   tier: BudgetTier
 ): number | null {
-  if (trigger === 'manual') return MANUAL_REFRESH_COOLDOWN_MS
+  if (trigger === 'manual') {
+    return scope === 'catalog' ? CATALOG_MANUAL_COOLDOWN_MS : MANUAL_REFRESH_COOLDOWN_MS
+  }
   if (tier === 'critical') return null
+  if (scope === 'catalog') {
+    if (tier === 'saving') return CATALOG_SAVING_MIN_AGE_MS
+    return trigger === 'focus' ? CATALOG_FOCUS_MIN_AGE_MS : CATALOG_POLL_MIN_AGE_MS
+  }
   const normal =
     trigger === 'focus'
       ? FOCUS_SYNC_COOLDOWN_MS
@@ -201,6 +218,22 @@ export function selectProjectsToRefreshAfterProbe(params: {
   })
 
   return selected.map((p) => p.id)
+}
+
+/**
+ * The open boards whose stored cards are older than the board itself, most useful first: the one
+ * on screen, then new ones, then the rest in GitHub's order (last changed first).
+ */
+export function selectOutdatedBoards<T extends ProbeProjectSummary>(
+  boards: T[],
+  itemsVersionOf: (board: T) => string,
+  activeProjectId: string | null
+): T[] {
+  const rank = (board: T): number =>
+    board.id === activeProjectId ? 0 : itemsVersionOf(board) === '' ? 1 : 2
+  return boards
+    .filter((b) => !b.closed && b.updatedAt > itemsVersionOf(b))
+    .sort((a, b) => rank(a) - rank(b))
 }
 
 export function selectReposToRefreshPullRequests(params: {

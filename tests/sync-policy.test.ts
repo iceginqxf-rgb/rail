@@ -11,6 +11,7 @@ import {
   PROJECT_SELECT_COOLDOWN_MS,
   RATE_LIMIT_DEFAULT_BACKOFF_MS,
   refreshCooldownMs,
+  selectOutdatedBoards,
   selectProjectsToRefreshAfterProbe,
   selectReposToRefreshPullRequests,
   shouldRunFocusSync,
@@ -200,6 +201,25 @@ describe('refresh budget', () => {
     }
     expect(refreshCooldownMs('poll', 'overview', 'critical')).toBeNull()
     expect(refreshCooldownMs('poll', 'pull_requests', 'saving')).toBe(5 * 60_000)
+  })
+
+  it('looks for new boards less and less often as the quota shrinks', () => {
+    const waits = (tier: 'normal' | 'saving' | 'critical') =>
+      (['manual', 'focus', 'poll'] as const).map((t) => refreshCooldownMs(t, 'catalog', tier))
+    expect(waits('normal')).toEqual([30_000, 60_000, 5 * 60_000])
+    expect(waits('saving')).toEqual([30_000, 15 * 60_000, 15 * 60_000])
+    expect(waits('critical')).toEqual([30_000, null, null])
+  })
+
+  it('puts the board on screen first, then new ones, and skips closed and current ones', () => {
+    const board = (id: string, updatedAt: string, closed = false) => ({ id, updatedAt, closed })
+    const versions: Record<string, string> = { changed: '1', current: '2', screen: '1', newer: '3' }
+    const picked = selectOutdatedBoards(
+      [board('changed', '2'), board('new', '2'), board('current', '2'), board('newer', '2'), board('gone', '2', true), board('screen', '2')],
+      (b) => versions[b.id] ?? '',
+      'screen'
+    )
+    expect(picked.map((b) => b.id)).toEqual(['screen', 'new', 'changed'])
   })
 
   it('tells burst limits from an empty hourly quota', () => {

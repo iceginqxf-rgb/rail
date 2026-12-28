@@ -2242,7 +2242,8 @@ export class RailDatabase {
         stuckWrites: this.listStuckWrites(),
         accountErrors,
         rateLimits: [],
-        budgetTier: 'normal'
+        budgetTier: 'normal',
+        accountSync: []
       },
       settings: this.getAppSettings(resolvedTheme)
     }

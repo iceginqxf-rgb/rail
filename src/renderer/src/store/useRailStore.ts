@@ -52,6 +52,7 @@ import {
   formatRecoveryTime,
   loadLanguagePreference,
   resolveLanguage,
+  resolveUserErrorMessageKey,
   saveLanguagePreference,
   translate,
   type LanguagePreference
@@ -288,6 +289,7 @@ interface RailState {
   setSnapshot: (snapshot: RailSnapshot) => void
   init: () => Promise<void>
   refreshCurrentView: () => Promise<SyncRefreshResult>
+  syncAccount: (login: string) => Promise<SyncRefreshResult>
   syncProject: (projectId: string) => Promise<SyncRefreshResult>
   setActiveNav: (nav: NavMode) => void
   selectProject: (projectId: string | null) => void
@@ -424,6 +426,8 @@ function notifyRefreshGuard(
   } else if (result.status === 'rate_limited') {
     const time = result.retryAt ? formatRecoveryTime(result.retryAt, lang) : '—'
     showToast(translate(lang, 'toast.syncRateLimited', { time }), 'waiting')
+  } else if (result.boardsSkipped) {
+    showToast(translate(lang, 'toast.syncListOnly'), 'waiting')
   }
 }
 
@@ -506,6 +510,18 @@ export const useRailStore = create<RailState>((set, get) => ({
     const res = await window.rail.refreshCurrentView()
     get().setSnapshot(res.snapshot)
     notifyRefreshGuard(res.result, get().language, get().showToast)
+    return res.result
+  },
+
+  syncAccount: async (login) => {
+    const res = await window.rail.syncAccount(login)
+    get().setSnapshot(res.snapshot)
+    notifyRefreshGuard(res.result, get().language, get().showToast)
+    if (res.result.status === 'error') {
+      const error = res.snapshot.syncStatus.accountErrors[login] ?? ''
+      const lang = resolveLanguage(get().language)
+      get().showToast(translate(lang, resolveUserErrorMessageKey(error, 'account_sync')), 'waiting')
+    }
     return res.result
   },
 

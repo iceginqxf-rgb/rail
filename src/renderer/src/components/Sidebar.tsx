@@ -17,6 +17,7 @@ import {
 import { isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
 import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
+import { AccountSyncButton } from './AccountSyncButton'
 import { RailLogo } from './RailLogo'
 
 const PROJECT_COLORS = ['#E5A00D', '#3E63DD', '#22A06B', '#E5484D', '#4B6E9B', '#F76B15']
@@ -274,13 +275,14 @@ export function Sidebar({
               const rateLimit = syncStatus.rateLimits.find((r) => r.login === acc.login)
               return (
                 <div key={acc.login}>
-                  <button
-                    onClick={() =>
-                      setCollapsedAccounts((prev) => ({ ...prev, [acc.login]: !prev[acc.login] }))
-                    }
-                    className="w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left hover:bg-[var(--bg-hover)] transition-colors"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
+                  <div className="h-[32px] flex items-center gap-1 rounded-[6px] hover:bg-[var(--bg-hover)] transition-colors">
+                    <button
+                      onClick={() =>
+                        setCollapsedAccounts((prev) => ({ ...prev, [acc.login]: !prev[acc.login] }))
+                      }
+                      aria-expanded={!isCollapsed}
+                      className="flex-1 min-w-0 h-full flex items-center gap-2 pl-2 rounded-[6px] text-left"
+                    >
                       {isCollapsed ? (
                         <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                       ) : (
@@ -298,7 +300,7 @@ export function Sidebar({
                       <span className="text-[calc(var(--fs-base)+1px)] font-semibold text-[var(--text-primary)] truncate">
                         {acc.login}
                       </span>
-                    </div>
+                    </button>
                     {rateLimit ? (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-[var(--status-progress)] shrink-0"
@@ -314,7 +316,8 @@ export function Sidebar({
                         />
                       )
                     )}
-                  </button>
+                    <AccountSyncButton login={acc.login} />
+                  </div>
 
                   {!isCollapsed && (
                     <div className="mt-1.5 space-y-1 pl-4">
@@ -326,6 +329,7 @@ export function Sidebar({
                         accProjects.map((proj) => {
                           const active = activeNav === 'project' && proj.id === selectedProjectId
                           const badgeColor = projectBadgeColor(proj.id)
+                          const neverLoaded = proj.syncedAt === null && proj.itemCount === 0
                           return (
                             <button
                               key={proj.id}
@@ -352,8 +356,11 @@ export function Sidebar({
                                   <span className="truncate">{proj.title}</span>
                                 )}
                               </span>
-                              <span className="text-[length:var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums pl-2 shrink-0">
-                                {proj.itemCount}
+                              <span
+                                className="text-[length:var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums pl-2 shrink-0"
+                                title={neverLoaded ? t('sidebar.boardNotLoaded') : undefined}
+                              >
+                                {neverLoaded ? '–' : proj.itemCount}
                               </span>
                             </button>
                           )

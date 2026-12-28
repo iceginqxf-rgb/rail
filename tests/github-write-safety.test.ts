@@ -92,7 +92,7 @@ describe('GraphQL write safety & read-back confirmation', () => {
         })
         throw new TypeError('fetch failed')
       }
-      if (payload.query.includes('issues(last: 10')) {
+      if (payload.query.includes('issues(first: 10')) {
         readBacks += 1
         return new Response(
           JSON.stringify({ data: { node: { issues: { nodes: serverIssues } } } }),
@@ -134,7 +134,7 @@ describe('GraphQL write safety & read-back confirmation', () => {
         createMutations += 1
         throw new Error('AbortError: timeout')
       }
-      if (payload.query.includes('issues(last: 10')) {
+      if (payload.query.includes('issues(first: 10')) {
         return new Response(
           JSON.stringify({
             data: {
@@ -309,7 +309,7 @@ describe('RailSyncEngine outbox uncertain-write protection', () => {
         createMutations += 1
         throw new TypeError('fetch failed')
       }
-      if (payload.query.includes('issues(last: 10')) {
+      if (payload.query.includes('issues(first: 10')) {
         return new Response(
           JSON.stringify({
             data: {
@@ -366,7 +366,7 @@ describe('RailSyncEngine outbox uncertain-write protection', () => {
         createMutations += 1
         throw new TypeError('fetch failed')
       }
-      if (payload.query.includes('issues(last: 10')) {
+      if (payload.query.includes('issues(first: 10')) {
         return new Response(
           JSON.stringify({ data: { node: { issues: { nodes: [] } } } }),
           { status: 200 }

@@ -18,6 +18,7 @@ import { ProjectOverview } from './components/ProjectOverview'
 import { ProjectPropertiesPanel } from './components/ProjectPropertiesPanel'
 import { LastUpdated } from './components/LastUpdated'
 import { RateLimitNotice } from './components/RateLimitNotice'
+import { StuckWritesNotice } from './components/StuckWritesNotice'
 import { PullRequestListView } from './components/PullRequestListView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
@@ -430,6 +431,7 @@ export function App(): React.ReactElement {
           </div>
 
           <div className="flex items-center gap-1 shrink-0 no-drag">
+            <StuckWritesNotice compact={compact} />
             <RateLimitNotice compact={compact} activeLogin={activeAccount?.login ?? null} />
             <DockPopover compact={compact} />
             {!compact && <LastUpdated />}

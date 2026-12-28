@@ -252,6 +252,15 @@ function registerIpc(): void {
     syncEngine.setWindowVisible(pageVisible && !screenLocked)
   })
 
+  ipcMain.handle(
+    'rail:resolve-stuck-write',
+    async (_e, id: number, action: 'retry' | 'discard') => {
+      if (action === 'discard') await syncEngine.discardWrite(id)
+      else await syncEngine.retryWrite(id)
+      return syncEngine.getSnapshot()
+    }
+  )
+
   ipcMain.handle('rail:get-api-usage', async () => await syncEngine.getApiUsage())
 
   ipcMain.handle('rail:remove-account', (_e, login: string) => {

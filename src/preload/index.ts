@@ -80,6 +80,7 @@ export interface RailApi {
   setupProjectWorkflowSync: (input: SetupWorkflowSyncInput) => Promise<ProjectWorkflowSyncStatus>
   addPatAccount: (token: string) => Promise<RailSnapshot>
   getApiUsage: () => Promise<AccountApiUsage[]>
+  resolveStuckWrite: (id: number, action: 'retry' | 'discard') => Promise<RailSnapshot>
   setWindowVisible: (visible: boolean) => void
   removeAccount: (login: string) => Promise<RailSnapshot>
   setTheme: (theme: ThemePreference) => Promise<RailSnapshot>
@@ -169,6 +170,7 @@ const api: RailApi = {
   setupProjectWorkflowSync: (input) => ipcRenderer.invoke('rail:setup-workflow-sync', input),
   addPatAccount: (token) => ipcRenderer.invoke('rail:add-pat-account', token),
   getApiUsage: () => ipcRenderer.invoke('rail:get-api-usage'),
+  resolveStuckWrite: (id, action) => ipcRenderer.invoke('rail:resolve-stuck-write', id, action),
   setWindowVisible: (visible) => ipcRenderer.send('rail:window-visible', visible),
   removeAccount: (login) => ipcRenderer.invoke('rail:remove-account', login),
   setTheme: (theme) => ipcRenderer.invoke('rail:set-theme', theme),

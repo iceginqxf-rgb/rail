@@ -359,6 +359,7 @@ interface RailState {
   ) => Promise<ProjectWorkflowSyncStatus | null>
   addPatAccount: (token: string) => Promise<void>
   removeAccount: (login: string) => Promise<void>
+  resolveStuckWrite: (id: number, action: 'retry' | 'discard') => Promise<void>
   setTheme: (theme: ThemePreference) => Promise<void>
   setFontSize: (fontSize: FontSizePreference) => Promise<void>
   setLanguage: (language: LanguagePreference) => void
@@ -484,9 +485,9 @@ export const useRailStore = create<RailState>((set, get) => ({
     })
     if (
       prevSnapshot !== null &&
-      snapshot.syncStatus.uncertainOutbox > prevSnapshot.syncStatus.uncertainOutbox
+      snapshot.syncStatus.stuckWrites.length > prevSnapshot.syncStatus.stuckWrites.length
     ) {
-      get().showToast(translate(resolveLanguage(get().language), 'error.uncertainWrite'))
+      get().showToast(translate(resolveLanguage(get().language), 'toast.writeStuck'), 'waiting')
     }
     const { activeNav, selectedProjectId } = get()
     if (selectedProjectId !== prevProjectId) {
@@ -938,6 +939,10 @@ export const useRailStore = create<RailState>((set, get) => ({
   addPatAccount: async (token) => {
     const snap = await window.rail.addPatAccount(token)
     get().setSnapshot(snap)
+  },
+
+  resolveStuckWrite: async (id, action) => {
+    get().setSnapshot(await window.rail.resolveStuckWrite(id, action))
   },
 
   removeAccount: async (login) => {

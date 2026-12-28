@@ -64,10 +64,6 @@ export const MESSAGES = {
   'sidebar.searchTooltip': { zh: '全局搜索与命令 (⌘K)', en: 'Search & commands (⌘K)' },
   'sidebar.newIssueTooltip': { zh: '新建任务 (C)', en: 'New Issue (C)' },
   'sidebar.pendingSyncTooltip': { zh: '待推送到 GitHub', en: 'Pending push to GitHub' },
-  'sidebar.uncertainOutboxTooltip': {
-    zh: '有 {count} 条写入结果未确认，请先检查 GitHub（已暂停自动重发）',
-    en: '{count} submission outcome(s) unconfirmed — check GitHub first (auto-replay paused)'
-  },
   'sidebar.rateLimitedTooltip': {
     zh: 'GitHub 限流中，预计 {time} 恢复同步',
     en: 'GitHub rate limit reached, sync resumes around {time}'
@@ -1088,6 +1084,34 @@ export const MESSAGES = {
   'error.sync.unknown': {
     zh: '同步暂时受阻，请稍后重试',
     en: 'Sync ran into an issue. Please try again shortly.'
+  },
+  'stuckWrites.pill': { zh: '{count} 项未保存', en: '{count} not saved' },
+  'stuckWrites.pillCompact': { zh: '{count}', en: '{count}' },
+  'stuckWrites.title': { zh: '有修改没有保存到 GitHub', en: 'Some changes were not saved to GitHub' },
+  'stuckWrites.uncertain': {
+    zh: '不确定 GitHub 是否已收到。稍后会自动核对，也可以先去 GitHub 看一眼。',
+    en: 'GitHub may or may not have received it. Rail checks again shortly, or look on GitHub first.'
+  },
+  'stuckWrites.retry': { zh: '重试', en: 'Try again' },
+  'stuckWrites.sendAgain': { zh: '重新提交', en: 'Send again' },
+  'stuckWrites.discard': { zh: '放弃这次修改', en: 'Discard change' },
+  'stuckWrites.kind.update_status': { zh: '状态', en: 'Status' },
+  'stuckWrites.kind.update_priority': { zh: '优先级', en: 'Priority' },
+  'stuckWrites.kind.update_assignees': { zh: '负责人', en: 'Assignees' },
+  'stuckWrites.kind.update_issue_content': { zh: '标题或正文', en: 'Title or description' },
+  'stuckWrites.kind.create_issue': { zh: '新任务', en: 'New issue' },
+  'stuckWrites.kind.add_comment': { zh: '评论', en: 'Comment' },
+  'toast.writeStuck': {
+    zh: '有修改没有保存到 GitHub，点右上角查看',
+    en: 'A change was not saved to GitHub. See the notice at the top right.'
+  },
+  'error.writeStopped': {
+    zh: '多次没有保存成功，已停止重试。可在右上角重试或放弃。',
+    en: 'Saving failed several times and has stopped. Retry or discard it at the top right.'
+  },
+  'error.writeUnconfirmed': {
+    zh: '提交结果未确认，稍后自动核对',
+    en: 'Submission outcome unconfirmed. Rail checks again shortly.'
   },
   'error.uncertainWrite': {
     zh: '提交结果未确认，请先检查 GitHub',

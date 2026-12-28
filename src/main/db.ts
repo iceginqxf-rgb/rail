@@ -32,6 +32,7 @@ import type {
   RailPullRequest,
   RailSnapshot,
   RepoSummary,
+  StuckWrite,
   ThemePreference
 } from '../shared/types'
 
@@ -45,11 +46,43 @@ function resolveSqlWasmPath(): string {
 
 interface StoredCard {
   project_item_id: string
+  issue_id: string
   content_updated_at: string | null
   updated_at: string
+  title: string
+  body: string
+  state: RailIssue['state']
+  state_reason: RailIssue['stateReason']
+  status_option_id: string | null
+  status_name: string
+  priority_option_id: string | null
+  priority_name: string | null
+  assignees_json: string
   agent_sessions_json: string | null
   blocked_by_json: string | null
-  pending_sync: number
+}
+
+/** Parts of a card that are edited, queued and protected separately. */
+type CardField = 'status' | 'priority' | 'assignees' | 'content'
+const CARD_FIELDS: CardField[] = ['status', 'priority', 'assignees', 'content']
+
+const FIELD_BY_WRITE: Partial<Record<OutboxRecord['opType'], CardField>> = {
+  update_status: 'status',
+  update_priority: 'priority',
+  update_assignees: 'assignees',
+  update_issue_content: 'content'
+}
+
+/** Status and priority belong to one card; assignees and content to the issue on every board. */
+function editTarget(opType: OutboxRecord['opType'], payload: Record<string, unknown>): string | null {
+  const field = FIELD_BY_WRITE[opType]
+  if (!field) return null
+  const id = field === 'status' || field === 'priority' ? payload.projectItemId : payload.issueId
+  return typeof id === 'string' ? id : null
+}
+
+export function isTemporaryId(id: unknown): boolean {
+  return typeof id === 'string' && id.startsWith('temp-')
 }
 
 function parseAgentSessions(json: string | null | undefined): AgentSession[] | null {
@@ -87,7 +120,7 @@ function refreshBlockers(
 
 export class RailDatabase {
   private localRevision = 0
-  private lastEditByItemId = new Map<string, number>()
+  private lastEditByField = new Map<string, number>()
   private SQL!: SqlJsStatic
   private db!: Database
   private dbPath: string
@@ -177,6 +210,15 @@ export class RailDatabase {
     if (!outboxColumns.some((c) => c.name === 'state')) {
       this.db.run("ALTER TABLE outbox ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
     }
+    if (!outboxColumns.some((c) => c.name === 'attempted_at')) {
+      this.db.run('ALTER TABLE outbox ADD COLUMN attempted_at INTEGER')
+    }
+    // Setting a field twice gives the same result, so only creations stay unconfirmed.
+    this.db.run(
+      "UPDATE outbox SET state = 'pending' WHERE state = 'uncertain' AND op_type NOT IN ('create_issue', 'add_comment')"
+    )
+    // Rail quit before the answer came back.
+    this.db.run("UPDATE outbox SET state = 'uncertain' WHERE state = 'sending'")
   }
 
   private createSchema(): void {
@@ -277,7 +319,8 @@ export class RailDatabase {
         created_at TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
-        state TEXT NOT NULL DEFAULT 'pending'
+        state TEXT NOT NULL DEFAULT 'pending',
+        attempted_at INTEGER
       );
 
       CREATE TABLE IF NOT EXISTS settings (
@@ -567,6 +610,7 @@ export class RailDatabase {
     this.db.run('DELETE FROM issues WHERE account_login = ?', [login])
     this.db.run('DELETE FROM repos WHERE account_login = ?', [login])
     this.db.run('DELETE FROM api_usage WHERE account_login = ?', [login])
+    this.db.run('DELETE FROM outbox WHERE account_login = ?', [login])
     this.schedulePersist()
   }
 
@@ -803,25 +847,69 @@ export class RailDatabase {
     return this.localRevision
   }
 
-  private touchIssues(column: 'project_item_id' | 'issue_id', id: string): void {
+  private touchField(field: CardField, column: 'project_item_id' | 'issue_id', id: string): void {
     this.localRevision += 1
     for (const row of this.queryAll<{ project_item_id: string }>(
       `SELECT project_item_id FROM issues WHERE ${column} = ?`,
       [id]
     )) {
-      this.lastEditByItemId.set(row.project_item_id, this.localRevision)
+      this.lastEditByField.set(`${row.project_item_id}:${field}`, this.localRevision)
     }
   }
 
-  private isProtected(projectItemId: string, pending: boolean, since: number | undefined): boolean {
-    return pending || (since !== undefined && (this.lastEditByItemId.get(projectItemId) ?? 0) > since)
+  /** Unsaved edits, by card id (status, priority) or issue id (assignees, content). */
+  private listQueuedFields(): Map<string, Set<CardField>> {
+    const queued = new Map<string, Set<CardField>>()
+    for (const op of this.listOutbox()) {
+      const target = editTarget(op.opType, JSON.parse(op.payloadJson) as Record<string, unknown>)
+      if (!target) continue
+      queued.set(target, (queued.get(target) ?? new Set()).add(FIELD_BY_WRITE[op.opType]!))
+    }
+    return queued
+  }
+
+  /** The parts of a card a read must leave alone: not saved yet, or edited after it began. */
+  private protectedFields(
+    card: { project_item_id: string; issue_id: string },
+    queued: Map<string, Set<CardField>>,
+    since: number | undefined
+  ): CardField[] {
+    return CARD_FIELDS.filter(
+      (field) =>
+        queued.get(card.project_item_id)?.has(field) ||
+        queued.get(card.issue_id)?.has(field) ||
+        (since !== undefined &&
+          (this.lastEditByField.get(`${card.project_item_id}:${field}`) ?? 0) > since)
+    )
+  }
+
+  private keepLocalFields(issue: RailIssue, row: StoredCard, fields: CardField[]): RailIssue {
+    const kept = { ...issue }
+    for (const field of fields) {
+      if (field === 'status') {
+        kept.statusOptionId = row.status_option_id
+        kept.statusName = row.status_name
+        kept.state = row.state
+        kept.stateReason = row.state_reason
+      } else if (field === 'priority') {
+        kept.priorityOptionId = row.priority_option_id
+        kept.priorityName = row.priority_name
+      } else if (field === 'assignees') {
+        kept.assigneesJson = row.assignees_json
+      } else {
+        kept.title = row.title
+        kept.body = row.body
+      }
+    }
+    return kept
   }
 
   private listStoredCards(projectId: string): Map<string, StoredCard> {
     return new Map(
       this.queryAll<StoredCard>(
-        `SELECT project_item_id, content_updated_at, updated_at, agent_sessions_json,
-                blocked_by_json, pending_sync
+        `SELECT project_item_id, issue_id, content_updated_at, updated_at, title, body, state,
+                state_reason, status_option_id, status_name, priority_option_id, priority_name,
+                assignees_json, agent_sessions_json, blocked_by_json
          FROM issues WHERE project_id = ?`,
         [projectId]
       ).map((row) => [row.project_item_id, row])
@@ -834,8 +922,10 @@ export class RailDatabase {
     since: number | undefined
   ): void {
     const present = new Set(issues.map((i) => i.projectItemId))
+    const queued = this.listQueuedFields()
     for (const [itemId, row] of stored) {
-      if (present.has(itemId) || this.isProtected(itemId, row.pending_sync === 1, since)) continue
+      if (present.has(itemId) || isTemporaryId(itemId)) continue
+      if (this.protectedFields(row, queued, since).length > 0) continue
       this.db.run('DELETE FROM issues WHERE project_item_id = ?', [itemId])
     }
   }
@@ -867,20 +957,21 @@ export class RailDatabase {
     index: RailIssue[],
     opts: { since: number; complete: boolean }
   ): RailIssue[] {
+    this.dropSatisfiedWrites(index)
     const stored = this.listStoredCards(projectId)
+    const queued = this.listQueuedFields()
     if (opts.complete) this.removeMissingCards(stored, index, opts.since)
     const byIssueId = new Map(index.map((i) => [i.issueId, i]))
     const needContent: RailIssue[] = []
 
-    for (const issue of index) {
-      const row = stored.get(issue.projectItemId)
+    for (const read of index) {
+      const row = stored.get(read.projectItemId)
       if (!row) {
-        this.upsertIssue(issue, { sessionsJson: '[]', contentUpdatedAt: null })
-        needContent.push(issue)
+        this.upsertIssue(read, { sessionsJson: '[]', contentUpdatedAt: null })
+        needContent.push(read)
         continue
       }
-      if (this.isProtected(issue.projectItemId, row.pending_sync === 1, opts.since)) continue
-
+      const issue = this.keepLocalFields(read, row, this.protectedFields(row, queued, opts.since))
       const { blockedByJson, waitsOutside } = refreshBlockers(row.blocked_by_json, byIssueId)
       this.db.run(
         `UPDATE issues SET
@@ -932,9 +1023,12 @@ export class RailDatabase {
     opts?: { since?: number; keepKnownAgents?: boolean }
   ): void {
     const agentsByClosingIssue = opts?.keepKnownAgents ? this.listAgentsByClosingIssue() : null
-    for (const issue of issues) {
-      const row = stored.get(issue.projectItemId)
-      if (row && this.isProtected(issue.projectItemId, row.pending_sync === 1, opts?.since)) continue
+    const queued = this.listQueuedFields()
+    for (const read of issues) {
+      const row = stored.get(read.projectItemId)
+      const issue = row
+        ? this.keepLocalFields(read, row, this.protectedFields(row, queued, opts?.since))
+        : read
 
       let sessions = parseAgentSessions(issue.agentSessionsJson) ?? extractAgentSessions(issue.body ?? '')
       if (agentsByClosingIssue) {
@@ -992,8 +1086,7 @@ export class RailDatabase {
         agent_sessions_json = excluded.agent_sessions_json,
         blocked_by_json = excluded.blocked_by_json,
         updated_at = excluded.updated_at,
-        content_updated_at = excluded.content_updated_at
-      WHERE issues.pending_sync = 0`,
+        content_updated_at = excluded.content_updated_at`,
       [
         issue.projectItemId,
         issue.issueId,
@@ -1066,34 +1159,17 @@ export class RailDatabase {
       pending_sync: number
     }>('SELECT * FROM issues ORDER BY updated_at DESC, number DESC')
 
-    const uncertainRows = this.queryAll<{ payload_json: string }>(
-      "SELECT payload_json FROM outbox WHERE state = 'uncertain'"
-    )
-    const uncertainProjectItemIds = new Set<string>()
-    const uncertainIssueIds = new Set<string>()
-    for (const u of uncertainRows) {
-      try {
-        const payload = JSON.parse(u.payload_json) as Record<string, unknown>
-        if (typeof payload.tempProjectItemId === 'string') {
-          uncertainProjectItemIds.add(payload.tempProjectItemId)
-        }
-        if (typeof payload.projectItemId === 'string') {
-          uncertainProjectItemIds.add(payload.projectItemId)
-        }
-        if (typeof payload.tempIssueId === 'string') {
-          uncertainIssueIds.add(payload.tempIssueId)
-        }
-        if (typeof payload.issueId === 'string') {
-          uncertainIssueIds.add(payload.issueId)
-        }
-      } catch {
-        // ignore malformed outbox payload
-      }
+    const stuckIds = new Map<unknown, 'uncertain' | 'failed'>()
+    for (const op of this.listOutbox()) {
+      if (op.state === 'pending' || op.state === 'sending') continue
+      const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
+      const target =
+        op.opType === 'create_issue' ? payload.tempProjectItemId : (payload.projectItemId ?? payload.issueId)
+      if (target) stuckIds.set(target, op.state)
     }
 
     return rows.map((r) => {
-      const isUncertain =
-        uncertainProjectItemIds.has(r.project_item_id) || uncertainIssueIds.has(r.issue_id)
+      const stuck = stuckIds.get(r.project_item_id) ?? stuckIds.get(r.issue_id)
       return {
         projectItemId: r.project_item_id,
         issueId: r.issue_id,
@@ -1121,7 +1197,7 @@ export class RailDatabase {
         blockedByJson: r.blocked_by_json ?? '[]',
         updatedAt: r.updated_at,
         pendingSync: r.pending_sync === 1,
-        syncOutcome: isUncertain ? 'uncertain' : r.pending_sync === 1 ? 'pending' : 'synced'
+        syncOutcome: stuck ?? (r.pending_sync === 1 ? 'pending' : 'synced')
       }
     })
   }
@@ -1140,7 +1216,7 @@ export class RailDatabase {
        WHERE project_item_id = ?`,
       [statusOptionId, statusName, nextState, nextStateReason, new Date().toISOString(), projectItemId]
     )
-    this.touchIssues('project_item_id', projectItemId)
+    this.touchField('status', 'project_item_id', projectItemId)
     this.schedulePersist()
   }
 
@@ -1155,7 +1231,7 @@ export class RailDatabase {
        WHERE project_item_id = ?`,
       [priorityOptionId, priorityName, new Date().toISOString(), projectItemId]
     )
-    this.touchIssues('project_item_id', projectItemId)
+    this.touchField('priority', 'project_item_id', projectItemId)
     this.schedulePersist()
   }
 
@@ -1166,7 +1242,7 @@ export class RailDatabase {
        WHERE issue_id = ?`,
       [assigneesJson, new Date().toISOString(), issueId]
     )
-    this.touchIssues('issue_id', issueId)
+    this.touchField('assignees', 'issue_id', issueId)
     this.schedulePersist()
   }
 
@@ -1190,7 +1266,7 @@ export class RailDatabase {
         issueId
       ])
     }
-    this.touchIssues('issue_id', issueId)
+    this.touchField('content', 'issue_id', issueId)
     if (body !== undefined) {
       this.refreshIssueAgentSessions(issueId)
     }
@@ -1268,97 +1344,151 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
-  finalizeCreatedIssue(tempProjectItemId: string, realIssue: RailIssue): void {
-    const sessionsJson =
-      realIssue.agentSessionsJson ?? JSON.stringify(extractAgentSessions(realIssue.body ?? ''))
-    const blockedByJson = realIssue.blockedByJson ?? '[]'
-    this.db.run('DELETE FROM issues WHERE project_item_id = ?', [tempProjectItemId])
+  /**
+   * Gives a card created offline its real ids. Edits made to it meanwhile stay, and queued ones
+   * are pointed at the real issue so they can be sent.
+   */
+  adoptCreatedIssue(
+    temp: { projectItemId: string; issueId: string },
+    created: { projectItemId: string; issueId: string; number: number; url: string }
+  ): void {
+    // A board read may have picked the new issue up already.
+    this.db.run('DELETE FROM issues WHERE project_item_id = ?', [created.projectItemId])
     this.db.run(
-      `INSERT INTO issues(
-        project_item_id, issue_id, project_id, account_login, repo_id, repo_name,
-        number, title, body, url, state, state_reason,
-        status_option_id, status_name, priority_option_id, priority_name,
-        parent_issue_id, sub_issues_total, sub_issues_completed, comments_count,
-        labels_json, assignees_json, agent_sessions_json, blocked_by_json, updated_at, pending_sync
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-      ON CONFLICT(project_item_id) DO UPDATE SET
-        issue_id = excluded.issue_id,
-        number = excluded.number,
-        url = excluded.url,
-        agent_sessions_json = excluded.agent_sessions_json,
-        blocked_by_json = excluded.blocked_by_json,
-        pending_sync = 0`,
-      [
-        realIssue.projectItemId,
-        realIssue.issueId,
-        realIssue.projectId,
-        realIssue.accountLogin,
-        realIssue.repoId,
-        realIssue.repoNameWithOwner,
-        realIssue.number,
-        realIssue.title,
-        realIssue.body,
-        realIssue.url,
-        realIssue.state,
-        realIssue.stateReason,
-        realIssue.statusOptionId,
-        realIssue.statusName,
-        realIssue.priorityOptionId,
-        realIssue.priorityName,
-        realIssue.parentIssueId,
-        realIssue.subIssuesTotal,
-        realIssue.subIssuesCompleted,
-        realIssue.commentsCount,
-        realIssue.labelsJson,
-        realIssue.assigneesJson,
-        sessionsJson,
-        blockedByJson,
-        realIssue.updatedAt
-      ]
+      `UPDATE issues SET project_item_id = ?, issue_id = ?, number = ?, url = ?, content_updated_at = NULL
+       WHERE project_item_id = ?`,
+      [created.projectItemId, created.issueId, created.number, created.url, temp.projectItemId]
     )
-    this.touchIssues('project_item_id', realIssue.projectItemId)
+    this.db.run('UPDATE issues SET parent_issue_id = ? WHERE parent_issue_id = ?', [
+      created.issueId,
+      temp.issueId
+    ])
+    this.db.run('UPDATE comments SET issue_id = ? WHERE issue_id = ?', [created.issueId, temp.issueId])
+
+    const realId = new Map([
+      [temp.projectItemId, created.projectItemId],
+      [temp.issueId, created.issueId]
+    ])
+    for (const op of this.listOutbox()) {
+      const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
+      let changed = false
+      for (const [key, value] of Object.entries(payload)) {
+        const real = typeof value === 'string' ? realId.get(value) : undefined
+        if (!real || key === 'tempProjectItemId' || key === 'tempIssueId') continue
+        payload[key] = real
+        changed = true
+      }
+      // GitHub creates every issue open, whatever status it was given here.
+      if (changed && op.opType === 'update_status') payload.prevState = 'OPEN'
+      if (changed) this.updateOutboxPayload(op.id, payload)
+    }
+    // A read that began before the issue existed must not remove its card.
+    for (const field of CARD_FIELDS) {
+      this.touchField(field, 'project_item_id', created.projectItemId)
+    }
+    this.refreshPendingMarks()
     this.schedulePersist()
   }
 
-  /** Clears the unsaved mark once no queued edit of these cards is left. */
-  markIssueSynced(projectItemId: string): void {
-    this.settleIssues('project_item_id', projectItemId)
-  }
-
-  markIssueSyncedByIssueId(issueId: string): void {
-    this.settleIssues('issue_id', issueId)
-  }
-
-  private settleIssues(column: 'project_item_id' | 'issue_id', id: string): void {
-    // GitHub has the edit now, but a read that began earlier still carries the old value.
-    this.touchIssues(column, id)
-    const queued = new Set<string>()
-    for (const op of this.listOutbox()) {
-      if (op.opType === 'add_comment' || op.opType === 'create_issue') continue
-      const payload = JSON.parse(op.payloadJson) as { projectItemId?: string; issueId?: string }
-      // Edits of a card name the card; edits of the issue itself apply to it on every board.
-      if (payload.projectItemId) queued.add(payload.projectItemId)
-      else if (payload.issueId) queued.add(payload.issueId)
+  /** Marks a sent edit as saved. The card stays marked as unsaved while other edits of it wait. */
+  completeWrite(op: OutboxRecord): void {
+    const target = editTarget(op.opType, JSON.parse(op.payloadJson) as Record<string, unknown>)
+    this.db.run('DELETE FROM outbox WHERE id = ?', [op.id])
+    const field = FIELD_BY_WRITE[op.opType]
+    if (field && target) {
+      // GitHub has the edit now, but a read that began earlier still carries the old value.
+      const column = field === 'status' || field === 'priority' ? 'project_item_id' : 'issue_id'
+      this.touchField(field, column, target)
     }
-    for (const row of this.queryAll<{ project_item_id: string; issue_id: string }>(
-      `SELECT project_item_id, issue_id FROM issues WHERE ${column} = ?`,
-      [id]
-    )) {
-      if (queued.has(row.project_item_id) || queued.has(row.issue_id)) continue
-      this.db.run('UPDATE issues SET pending_sync = 0 WHERE project_item_id = ?', [
+    this.refreshPendingMarks()
+    this.schedulePersist()
+  }
+
+  private refreshPendingMarks(): void {
+    const queued = this.listQueuedFields()
+    const creating = new Set(
+      this.listOutbox()
+        .filter((op) => op.opType === 'create_issue')
+        .map((op) => (JSON.parse(op.payloadJson) as { tempProjectItemId?: string }).tempProjectItemId)
+    )
+    for (const row of this.queryAll<{
+      project_item_id: string
+      issue_id: string
+      pending_sync: number
+    }>('SELECT project_item_id, issue_id, pending_sync FROM issues')) {
+      const pending =
+        creating.has(row.project_item_id) ||
+        this.protectedFields(row, queued, undefined).length > 0
+          ? 1
+          : 0
+      if (pending === row.pending_sync) continue
+      this.db.run('UPDATE issues SET pending_sync = ? WHERE project_item_id = ?', [
+        pending,
         row.project_item_id
       ])
     }
-    this.schedulePersist()
+  }
+
+  /** Edits Rail gave up on are done after all when the board already shows what they asked for. */
+  private dropSatisfiedWrites(index: RailIssue[]): void {
+    const byItemId = new Map(index.map((i) => [i.projectItemId, i]))
+    for (const op of this.listOutbox()) {
+      if (op.state !== 'failed') continue
+      const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
+      const issue = byItemId.get(String(payload.projectItemId))
+      if (!issue) continue
+      const satisfied =
+        op.opType === 'update_status'
+          ? issue.statusOptionId === payload.statusOptionId && issue.state === payload.nextState
+          : op.opType === 'update_priority' && issue.priorityOptionId === payload.priorityOptionId
+      if (satisfied) this.completeWrite(op)
+    }
+  }
+
+  /**
+   * Drops an edit that was never saved. Cards go back to GitHub's version with the next read; an
+   * issue or comment that only exists here disappears, along with everything queued for it.
+   */
+  discardWrite(op: OutboxRecord): void {
+    const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
+    if (op.opType === 'create_issue') {
+      const tempIds = [payload.tempProjectItemId, payload.tempIssueId]
+      for (const other of this.listOutbox()) {
+        const values = Object.values(JSON.parse(other.payloadJson) as Record<string, unknown>)
+        if (other.id !== op.id && values.some((v) => tempIds.includes(v))) this.discardWrite(other)
+      }
+      this.db.run('DELETE FROM issues WHERE project_item_id = ?', [payload.tempProjectItemId as string])
+      this.db.run('DELETE FROM comments WHERE issue_id = ?', [payload.tempIssueId as string])
+      if (payload.parentIssueId) {
+        this.db.run(
+          'UPDATE issues SET sub_issues_total = MAX(0, sub_issues_total - 1) WHERE issue_id = ?',
+          [payload.parentIssueId as string]
+        )
+      }
+    } else if (op.opType === 'add_comment') {
+      this.db.run('DELETE FROM comments WHERE id = ?', [payload.tempId as string])
+      this.db.run(
+        'UPDATE issues SET comments_count = MAX(0, comments_count - 1) WHERE issue_id = ?',
+        [payload.issueId as string]
+      )
+    } else {
+      this.db.run(
+        'UPDATE issues SET content_updated_at = NULL WHERE project_item_id = ? OR issue_id = ?',
+        [(payload.projectItemId as string) ?? '', (payload.issueId as string) ?? '']
+      )
+    }
+    this.completeWrite(op)
   }
 
   // ---- Comments ----
   replaceIssueComments(
     issueId: string,
     comments: RailComment[],
-    extraSessions?: AgentSession[]
+    extraSessions?: AgentSession[],
+    totalCount = comments.length
   ): void {
-    this.db.run('DELETE FROM comments WHERE issue_id = ?', [issueId])
+    // Comments still waiting to be sent are not on GitHub yet, so they stay.
+    this.db.run("DELETE FROM comments WHERE issue_id = ? AND id NOT LIKE 'temp-comment-%'", [issueId])
     for (const c of comments) {
       this.db.run(
         `INSERT INTO comments(id, issue_id, author_login, author_avatar_url, body, url, created_at, updated_at)
@@ -1366,7 +1496,16 @@ export class RailDatabase {
         [c.id, issueId, c.authorLogin, c.authorAvatarUrl, c.body, c.url, c.createdAt, c.updatedAt]
       )
     }
-    this.db.run('UPDATE issues SET comments_count = ? WHERE issue_id = ?', [comments.length, issueId])
+    this.db.run('UPDATE issues SET comments_count = ? WHERE issue_id = ?', [
+      totalCount +
+        Number(
+          this.queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM comments WHERE issue_id = ? AND id LIKE ?', [
+            issueId,
+            'temp-comment-%'
+          ])?.n ?? 0
+        ),
+      issueId
+    ])
     this.refreshIssueAgentSessions(issueId, extraSessions)
     this.schedulePersist()
   }
@@ -1905,19 +2044,79 @@ export class RailDatabase {
   }
 
   // ---- Outbox ----
+  /**
+   * Queues a write. A newer edit of the same field takes the place of one still waiting, so only
+   * the last value is sent; the one being sent right now is left alone and followed by this one.
+   */
   enqueueOutbox(
     accountLogin: string,
     opType: OutboxRecord['opType'],
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
+    opts?: { sendingId?: number | null }
   ): number {
+    const now = new Date().toISOString()
+    const target = editTarget(opType, payload)
+    const waiting =
+      target === null
+        ? undefined
+        : this.listOutbox().find(
+            (op) =>
+              op.opType === opType &&
+              op.id !== opts?.sendingId &&
+              editTarget(op.opType, JSON.parse(op.payloadJson) as Record<string, unknown>) === target
+          )
+    if (waiting) {
+      const previous = JSON.parse(waiting.payloadJson) as Record<string, unknown>
+      const merged = { ...previous, ...payload }
+      // GitHub still has the state from before the first of these edits, unless one of them was
+      // tried: then it may be either, so the next request has to set it.
+      if (opType === 'update_status') merged.prevState = waiting.lastError ? null : previous.prevState
+      this.db.run(
+        `UPDATE outbox SET payload_json = ?, created_at = ?, attempts = 0, last_error = NULL, state = 'pending'
+         WHERE id = ?`,
+        [JSON.stringify(merged), now, waiting.id]
+      )
+      this.schedulePersist()
+      return waiting.id
+    }
     this.db.run(
       `INSERT INTO outbox(account_login, op_type, payload_json, created_at, attempts, last_error, state)
        VALUES(?, ?, ?, ?, 0, NULL, 'pending')`,
-      [accountLogin, opType, JSON.stringify(payload), new Date().toISOString()]
+      [accountLogin, opType, JSON.stringify(payload), now]
     )
     const row = this.queryOne<{ id: number }>('SELECT last_insert_rowid() AS id')
     this.schedulePersist()
     return Number(row?.id ?? 0)
+  }
+
+  /**
+   * Folds an edit that did not go through into a newer edit of the same field, so an older value
+   * is never sent after a newer one. Returns false when there is no newer edit.
+   */
+  mergeIntoNewerEdit(op: OutboxRecord): boolean {
+    const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
+    const target = editTarget(op.opType, payload)
+    if (target === null) return false
+    for (const other of this.listOutbox()) {
+      if (other.id <= op.id || other.opType !== op.opType) continue
+      const newer = JSON.parse(other.payloadJson) as Record<string, unknown>
+      if (editTarget(other.opType, newer) !== target) continue
+      const merged = { ...payload, ...newer }
+      if (op.opType === 'update_status') merged.prevState = null
+      this.db.run('DELETE FROM outbox WHERE id = ?', [op.id])
+      this.updateOutboxPayload(other.id, merged)
+      return true
+    }
+    return false
+  }
+
+  updateOutboxPayload(id: number, payload: Record<string, unknown>): void {
+    this.db.run('UPDATE outbox SET payload_json = ? WHERE id = ?', [JSON.stringify(payload), id])
+    this.schedulePersist()
+  }
+
+  getOutboxRecord(id: number): OutboxRecord | null {
+    return this.listOutbox().find((op) => op.id === id) ?? null
   }
 
   listOutbox(): OutboxRecord[] {
@@ -1930,6 +2129,7 @@ export class RailDatabase {
       attempts: number
       last_error: string | null
       state: string
+      attempted_at: number | null
     }>('SELECT * FROM outbox ORDER BY id ASC')
 
     return rows.map((r) => ({
@@ -1940,53 +2140,64 @@ export class RailDatabase {
       createdAt: r.created_at,
       attempts: Number(r.attempts),
       lastError: r.last_error,
-      state: r.state === 'uncertain' ? 'uncertain' : 'pending'
+      attemptedAt: r.attempted_at === null ? null : Number(r.attempted_at),
+      state: r.state === 'uncertain' || r.state === 'failed' || r.state === 'sending' ? r.state : 'pending'
     }))
   }
 
   listPendingOutbox(): OutboxRecord[] {
-    const rows = this.queryAll<{
-      id: number
-      account_login: string
-      op_type: OutboxRecord['opType']
-      payload_json: string
-      created_at: string
-      attempts: number
-      last_error: string | null
-      state: string
-    }>("SELECT * FROM outbox WHERE state = 'pending' ORDER BY id ASC")
-
-    return rows.map((r) => ({
-      id: Number(r.id),
-      accountLogin: r.account_login,
-      opType: r.op_type,
-      payloadJson: r.payload_json,
-      createdAt: r.created_at,
-      attempts: Number(r.attempts),
-      lastError: r.last_error,
-      state: 'pending'
-    }))
+    return this.listOutbox().filter((op) => op.state === 'pending')
   }
 
-  removeOutbox(id: number): void {
-    this.db.run('DELETE FROM outbox WHERE id = ?', [id])
-    this.schedulePersist()
+  /** Writes that will not go through by themselves, for the person to retry or discard. */
+  listStuckWrites(): StuckWrite[] {
+    return this.listOutbox().flatMap((op): StuckWrite[] => {
+      if (op.state === 'pending' || op.state === 'sending') return []
+      const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
+      const issue = this.queryOne<{ number: number; title: string }>(
+        'SELECT number, title FROM issues WHERE project_item_id = ? OR issue_id = ? LIMIT 1',
+        [
+          (payload.projectItemId ?? payload.tempProjectItemId ?? '') as string,
+          (payload.issueId ?? payload.tempIssueId ?? '') as string
+        ]
+      )
+      return [
+        {
+          id: op.id,
+          kind: op.opType,
+          state: op.state,
+          issueNumber: Number(issue?.number) || null,
+          issueTitle: issue?.title ?? '',
+          error: op.lastError
+        }
+      ]
+    })
   }
 
-  markOutboxFailed(id: number, error: string): void {
-    this.db.run('UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?', [
-      error,
-      id
-    ])
-    this.schedulePersist()
-  }
-
-  markOutboxUncertain(id: number, error: string): void {
+  setOutboxState(
+    id: number,
+    state: OutboxRecord['state'],
+    opts?: { error?: string | null; attempts?: number }
+  ): void {
     this.db.run(
-      "UPDATE outbox SET state = 'uncertain', attempts = attempts + 1, last_error = ? WHERE id = ?",
-      [error, id]
+      `UPDATE outbox SET state = ?, last_error = COALESCE(?, last_error),
+         attempts = COALESCE(?, attempts), attempted_at = ? WHERE id = ?`,
+      [state, opts?.error ?? null, opts?.attempts ?? null, Date.now(), id]
     )
     this.schedulePersist()
+  }
+
+  /**
+   * Notes on disk that a creation is about to go out, so that quitting before the answer arrives
+   * leads to a look on GitHub instead of a second issue or comment.
+   */
+  markSending(id: number): void {
+    this.db.run("UPDATE outbox SET state = 'sending', attempted_at = ? WHERE id = ?", [Date.now(), id])
+    this.flush()
+  }
+
+  hasSendableWrites(): boolean {
+    return this.listOutbox().some((op) => op.state !== 'failed')
   }
 
   countOutbox(): number {
@@ -2028,6 +2239,7 @@ export class RailDatabase {
         lastSyncAt,
         pendingOutbox: this.countOutbox(),
         uncertainOutbox: this.countUncertainOutbox(),
+        stuckWrites: this.listStuckWrites(),
         accountErrors,
         rateLimits: [],
         budgetTier: 'normal'

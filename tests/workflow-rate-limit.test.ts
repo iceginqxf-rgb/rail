@@ -12,6 +12,7 @@ const FIELDS = JSON.stringify({
       id: 'F_STATUS',
       name: 'Status',
       options: [
+        { id: 'O_BACKLOG', name: 'Backlog' },
         { id: 'O_TODO', name: 'Todo' },
         { id: 'O_PROGRESS', name: 'In Progress' },
         { id: 'O_REVIEW', name: 'In Review' },
@@ -61,7 +62,7 @@ case "$args" in
 esac
 `
 
-describe.skipIf(!hasJq)('Rail Project Sync under GitHub rate limits', () => {
+describe.skipIf(!hasJq)('Rail Project Sync workflow', () => {
   let sim: string
 
   beforeEach(() => {
@@ -157,6 +158,38 @@ describe.skipIf(!hasJq)('Rail Project Sync under GitHub rate limits', () => {
     expect(res.edits[0]).toContain('--single-select-option-id O_DONE')
   })
 
+  const PR_READY = { PR_ACTION: 'ready_for_review', PR_DRAFT: 'false', PR_BODY: 'Closes #3' }
+  const CANCELED = { EVENT_ACTION: 'closed', ISSUE_STATE_REASON: 'not_planned' }
+  const without = (...names: string[]): string =>
+    JSON.stringify({
+      fields: JSON.parse(FIELDS).fields.map((f: { options: Array<{ name: string }> }) => ({
+        ...f,
+        options: f.options.filter((o) => !names.includes(o.name))
+      }))
+    })
+  const reversed = JSON.stringify({
+    fields: JSON.parse(FIELDS).fields.map((f: { options: unknown[] }) => ({
+      ...f,
+      options: [...f.options].reverse()
+    }))
+  })
+
+  it.each([
+    ['a PR ready for review goes to In Review', 'pr', PR_READY, FIELDS, 'O_REVIEW'],
+    ['column order does not change that', 'pr', PR_READY, reversed, 'O_REVIEW'],
+    ['without In Review it falls back to In Progress', 'pr', PR_READY, without('In Review'), 'O_PROGRESS'],
+    ['a not-planned issue goes to Canceled', 'issue', CANCELED, FIELDS, 'O_CANCELED'],
+    ['without Canceled it falls back to Done', 'issue', CANCELED, without('Canceled'), 'O_DONE'],
+    ['a new issue goes to Backlog', 'issue', { EVENT_ACTION: 'opened' }, FIELDS, 'O_BACKLOG'],
+    ['without Backlog it goes to Todo', 'issue', { EVENT_ACTION: 'opened' }, without('Backlog'), 'O_TODO']
+  ] as const)('%s', (_name, event, env, fields, expected) => {
+    writeFileSync(join(sim, 'fields'), fields)
+    const res = run(event, env)
+    expect(res.status).toBe(0)
+    expect(res.edits).toHaveLength(1)
+    expect(res.edits[0]).toContain(`--single-select-option-id ${expected}`)
+  })
+
   it.each(['GraphQL: API rate limit already exceeded for user ID 1.', 'unknown owner type'])(
     'waits for the hourly reset and then applies the update (%s)',
     (message) => {
@@ -217,6 +250,7 @@ describe.skipIf(!hasJq)('Rail Project Sync under GitHub rate limits', () => {
     ['issue', { EVENT_ACTION: 'opened', LIVE_STATE: 'closed' }, 0],
     ['issue', { EVENT_ACTION: 'closed', LIVE_STATE: 'open' }, 0],
     ['issue', { EVENT_ACTION: 'reopened', CARD_STATUS: 'O_DONE' }, 1],
+    ['issue', { EVENT_ACTION: 'reopened', CARD_STATUS: 'O_CANCELED' }, 1],
     ['pr', { PR_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', LIVE_STATE: 'closed' }, 0],
     ['pr', { PR_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', CARD_STATUS: 'O_DONE' }, 0],
     ['pr', { PR_ACTION: 'opened', PR_DRAFT: 'false', PR_BODY: 'Closes #3', CARD_STATUS: 'O_PROGRESS' }, 1],

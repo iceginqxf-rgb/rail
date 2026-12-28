@@ -127,16 +127,14 @@ jobs:
             exit 0
           fi
 
+          # Names are in order of preference; the board's own column order does not matter.
           find_opt() {
             echo "$FIELDS" | jq -r --argjson names "$1" '
-              .fields[]
-              | select((.name | ascii_downcase) == "status")
-              | .options[]
-              | select((.name | ascii_downcase) as $n | $names | index($n))
-              | .id' | head -n 1
+              [.fields[] | select((.name | ascii_downcase) == "status") | .options[]] as $options
+              | first($names[] as $n | $options[] | select((.name | ascii_downcase) == $n) | .id)'
           }
 
-          OPT_TODO=$(find_opt '["todo","to do","backlog"]')
+          OPT_TODO=$(find_opt '["backlog","todo","to do"]')
           OPT_REVIEW=$(find_opt '["in review","for review","review","in progress","doing"]')
           OPT_DONE=$(find_opt '["done","completed"]')
           OPT_CANCELED=$(find_opt '["canceled","cancelled","done"]')

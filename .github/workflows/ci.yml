@@ -17,6 +17,12 @@ jobs:
     # Rail ships for macOS: this also compiles the Swift helper and runs scripts on Bash 3.2.
     runs-on: macos-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest line Rail supports and the current one: they read build approvals differently.
+        pnpm: ['10.28.0', '12.31.0']
+    name: check (pnpm ${{ matrix.pnpm }})
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,8 +32,9 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: |
-          npm install --global pnpm@10.28.0
+          npm install --global pnpm@${{ matrix.pnpm }}
           pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm build
+      # Builds, then assembles Rail.app, which needs the Electron download.
+      - run: pnpm package:mac

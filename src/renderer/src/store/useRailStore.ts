@@ -48,6 +48,8 @@ import type {
   WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../../../shared/types'
+// From `core`, not `../i18n`: that file imports this store, and the cycle would run
+// loadLanguagePreference() below before its storage key exists, losing the saved choice.
 import {
   formatRecoveryTime,
   loadLanguagePreference,
@@ -56,7 +58,7 @@ import {
   saveLanguagePreference,
   translate,
   type LanguagePreference
-} from '../i18n'
+} from '../i18n/core'
 
 /** `done` confirms something happened; `waiting` reports a pause such as a rate limit. */
 export type ToastTone = 'done' | 'waiting'

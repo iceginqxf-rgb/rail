@@ -129,7 +129,7 @@ Prebuilt macOS (Apple Silicon) `.dmg` and `.zip` packages are available on [GitH
 ### Prerequisites
 
 - **macOS** (Apple Silicon / Intel)
-- **Node.js** 20+ & **pnpm**
+- **Node.js** 22.12+ & **pnpm** 10.26+
 - **GitHub CLI (`gh`)** authenticated with `repo` and `project` scopes:
   ```bash
   gh auth login -s project,repo
@@ -143,6 +143,8 @@ cd rail
 pnpm install
 pnpm dev
 ```
+
+The first `pnpm dev` or `pnpm install:mac` also downloads Electron. If GitHub is slow to reach, set `ELECTRON_MIRROR` to a mirror you trust.
 
 ### Build & Install to `/Applications/Rail.app`
 

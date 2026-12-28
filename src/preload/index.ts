@@ -44,6 +44,7 @@ import type {
 export interface RailApi {
   getSnapshot: () => Promise<RailSnapshot>
   refreshCurrentView: () => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
+  syncAccount: (login: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   syncProject: (projectId: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   setActiveContext: (context: ActiveSyncContext, triggerImmediateSync?: boolean) => Promise<boolean>
   loadComments: (accountLogin: string, issueId: string) => Promise<IssueActivityPayload>
@@ -143,6 +144,7 @@ export interface RailApi {
 const api: RailApi = {
   getSnapshot: () => ipcRenderer.invoke('rail:get-snapshot'),
   refreshCurrentView: () => ipcRenderer.invoke('rail:refresh-current'),
+  syncAccount: (login) => ipcRenderer.invoke('rail:sync-account', login),
   syncProject: (projectId) => ipcRenderer.invoke('rail:sync-project', projectId),
   setActiveContext: (context, triggerImmediateSync) =>
     ipcRenderer.invoke('rail:set-active-context', context, triggerImmediateSync),

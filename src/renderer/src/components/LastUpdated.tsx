@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { formatRelativeTime } from './StatusIcons'
+import { formatRelativeTime, formatShortDate } from './StatusIcons'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
@@ -37,12 +37,16 @@ export function LastUpdated(): React.ReactElement {
       })
     })
   const label = syncing
-    ? t('common.syncing')
+    ? t('app.updating')
     : syncedAt
       ? t('app.updatedAgo', { time: formatRelativeTime(syncedAt, resolvedLanguage) })
       : t('app.notUpdatedYet')
   // The longest labels, laid out unseen, hold the width so Sync never moves when the text changes.
-  const widest = [t('time.justNow'), t('time.minutesAgo', { n: 59 })]
+  const widest = [
+    t('time.justNow'),
+    t('time.minutesAgo', { n: 59 }),
+    formatShortDate('2026-12-28', resolvedLanguage)
+  ]
 
   return (
     <span

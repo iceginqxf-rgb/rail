@@ -157,11 +157,11 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
     dockState?.status === 'docked' ? 'bg-emerald-500/80' : 'bg-[var(--text-muted)]'
 
   return (
-    <div ref={containerRef} className="relative shrink-0 no-drag">
+    <div ref={containerRef} className={`relative no-drag ${isAttached ? 'min-w-0' : 'shrink-0'}`}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium transition-colors ${
+        className={`inline-flex max-w-full items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium transition-colors ${
           isAttached
             ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
             : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'

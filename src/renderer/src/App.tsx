@@ -432,8 +432,8 @@ export function App(): React.ReactElement {
 
           {/* Notices grow to the left, so Attach and Sync stay where they are */}
           <div className="flex items-center gap-1 min-w-0 no-drag">
-            <StuckWritesNotice compact={windowWidth < 900} />
-            <RateLimitNotice compact={windowWidth < 900} activeLogin={activeAccount?.login ?? null} />
+            <StuckWritesNotice compact={windowWidth < 760} />
+            <RateLimitNotice compact={windowWidth < 760} activeLogin={activeAccount?.login ?? null} />
             <DockPopover compact={compact} />
             <button
               type="button"

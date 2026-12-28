@@ -23,6 +23,7 @@ export const MESSAGES = {
   'app.updatedAgo': { zh: '{time}更新', en: 'Updated {time}' },
   'app.updatedAt': { zh: '上次更新 {time}', en: 'Last updated {time}' },
   'app.notUpdatedYet': { zh: '尚未更新', en: 'Not updated yet' },
+  'app.updating': { zh: '更新中', en: 'Updating' },
   'app.refreshSlowed': {
     zh: 'GitHub 额度剩余不多，自动刷新已放慢',
     en: 'The GitHub quota is running low, so automatic refresh has slowed down'

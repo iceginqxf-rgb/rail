@@ -92,9 +92,6 @@ export class FakeGitHub {
         issue.version += 1
         return {}
       }
-      case 'RailCloseIssue':
-        Object.assign(this.find(v.issueId), { state: 'CLOSED', stateReason: v.stateReason })
-        return {}
       case 'RailSetField':
         this.find(v.itemId)[v.fieldId === 'F_S' ? 'status' : 'priority'] = v.optionId
         return {}

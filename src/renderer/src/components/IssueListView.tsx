@@ -917,8 +917,10 @@ export const IssueListView = memo(function IssueListView({
             pendingSync={issue.pendingSync || issue.syncOutcome === 'uncertain'}
             pendingSyncTitle={
               issue.syncOutcome === 'uncertain'
-                ? t('error.uncertainWrite')
-                : t('common.pendingSync')
+                ? t('error.writeUnconfirmed')
+                : issue.syncOutcome === 'failed'
+                  ? t('error.writeStopped')
+                  : t('common.pendingSync')
             }
             containerCompact={containerCompact}
             fontSize={fontSize}
@@ -942,8 +944,10 @@ export const IssueListView = memo(function IssueListView({
                 className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#E5A00D]"
                 title={
                   issue.syncOutcome === 'uncertain'
-                    ? t('error.uncertainWrite')
-                    : t('common.pendingSync')
+                    ? t('error.writeUnconfirmed')
+                    : issue.syncOutcome === 'failed'
+                      ? t('error.writeStopped')
+                      : t('common.pendingSync')
                 }
               />
             )}

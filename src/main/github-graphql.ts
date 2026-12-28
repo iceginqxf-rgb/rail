@@ -568,6 +568,7 @@ export async function fetchIssueDetails(
   events: RailTimelineEvent[]
   linkedPrs: RailLinkedPR[]
   detectedSessions: AgentSession[]
+  commentsTotal: number
 }> {
   interface IssueDetailsResponse {
     node: {
@@ -575,6 +576,7 @@ export async function fetchIssueDetails(
       createdAt?: string | null
       author?: { login: string; avatarUrl: string } | null
       comments?: {
+        totalCount?: number
         nodes: Array<{
           id: string
           body: string
@@ -599,7 +601,8 @@ export async function fetchIssueDetails(
               login
               avatarUrl
             }
-            comments(first: 60) {
+            comments(last: 60) {
+              totalCount
               nodes {
                 id
                 body
@@ -788,7 +791,8 @@ export async function fetchIssueDetails(
                 login
                 avatarUrl
               }
-              comments(first: 60) {
+              comments(last: 60) {
+                totalCount
                 nodes {
                   id
                   body
@@ -930,7 +934,8 @@ export async function fetchIssueDetails(
     comments,
     events: correlatedEvents,
     linkedPrs,
-    detectedSessions
+    detectedSessions,
+    commentsTotal: data.node?.comments?.totalCount ?? comments.length
   }
 }
 
@@ -1138,261 +1143,184 @@ interface CreatedIssueNode {
   }
 }
 
-export async function createIssueInProject(
-  token: string,
-  input: {
-    repositoryId: string
-    projectId: string
-    title: string
-    body?: string
-    parentIssueId?: string | null
-    statusFieldId?: string | null
-    statusOptionId?: string | null
-    priorityFieldId?: string | null
-    priorityOptionId?: string | null
-    expectedAuthorLogin?: string
-    createdAfterIso?: string
-  },
-  deps?: GraphQLRequestDeps
-): Promise<{
+/** An issue GitHub has created. `projectItemId` is empty until it is on the board. */
+export interface CreatedIssue {
   issueId: string
   projectItemId: string
   number: number
   url: string
-}> {
-  const attemptStartedIso = input.createdAfterIso ?? new Date().toISOString()
-  const attemptStartedMs = Date.parse(attemptStartedIso)
-  const expectedBody = input.body ?? ''
+}
 
-  let issue: CreatedIssueNode
-  try {
-    const created = await graphqlRequest<{
-      createIssue: {
-        issue: CreatedIssueNode
-      }
-    }>(
-      token,
-      `mutation RailCreateIssue(
-        $repositoryId: ID!,
-        $title: String!,
-        $body: String,
-        $parentIssueId: ID,
-        $projectV2Ids: [ID!]
-      ) {
-        createIssue(input: {
-          repositoryId: $repositoryId,
-          title: $title,
-          body: $body,
-          parentIssueId: $parentIssueId,
-          projectV2Ids: $projectV2Ids
-        }) {
-          issue {
-            id
-            number
-            url
-            projectItems(first: 10) {
-              nodes {
-                id
-                project { id }
-              }
-            }
-          }
-        }
-      }`,
-      {
-        repositoryId: input.repositoryId,
-        title: input.title,
-        body: expectedBody,
-        parentIssueId: input.parentIssueId || null,
-        projectV2Ids: [input.projectId]
-      },
-      1,
-      deps
-    )
-    issue = created.createIssue.issue
-  } catch (err) {
-    if (!isUncertainWriteError(err)) {
-      throw err
-    }
+interface SentIssue {
+  repositoryId: string
+  projectId: string
+  title: string
+  body?: string
+  parentIssueId?: string | null
+  expectedAuthorLogin?: string
+  createdAfterIso?: string
+}
 
-    let confirmed: CreatedIssueNode | null = null
-    try {
-      const readBack = await graphqlRequest<{
-        node?: {
-          issues?: {
-            nodes?: Array<{
-              id: string
-              number: number
-              url: string
+function toCreatedIssue(node: CreatedIssueNode, projectId: string): CreatedIssue {
+  return {
+    issueId: node.id,
+    projectItemId: node.projectItems.nodes.find((n) => n?.project.id === projectId)?.id ?? '',
+    number: node.number,
+    url: node.url
+  }
+}
+
+/** True when `created` cannot be older than the attempt, allowing for clocks that disagree. */
+function isSentSince(createdAt: string, attemptIso: string): boolean {
+  return Date.parse(createdAt) >= Date.parse(attemptIso) - 60_000
+}
+
+function isSameAuthor(author: { login: string } | null | undefined, expected?: string): boolean {
+  return !expected || !author?.login || author.login.toLowerCase() === expected.toLowerCase()
+}
+
+/** Looks among the repository's newest issues for one whose creation was never confirmed. */
+export async function findSentIssues(
+  token: string,
+  sent: SentIssue,
+  deps?: GraphQLRequestDeps
+): Promise<CreatedIssue[]> {
+  const readBack = await graphqlRequest<{
+    node?: {
+      issues?: {
+        nodes?: Array<
+          | (CreatedIssueNode & {
               title: string
               body?: string | null
               createdAt: string
               author?: { login: string } | null
               parent?: { id: string } | null
-              projectItems?: {
-                nodes?: Array<{ id: string; project: { id: string } } | null>
-              } | null
-            } | null>
-          } | null
-        } | null
-      }>(
-        token,
-        `query RailConfirmIssue($repositoryId: ID!) {
-          node(id: $repositoryId) {
-            ... on Repository {
-              issues(last: 10, orderBy: { field: CREATED_AT, direction: DESC }) {
+            })
+          | null
+        >
+      } | null
+    } | null
+  }>(
+    token,
+    `query RailConfirmIssue($repositoryId: ID!) {
+      node(id: $repositoryId) {
+        ... on Repository {
+          issues(first: 10, orderBy: { field: CREATED_AT, direction: DESC }) {
+            nodes {
+              id
+              number
+              url
+              title
+              body
+              createdAt
+              author { login }
+              parent { id }
+              projectItems(first: 10) {
                 nodes {
                   id
-                  number
-                  url
-                  title
-                  body
-                  createdAt
-                  author { login }
-                  parent { id }
-                  projectItems(first: 10) {
-                    nodes {
-                      id
-                      project { id }
-                    }
-                  }
+                  project { id }
+                }
+              }
+            }
+          }
+        }
+      }
+    }`,
+    { repositoryId: sent.repositoryId },
+    3,
+    deps
+  )
+  const matches = (readBack.node?.issues?.nodes ?? []).filter(
+    (n): n is NonNullable<typeof n> =>
+      n !== null &&
+      n.title === sent.title &&
+      (n.body ?? '') === (sent.body ?? '') &&
+      (n.parent?.id ?? null) === (sent.parentIssueId || null) &&
+      isSameAuthor(n.author, sent.expectedAuthorLogin) &&
+      isSentSince(n.createdAt, sent.createdAfterIso ?? new Date().toISOString())
+  )
+  return matches.map((n) => toCreatedIssue(n, sent.projectId))
+}
+
+/**
+ * Creates an issue and puts it on the board. `onCreated` runs as soon as the issue exists; pass
+ * what it received back as `created` to finish the remaining step without creating it again.
+ */
+export async function createIssueInProject(
+  token: string,
+  input: SentIssue & {
+    created?: CreatedIssue
+    onCreated?: (issue: CreatedIssue) => void
+  },
+  deps?: GraphQLRequestDeps
+): Promise<CreatedIssue> {
+  const sent = { ...input, createdAfterIso: input.createdAfterIso ?? new Date().toISOString() }
+  let issue = input.created
+  if (!issue) {
+    try {
+      const data = await graphqlRequest<{ createIssue: { issue: CreatedIssueNode } }>(
+        token,
+        `mutation RailCreateIssue(
+          $repositoryId: ID!,
+          $title: String!,
+          $body: String,
+          $parentIssueId: ID,
+          $projectV2Ids: [ID!]
+        ) {
+          createIssue(input: {
+            repositoryId: $repositoryId,
+            title: $title,
+            body: $body,
+            parentIssueId: $parentIssueId,
+            projectV2Ids: $projectV2Ids
+          }) {
+            issue {
+              id
+              number
+              url
+              projectItems(first: 10) {
+                nodes {
+                  id
+                  project { id }
                 }
               }
             }
           }
         }`,
-        { repositoryId: input.repositoryId },
-        3,
-        deps
-      )
-
-      const nodes = readBack.node?.issues?.nodes ?? []
-      const matches = nodes.filter((n) => {
-        if (!n) return false
-        if (n.title !== input.title) return false
-        if ((n.body ?? '') !== expectedBody) return false
-        const parentMatches = input.parentIssueId
-          ? n.parent?.id === input.parentIssueId
-          : !n.parent?.id
-        if (!parentMatches) return false
-        if (input.expectedAuthorLogin && n.author?.login) {
-          if (n.author.login.toLowerCase() !== input.expectedAuthorLogin.toLowerCase()) {
-            return false
-          }
-        }
-        const createdMs = Date.parse(n.createdAt)
-        if (!Number.isFinite(createdMs) || !Number.isFinite(attemptStartedMs)) return false
-        return createdMs >= attemptStartedMs - 60_000
-      })
-
-      if (matches.length === 1 && matches[0]) {
-        const match = matches[0]
-        confirmed = {
-          id: match.id,
-          number: match.number,
-          url: match.url,
-          projectItems: { nodes: match.projectItems?.nodes ?? [] }
-        }
-      }
-    } catch {
-      // Read-back failed; fall through to rethrow original uncertain error
-    }
-
-    if (!confirmed) {
-      throw err
-    }
-    issue = confirmed
-  }
-
-  let projectItemId =
-    issue.projectItems.nodes.find((n) => n && n.project.id === input.projectId)?.id ?? ''
-
-  if (!projectItemId) {
-    try {
-      const added = await graphqlRequest<{
-        addProjectV2ItemById: { item: { id: string } }
-      }>(
-        token,
-        `mutation RailAddToBoard($projectId: ID!, $contentId: ID!) {
-          addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
-            item { id }
-          }
-        }`,
-        { projectId: input.projectId, contentId: issue.id },
+        {
+          repositoryId: input.repositoryId,
+          title: input.title,
+          body: input.body ?? '',
+          parentIssueId: input.parentIssueId || null,
+          projectV2Ids: [input.projectId]
+        },
         1,
         deps
       )
-      projectItemId = added.addProjectV2ItemById.item.id
+      issue = toCreatedIssue(data.createIssue.issue, input.projectId)
     } catch (err) {
-      if (!isUncertainWriteError(err)) {
-        throw err
-      }
-      try {
-        const itemReadBack = await graphqlRequest<{
-          node?: {
-            projectItems?: {
-              nodes?: Array<{ id: string; project: { id: string } } | null>
-            } | null
-          } | null
-        }>(
-          token,
-          `query RailConfirmBoardItem($issueId: ID!) {
-            node(id: $issueId) {
-              ... on Issue {
-                projectItems(first: 10) {
-                  nodes {
-                    id
-                    project { id }
-                  }
-                }
-              }
-            }
-          }`,
-          { issueId: issue.id },
-          3,
-          deps
-        )
-        projectItemId =
-          itemReadBack.node?.projectItems?.nodes?.find(
-            (n) => n && n.project.id === input.projectId
-          )?.id ?? ''
-      } catch {
-        // Fall through to rethrow original uncertain error
-      }
-      if (!projectItemId) {
-        throw err
-      }
+      if (!isUncertainWriteError(err)) throw err
+      const found = await findSentIssues(token, sent, deps).catch(() => [])
+      if (found.length !== 1) throw err
+      issue = found[0]
     }
+    input.onCreated?.(issue)
   }
+  if (issue.projectItemId) return issue
 
-  if (input.statusFieldId && input.statusOptionId) {
-    await updateProjectItemSingleSelect(
-      token,
-      input.projectId,
-      projectItemId,
-      input.statusFieldId,
-      input.statusOptionId,
-      deps
-    )
-  }
-
-  if (input.priorityFieldId && input.priorityOptionId) {
-    await updateProjectItemSingleSelect(
-      token,
-      input.projectId,
-      projectItemId,
-      input.priorityFieldId,
-      input.priorityOptionId,
-      deps
-    )
-  }
-
-  return {
-    issueId: issue.id,
-    projectItemId,
-    number: issue.number,
-    url: issue.url
-  }
+  // Adding an issue that is already on the board returns its card, so this is safe to repeat.
+  const added = await graphqlRequest<{ addProjectV2ItemById: { item: { id: string } } }>(
+    token,
+    `mutation RailAddToBoard($projectId: ID!, $contentId: ID!) {
+      addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
+        item { id }
+      }
+    }`,
+    { projectId: input.projectId, contentId: issue.issueId },
+    1,
+    deps
+  )
+  return { ...issue, projectItemId: added.addProjectV2ItemById.item.id }
 }
 
 export async function updateProjectItemSingleSelect(
@@ -1486,33 +1414,59 @@ export async function updateIssueAssignees(
   )
 }
 
-export async function setIssueState(
+/**
+ * Sets a card's status and closes or reopens its issue in one request, so the two never drift
+ * apart when the connection drops in between.
+ */
+export async function updateIssueStatusAndState(
   token: string,
-  issueId: string,
-  state: 'OPEN' | 'CLOSED',
-  stateReason?: 'COMPLETED' | 'NOT_PLANNED' | null
-): Promise<void> {
-  if (state === 'CLOSED') {
-    await graphqlRequest(
-      token,
-      `mutation RailCloseIssue($issueId: ID!, $stateReason: IssueClosedStateReason) {
-        closeIssue(input: { issueId: $issueId, stateReason: $stateReason }) {
-          issue { id }
-        }
-      }`,
-      { issueId, stateReason: stateReason ?? 'COMPLETED' }
-    )
-  } else {
-    await graphqlRequest(
-      token,
-      `mutation RailReopenIssue($issueId: ID!) {
-        reopenIssue(input: { issueId: $issueId }) {
-          issue { id }
-        }
-      }`,
-      { issueId }
-    )
+  write: {
+    projectId: string
+    projectItemId: string
+    issueId: string
+    statusFieldId: string | null
+    statusOptionId: string | null
+    stateChange: { state: 'OPEN' | 'CLOSED'; reason: string | null } | null
   }
+): Promise<void> {
+  const variables: Record<string, unknown> = {}
+  const declared: string[] = []
+  const steps: string[] = []
+  if (write.stateChange) {
+    declared.push('$issueId: ID!')
+    variables.issueId = write.issueId
+    if (write.stateChange.state === 'CLOSED') {
+      declared.push('$reason: IssueClosedStateReason')
+      variables.reason = write.stateChange.reason ?? 'COMPLETED'
+      steps.push('state: closeIssue(input: { issueId: $issueId, stateReason: $reason }) { issue { id } }')
+    } else {
+      // Unlike reopenIssue, this also succeeds on an issue that is already open.
+      steps.push('state: updateIssue(input: { id: $issueId, state: OPEN }) { issue { id } }')
+    }
+  }
+  if (write.statusFieldId && write.statusOptionId) {
+    declared.push('$projectId: ID!', '$itemId: ID!', '$fieldId: ID!', '$optionId: String!')
+    Object.assign(variables, {
+      projectId: write.projectId,
+      itemId: write.projectItemId,
+      fieldId: write.statusFieldId,
+      optionId: write.statusOptionId
+    })
+    steps.push(`status: updateProjectV2ItemFieldValue(input: {
+          projectId: $projectId,
+          itemId: $itemId,
+          fieldId: $fieldId,
+          value: { singleSelectOptionId: $optionId }
+        }) { projectV2Item { id } }`)
+  }
+  if (steps.length === 0) return
+  await graphqlRequest(
+    token,
+    `mutation RailSetStatus(${declared.join(', ')}) {
+        ${steps.join('\n        ')}
+      }`,
+    variables
+  )
 }
 
 interface CommentNode {
@@ -1524,34 +1478,20 @@ interface CommentNode {
   author?: { login: string; avatarUrl: string } | null
 }
 
-export async function addIssueComment(
-  token: string,
-  subjectId: string,
-  body: string,
-  opts?: {
-    expectedAuthorLogin?: string
-    createdAfterIso?: string
-    deps?: GraphQLRequestDeps
+function toRailComment(node: CommentNode, issueId: string): RailComment {
+  return {
+    id: node.id,
+    issueId,
+    authorLogin: node.author?.login ?? 'me',
+    authorAvatarUrl: node.author?.avatarUrl ?? '',
+    body: node.body,
+    url: node.url,
+    createdAt: node.createdAt,
+    updatedAt: node.updatedAt
   }
-): Promise<RailComment> {
-  const attemptStartedIso = opts?.createdAfterIso ?? new Date().toISOString()
-  const attemptStartedMs = Date.parse(attemptStartedIso)
+}
 
-  let node: CommentNode
-  try {
-    const data = await graphqlRequest<{
-      addComment: {
-        commentEdge: {
-          node: CommentNode
-        }
-      }
-    }>(
-      token,
-      `mutation RailAddComment($subjectId: ID!, $body: String!) {
-        addComment(input: { subjectId: $subjectId, body: $body }) {
-          commentEdge {
-            node {
-              id
+const COMMENT_SELECTION = `id
               body
               url
               createdAt
@@ -1559,91 +1499,79 @@ export async function addIssueComment(
               author {
                 login
                 avatarUrl
-              }
+              }`
+
+interface SentCommentOptions {
+  expectedAuthorLogin?: string
+  createdAfterIso?: string
+  deps?: GraphQLRequestDeps
+}
+
+/** Looks among the issue's newest comments for one whose creation was never confirmed. */
+export async function findSentComments(
+  token: string,
+  issueId: string,
+  body: string,
+  opts: SentCommentOptions
+): Promise<RailComment[]> {
+  const readBack = await graphqlRequest<{
+    node?: { comments?: { nodes?: Array<CommentNode | null> } | null } | null
+  }>(
+    token,
+    `query RailConfirmComment($subjectId: ID!) {
+      node(id: $subjectId) {
+        ... on Issue {
+          comments(last: 10) {
+            nodes {
+              ${COMMENT_SELECTION}
+            }
+          }
+        }
+      }
+    }`,
+    { subjectId: issueId },
+    3,
+    opts.deps
+  )
+  const matches = (readBack.node?.comments?.nodes ?? []).filter(
+    (c): c is NonNullable<typeof c> =>
+      c !== null &&
+      c.body === body &&
+      isSameAuthor(c.author, opts.expectedAuthorLogin) &&
+      isSentSince(c.createdAt, opts.createdAfterIso ?? new Date().toISOString())
+  )
+  return matches.map((c) => toRailComment(c, issueId))
+}
+
+export async function addIssueComment(
+  token: string,
+  issueId: string,
+  body: string,
+  opts: SentCommentOptions = {}
+): Promise<RailComment> {
+  const sent = { ...opts, createdAfterIso: opts.createdAfterIso ?? new Date().toISOString() }
+  try {
+    const data = await graphqlRequest<{ addComment: { commentEdge: { node: CommentNode } } }>(
+      token,
+      `mutation RailAddComment($subjectId: ID!, $body: String!) {
+        addComment(input: { subjectId: $subjectId, body: $body }) {
+          commentEdge {
+            node {
+              ${COMMENT_SELECTION}
             }
           }
         }
       }`,
-      { subjectId, body },
+      { subjectId: issueId, body },
       1,
-      opts?.deps
+      opts.deps
     )
-    node = data.addComment.commentEdge.node
+    return toRailComment(data.addComment.commentEdge.node, issueId)
   } catch (err) {
-    if (!isUncertainWriteError(err)) {
-      throw err
-    }
-
-    let confirmed: CommentNode | null = null
-    try {
-      const readBack = await graphqlRequest<{
-        node?: {
-          comments?: {
-            nodes?: Array<CommentNode | null>
-          } | null
-        } | null
-      }>(
-        token,
-        `query RailConfirmComment($subjectId: ID!) {
-          node(id: $subjectId) {
-            ... on Issue {
-              comments(last: 10) {
-                nodes {
-                  id
-                  body
-                  url
-                  createdAt
-                  updatedAt
-                  author {
-                    login
-                    avatarUrl
-                  }
-                }
-              }
-            }
-          }
-        }`,
-        { subjectId },
-        3,
-        opts?.deps
-      )
-
-      const nodes = readBack.node?.comments?.nodes ?? []
-      const matches = nodes.filter((c) => {
-        if (!c) return false
-        if (c.body !== body) return false
-        if (opts?.expectedAuthorLogin && c.author?.login) {
-          if (c.author.login.toLowerCase() !== opts.expectedAuthorLogin.toLowerCase()) {
-            return false
-          }
-        }
-        const createdMs = Date.parse(c.createdAt)
-        if (!Number.isFinite(createdMs) || !Number.isFinite(attemptStartedMs)) return false
-        return createdMs >= attemptStartedMs - 60_000
-      })
-
-      if (matches.length === 1 && matches[0]) {
-        confirmed = matches[0]
-      }
-    } catch {
-      // Read-back failed; fall through to rethrow original uncertain error
-    }
-
-    if (!confirmed) {
-      throw err
-    }
-    node = confirmed
-  }
-
-  return {
-    id: node.id,
-    issueId: subjectId,
-    authorLogin: node.author?.login ?? 'me',
-    authorAvatarUrl: node.author?.avatarUrl ?? '',
-    body: node.body,
-    url: node.url,
-    createdAt: node.createdAt,
-    updatedAt: node.updatedAt
+    if (!isUncertainWriteError(err)) throw err
+    const found = await findSentComments(token, issueId, body, sent).catch(() => [])
+    if (found.length !== 1) throw err
+    return found[0]
   }
 }
 

@@ -32,6 +32,7 @@ import type {
   IssueActivityPayload,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
+  OutboxRecord,
   ProjectWorkflowSyncStatus,
   RailComment,
   RailIssue,
@@ -52,28 +53,30 @@ import {
   type GraphQLUsage
 } from './api-usage'
 import { readBoard, readIssueContents, type BoardDetail, type BoardSource } from './board-read'
-import { RailDatabase } from './db'
+import { isTemporaryId, RailDatabase } from './db'
+import {
+  CONFIRM_AFTER_MS,
+  confirmWrite,
+  isRepeatable,
+  isTransientWriteError,
+  isWaitingForCreation,
+  MAX_WRITE_ATTEMPTS,
+  sendWrite
+} from './outbox'
 import { discoverGhAccounts, getGhTokenForUser } from './gh-auth'
 import {
-  addIssueComment,
   copyProjectFromTemplate,
-  createIssueInProject,
   createPrivateRepository,
   createProject,
   fetchIssueDetails,
   fetchRepoPullRequests,
-  fetchUserNodeId,
   fetchViewer,
   fetchViewerProjects,
   fetchViewerRepos,
   GitHubGraphQLError,
   markPullRequestReady,
   mergePullRequest,
-  fetchIssuesClosedByMerge,
-  setIssueState,
-  updateIssueAssignees,
-  updateIssueContent,
-  updateProjectItemSingleSelect
+  fetchIssuesClosedByMerge
 } from './github-graphql'
 import { checkRepoWorkflowSync, setupRepoWorkflowSync } from './workflow-sync'
 import { cleanupCompletedWorktrees, syncWorktreeLocksForIssues } from './worktree-dispatch'
@@ -101,6 +104,7 @@ export class RailSyncEngine {
   private launch: Promise<void> | null = null
   private pollTimer: NodeJS.Timeout | null = null
   private windowVisible = true
+  private sendingWriteId: number | null = null
   private outboxFlushPromise: Promise<void> | null = null
   private outboxFlushQueued = false
   private listeners = new Set<SyncListener>()
@@ -308,11 +312,10 @@ export class RailSyncEngine {
   }
 
   private async poll(): Promise<void> {
-    if (!this.windowVisible) return
     try {
-      // Saving edits does not depend on how much budget is left for refreshing.
-      if (this.db.countOutbox() > 0) await this.flushOutboxAndEmit()
-      await this.refreshCurrentView('poll')
+      // Saving edits depends neither on the window nor on how much budget is left for refreshing.
+      if (this.db.hasSendableWrites()) await this.flushOutboxAndEmit()
+      if (this.windowVisible) await this.refreshCurrentView('poll')
     } catch {
       // Errors are already recorded per account; the next round tries again.
     }
@@ -1061,9 +1064,15 @@ export class RailSyncEngine {
       const details = await this.withToken(accountLogin, (token) =>
         fetchIssueDetails(token, issueId)
       )
-      this.db.replaceIssueComments(issueId, details.comments, details.detectedSessions)
+      this.db.replaceIssueComments(
+        issueId,
+        details.comments,
+        details.detectedSessions,
+        details.commentsTotal
+      )
       this.emitSnapshot()
-      return { comments: details.comments, events: details.events, linkedPrs: details.linkedPrs }
+      const unsent = this.db.listIssueComments(issueId).filter((c) => isTemporaryId(c.id))
+      return { comments: [...details.comments, ...unsent], events: details.events, linkedPrs: details.linkedPrs }
     } catch (err) {
       this.noteRateLimit(accountLogin, err)
       if (this.isAccountBackedOff(accountLogin)) this.emitSnapshot()
@@ -1333,7 +1342,7 @@ export class RailSyncEngine {
     )
 
     const project = this.db.listProjects().find((p) => p.id === input.projectId)
-    this.db.enqueueOutbox(issue.accountLogin, 'update_status', {
+    this.queueWrite(issue.accountLogin, 'update_status', {
       projectId: input.projectId,
       projectItemId: input.projectItemId,
       issueId: input.issueId,
@@ -1359,7 +1368,7 @@ export class RailSyncEngine {
     )
 
     const project = this.db.listProjects().find((p) => p.id === input.projectId)
-    this.db.enqueueOutbox(issue.accountLogin, 'update_priority', {
+    this.queueWrite(issue.accountLogin, 'update_priority', {
       projectId: input.projectId,
       projectItemId: input.projectItemId,
       priorityFieldId: project?.priorityFieldId ?? null,
@@ -1377,7 +1386,7 @@ export class RailSyncEngine {
     if (!issue) return
 
     this.db.optimisticUpdateIssueAssignees(input.issueId, JSON.stringify(input.assignees))
-    this.db.enqueueOutbox(issue.accountLogin, 'update_assignees', {
+    this.queueWrite(issue.accountLogin, 'update_assignees', {
       issueId: input.issueId,
       logins: input.assignees.map((a) => a.login)
     })
@@ -1391,7 +1400,7 @@ export class RailSyncEngine {
     if (!issue) return
 
     this.db.optimisticUpdateIssueContent(input.issueId, input.title, input.body)
-    this.db.enqueueOutbox(issue.accountLogin, 'update_issue_content', {
+    this.queueWrite(issue.accountLogin, 'update_issue_content', {
       issueId: input.issueId,
       title: input.title,
       body: input.body
@@ -1447,7 +1456,7 @@ export class RailSyncEngine {
     this.db.optimisticInsertIssue(tempIssue)
 
     const project = this.db.listProjects().find((p) => p.id === input.projectId)
-    this.db.enqueueOutbox(input.accountLogin, 'create_issue', {
+    this.queueWrite(input.accountLogin, 'create_issue', {
       tempProjectItemId,
       tempIssueId,
       projectId: input.projectId,
@@ -1485,7 +1494,7 @@ export class RailSyncEngine {
     }
 
     this.db.optimisticInsertComment(comment)
-    this.db.enqueueOutbox(accountLogin, 'add_comment', {
+    this.queueWrite(accountLogin, 'add_comment', {
       tempId,
       issueId,
       body
@@ -1584,6 +1593,14 @@ export class RailSyncEngine {
     })
   }
 
+  private queueWrite(
+    accountLogin: string,
+    opType: OutboxRecord['opType'],
+    payload: Record<string, unknown>
+  ): void {
+    this.db.enqueueOutbox(accountLogin, opType, payload, { sendingId: this.sendingWriteId })
+  }
+
   private async flushOutboxAndEmit(): Promise<void> {
     await this.flushOutbox()
     this.emitSnapshot()
@@ -1610,156 +1627,82 @@ export class RailSyncEngine {
   }
 
   private async flushPendingOutboxOnce(): Promise<void> {
-    const items = this.db.listPendingOutbox()
-    for (const op of items) {
+    for (const { id } of this.db.listOutbox()) {
+      // Read again: newer edits may have replaced this one, or its issue may exist by now.
+      const op = this.db.getOutboxRecord(id)
+      if (!op || op.state === 'failed') continue
       // Paused accounts keep their edits queued; resumeAfterRateLimit pushes them in order.
-      if (this.isAccountBackedOff(op.accountLogin)) continue
+      if (this.isAccountBackedOff(op.accountLogin) || isWaitingForCreation(op)) continue
+      if (op.state === 'uncertain' && Date.now() - (op.attemptedAt ?? 0) < CONFIRM_AFTER_MS) continue
+
+      this.sendingWriteId = op.id
       try {
-        const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
-        await this.withToken(op.accountLogin, async (token) => {
-          if (op.opType === 'update_status') {
-            const statusFieldId = payload.statusFieldId as string | null
-            const statusOptionId = payload.statusOptionId as string | null
-            if (statusFieldId && statusOptionId) {
-              await updateProjectItemSingleSelect(
-                token,
-                payload.projectId as string,
-                payload.projectItemId as string,
-                statusFieldId,
-                statusOptionId
-              )
-            }
-            const nextState = payload.nextState as 'OPEN' | 'CLOSED'
-            const prevState = payload.prevState as 'OPEN' | 'CLOSED'
-            if (nextState !== prevState) {
-              await setIssueState(
-                token,
-                payload.issueId as string,
-                nextState,
-                (payload.nextStateReason as 'COMPLETED' | 'NOT_PLANNED' | null) ?? null
-              )
-            }
-          } else if (op.opType === 'update_priority') {
-            const priorityFieldId = payload.priorityFieldId as string | null
-            if (priorityFieldId) {
-              await updateProjectItemSingleSelect(
-                token,
-                payload.projectId as string,
-                payload.projectItemId as string,
-                priorityFieldId,
-                (payload.priorityOptionId as string | null) ?? null
-              )
-            }
-          } else if (op.opType === 'update_assignees') {
-            const issueId = payload.issueId as string
-            if (issueId.startsWith('temp-')) {
-              throw new Error('Waiting for issue creation to sync')
-            }
-            const logins = (payload.logins as string[]) ?? []
-            const accounts = this.db.listAccounts()
-            const resolvedIds: string[] = []
-            for (const login of logins) {
-              const localAcc = accounts.find(
-                (a) => a.login.toLowerCase() === login.toLowerCase() && a.nodeId
-              )
-              if (localAcc?.nodeId) {
-                resolvedIds.push(localAcc.nodeId)
-              } else {
-                const fetchedId = await fetchUserNodeId(token, login)
-                if (fetchedId) resolvedIds.push(fetchedId)
-              }
-            }
-            await updateIssueAssignees(token, issueId, resolvedIds)
-          } else if (op.opType === 'update_issue_content') {
-            await updateIssueContent(token, payload.issueId as string, {
-              title: payload.title as string | undefined,
-              body: payload.body as string | undefined
-            })
-          } else if (op.opType === 'create_issue') {
-            const parentIssueId = payload.parentIssueId as string | null
-            if (parentIssueId && parentIssueId.startsWith('temp-')) {
-              throw new Error('Waiting for parent issue creation to sync')
-            }
-            const created = await createIssueInProject(token, {
-              repositoryId: payload.repoId as string,
-              projectId: payload.projectId as string,
-              title: payload.title as string,
-              body: (payload.body as string) ?? '',
-              parentIssueId,
-              statusFieldId: (payload.statusFieldId as string | null) ?? null,
-              statusOptionId: (payload.statusOptionId as string | null) ?? null,
-              priorityFieldId: (payload.priorityFieldId as string | null) ?? null,
-              priorityOptionId: (payload.priorityOptionId as string | null) ?? null,
-              expectedAuthorLogin: op.accountLogin,
-              createdAfterIso: op.createdAt
-            })
-            const now = new Date().toISOString()
-            const statusName = (payload.statusName as string) || 'Todo'
-            const closed = isCompletedStatus(statusName)
-            this.db.finalizeCreatedIssue(payload.tempProjectItemId as string, {
-              projectItemId: created.projectItemId,
-              issueId: created.issueId,
-              projectId: payload.projectId as string,
-              accountLogin: op.accountLogin,
-              repoId: payload.repoId as string,
-              repoNameWithOwner: payload.repoNameWithOwner as string,
-              number: created.number,
-              title: payload.title as string,
-              body: (payload.body as string) ?? '',
-              url: created.url,
-              state: closed ? 'CLOSED' : 'OPEN',
-              stateReason:
-                normalizeStatusKey(statusName) === 'canceled'
-                  ? 'NOT_PLANNED'
-                  : closed
-                    ? 'COMPLETED'
-                    : null,
-              statusOptionId: (payload.statusOptionId as string | null) ?? null,
-              statusName,
-              priorityOptionId: (payload.priorityOptionId as string | null) ?? null,
-              priorityName: (payload.priorityName as string | null) ?? null,
-              parentIssueId,
-              subIssuesTotal: 0,
-              subIssuesCompleted: 0,
-              commentsCount: 0,
-              labelsJson: '[]',
-              assigneesJson: '[]',
-              agentSessionsJson: JSON.stringify(extractAgentSessions((payload.body as string) ?? '')),
-              updatedAt: now,
-              pendingSync: false
-            })
-          } else if (op.opType === 'add_comment') {
-            const issueId = payload.issueId as string
-            if (issueId.startsWith('temp-')) {
-              throw new Error('Waiting for issue creation to sync')
-            }
-            const real = await addIssueComment(token, issueId, payload.body as string, {
-              expectedAuthorLogin: op.accountLogin,
-              createdAfterIso: op.createdAt
-            })
-            this.db.finalizeCreatedComment(payload.tempId as string, real)
+        const saved = await this.withToken(op.accountLogin, async (token) => {
+          if (op.state === 'uncertain') {
+            const outcome = await confirmWrite(this.db, token, op)
+            if (outcome === 'saved') return true
+            if (outcome === 'ambiguous') return false
           }
+          await sendWrite(this.db, token, op)
+          return true
         })
-        this.db.removeOutbox(op.id)
-        // Only after the edit left the queue, so a card with more edits waiting stays protected.
-        if (op.opType === 'update_status' || op.opType === 'update_priority') {
-          this.db.markIssueSynced(payload.projectItemId as string)
-        } else if (op.opType === 'update_assignees' || op.opType === 'update_issue_content') {
-          this.db.markIssueSyncedByIssueId(payload.issueId as string)
-        }
+        // Sending may have changed the record, for example its ids.
+        if (saved) this.db.completeWrite(this.db.getOutboxRecord(op.id) ?? op)
+        else this.db.setOutboxState(op.id, 'uncertain')
+        // A new issue brings its first status and priority with it.
+        if (saved && op.opType === 'create_issue') this.outboxFlushQueued = true
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        if (isUncertainWriteError(err)) {
-          this.db.markOutboxUncertain(op.id, msg)
-        } else {
-          this.db.markOutboxFailed(op.id, msg)
-          this.noteRateLimit(op.accountLogin, err)
-        }
+        this.noteFailedWrite(op, err)
+      } finally {
+        this.sendingWriteId = null
       }
     }
   }
-}
 
+  private noteFailedWrite(op: OutboxRecord, err: unknown): void {
+    const error = err instanceof Error ? err.message : String(err)
+    if (this.db.mergeIntoNewerEdit(op)) {
+      this.noteRateLimit(op.accountLogin, err)
+      return
+    }
+    // `sending` means that it went out, `uncertain` that the look on GitHub before that failed.
+    const current = this.db.getOutboxRecord(op.id) ?? op
+    if (isTransientWriteError(err)) {
+      // A creation whose fate is unknown is looked up before it is ever sent again.
+      const created = (JSON.parse(current.payloadJson) as { created?: unknown }).created
+      this.db.setOutboxState(op.id, isRepeatable(op.opType) || created ? 'pending' : 'uncertain', { error })
+      return
+    }
+    this.noteRateLimit(op.accountLogin, err)
+    if (current.state === 'uncertain' || this.isAccountBackedOff(op.accountLogin)) {
+      this.db.setOutboxState(op.id, current.state === 'uncertain' ? 'uncertain' : 'pending', { error })
+      return
+    }
+    const attempts = op.attempts + 1
+    this.db.setOutboxState(op.id, attempts >= MAX_WRITE_ATTEMPTS ? 'failed' : 'pending', { error, attempts })
+  }
+
+  /** Sends a stuck write again. For an unconfirmed creation the person has checked GitHub first. */
+  async retryWrite(id: number): Promise<void> {
+    if (!this.db.getOutboxRecord(id)) return
+    this.db.setOutboxState(id, 'pending', { attempts: 0 })
+    this.emitSnapshot()
+    await this.flushOutboxAndEmit()
+  }
+
+  /** Gives up on a stuck write and shows what GitHub has instead. */
+  async discardWrite(id: number): Promise<void> {
+    const op = this.db.getOutboxRecord(id)
+    if (!op || op.state === 'pending') return
+    const payload = JSON.parse(op.payloadJson) as { projectId?: string; issueId?: string }
+    const projectId =
+      payload.projectId ?? this.db.listIssues().find((i) => i.issueId === payload.issueId)?.projectId
+    this.db.discardWrite(op)
+    this.emitSnapshot()
+    if (projectId) await this.syncProject(projectId, { force: true, bypassCooldown: true })
+    else await this.refreshCurrentView('manual')
+  }
+}
 
 export async function mergePullRequestAndCleanup(
   engine: RailSyncEngine,

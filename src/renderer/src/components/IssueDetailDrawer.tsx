@@ -654,7 +654,7 @@ export function IssueDetailDrawer({
           {issue.syncOutcome === 'uncertain' ? (
             <span
               className="text-[length:var(--fs-xs)] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium shrink-0"
-              title={t('error.uncertainWrite')}
+              title={t('error.writeUnconfirmed')}
             >
               {t('common.syncUnconfirmed')}
             </span>
@@ -737,9 +737,9 @@ export function IssueDetailDrawer({
           >
             {/* Title + subtle Sub-issue of breadcrumb */}
             <div className="space-y-3">
-              {issue.syncOutcome === 'uncertain' && (
+              {(issue.syncOutcome === 'uncertain' || issue.syncOutcome === 'failed') && (
                 <div className="px-3 py-2 rounded-[8px] bg-amber-500/12 border border-amber-500/25 text-[length:var(--fs-meta)] text-amber-600 dark:text-amber-400">
-                  {t('error.uncertainWrite')}
+                  {t(issue.syncOutcome === 'failed' ? 'error.writeStopped' : 'error.writeUnconfirmed')}
                 </div>
               )}
               {editingTitle ? (

@@ -314,7 +314,7 @@ export interface RailIssue {
   blockedByJson?: string
   updatedAt: string
   pendingSync: boolean
-  syncOutcome?: 'synced' | 'pending' | 'uncertain'
+  syncOutcome?: 'synced' | 'pending' | 'uncertain' | 'failed'
 }
 
 export interface RailComment {
@@ -605,6 +605,7 @@ export interface SyncStatus {
   lastSyncAt: string | null
   pendingOutbox: number
   uncertainOutbox: number
+  stuckWrites: StuckWrite[]
   accountErrors: Record<string, string>
   /** Accounts GitHub is currently rate limiting, earliest recovery first. */
   rateLimits: AccountRateLimit[]
@@ -649,7 +650,22 @@ export interface OutboxRecord {
   createdAt: string
   attempts: number
   lastError: string | null
-  state: 'pending' | 'uncertain'
+  /** Epoch milliseconds of the last attempt that did not go through. */
+  attemptedAt: number | null
+  /**
+   * `sending`: a creation is on its way. `uncertain`: GitHub never confirmed whether it was created. `failed`: rejected repeatedly.
+   * Neither is sent again without being asked to.
+   */
+  state: 'pending' | 'sending' | 'uncertain' | 'failed'
+}
+
+export interface StuckWrite {
+  id: number
+  kind: OutboxRecord['opType']
+  state: 'uncertain' | 'failed'
+  issueNumber: number | null
+  issueTitle: string
+  error: string | null
 }
 
 export type SyncNavMode = 'all_active' | 'in_progress' | 'pull_requests' | 'project'

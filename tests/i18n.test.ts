@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MESSAGES, resolveLanguage, translate } from '../src/renderer/src/i18n/core'
+import { formatRecoveryTime, MESSAGES, resolveLanguage, translate } from '../src/renderer/src/i18n/core'
 
 function extractPlaceholders(text: string): string[] {
   const matches = text.match(/\{[a-zA-Z0-9_]+\}/g) ?? []
@@ -36,5 +36,11 @@ describe('i18n messages & resolution', () => {
     expect(
       translate('en-US', 'drawer.mergeWithMethod', { method: 'Squash', number: 42 })
     ).toBe('Merge PR #42 using Squash')
+  })
+
+  it('never shows a recovery time earlier than the real one', () => {
+    const at = new Date(2026, 0, 5, 14, 31, 2).getTime()
+    expect(formatRecoveryTime(at, 'zh-CN')).toBe('14:32')
+    expect(formatRecoveryTime(new Date(2026, 0, 5, 14, 31, 0).getTime(), 'zh-CN')).toBe('14:31')
   })
 })

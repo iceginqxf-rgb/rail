@@ -15,7 +15,7 @@ import {
   Zap
 } from 'lucide-react'
 import { isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
-import { resolveUserErrorMessageKey, useI18n } from '../i18n'
+import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { RailLogo } from './RailLogo'
 
@@ -53,7 +53,7 @@ export function Sidebar({
   } = useRailStore()
 
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({})
-  const { t } = useI18n()
+  const { t, resolvedLanguage } = useI18n()
 
   if (collapsed || !snapshot) return null
 
@@ -279,6 +279,7 @@ export function Sidebar({
             {enabledAccounts.map((acc) => {
               const accProjects = openProjects.filter((p) => p.accountLogin === acc.login)
               const isCollapsed = Boolean(collapsedAccounts[acc.login])
+              const rateLimit = syncStatus.rateLimits.find((r) => r.login === acc.login)
               return (
                 <div key={acc.login}>
                   <button
@@ -306,11 +307,20 @@ export function Sidebar({
                         {acc.login}
                       </span>
                     </div>
-                    {acc.syncError && (
+                    {rateLimit ? (
                       <span
-                        className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"
-                        title={t(resolveUserErrorMessageKey(acc.syncError, 'account_sync'))}
+                        className="w-1.5 h-1.5 rounded-full bg-[var(--status-progress)] shrink-0"
+                        title={t('sidebar.rateLimitedTooltip', {
+                          time: formatRecoveryTime(rateLimit.retryAt, resolvedLanguage)
+                        })}
                       />
+                    ) : (
+                      acc.syncError && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"
+                          title={t(resolveUserErrorMessageKey(acc.syncError, 'account_sync'))}
+                        />
+                      )
                     )}
                   </button>
 

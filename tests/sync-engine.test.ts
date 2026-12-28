@@ -375,6 +375,80 @@ describe('RailSyncEngine unified on-demand sync', () => {
     expect(recovered).toEqual({ status: 'refreshed' })
     expect(db.listAccounts()[0].syncError).toBeNull()
   })
+
+  describe('rate-limit notice state', () => {
+    beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }))
+    afterEach(() => vi.useRealTimers())
+
+    async function hitLimit(headers: Record<string, string> = {}): Promise<void> {
+      nextItemsErrorByProject.PVT_A = { status: 403, body: 'API rate limit already exceeded', headers }
+      nowMs += MANUAL_REFRESH_COOLDOWN_MS
+      await engine.refreshCurrentView('manual')
+    }
+
+    beforeEach(async () => {
+      engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+      await engine.syncStartup()
+      expect(engine.getSnapshot().syncStatus.rateLimits).toEqual([])
+    })
+
+    it('publishes the recovery time, then clears it and catches up once without any user action', async () => {
+      const resetEpochSec = Math.floor(nowMs / 1000) + 2400
+      await hitLimit({ 'x-ratelimit-reset': String(resetEpochSec) })
+      const retryAt = resetEpochSec * 1000 + 2_000
+      expect(engine.getSnapshot().syncStatus.rateLimits).toEqual([{ login: 'alice', retryAt }])
+
+      calls = []
+      nowMs = retryAt - 1_000
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(calls).toEqual([])
+      expect(engine.getSnapshot().syncStatus.rateLimits).toHaveLength(1)
+
+      nowMs = retryAt
+      // Reading a snapshot right at the deadline must not swallow the catch-up.
+      expect(engine.getSnapshot().syncStatus.rateLimits).toEqual([])
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(calls.filter((c) => c.kind === 'items')).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
+
+      calls = []
+      nowMs += 10 * 60_000
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(calls).toEqual([])
+    })
+
+    it('hides the notice for a disabled account', async () => {
+      await hitLimit()
+      expect(engine.getSnapshot().syncStatus.rateLimits).toHaveLength(1)
+      db.setAccountEnabled('alice', false)
+      expect(engine.getSnapshot().syncStatus.rateLimits).toEqual([])
+    })
+
+    it('holds queued edits while paused and pushes them on recovery', async () => {
+      await hitLimit()
+      const { retryAt } = engine.getSnapshot().syncStatus.rateLimits[0]
+      calls = []
+      const issue = db.listIssues().find((i) => i.projectId === 'PVT_A')!
+      engine.updateIssueContent({ projectItemId: issue.projectItemId, issueId: issue.issueId, title: 'Edited offline', body: '' })
+      await engine.flushOutbox()
+      expect(calls).toEqual([])
+      expect(engine.getSnapshot().syncStatus.pendingOutbox).toBe(1)
+
+      nowMs = retryAt
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(calls.some((c) => c.kind === 'other')).toBe(true)
+    })
+
+    it('widens the guess when GitHub gives no deadline and the limit returns', async () => {
+      await hitLimit()
+      const first = engine.getSnapshot().syncStatus.rateLimits[0].retryAt
+      expect(first - nowMs).toBe(120_000)
+
+      nextItemsErrorByProject.PVT_A = { status: 403, body: 'secondary rate limit' }
+      nowMs = first
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(engine.getSnapshot().syncStatus.rateLimits[0].retryAt - nowMs).toBe(240_000)
+    })
+  })
 })
 
 it('retains dependency evidence when PR attribution falls back and treats incomplete evidence as unknown', async () => {

@@ -4,6 +4,7 @@ import {
   FOCUS_SYNC_COOLDOWN_MS,
   isRateLimitMessage,
   parseRetryAfterMs,
+  pickPrimaryRateLimit,
   PROJECT_SELECT_COOLDOWN_MS,
   RATE_LIMIT_DEFAULT_BACKOFF_MS,
   selectProjectsToRefreshAfterProbe,
@@ -159,5 +160,20 @@ describe('sync-policy', () => {
         nowMs
       })
     ).toBe(nowMs + 300_000)
+
+    // Unknown deadline: grows per consecutive limit, capped at one hour
+    expect(computeRateLimitBackoffUntil({ nowMs, streak: 2 })).toBe(nowMs + 480_000)
+    expect(computeRateLimitBackoffUntil({ nowMs, streak: 99 })).toBe(nowMs + 3_600_000)
+  })
+
+  it('surfaces the on-screen account first, otherwise the earliest recovery', () => {
+    const limits = [
+      { login: 'alice', retryAt: 300 },
+      { login: 'bob', retryAt: 200 }
+    ]
+    expect(pickPrimaryRateLimit([], 'alice')).toBeNull()
+    expect(pickPrimaryRateLimit(limits, 'alice')?.login).toBe('alice')
+    expect(pickPrimaryRateLimit(limits, 'carol')?.login).toBe('bob')
+    expect(pickPrimaryRateLimit(limits, null)?.login).toBe('bob')
   })
 })

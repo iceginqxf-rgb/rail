@@ -1696,7 +1696,8 @@ export class RailDatabase {
         lastSyncAt,
         pendingOutbox: this.countOutbox(),
         uncertainOutbox: this.countUncertainOutbox(),
-        accountErrors
+        accountErrors,
+        rateLimits: []
       },
       settings: this.getAppSettings(resolvedTheme)
     }

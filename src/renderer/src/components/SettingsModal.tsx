@@ -29,7 +29,7 @@ import type {
   RailSkillStatus,
   ThemePreference
 } from '../../../shared/types'
-import { resolveUserErrorMessageKey, useI18n, type LanguagePreference } from '../i18n'
+import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n, type LanguagePreference } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
 type SettingsTab = 'appearance' | 'accounts' | 'repos' | 'dispatch'
@@ -64,7 +64,7 @@ export function SettingsModal({
     showToast
   } = useRailStore()
 
-  const { language, setLanguage, t } = useI18n()
+  const { language, resolvedLanguage, setLanguage, t } = useI18n()
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
   const [patInput, setPatInput] = useState('')
@@ -158,7 +158,7 @@ export function SettingsModal({
     }
   }
 
-  const { accounts, projects, repos, settings } = snapshot
+  const { accounts, projects, repos, settings, syncStatus } = snapshot
 
   const handleAddPat = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
@@ -526,6 +526,7 @@ export function SettingsModal({
                 <div className="divide-y divide-[var(--border-subtle)]">
                   {accounts.map((acc) => {
                     const accProjects = projects.filter((p) => p.accountLogin === acc.login)
+                    const rateLimit = syncStatus.rateLimits.find((r) => r.login === acc.login)
                     return (
                       <div key={acc.login} className="py-3.5 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
@@ -562,12 +563,23 @@ export function SettingsModal({
                           )}
                         </div>
 
-                        {acc.syncError && (
-                          <div className="text-[length:var(--fs-xs)] text-red-500 bg-red-500/8 px-2.5 py-1.5 rounded-[6px]">
-                            {t('settings.syncErrorPrefix', {
-                              msg: t(resolveUserErrorMessageKey(acc.syncError, 'account_sync'))
-                            })}
+                        {rateLimit ? (
+                          <div className="flex items-center gap-2 text-[length:var(--fs-xs)] text-[var(--text-secondary)] bg-[var(--bg-surface)] px-2.5 py-1.5 rounded-[6px]">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--status-progress)] shrink-0" />
+                            <span>
+                              {t('settings.rateLimited', {
+                                time: formatRecoveryTime(rateLimit.retryAt, resolvedLanguage)
+                              })}
+                            </span>
                           </div>
+                        ) : (
+                          acc.syncError && (
+                            <div className="text-[length:var(--fs-xs)] text-red-500 bg-red-500/8 px-2.5 py-1.5 rounded-[6px]">
+                              {t('settings.syncErrorPrefix', {
+                                msg: t(resolveUserErrorMessageKey(acc.syncError, 'account_sync'))
+                              })}
+                            </div>
+                          )
                         )}
 
                         <div

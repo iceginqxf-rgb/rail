@@ -8,11 +8,14 @@ import {
   MANUAL_REFRESH_COOLDOWN_MS,
   OVERVIEW_SYNC_COOLDOWN_MS,
   PROJECT_SELECT_COOLDOWN_MS,
+  RATE_LIMIT_EPISODE_GAP_MS,
+  RATE_LIMIT_RESUME_TICK_MS,
   REPO_PR_REFRESH_INTERVAL_MS,
   selectProjectsToRefreshAfterProbe,
   selectReposToRefreshPullRequests
 } from '../shared/sync-policy'
 import type {
+  AccountRateLimit,
   ActiveSyncContext,
   CreateIssueInput,
   CreateProjectInput,
@@ -71,6 +74,8 @@ export class RailSyncEngine {
   private activeContext: ActiveSyncContext = { activeNav: 'project', projectId: null }
   private lastRepoPrSyncedAt = new Map<string, number>()
   private rateLimitBackoffUntil = new Map<string, number>()
+  private rateLimitEpisodes = new Map<string, { until: number; streak: number; resumed: boolean }>()
+  private rateLimitResumeTimer: NodeJS.Timeout | null = null
   private outboxFlushPromise: Promise<void> | null = null
   private outboxFlushQueued = false
   private listeners = new Set<SyncListener>()
@@ -119,18 +124,78 @@ export class RailSyncEngine {
   }
 
   private recordSyncError(login: string, err: unknown): void {
+    this.noteRateLimit(login, err)
+    this.db.setAccountSyncState(login, null, err instanceof Error ? err.message : String(err))
+  }
+
+  /** Starts (or extends) the account's pause when `err` is a rate limit; other errors are ignored. */
+  private noteRateLimit(login: string, err: unknown): void {
     const msg = err instanceof Error ? err.message : String(err)
     const isRateLimit =
       (err instanceof GitHubGraphQLError && err.isRateLimit) || isRateLimitMessage(msg)
-    if (isRateLimit) {
-      const resetEpochSec = err instanceof GitHubGraphQLError ? err.rateLimitResetAt : null
-      const retryAfterHeader = err instanceof GitHubGraphQLError ? err.retryAfterHeader : null
-      this.rateLimitBackoffUntil.set(
-        login,
-        computeRateLimitBackoffUntil({ resetEpochSec, retryAfterHeader, nowMs: Date.now() })
-      )
+    if (!isRateLimit) return
+
+    const nowMs = Date.now()
+    const last = this.rateLimitEpisodes.get(login)
+    let streak = 0
+    if (last && nowMs < last.until) streak = last.streak
+    else if (last && nowMs - last.until < RATE_LIMIT_EPISODE_GAP_MS) streak = last.streak + 1
+
+    // Within one pause the wait only ever grows: a late error without headers must not shorten it.
+    const until = Math.max(
+      last?.until ?? 0,
+      computeRateLimitBackoffUntil({
+        resetEpochSec: err instanceof GitHubGraphQLError ? err.rateLimitResetAt : null,
+        retryAfterHeader: err instanceof GitHubGraphQLError ? err.retryAfterHeader : null,
+        nowMs,
+        streak
+      })
+    )
+    this.rateLimitBackoffUntil.set(login, until)
+    this.rateLimitEpisodes.set(login, { until, streak, resumed: false })
+    this.scheduleRateLimitResume()
+  }
+
+  private listActiveRateLimits(): AccountRateLimit[] {
+    const nowMs = Date.now()
+    return this.db
+      .listAccounts()
+      .filter((a) => a.enabled && this.isAccountBackedOff(a.login, nowMs))
+      .map((a) => ({ login: a.login, retryAt: this.rateLimitBackoffUntil.get(a.login)! }))
+      .sort((a, b) => a.retryAt - b.retryAt)
+  }
+
+  private scheduleRateLimitResume(): void {
+    if (this.rateLimitResumeTimer) clearTimeout(this.rateLimitResumeTimer)
+    this.rateLimitResumeTimer = null
+    const waiting = [...this.rateLimitEpisodes.values()].filter((e) => !e.resumed)
+    if (waiting.length === 0) return
+    const waitMs = Math.min(...waiting.map((e) => e.until)) - Date.now()
+    this.rateLimitResumeTimer = setTimeout(
+      () => void this.resumeAfterRateLimit(),
+      Math.min(Math.max(waitMs, 0), RATE_LIMIT_RESUME_TICK_MS)
+    )
+    this.rateLimitResumeTimer.unref?.()
+  }
+
+  /** One catch-up when a pause ends: push queued edits, then refresh the view on screen once. */
+  private async resumeAfterRateLimit(): Promise<void> {
+    this.rateLimitResumeTimer = null
+    const nowMs = Date.now()
+    let recovered = false
+    for (const episode of this.rateLimitEpisodes.values()) {
+      if (episode.resumed || nowMs < episode.until) continue
+      episode.resumed = true
+      recovered = true
     }
-    this.db.setAccountSyncState(login, null, msg)
+    this.scheduleRateLimitResume()
+    if (!recovered) return
+    try {
+      await this.flushOutboxAndEmit()
+      await this.refreshCurrentView('focus')
+    } catch {
+      // Errors are already recorded per account; the next focus or manual refresh retries.
+    }
   }
 
   private getInProgressProjectIds(): Set<string> {
@@ -164,7 +229,9 @@ export class RailSyncEngine {
   }
 
   getSnapshot(): RailSnapshot {
-    return this.db.getSnapshot(this.isSyncing, this.getResolvedTheme())
+    const snapshot = this.db.getSnapshot(this.isSyncing, this.getResolvedTheme())
+    snapshot.syncStatus.rateLimits = this.listActiveRateLimits()
+    return snapshot
   }
 
   startBackgroundSync(): void {
@@ -172,7 +239,8 @@ export class RailSyncEngine {
   }
 
   stopBackgroundSync(): void {
-    // No background timer to stop
+    if (this.rateLimitResumeTimer) clearTimeout(this.rateLimitResumeTimer)
+    this.rateLimitResumeTimer = null
   }
 
   setActiveContext(
@@ -673,8 +741,10 @@ export class RailSyncEngine {
             const prs = await fetchRepoPullRequests(token, project.accountLogin, repoName)
             this.db.replaceRepoPullRequests(project.accountLogin, repoName, prs)
             this.lastRepoPrSyncedAt.set(cacheKey, Date.now())
-          } catch {
+          } catch (err) {
             // non-fatal: PR listing failure must not abort project sync
+            this.noteRateLimit(project.accountLogin, err)
+            if (this.isAccountBackedOff(project.accountLogin)) break
           }
         }
       })
@@ -700,7 +770,9 @@ export class RailSyncEngine {
       this.db.replaceIssueComments(issueId, details.comments, details.detectedSessions)
       this.emitSnapshot()
       return { comments: details.comments, events: details.events, linkedPrs: details.linkedPrs }
-    } catch {
+    } catch (err) {
+      this.noteRateLimit(accountLogin, err)
+      if (this.isAccountBackedOff(accountLogin)) this.emitSnapshot()
       return { comments: this.db.listIssueComments(issueId), events: [], linkedPrs: [] }
     }
   }
@@ -1211,6 +1283,8 @@ export class RailSyncEngine {
   private async flushPendingOutboxOnce(): Promise<void> {
     const items = this.db.listPendingOutbox()
     for (const op of items) {
+      // Paused accounts keep their edits queued; resumeAfterRateLimit pushes them in order.
+      if (this.isAccountBackedOff(op.accountLogin)) continue
       try {
         const payload = JSON.parse(op.payloadJson) as Record<string, unknown>
         await this.withToken(op.accountLogin, async (token) => {
@@ -1348,6 +1422,7 @@ export class RailSyncEngine {
           this.db.markOutboxUncertain(op.id, msg)
         } else {
           this.db.markOutboxFailed(op.id, msg)
+          this.noteRateLimit(op.accountLogin, err)
         }
       }
     }

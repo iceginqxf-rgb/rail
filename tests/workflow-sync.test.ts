@@ -9,6 +9,7 @@ import {
   isRestReadMethod,
   normalizeWorkflowContent,
   RAIL_PROJECT_SYNC_WORKFLOW_YAML,
+  renderWorkflowForRepo,
   setupRepoWorkflowSync
 } from '../src/main/workflow-sync'
 import { classifyGitHubError, isUncertainWriteError } from '../src/shared/error-messages'
@@ -24,6 +25,27 @@ describe('workflow-sync automation & skill integration', () => {
       normalizeWorkflowContent(diskYaml)
     )
     expect(RAIL_PROJECT_SYNC_WORKFLOW_YAML).toBe(diskYaml.replace(/\r\n/g, '\n'))
+  })
+
+  it('keeps the runner a repository already chose when refreshing its workflow', () => {
+    expect(renderWorkflowForRepo(null)).toBe(RAIL_PROJECT_SYNC_WORKFLOW_YAML)
+    const old = (runsOn: string): string => `jobs:\n  sync:\n${runsOn}\n    steps:\n      - run: true\n`
+    for (const runsOn of [
+      '    runs-on: [self-hosted, macOS]',
+      '    runs-on:\n      - self-hosted\n      - macOS',
+      '    runs-on:\n      group: builders'
+    ]) {
+      const next = renderWorkflowForRepo(old(runsOn).replace(/\n/g, '\r\n'))
+      expect(next).toContain(`${runsOn}\n    timeout-minutes:`)
+      expect(next).not.toContain('ubuntu-latest')
+      expect(renderWorkflowForRepo(next)).toBe(next)
+    }
+  })
+
+  it('ships the same workflow this repository runs', () => {
+    expect(readFileSync(join(process.cwd(), '.github/workflows/rail-project-sync.yml'), 'utf8')).toBe(
+      RAIL_PROJECT_SYNC_WORKFLOW_YAML
+    )
   })
 
   it('computes ready state accurately across workflow, secret, and variable combinations', () => {

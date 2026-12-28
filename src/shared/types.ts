@@ -550,12 +550,20 @@ export interface SyncRefreshResult {
   retryAt?: number | null
 }
 
+export interface AccountRateLimit {
+  login: string
+  /** Epoch milliseconds after which Rail resumes syncing this account. */
+  retryAt: number
+}
+
 export interface SyncStatus {
   syncing: boolean
   lastSyncAt: string | null
   pendingOutbox: number
   uncertainOutbox: number
   accountErrors: Record<string, string>
+  /** Accounts GitHub is currently rate limiting, earliest recovery first. */
+  rateLimits: AccountRateLimit[]
 }
 
 export interface RailSnapshot {

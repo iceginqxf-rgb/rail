@@ -24,7 +24,7 @@ import type {
   RailLinkedPR,
   RailPullRequest
 } from '../../../shared/types'
-import { useI18n } from '../i18n'
+import { describeActionError, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
 /**
@@ -259,7 +259,7 @@ export function PullRequestPill({
     } catch (err) {
       setErrorByPrId((prev) => ({
         ...prev,
-        [pr.id]: err instanceof Error ? err.message : String(err)
+        [pr.id]: describeActionError(err, t)
       }))
     } finally {
       setBusyPrId((cur) => (cur === pr.id ? null : cur))
@@ -282,7 +282,7 @@ export function PullRequestPill({
     } catch (err) {
       setErrorByPrId((prev) => ({
         ...prev,
-        [pr.id]: err instanceof Error ? err.message : String(err)
+        [pr.id]: describeActionError(err, t)
       }))
     } finally {
       setBusyPrId((cur) => (cur === pr.id ? null : cur))

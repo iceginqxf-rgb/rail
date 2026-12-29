@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { UncertainGitHubWriteError, isUncertainWriteError } from '../shared/error-messages'
+import { computeRateLimitBackoffUntil, isRateLimitMessage } from '../shared/sync-policy'
 import type { ProjectWorkflowSyncStatus } from '../shared/types'
 import { GH_EXEC_ENV } from './gh-auth'
 
@@ -366,7 +367,11 @@ export interface WorkflowSyncRequestDeps {
     secretName: string,
     secretValue: string
   ) => Promise<void>
+  /** Called with the time until which GitHub wants no more REST requests from this account. */
+  onRateLimit?: (retryAt: number) => void
 }
+
+export const REST_RATE_LIMIT_ERROR = 'HTTP 429: GitHub API rate limit exceeded'
 
 interface GithubRestResponse {
   status: number
@@ -439,7 +444,21 @@ export async function githubRest(
       }
       const rateLimited =
         res.status === 429 ||
-        (res.status === 403 && res.headers?.get?.('x-ratelimit-remaining') === '0')
+        (res.status === 403 &&
+          (res.headers?.get?.('x-ratelimit-remaining') === '0' ||
+            Boolean(res.headers?.get?.('retry-after')) ||
+            isRateLimitMessage(String(json?.message ?? ''))))
+      if (rateLimited) {
+        const remaining = res.headers?.get?.('x-ratelimit-remaining')
+        deps?.onRateLimit?.(
+          computeRateLimitBackoffUntil({
+            // The hourly reset only counts once the hourly quota is gone; bursts pass sooner.
+            resetEpochSec: remaining === '0' ? Number(res.headers.get('x-ratelimit-reset')) : null,
+            retryAfterHeader: res.headers?.get?.('retry-after'),
+            nowMs: Date.now()
+          })
+        )
+      }
       return { status: res.status, json, rateLimited }
     } catch (err) {
       lastError = err
@@ -469,7 +488,7 @@ export async function githubRest(
 function assertCheckResponseOk(res: GithubRestResponse): void {
   if (res.status === 200 || res.status === 404) return
   if (res.rateLimited || res.status === 429) {
-    throw new Error('HTTP 429: GitHub API rate limit exceeded')
+    throw new Error(REST_RATE_LIMIT_ERROR)
   }
   if (res.status === 401) {
     throw new Error('HTTP 401: Unauthorized')

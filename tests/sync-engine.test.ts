@@ -12,6 +12,8 @@ import {
   CATALOG_SAVING_MIN_AGE_MS,
   FOCUS_SYNC_COOLDOWN_MS,
   FULL_BOARD_READ_INTERVAL_MS,
+  ISSUE_OPEN_PR_REUSE_MS,
+  ISSUE_UNCHANGED_REUSE_MS,
   MANUAL_REFRESH_COOLDOWN_MS,
   OVERVIEW_SYNC_COOLDOWN_MS,
   POLL_INTERVAL_MS,
@@ -1080,6 +1082,363 @@ describe('RailSyncEngine unified on-demand sync', () => {
         nowMs += 40 * 60_000
         await engine.refreshCurrentView('poll')
         expect(calls).toEqual([])
+      })
+    })
+  })
+
+  describe('one set of rules for every request', () => {
+    const DEMO = { login: 'alice', issueId: 'I_PVT_A_1' }
+    /** How GitHub answers the next requests of one kind; `undefined` answers as usual. */
+    let answer: (query: string) => Response | Error | undefined
+    let queries: string[]
+    let openPullRequest: boolean
+    const count = (name: string): number => queries.filter((q) => q.includes(name)).length
+    const open = (issueId = DEMO.issueId) => engine.loadIssueComments(DEMO.login, issueId)
+    const refreshIssue = () => engine.loadIssueComments(DEMO.login, DEMO.issueId, 'manual')
+    const limited = (): Response =>
+      new Response('API rate limit already exceeded', {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(nowMs / 1000 + 1800) }
+      })
+
+    beforeEach(async () => {
+      queries = []
+      openPullRequest = false
+      answer = () => undefined
+      const inner = globalThis.fetch
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const { query = '', variables } = JSON.parse(String(init?.body ?? '{}')) as {
+          query?: string
+          variables?: { issueId?: string }
+        }
+        queries.push(query || url)
+        const special = answer(query || url)
+        if (special instanceof Error) throw special
+        if (special) return special
+        if (query.includes('query RailIssueActivity')) {
+          const source = {
+            __typename: 'PullRequest', id: 'PR_1', number: 9, title: 'Fix', state: 'OPEN', url: ''
+          }
+          return Response.json({
+            data: {
+              node: {
+                createdAt: '2026-12-08T00:00:00Z',
+                author: { login: 'alice', avatarUrl: '' },
+                comments: { totalCount: 1, nodes: [{ id: `C_${variables?.issueId}`, body: 'Hello', url: '', createdAt: '', updatedAt: '' }] },
+                timelineItems: {
+                  nodes: openPullRequest
+                    ? [{ __typename: 'CrossReferencedEvent', id: 'E_1', createdAt: '2026-12-08T00:00:00Z', source }]
+                    : []
+                }
+              }
+            }
+          })
+        }
+        return await inner(url, init)
+      })
+      engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+      await engine.start()
+      nowMs += 60_000
+      queries = []
+    })
+
+    describe('opening an issue', () => {
+      it('reads once however often it is opened, and not again until there is a reason', async () => {
+        const [first] = await Promise.all([open(), refreshIssue()])
+        expect(first).toMatchObject({ result: { status: 'refreshed' }, readAt: nowMs })
+        expect(first.comments).toHaveLength(1)
+        expect(count('RailIssueActivity')).toBe(1)
+
+        nowMs += ISSUE_UNCHANGED_REUSE_MS - 1
+        expect(await open()).toMatchObject({ result: { status: 'cooldown' }, comments: first.comments, events: first.events })
+        expect(count('RailIssueActivity')).toBe(1)
+        nowMs += 1
+        await open()
+        expect(count('RailIssueActivity')).toBe(2)
+      })
+
+      it('reads again when the board says there is news', async () => {
+        await open()
+        remoteItemsByProject.PVT_A[0].content.updatedAt = '2026-12-08T09:00:00Z'
+        nowMs += FOCUS_SYNC_COOLDOWN_MS
+        await engine.refreshCurrentView('focus')
+        await open()
+        await open()
+        expect(count('RailIssueActivity')).toBe(2)
+      })
+
+      it('looks at an open pull request more often, because its checks change without a trace', async () => {
+        openPullRequest = true
+        await open()
+        nowMs += ISSUE_OPEN_PR_REUSE_MS
+        await open()
+        expect(count('RailIssueActivity')).toBe(2)
+      })
+
+      it('reads an issue that was just edited here again, also when the edit went out meanwhile', async () => {
+        await open()
+        engine.updateIssueContent({ projectItemId: 'PVTI_PVT_A_1', issueId: DEMO.issueId, title: 'New', body: '' })
+        await engine.flushOutbox()
+        await open()
+        expect(count('RailIssueActivity')).toBe(2)
+      })
+
+      it('refreshes by hand after ten seconds, whatever the budget', async () => {
+        await open()
+        nowMs += 4_000
+        expect(await refreshIssue()).toMatchObject({ result: { status: 'cooldown', cooldownRemainingSec: 6 } })
+        nowMs += 6_000
+        expect((await refreshIssue()).result).toEqual({ status: 'refreshed' })
+        expect(count('RailIssueActivity')).toBe(2)
+      })
+
+      it('below a fifth of the quota, opens new issues but leaves known ones alone', async () => {
+        answer = (query) =>
+          query.includes('RailIssueActivity')
+            ? Response.json(
+                { data: { node: { comments: { nodes: [] } } } },
+                { headers: { 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '400', 'x-ratelimit-reset': String(nowMs / 1000 + 3000) } }
+              )
+            : undefined
+        await open()
+        nowMs += 20 * 60_000
+        expect((await open()).result.status).toBe('cooldown')
+        expect(count('RailIssueActivity')).toBe(1)
+        expect((await open('I_PVT_B_1')).result.status).toBe('refreshed')
+        expect((await refreshIssue()).result.status).toBe('refreshed')
+        expect(count('RailIssueActivity')).toBe(3)
+      })
+
+      it('asks nothing while rate limited and keeps showing what it has', async () => {
+        openPullRequest = true
+        const before = await open()
+        answer = (query) => (query.includes('RailIssueActivity') ? limited() : undefined)
+        nowMs += ISSUE_OPEN_PR_REUSE_MS
+        const during = await open()
+        expect(during).toMatchObject({ result: { status: 'rate_limited' }, comments: before.comments, events: before.events, linkedPrs: before.linkedPrs })
+        // One refusal is enough: no second try with a smaller query.
+        expect(count('RailIssue')).toBe(2)
+
+        queries = []
+        await open('I_PVT_B_1')
+        await refreshIssue()
+        expect(queries).toEqual([])
+      })
+
+      it('offline: tries once per opening, not three times over, and does not clear the activity', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          const before = await open()
+          answer = () => new TypeError('fetch failed')
+          nowMs += ISSUE_UNCHANGED_REUSE_MS
+          const reading = open()
+          await vi.advanceTimersByTimeAsync(5_000)
+          expect(await reading).toMatchObject({ result: { status: 'error' }, comments: before.comments, events: before.events })
+          expect(count('RailIssue')).toBe(1 + 3)
+
+          nowMs += 1_000
+          expect((await open()).result.status).toBe('error')
+          expect(count('RailIssue')).toBe(4)
+          // By hand it can be repeated at once.
+          answer = () => undefined
+          expect((await refreshIssue()).result.status).toBe('refreshed')
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('clicking through issues reads the first and the one it stops at', async () => {
+        const results = [open('I_PVT_A_1')]
+        for (const id of ['I_PVT_B_1', 'I_PVT_C_1']) {
+          nowMs += 100
+          results.push(open(id))
+        }
+        expect((await Promise.all(results)).map((r) => r.result.status)).toEqual(['refreshed', 'cooldown', 'refreshed'])
+        expect(count('RailIssueActivity')).toBe(2)
+      })
+    })
+
+    it('an account switched off and on again keeps what was just read; an account added again does not', async () => {
+      await engine.syncAccountCatalog('alice')
+      calls = []
+      await engine.syncAccountCatalog('alice')
+      expect(calls).toEqual([])
+      engine.forgetAccount('alice')
+      await engine.syncAccountCatalog('alice')
+      expect(calls.map((c) => c.kind)).toContain('projects')
+    })
+
+    it('a look for new boards that failed waits its turn too', async () => {
+      nowMs += 60 * 60_000
+      answer = (query) => (query.includes('query RailProjects') ? new Response('Oops', { status: 500 }) : undefined)
+      await engine.refreshCurrentView('focus')
+      nowMs += FOCUS_SYNC_COOLDOWN_MS
+      await engine.refreshCurrentView('focus')
+      expect(count('query RailProjects')).toBe(1)
+    })
+
+    it('one repository that cannot be read does not hold back the others on the PR page', async () => {
+      db.replaceRepoPullRequests('alice', 'alice/demo', [])
+      db.replaceRepoPullRequests('alice', 'alice/dormant', [])
+      for (const repo of remoteRepos) repo.updatedAt = '2026-12-09T05:00:00Z'
+      engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: false })
+      let first = true
+      answer = (query) => {
+        if (!query.includes('pullRequests(first: 30') || !first) return undefined
+        first = false
+        return Response.json({ errors: [{ message: 'Could not resolve to a Repository' }] })
+      }
+      nowMs += 60 * 60_000
+      calls = []
+      expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+      const second = calls.filter((c) => c.kind === 'prs').map((c) => c.repoName)
+      expect(second).toHaveLength(1)
+      calls = []
+      nowMs += MANUAL_REFRESH_COOLDOWN_MS
+      await engine.refreshCurrentView('manual')
+      // Only the one that is still missing.
+      expect(calls.filter((c) => c.kind === 'prs').map((c) => c.repoName)).not.toEqual(second)
+      expect(calls.filter((c) => c.kind === 'prs')).toHaveLength(1)
+    })
+
+    it('switching through projects reads the first and the one it stops at', async () => {
+      nowMs += 60 * 60_000
+      for (const projectId of ['PVT_B', 'PVT_A', 'PVT_C']) {
+        nowMs += 100
+        engine.setActiveContext({ activeNav: 'project', projectId }, { triggerImmediateSync: true })
+      }
+      calls = []
+      await vi.waitFor(() =>
+        expect(calls.filter((c) => c.kind === 'items').map((c) => c.projectId)).toContain('PVT_C')
+      )
+      expect(calls.filter((c) => c.kind === 'items').map((c) => c.projectId)).not.toContain('PVT_A')
+    })
+
+    it('reads a pull request list once for the board, the PR tab and the PR page', async () => {
+      nowMs += 60 * 60_000
+      await engine.refreshCurrentView('manual')
+      expect(calls.filter((c) => c.kind === 'prs').at(-1)).toEqual({ kind: 'prs', repoName: 'alice/demo' })
+      calls = []
+      expect(await engine.syncPullRequests('PVT_A')).toEqual({ status: 'refreshed' })
+      expect(calls).toEqual([])
+      nowMs += MANUAL_REFRESH_COOLDOWN_MS
+      await engine.syncPullRequests('PVT_A')
+      expect(calls).toEqual([{ kind: 'prs', repoName: 'alice/demo' }])
+      await engine.refreshCurrentView('manual')
+      expect(calls.filter((c) => c.kind === 'prs')).toHaveLength(1)
+    })
+
+    it('still sees which repositories changed after a refresh of the PR page was cut short', async () => {
+      db.replaceRepoPullRequests('alice', 'alice/demo', [])
+      db.replaceRepoPullRequests('alice', 'alice/dormant', [])
+      remoteRepos[1].updatedAt = '2026-12-09T05:00:00Z'
+      engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: false })
+      answer = (query) => (query.includes('pullRequests(first: 30') ? new Response('Oops', { status: 500 }) : undefined)
+      nowMs += 60 * 60_000
+      expect((await engine.refreshCurrentView('manual')).status).toBe('error')
+      answer = () => undefined
+      calls = []
+      expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+      expect(calls).toContainEqual({ kind: 'prs', repoName: 'alice/dormant' })
+    })
+
+    it('after an automatic refresh failed, waits its turn; by hand it can be repeated at once', async () => {
+      nowMs += 60 * 60_000
+      nextItemsErrorByProject.PVT_A = { status: 500, body: 'Server hiccup' }
+      expect((await engine.refreshCurrentView('focus')).status).toBe('error')
+      calls = []
+      nowMs += 1_000
+      expect((await engine.refreshCurrentView('focus')).status).toBe('cooldown')
+      expect(calls.filter((c) => c.kind === 'items')).toEqual([])
+      expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+    })
+
+    it('launches from what it has when the quota is almost gone', async () => {
+      const inner = globalThis.fetch
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const res = await inner(url, init)
+        return new Response(res.body, {
+          status: res.status,
+          headers: { 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '300', 'x-ratelimit-reset': String(nowMs / 1000 + 3000) }
+        })
+      })
+      const relaunched = new RailSyncEngine(db, () => 'dark')
+      relaunched.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+      calls = []
+      await relaunched.start()
+      expect(calls).toEqual([{ kind: 'viewer' }])
+      relaunched.stopBackgroundSync()
+    })
+
+    describe('merging', () => {
+      const input = {
+        accountLogin: 'alice', projectId: 'PVT_A', issueId: DEMO.issueId, pullRequestId: 'PR_1',
+        expectedHeadOid: 'a'.repeat(40), mergeMethod: 'SQUASH' as const
+      }
+      const receipt = { id: 'PR_1', state: 'MERGED', merged: true, mergedAt: '2026-12-08T10:00:00Z', headRefOid: input.expectedHeadOid }
+
+      it('pressed twice, merges once and reads the pull request list once', async () => {
+        nowMs += 60 * 60_000
+        answer = (query) =>
+          query.includes('mergePullRequest(input:')
+            ? Response.json({ data: { mergePullRequest: { pullRequest: receipt } } })
+            : undefined
+        calls = []
+        await Promise.all([engine.mergePullRequest(input), engine.mergePullRequest(input)])
+        await vi.waitFor(() => expect(calls.some((c) => c.kind === 'items')).toBe(true))
+        await engine.syncProject('PVT_A')
+        expect(count('mergePullRequest(input:')).toBe(1)
+        expect(calls.filter((c) => c.kind === 'prs')).toEqual([{ kind: 'prs', repoName: 'alice/demo' }])
+      })
+
+      it('refused, reads only the repository of that pull request', async () => {
+        answer = (query) =>
+          query.includes('mergePullRequest(input:')
+            ? Response.json({ errors: [{ message: 'Head OID does not match' }] })
+            : undefined
+        calls = []
+        await expect(engine.mergePullRequest({ ...input, projectId: null })).rejects.toThrow('Head OID')
+        expect(calls).toEqual([{ kind: 'prs', repoName: 'alice/demo' }])
+      })
+
+      it('rate limited, pauses like any other request and then asks nothing more', async () => {
+        answer = (query) => (query.includes('mergePullRequest(input:') ? limited() : undefined)
+        await expect(engine.mergePullRequest(input)).rejects.toThrow('rate limit')
+        const { rateLimits } = engine.getSnapshot().syncStatus
+        expect(rateLimits).toEqual([{ login: 'alice', retryAt: nowMs + 1800_000 + 2_000 }])
+
+        queries = []
+        nowMs += 1_795_000
+        await expect(engine.mergePullRequest(input)).rejects.toThrow('rate limit')
+        await expect(engine.markPullRequestReady(input)).rejects.toThrow('rate limit')
+        expect(queries).toEqual([])
+        // Rail holding itself back is not a new limit, so the wait does not grow.
+        expect(engine.getSnapshot().syncStatus.rateLimits).toEqual(rateLimits)
+      })
+    })
+
+    describe('checking the sync workflow', () => {
+      beforeEach(() => db.setProjectDefaultRepo('PVT_A', 'R_1', 'alice/demo'))
+
+      it('shares one check, repeats it by hand after ten seconds and otherwise after ten minutes', async () => {
+        await Promise.all([engine.checkProjectWorkflowSync('PVT_A'), engine.checkProjectWorkflowSync('PVT_A', { force: true })])
+        expect(queries).toHaveLength(4)
+        await engine.checkProjectWorkflowSync('PVT_A', { force: true })
+        nowMs += MANUAL_REFRESH_COOLDOWN_MS
+        await engine.checkProjectWorkflowSync('PVT_A')
+        expect(queries).toHaveLength(4)
+        await engine.checkProjectWorkflowSync('PVT_A', { force: true })
+        expect(queries).toHaveLength(8)
+      })
+
+      it('waits out a REST limit without pausing the boards', async () => {
+        answer = (url) => (url.includes('/repos/') ? limited() : undefined)
+        expect((await engine.checkProjectWorkflowSync('PVT_A')).error).toContain('rate limit')
+        queries = []
+        expect((await engine.checkProjectWorkflowSync('PVT_A', { force: true })).error).toContain('rate limit')
+        await expect(engine.setupProjectWorkflowSync({ projectId: 'PVT_A' })).rejects.toThrow('rate limit')
+        expect(queries).toEqual([])
+        expect(engine.getSnapshot().syncStatus.rateLimits).toEqual([])
       })
     })
   })

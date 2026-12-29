@@ -208,7 +208,8 @@ export function App(): React.ReactElement {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
         e.preventDefault()
-        void refreshCurrentView()
+        // Holding the keys down is one press.
+        if (!e.repeat) void refreshCurrentView()
         return
       }
 

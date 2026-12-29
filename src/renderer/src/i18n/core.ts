@@ -1,6 +1,7 @@
 import {
   classifyGitHubError,
   isRetryableUserError,
+  stripIpcErrorPrefix,
   type GitHubErrorCategory,
   type UserErrorContext
 } from '../../../shared/error-messages'
@@ -116,6 +117,12 @@ export function resolveUserErrorMessageKey(
   const category = classifyGitHubError(raw)
   const map = ERROR_KEY_BY_CONTEXT[context]
   return map[category] ?? map.default
+}
+
+/** GitHub's own words say most about a refused merge; a rate limit is better told in ours. */
+export function describeActionError(err: unknown, t: (key: MessageKey) => string): string {
+  const raw = stripIpcErrorPrefix(err instanceof Error ? err.message : String(err))
+  return classifyGitHubError(raw) === 'rate_limit' ? t('error.action.rateLimit') : raw
 }
 
 export { isRetryableUserError, MESSAGES, type MessageKey }

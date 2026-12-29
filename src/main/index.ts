@@ -25,6 +25,7 @@ import type {
   UpdateIssueStatusInput,
   WorktreeLockInput
 } from '../shared/types'
+import type { IssueReadTrigger } from '../shared/sync-policy'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
 import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
@@ -160,9 +161,16 @@ function registerIpc(): void {
     }
   )
 
-  ipcMain.handle('rail:load-comments', async (_e, accountLogin: string, issueId: string) => {
-    return await syncEngine.loadIssueComments(accountLogin, issueId)
-  })
+  ipcMain.handle('rail:get-issue-activity', (_e, issueId: string) =>
+    syncEngine.getIssueActivity(issueId)
+  )
+
+  ipcMain.handle(
+    'rail:load-comments',
+    async (_e, accountLogin: string, issueId: string, trigger?: IssueReadTrigger) => {
+      return await syncEngine.loadIssueComments(accountLogin, issueId, trigger)
+    }
+  )
 
   ipcMain.handle('rail:merge-pr', async (_e, input: MergePullRequestInput) => {
     const { activity, cleanedNumbers } = await mergePullRequestAndCleanup(syncEngine, db, input)
@@ -239,8 +247,8 @@ function registerIpc(): void {
     }
   )
 
-  ipcMain.handle('rail:check-workflow-sync', async (_e, projectId: string) => {
-    return await syncEngine.checkProjectWorkflowSync(projectId)
+  ipcMain.handle('rail:check-workflow-sync', async (_e, projectId: string, force?: boolean) => {
+    return await syncEngine.checkProjectWorkflowSync(projectId, { force })
   })
 
   ipcMain.handle('rail:setup-workflow-sync', async (_e, input: SetupWorkflowSyncInput) => {
@@ -270,6 +278,7 @@ function registerIpc(): void {
 
   ipcMain.handle('rail:remove-account', (_e, login: string) => {
     db.removeAccount(login)
+    syncEngine.forgetAccount(login)
     return syncEngine.getSnapshot()
   })
 

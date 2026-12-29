@@ -21,6 +21,13 @@ export const CATALOG_SAVING_MIN_AGE_MS = 15 * 60_000
 /** Syncing an account by hand reuses a list this recent, such as one a background check just read. */
 export const CATALOG_REUSE_MS = 5_000
 export const REPO_PR_REFRESH_INTERVAL_MS = 10 * 60_000
+/** An issue without news is not read again this soon; checks of an open PR change without a trace. */
+export const ISSUE_UNCHANGED_REUSE_MS = 10 * 60_000
+export const ISSUE_OPEN_PR_REUSE_MS = 60_000
+export const WORKFLOW_CHECK_REUSE_MS = 10 * 60_000
+/** Clicks closer together than this are passing by; only the one they stop at is read. */
+export const RAPID_CLICK_WINDOW_MS = 800
+export const RAPID_CLICK_SETTLE_MS = 300
 /** Some changes, such as a renamed label, leave no trace in a board index; a full read finds them. */
 export const FULL_BOARD_READ_INTERVAL_MS = 24 * 60 * 60_000
 /** Up to this many issues, reading their linked PRs too still costs a single point. */
@@ -92,6 +99,7 @@ export function pickPrimaryRateLimit(
 }
 
 export type RefreshTrigger = 'manual' | 'focus' | 'nav_switch' | 'poll'
+export type IssueReadTrigger = 'open' | 'manual'
 /** `catalog` is an account's list of boards, without their cards. */
 export type RefreshScope = 'project' | 'overview' | 'pull_requests' | 'catalog'
 
@@ -130,6 +138,29 @@ export function refreshCooldownMs(
           ? PROJECT_SELECT_COOLDOWN_MS
           : OVERVIEW_SYNC_COOLDOWN_MS
   return tier === 'saving' ? Math.max(normal, SAVING_REFRESH_INTERVAL_MS) : normal
+}
+
+/**
+ * How old an issue's comments and activity must be before they are read again, or null when they
+ * must not be. An issue never read before, or just edited here, is always read.
+ */
+export function issueActivityReuseMs(
+  trigger: IssueReadTrigger,
+  tier: BudgetTier,
+  issue: { changed: boolean; hasOpenPullRequest: boolean }
+): number | null {
+  if (trigger === 'manual') return MANUAL_REFRESH_COOLDOWN_MS
+  const cooldownMs = refreshCooldownMs('nav_switch', 'project', tier)
+  if (cooldownMs === null || issue.changed) return cooldownMs
+  return Math.max(
+    cooldownMs,
+    issue.hasOpenPullRequest ? ISSUE_OPEN_PR_REUSE_MS : ISSUE_UNCHANGED_REUSE_MS
+  )
+}
+
+/** How long a click waits before it reads: not at all, unless it follows another one closely. */
+export function clickSettleMs(previousClickAt: number, nowMs: number): number {
+  return nowMs - previousClickAt < RAPID_CLICK_WINDOW_MS ? RAPID_CLICK_SETTLE_MS : 0
 }
 
 export function isFullBoardReadDue(lastFullAt: string | null, nowMs: number): boolean {

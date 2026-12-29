@@ -56,8 +56,9 @@ import type {
   RailProject,
   RailTimelineEvent
 } from '../../../shared/types'
-import { useI18n } from '../i18n'
+import { describeActionError, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
+import { ActivityRefresh } from './ActivityRefresh'
 import { AgentSessionBadges, AgentSessionPill } from './AgentBadge'
 import { AssigneePicker, collectAssigneeCandidates } from './AssigneePicker'
 import { MarkdownContent } from './MarkdownContent'
@@ -121,8 +122,7 @@ export function IssueDetailDrawer({
     showToast,
     commentsByIssueId,
     timelineByIssueId,
-    linkedPrsByIssueId,
-    loadingCommentsFor
+    linkedPrsByIssueId
   } = useRailStore()
 
   const assigneeCandidates = useMemo(() => collectAssigneeCandidates(snapshot), [snapshot])
@@ -314,7 +314,7 @@ export function IssueDetailDrawer({
   const comments = commentsByIssueId[issue.issueId] ?? []
   const timelineEvents = timelineByIssueId[issue.issueId] ?? []
   const linkedPrs = linkedPrsByIssueId[issue.issueId] ?? []
-  const isLoadingComments = loadingCommentsFor === issue.issueId
+  const isTemporary = issue.issueId.startsWith('temp-')
 
   const worktreeKey =
     issue.repoNameWithOwner && issue.number > 0
@@ -466,7 +466,7 @@ export function IssueDetailDrawer({
     } catch (err) {
       setPrErrorById((prev) => ({
         ...prev,
-        [prId]: err instanceof Error ? err.message : String(err)
+        [prId]: describeActionError(err, t)
       }))
     } finally {
       setPrBusyId((cur) => (cur === prId ? null : cur))
@@ -485,7 +485,7 @@ export function IssueDetailDrawer({
     } catch (err) {
       setPrErrorById((prev) => ({
         ...prev,
-        [prId]: err instanceof Error ? err.message : String(err)
+        [prId]: describeActionError(err, t)
       }))
     } finally {
       setPrBusyId((cur) => (cur === prId ? null : cur))
@@ -1604,14 +1604,12 @@ export function IssueDetailDrawer({
 
             {/* Activity Timeline & Comment Cards section */}
             <section className="pt-6 border-t border-[var(--border-subtle)] space-y-4 min-w-0 max-w-full">
-              <div className="flex items-center justify-between">
-                <h2 className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="shrink-0 text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                   {t('drawer.activitySection')}
                 </h2>
-                {isLoadingComments && (
-                  <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)]">
-                    {t('drawer.loadingActivity')}
-                  </span>
+                {!isTemporary && (
+                  <ActivityRefresh accountLogin={issue.accountLogin} issueId={issue.issueId} />
                 )}
               </div>
 

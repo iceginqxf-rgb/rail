@@ -6,6 +6,7 @@ import {
 } from '../../../ui/i18n/translate';
 import type {
   BuiltinTabKey,
+  CodexServiceTier,
   DelegationMode,
   HandoffRecord,
   MergeAndVerifyResult,
@@ -93,6 +94,7 @@ export interface Session {
   draft: Field;
   model: string;
   effort: ReasoningEffort;
+  tierDraft?: CodexServiceTier | null;
   sending: boolean;
   error: string | null;
   open: Set<string>;
@@ -576,6 +578,7 @@ export class Sidebar {
     const session = this.sessions.get(workerId);
     const message = text.trim();
     if (!session?.worker || !message || session.sending) return;
+    const serviceTier = session.tierDraft;
     session.sending = true;
     session.error = null;
     session.draft.set('');
@@ -586,8 +589,12 @@ export class Sidebar {
         message,
         model: session.model || undefined,
         reasoningEffort: session.effort,
+        ...(serviceTier !== undefined && { serviceTier }),
       });
       if (res.isError) throw new Error(resultText(res));
+      const confirmed = resultData<{ worker: WorkerRunMeta }>(res)?.worker;
+      if (confirmed) session.worker = confirmed;
+      if (session.tierDraft === serviceTier) delete session.tierDraft;
       await this.refresh();
       await this.loadSession(workerId);
       this.host.scrollToEnd();

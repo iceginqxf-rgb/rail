@@ -1831,6 +1831,14 @@ pre, code { font-family: var(--ws-mono); }
   gap: var(--space-3);
   margin-top: 4px;
 }
+.ws-composer-choices {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
 /* Anchor the model menu to the footer so it fits even in a 260px pane. */
 .ws-composer-foot .ws-select-wrap:first-child { position: static; }
 .ws-composer-foot .ws-select-menu.left {
@@ -1839,7 +1847,7 @@ pre, code { font-family: var(--ws-mono); }
 }
 /* Grow the effort anchor into spare space. Its right-aligned menu then
    starts at the trigger, shifting left only when the model needs the room. */
-.ws-composer-foot .ws-select-wrap:last-child {
+.ws-composer-foot .ws-select-wrap:nth-child(2) {
   --effort-menu-width: 110px;
   flex: 1 0 auto;
   max-width: var(--effort-menu-width);
@@ -3442,8 +3450,8 @@ pre, code { font-family: var(--ws-mono); }
 .ws-role-detail {
   flex-wrap: wrap;
 }
-.ws-role-detail > .ws-select-wrap:last-child {
-  flex-shrink: 0;
+.ws-role-detail > .ws-select-wrap {
+  max-width: 100%;
 }
 
 @media (width < 320px) {

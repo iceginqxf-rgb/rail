@@ -136,7 +136,7 @@ const probe = `
     check(document.documentElement.lang === 'en' && failed(), 'language rollback');
     await show('/a', true);
     const task = { id: 'TASK-1', title: 'Task', status: 'todo', links: [], updatedAt: '2026-12-29' };
-    const worker = { workerId: 'w', taskId: task.id, title: 'Run', provider: 'codex', status: 'completed', createdAt: task.updatedAt };
+    const worker = { workerId: 'w', taskId: task.id, title: 'Run', provider: 'codex', model: 'long-model-name-for-a-narrow-sidebar', reasoningEffort: 'high', serviceTier: 'fast', status: 'completed', createdAt: task.updatedAt };
     window.snapshot = { ...window.snapshot, tasks: [task], workers: [worker] };
     window.bridge.ontoolresult({ structuredContent: window.snapshot });
     await tick();
@@ -149,8 +149,103 @@ const probe = `
     check(!item.draggable && getComputedStyle(item).cursor !== 'pointer' && !item.querySelector('.ws-status-btn'), 'read-only board');
     board.scrollLeft = 80;
     check(board.scrollLeft > 0, 'horizontal board scroll');
+    const messages = [];
+    let stored = { ...worker };
+    let reads = 0;
+    let readFailed = false;
+    let confirmSend;
+    window.delivery = (name, args) => {
+      if (name === 'app_get_worker_transcript') {
+        reads++;
+        if (readFailed) return { isError: true };
+        return { structuredContent: { worker: { ...stored }, transcript: { rounds: [], metrics: {} } } };
+      }
+      if (name === 'app_send_worker_message') {
+        messages.push(args);
+        if (messages.length === 1) return { isError: true };
+        if ('serviceTier' in args) stored.serviceTier = args.serviceTier ?? undefined;
+        const reply = { structuredContent: { worker: { ...stored } } };
+        if (messages.length === 4) return new Promise(resolve => { confirmSend = () => resolve(reply); });
+        return reply;
+      }
+      if (name === 'app_get_snapshot' && readFailed) return { isError: true };
+      return { structuredContent: window.snapshot };
+    };
     await click('.ws-board-card .ws-task-status');
     check(document.querySelector('.ws-dtab.active').textContent.includes(worker.title), 'card opens worker');
+    const speed = '.ws-composer-foot .ws-select-trigger[aria-label^="Speed"]';
+    const composer = document.querySelector('.ws-composer-box');
+    composer.style.width = '240px';
+    check(document.querySelector(speed)?.title === 'Fast' && composer.scrollWidth <= composer.clientWidth,
+      'narrow composer shows current speed without overflow');
+    const send = async () => {
+      const input = document.querySelector('.ws-composer-box textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'continue');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await tick();
+      await click('.ws-send-btn');
+    };
+    await click(speed);
+    await click('.ws-select-item', 2);
+    await send();
+    check(messages[0].serviceTier === 'ultrafast' && composer.querySelector('textarea').value === 'continue' &&
+      document.querySelector(speed).title === 'Ultrafast', 'retry keeps speed and draft');
+    await click('.ws-send-btn');
+    check(messages[1].serviceTier === 'ultrafast' && document.querySelector(speed).title === 'Ultrafast', 'speed saved');
+    await click(speed);
+    await click('.ws-select-item', 0);
+    readFailed = true;
+    const beforeReset = reads;
+    await send();
+    check(messages[2].serviceTier === null && stored.serviceTier === undefined && reads > beforeReset &&
+      !document.querySelector('.ws-send-error') && document.querySelector(speed).title === 'Default',
+      'reset accepted despite failed reads');
+
+    // A completed tab has stopped polling. An external resume must wake it, even if the first read fails.
+    const publish = async (status, serviceTier) => {
+      stored = { ...stored, status, serviceTier, updatedAt: new Date().toISOString() };
+      window.snapshot = { ...window.snapshot, workers: [{ ...stored }] };
+      window.bridge.ontoolresult({ structuredContent: window.snapshot });
+      await tick();
+    };
+    await publish('completed', 'fast');
+    const completed = window.snapshot;
+    check(document.querySelector(speed).title === 'Fast', 'idle session follows the latest snapshot');
+    await publish('running', 'flex');
+    check(document.querySelector(speed).title === 'Flex', 'external resume changes speed even before transcript recovery');
+    const beforePoll = reads;
+    readFailed = false;
+    await new Promise(resolve => setTimeout(resolve, 2150));
+    check(reads > beforePoll && document.querySelector(speed).title === 'Flex' &&
+      document.querySelector('.ws-stop-btn'), 'resumed session restarts transcript polling');
+    readFailed = true;
+    window.bridge.ontoolresult({ structuredContent: completed });
+    await tick();
+    check(document.querySelector(speed).title === 'Flex', 'a late completed snapshot cannot roll back the resume');
+    readFailed = false;
+
+    await click(speed);
+    await click('.ws-select-item', 1);
+    await send();
+    await click(speed);
+    await click('.ws-select-item', 2);
+    await publish('running', 'fast');
+    confirmSend();
+    await tick();
+    check(messages[3].serviceTier === 'fast' && document.querySelector(speed).title === 'Ultrafast',
+      'a snapshot and late confirmation must keep a newer selection');
+    await click('.ws-dtab.active .ws-dtab-close');
+    stored = { ...worker, provider: 'droid' };
+    window.snapshot = { ...window.snapshot, workers: [stored] };
+    window.bridge.ontoolresult({ structuredContent: window.snapshot });
+    await tick();
+    await click('.ws-dtab');
+    await click('.ws-seg button', 1);
+    await click('.ws-board-card .ws-task-status');
+    check(!document.querySelector(speed), 'other providers hide speed');
+    await send();
+    check(!('serviceTier' in messages[4]), 'other providers omit speed');
+    window.delivery = null;
     await click('.ws-dtab.active .ws-dtab-close');
     await click('.ws-plus-wrap > button');
     await click('.ws-popover-item', 2);
@@ -379,12 +474,17 @@ const probe = `
     await show('/a', true);
     await click('fieldset .ws-select-trigger');
     await click('.ws-select-item', 1);
-    const tier = 'fieldset .ws-select-trigger[title="Use Codex settings"]';
+    const tier = 'fieldset .ws-select-trigger[aria-label="Speed · Default"]';
     await click(tier);
     await click('.ws-select-item', 1);
     await click('.ws-roles-toggle');
     await click('.ws-role-head .ws-select-trigger');
     await click('.ws-select-item', 2);
+    const detail = document.querySelector('.ws-role-detail');
+    detail.style.width = '125px';
+    const compact = all('.ws-role-detail .ws-select-trigger.compact');
+    check(compact.length === 3 && compact[2].matches(tier) && compact[2].getBoundingClientRect().top > compact[0].getBoundingClientRect().top &&
+      detail.scrollWidth <= detail.clientWidth, 'role model, effort and speed wrap without overflow');
     await click(tier);
     await click('.ws-select-item', 3);
     await click('fieldset .primary');
@@ -430,7 +530,7 @@ const probe = `
 `;
 
 const chrome = process.env.CHROME_BIN;
-if (chrome) it('checks read-only task views, light/dark focus and fonts, read-only settings, stale approvals, save errors and A-B-A rebinding in Chrome', async (t) => {
+if (chrome) it('checks Codex session and role speed controls, read-only task views, light/dark focus and fonts, read-only settings, stale approvals, save errors and A-B-A rebinding in Chrome', async (t) => {
   const { build } = await import('vite');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-settings-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
@@ -453,7 +553,7 @@ if (chrome) it('checks read-only task views, light/dark focus and fonts, read-on
   fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="styles.css">' +
     '<div id="root"></div><script>window.onerror=m=>document.body.textContent=m;</script><script src="probe.js"></script>');
   const html = execFileSync(chrome, [
-    '--headless=new', '--window-size=380,800', '--no-first-run', '--disable-background-networking', '--virtual-time-budget=8200',
+    '--headless=new', '--window-size=380,800', '--no-first-run', '--disable-background-networking', '--virtual-time-budget=11500',
     '--user-data-dir=' + path.join(tmp, 'chrome'), '--dump-dom', pathToFileURL(page).href,
   ], { encoding: 'utf8', timeout: 30000, stdio: 'pipe' });
   assert.match(html.slice(0, 400), /<body>PASS<\/body>/);

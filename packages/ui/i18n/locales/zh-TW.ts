@@ -271,7 +271,7 @@ export const zhTW: Messages = {
   'settings.cli': 'CLI',
   'settings.model': '模型',
   'settings.serviceTier': '速度等級',
-  'settings.serviceTier.inherit': '依照 Codex 設定',
+  'settings.serviceTier.inherit': '預設',
   'settings.serviceTier.fast': 'Fast',
   'settings.serviceTier.ultrafast': 'Ultrafast',
   'settings.serviceTier.flex': 'Flex',

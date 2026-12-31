@@ -1,6 +1,8 @@
 import { hasWorkerResult, unexpectedInterruption } from '../../../core/server/types';
 import type { HandoffRecord, ReasoningEffort, TranscriptRound, TranscriptSegment, WorkerRunMeta } from '../../../ui/types';
-import { resolveEffortChoices, buildModelOptions } from '../../../ui/utils/cli-models';
+import {
+  resolveEffortChoices, buildModelOptions, selectedServiceTier, serviceTierOptions, supportsServiceTier,
+} from '../../../ui/utils/cli-models';
 import { getHostDescriptor } from '../../../core/server/host-types';
 import { actionLine, receiptStatusPill, stepsSummary } from '../../../ui/utils/session-labels';
 import {
@@ -507,6 +509,7 @@ export function drawComposer(v: View, workerId: string): Node | null {
   };
   const blank = !session.draft.text.trim();
   const place = flat ? { up: true, bare: true } : { up: true };
+  const tier = session.tierDraft === undefined ? worker.serviceTier : session.tierDraft;
   const stop = () => sb.run(sb.interrupt(workerId));
   const progressLine = live && (flat
     ? row(v, [dot(v, 'running', 'suggestion'), fixed(v, progress, { tabular: true })], {
@@ -540,6 +543,8 @@ export function drawComposer(v: View, workerId: string): Node | null {
       select(v, `effort:${workerId}`, session.effort, resolveEffortChoices(cli, session.model).options, (value) => {
         session.effort = value as ReasoningEffort;
       }, undefined, place),
+      supportsServiceTier(worker.provider) && select(v, `tier:${workerId}`, tier ?? 'inherit', serviceTierOptions(t),
+        (value) => { session.tierDraft = selectedServiceTier(value) ?? null; }, undefined, { ...place, right: true }),
       spacer(v),
       live && blank && (flat ? discButton(v, 'session-stop', '■', t('session.stop'), stop, 'error') : button(v, 'session-stop', t('session.stop'), stop)),
       flat && (blank ? !live : session.sending) && discIdle(v, '↑'),

@@ -271,7 +271,7 @@ export const es: Messages = {
   'settings.cli': 'CLI',
   'settings.model': 'Modelo',
   'settings.serviceTier': 'Velocidad',
-  'settings.serviceTier.inherit': 'Usar la configuración de Codex',
+  'settings.serviceTier.inherit': 'Predeterminado',
   'settings.serviceTier.fast': 'Fast',
   'settings.serviceTier.ultrafast': 'Ultrafast',
   'settings.serviceTier.flex': 'Flex',

@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { positionMenu } from './positionMenu';
+import type { CodexServiceTier } from '../types';
+import { selectedServiceTier, serviceTierOptions } from '../utils/cli-models';
 import { useI18n } from '../i18n';
 import { IconCheck, IconChevronDown, IconSearch } from './Icons';
 
@@ -15,6 +17,7 @@ interface SelectMenuProps {
   value: string;
   options: SelectMenuOption[];
   onChange: (value: string) => void;
+  ariaLabel?: string;
   placeholder?: string;
   searchable?: boolean;
   placement?: 'down' | 'up';
@@ -28,6 +31,7 @@ export function SelectMenu({
   value,
   options,
   onChange,
+  ariaLabel,
   placeholder = 'Select...',
   searchable = false,
   placement = 'down',
@@ -94,6 +98,7 @@ export function SelectMenu({
             return !prev;
           });
         }}
+        aria-label={ariaLabel && active ? `${ariaLabel} · ${active.label}` : undefined}
         title={active ? `${active.label}` : placeholder}
       >
         {active?.icon && <span className="ws-select-icon">{active.icon}</span>}
@@ -155,6 +160,27 @@ export function SelectMenu({
         </div>
       )}
     </div>
+  );
+}
+
+export function ServiceTierMenu({ value, onChange, compact, placement }: {
+  value?: CodexServiceTier;
+  onChange: (tier?: CodexServiceTier) => void;
+  compact?: boolean;
+  placement?: SelectMenuProps['placement'];
+}) {
+  const { t } = useI18n();
+  return (
+    <SelectMenu
+      ariaLabel={t('settings.serviceTier')}
+      compact={compact}
+      placement={placement}
+      align={compact ? 'right' : 'left'}
+      menuWidth={compact ? 170 : undefined}
+      value={value ?? 'inherit'}
+      options={serviceTierOptions(t)}
+      onChange={(next) => onChange(selectedServiceTier(next))}
+    />
   );
 }
 

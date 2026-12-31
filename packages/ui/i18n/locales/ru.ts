@@ -261,7 +261,7 @@ export const ru: Messages = {
   'settings.cli': 'CLI',
   'settings.model': 'Модель',
   'settings.serviceTier': 'Скорость',
-  'settings.serviceTier.inherit': 'Как в настройках Codex',
+  'settings.serviceTier.inherit': 'По умолчанию',
   'settings.serviceTier.fast': 'Fast',
   'settings.serviceTier.ultrafast': 'Ultrafast',
   'settings.serviceTier.flex': 'Flex',

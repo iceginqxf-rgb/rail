@@ -15,6 +15,7 @@ import { TabBar } from './components/TabBar';
 import { TasksTab } from './components/TasksTab';
 import type {
   BuiltinTabKey,
+  CodexServiceTier,
   DelegationMode,
   DynamicTab,
   HandoffRecord,
@@ -499,7 +500,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
           name: 'app_get_worker_transcript',
           arguments: { workerId, ...wsArg() },
         });
-        if (res.structuredContent && typeof res.structuredContent === 'object') {
+        if (!res.isError && res.structuredContent?.worker && res.structuredContent.transcript) {
           return res.structuredContent as unknown as {
             worker: WorkerRunMeta;
             handoff: HandoffRecord | null;
@@ -518,17 +519,19 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
     workerId: string,
     message: string,
     model?: string,
-    reasoningEffort?: ReasoningEffort
+    reasoningEffort?: ReasoningEffort,
+    serviceTier?: CodexServiceTier | null
   ) => {
     const res = await bridge.callTool({
       name: 'app_send_worker_message',
-      arguments: { workerId, message, model, reasoningEffort, ...wsArg() },
+      arguments: { workerId, message, model, reasoningEffort, ...(serviceTier !== undefined && { serviceTier }), ...wsArg() },
     });
     // Tool errors resolve normally; throwing keeps the draft and shows the reason.
     if (res.isError) {
       throw new Error(res.text);
     }
-    await refreshSnapshot();
+    void refreshSnapshot();
+    return res.structuredContent?.worker as WorkerRunMeta | undefined;
   };
 
   const loadPrs = useCallback(

@@ -214,11 +214,6 @@ function defaultWorker(v: View): Node {
     });
   };
 
-  const tierPicker = (key: string, draft: WorkerProfileSelection, change: typeof edit) =>
-    supportsServiceTier(draft.provider) && pickSetting(v, t('settings.serviceTier'), key,
-      draft.serviceTier ?? 'inherit', serviceTierOptions(t),
-      (value) => change({ ...draft, serviceTier: selectedServiceTier(value) }));
-
   const roleCard = (role: OverridableRole) => {
     const draft = roles[role] && usable(roles[role]);
     const roleCli = draft && cliOf(draft.provider);
@@ -238,8 +233,11 @@ function defaultWorker(v: View): Node {
           (model) => editRole(role, withModel(roleCli, draft, model)), undefined, place),
         select(v, `role-effort:${role}`, draft.reasoningEffort, resolveEffortChoices(roleCli, draft.model).options,
           (effort) => editRole(role, { ...draft, reasoningEffort: effort as ReasoningEffort }), undefined, place),
-      ], isDesktop(v) ? { justifyContent: 'flex-end', columnGap: SPACE.tight, paddingX: px(6), paddingBottom: py(6) } : { flexWrap: 'wrap', paddingLeft: 2 }),
-      draft && tierPicker(`role-tier:${role}`, draft, (next) => editRole(role, next)),
+        supportsServiceTier(draft.provider) && select(v, `role-tier:${role}`, draft.serviceTier ?? 'inherit', serviceTierOptions(t),
+          (value) => editRole(role, { ...draft, serviceTier: selectedServiceTier(value) }), undefined, place),
+      ], isDesktop(v)
+        ? { flexWrap: 'wrap', justifyContent: 'flex-end', columnGap: SPACE.tight, paddingX: px(6), paddingBottom: py(6) }
+        : { flexWrap: 'wrap', paddingLeft: 2 }),
     ]);
   };
 
@@ -252,7 +250,9 @@ function defaultWorker(v: View): Node {
     pickSetting(v, t('settings.model'), 'default-model', profile.model, buildModelOptions(cli, profile.model), (model) => edit(withModel(cli, profile, model))),
     pickSetting(v, t('settings.effort'), 'default-effort', profile.reasoningEffort, resolveEffortChoices(cli, profile.model).options,
       (effort) => edit({ ...profile, reasoningEffort: effort as ReasoningEffort })),
-    tierPicker('default-tier', profile, edit),
+    supportsServiceTier(profile.provider) && pickSetting(v, t('settings.serviceTier'), 'default-tier',
+      profile.serviceTier ?? 'inherit', serviceTierOptions(t),
+      (value) => edit({ ...profile, serviceTier: selectedServiceTier(value) })),
   ];
 
   const warning = missing && callout(v, t('settings.cliMissing', { cli: missing.label }), 'warning', [

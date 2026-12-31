@@ -4,6 +4,7 @@ import path from 'node:path';
 import { it } from 'node:test';
 import ts from 'typescript';
 import { getHostDescriptor, HOST_REGISTRY, isRegisteredHost, listRegisteredHosts } from '../../core/server/host-types.js';
+import { chromeArgs } from './fixtures/chrome.js';
 
 const read = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const workflow = read('../../.github/workflows/workstream.yml');
@@ -66,6 +67,18 @@ function* sources(dir: string): Generator<string> {
     }
   }
 }
+
+it('requires mock keychain and basic password storage for headless Chrome probes', () => {
+  const args = chromeArgs(path.resolve('probe.html'));
+  for (const flag of ['--headless=new', '--use-mock-keychain', '--password-store=basic']) {
+    assert.ok(args.includes(flag), `Missing Chrome flag: ${flag}`);
+  }
+  for (const file of sources(import.meta.dirname)) {
+    if (file === import.meta.filename || file === path.join(import.meta.dirname, 'fixtures/chrome.ts')) continue;
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /process\.env\.CHROME_BIN|--headless\b/,
+      `${file}: use fixtures/chrome.ts for headless probes`);
+  }
+});
 
 it('keeps host selection in the registry and prevents new host branches in shared code', () => {
   const ids = listRegisteredHosts().map(h => h.id).join('|');

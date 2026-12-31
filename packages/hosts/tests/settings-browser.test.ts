@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { dumpDom, hasChrome } from './fixtures/chrome.js';
 
 // Exercise the real sidebar with controllable host events and delayed tool responses.
 const bridge = `
@@ -552,8 +551,7 @@ const probe = `
   window.addEventListener('bridge-ready', () => run().catch(error => String(error)).then(result => document.body.textContent = result));
 `;
 
-const chrome = process.env.CHROME_BIN;
-if (chrome) it('checks Codex session and role speed controls, read-only task views, light/dark focus and fonts, read-only settings, stale approvals, save errors and A-B-A rebinding in Chrome', async (t) => {
+if (hasChrome) it('checks Codex session and role speed controls, read-only task views, light/dark focus and fonts, read-only settings, stale approvals, save errors and A-B-A rebinding in Chrome', async (t) => {
   const { build } = await import('vite');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-settings-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
@@ -575,9 +573,6 @@ if (chrome) it('checks Codex session and role speed controls, read-only task vie
   const page = path.join(tmp, 'probe.html');
   fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="styles.css">' +
     '<div id="root"></div><script>window.onerror=m=>document.body.textContent=m;</script><script src="probe.js"></script>');
-  const html = execFileSync(chrome, [
-    '--headless=new', '--window-size=380,800', '--no-first-run', '--disable-background-networking', '--virtual-time-budget=11500',
-    '--user-data-dir=' + path.join(tmp, 'chrome'), '--dump-dom', pathToFileURL(page).href,
-  ], { encoding: 'utf8', timeout: 30000, stdio: 'pipe' });
+  const html = dumpDom(page, 30000, '--window-size=380,800', '--virtual-time-budget=11500');
   assert.match(html.slice(0, 400), /<body>PASS<\/body>/);
 });

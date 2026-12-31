@@ -23,6 +23,7 @@ import {
   stripDuplicatedRolePrefix,
   workerRoleLabelKey,
 } from '../../ui/utils/worker-roles.js';
+import { dumpDom, hasChrome } from './fixtures/chrome.js';
 
 // The conversation component pulls in SVG brand icons, which only Vite can load.
 register(
@@ -646,11 +647,8 @@ describe('expanded task sessions', () => {
 });
 
 // Set CHROME_BIN to run the layout regression with an isolated headless profile.
-const chrome = process.env.CHROME_BIN;
-if (chrome) it('measures collapsed message gaps and isolates clipped table links until expanded', async () => {
+if (hasChrome) it('measures collapsed message gaps and isolates clipped table links until expanded', async () => {
   const { build } = await import('vite');
-  const { execFileSync } = await import('node:child_process');
-  const { pathToFileURL } = await import('node:url');
   const entry = path.resolve(import.meta.dirname, 'table-probe.tsx');
   const source = `
     import React from 'react';
@@ -715,10 +713,7 @@ if (chrome) it('measures collapsed message gaps and isolates clipped table links
   const page = path.join(tmp, 'probe.html');
   fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="styles.css">' +
     '<div id="root" style="width:234px"></div><script src="probe.js"></script>');
-  const html = execFileSync(chrome, [
-    '--headless=new', '--no-first-run', '--disable-background-networking',
-    '--user-data-dir=' + path.join(tmp, 'chrome'), '--dump-dom', pathToFileURL(page).href,
-  ], { encoding: 'utf8', timeout: 20000, stdio: 'pipe' });
+  const html = dumpDom(page, 20000);
   const result = /<body>(\[.*?\])<\/body>/.exec(html);
   assert.ok(result, html.slice(0, 500));
   const [long, wide, paragraphs, list] = JSON.parse(result[1]);

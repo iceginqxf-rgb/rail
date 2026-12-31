@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '../../ui/i18n/index.js';
 import type { HandoffRecord, TaskRecord, TranscriptRound, WorkerRunMeta, WorkstreamSnapshot } from '../../ui/types.js';
+import { dumpDom, hasChrome } from './fixtures/chrome.js';
 
 registerHooks({
   load: (url, context, next) =>
@@ -283,14 +284,11 @@ it('keeps agent groups exclusive with terminal tasks, explicit archive preferenc
   assert.deepEqual(countActiveAgents(snap), { waitingCount: 2, runningCount: 2 });
 });
 
-const chrome = process.env.CHROME_BIN;
-if (chrome) it('opens canonical plans and retries only undelivered Inbox messages within their source', async t => {
+if (hasChrome) it('opens canonical plans and retries only undelivered Inbox messages within their source', async t => {
   const { build } = await import('vite');
-  const { execFileSync } = await import('node:child_process');
   const { default: fs } = await import('node:fs');
   const { default: path } = await import('node:path');
   const { tmpdir } = await import('node:os');
-  const { pathToFileURL } = await import('node:url');
   const tmp = fs.mkdtempSync(path.join(tmpdir(), 'ws-inbox-ui-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
   const snap = snapshot();
@@ -410,9 +408,6 @@ if (chrome) it('opens canonical plans and retries only undelivered Inbox message
   const page = path.join(tmp, 'probe.html');
   fs.writeFileSync(path.join(tmp, 'probe.js'), output[0].output[0].code);
   fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="probe.js"></script>');
-  const html = execFileSync(chrome, [
-    '--headless=new', '--no-first-run', '--disable-background-networking', '--virtual-time-budget=5000',
-    '--user-data-dir=' + path.join(tmp, 'chrome'), '--dump-dom', pathToFileURL(page).href,
-  ], { encoding: 'utf8', timeout: 30000, stdio: 'pipe' });
+  const html = dumpDom(page, 30000, '--virtual-time-budget=5000');
   assert.match(html.slice(0, 500), /<body>PASS<\/body>/);
 });

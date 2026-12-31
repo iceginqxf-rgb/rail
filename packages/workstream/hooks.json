@@ -1,0 +1,41 @@
+{
+  "workstream-workspace-tracker": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/track-workspace.mjs",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/track-workspace.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "workstream-orchestrator-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-tool-use.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "workstream-turn-end-check": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/stop-check.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}

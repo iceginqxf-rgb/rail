@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.workstream/
+.workstream-claude/
+.DS_Store
+*.log
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+coverage/
+
+BACKLOG.md
+docs/handoff/
+/codex/harness-workstream/runtime/
+/grok-bot/runtime/

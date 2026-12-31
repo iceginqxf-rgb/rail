@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "harness-workstream",
+  "version": "0.1.0",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Workstream",
+        "shortDescription": "在 Codex 中拆分任务、委派本机 CLI 并审查交付。",
+        "longDescription": "由当前对话规划任务，安排本机 CLI 在独立 Git 工作树中执行。通过 Workstream 查看进度、审查交付和处理待确认事项，也可以同步 GitHub Projects 看板。",
+        "developerName": "iceginqxf-rgb",
+        "category": "Developer Tools",
+        "capabilities": ["Interactive"],
+        "brandColor": "#18181B",
+        "logo": "./assets/logo.svg",
+        "composerIcon": "./assets/logo.svg",
+        "defaultPrompt": "打开当前仓库的 Workstream，查看任务进度和待审查的交付。"
+      },
+      "hooks": "./hooks/hooks.json"
+    }
+  }
+}

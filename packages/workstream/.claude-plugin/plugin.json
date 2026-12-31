@@ -1,0 +1,23 @@
+{
+  "name": "harness-workstream",
+  "displayName": "Workstream",
+  "version": "0.1.0",
+  "description": "Factory-style Workstream orchestrator: the main conversation plans and reviews while local coding CLI workers (codex, droid, pi, claude) execute tasks in isolated worktrees, with optional GitHub Projects v2 sync.",
+  "author": {
+    "name": "iceginqxf-rgb",
+    "url": "https://github.com/iceginqxf-rgb"
+  },
+  "repository": "https://github.com/iceginqxf-rgb/harness-workstream",
+  "license": "MIT",
+  "hooks": "./claude-code/hooks.json",
+  "mcpServers": {
+    "workstream": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/claude-code/mcp-server.mjs"],
+      "env": {
+        "WORKSTREAM_DATA_DIR": "${CLAUDE_PLUGIN_DATA}",
+        "WORKSTREAM_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}"
+      }
+    }
+  }
+}

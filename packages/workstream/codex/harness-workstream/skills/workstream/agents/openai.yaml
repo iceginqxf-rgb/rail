@@ -1,0 +1,6 @@
+interface:
+  display_name: "Workstream"
+  short_description: "拆分仓库任务，委派本机 CLI 并审查交付"
+  default_prompt: "用 $workstream 打开当前仓库，列出待办任务和需要审查的交付。"
+policy:
+  allow_implicit_invocation: true

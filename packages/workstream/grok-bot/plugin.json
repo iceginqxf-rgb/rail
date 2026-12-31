@@ -1,0 +1,16 @@
+{
+  "name": "harness-workstream",
+  "version": "0.1.0",
+  "displayName": "Workstream",
+  "description": "在 Grok Bot 桌面版对话中选择仓库、规划任务、委派本机 CLI 并复核交付。",
+  "author": {
+    "name": "iceginqxf-rgb",
+    "url": "https://github.com/iceginqxf-rgb"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iceginqxf-rgb/harness-workstream"
+  },
+  "entry": "./mcp/server.mjs",
+  "skill": "./skills/workstream/SKILL.md"
+}

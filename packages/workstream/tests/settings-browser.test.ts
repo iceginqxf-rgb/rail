@@ -1,0 +1,460 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { it } from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+// Exercise the real sidebar with controllable host events and delayed tool responses.
+const bridge = `
+  export const applyDocumentTheme = () => {}, applyHostStyleVariables = () => {};
+  export class App {
+    async connect() { window.bridge = this; window.dispatchEvent(new Event("bridge-ready")); }
+    getHostContext() { return { locale: 'en' }; }
+    callServerTool({ name, arguments: args }) {
+      if (window.delivery) return window.delivery(name, args);
+      if (name === 'app_trigger_github_sync' && !args.ifStaleMs) {
+        return { isError: true, content: [{ type: 'text', text: 'GitHub sync failed' }],
+          structuredContent: { truncated: true, syncError: 'GitHub sync failed' } };
+      }
+      if (name === 'app_list_prs') {
+        return args.forceRefresh ? { isError: true, content: [{ type: 'text', text: 'list offline' }] }
+          : { structuredContent: { repo: 'org/one', prs: [{ number: 7, title: 'one', state: 'OPEN', repo: 'one' }] } };
+      }
+      if (name === 'app_merge_pr') {
+        window.mergeArgs = args;
+        return { isError: true, content: [{ type: 'text', text: 'merge queued' }] };
+      }
+      if (name === 'app_merge_and_verify') {
+        window.inboxMerges.push(args);
+        return { structuredContent: { ok: true, mergedPrs: [7] } };
+      }
+      if (name === 'app_answer_question') window.recordedAnswer = args;
+      if (name === 'app_update_worker_profile') {
+        return new Promise(resolve => window.saves.push({ args, resolve }));
+      }
+      if (name === 'app_get_snapshot') {
+        if (window.race && args.workspaceRoot === '/a') {
+          return new Promise(resolve => { window.resolver = resolve; });
+        }
+        if (window.race && !args.workspaceRoot) {
+          return { structuredContent: { ...window.snapshot, requiresProjectConfirmation: true,
+            state: { ...window.snapshot.state, workspaceRoot: '/b', initialized: true } } };
+        }
+        return { structuredContent: window.snapshot };
+      }
+      return { structuredContent: { projects: [] } };
+    }
+  }`;
+
+const probe = `
+  import '../ui/main';
+  const check = (ok, name) => { if (!ok) throw Error(name); };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 40));
+  const all = selector => [...document.querySelectorAll(selector)];
+  const click = async (selector, index = 0) => {
+    const el = all(selector).at(index);
+    check(el, "missing " + selector + document.body.innerText.slice(-160));
+    el.click();
+    await tick();
+  };
+  const settings = async () => {
+    await click('.ws-plus-wrap > button');
+    await click('.ws-popover-item', -1);
+    check(document.querySelector('fieldset'), 'settings not open');
+  };
+  window.saves = [];
+  const show = async (root, initialized, mode = 'default') => {
+    window.snapshot = {
+      state: { workspaceRoot: root, initialized, title: root, taskSource: 'native', githubProject: {} },
+      profiles: { defaultProfile: { provider: 'droid', model: 'm', reasoningEffort: 'high' },
+        roleOverrides: {}, uiLanguage: 'en', delegationMode: mode },
+      knownProjects: [{ workspaceRoot: '/a', title: 'A' }],
+      ledger: { history: [], progressEstimate: 0 }, tasks: [], workers: [], waitingTaskIds: [],
+      threads: [], sharedFiles: [], pendingQuestions: [], attentionItems: [], handoffs: {},
+      detectedClis: ['droid','codex'].map(provider => ({provider, label: provider, available: true, suggestedModels: ['m']})),
+    };
+    window.bridge.ontoolresult({ structuredContent: window.snapshot });
+    await tick();
+  };
+  async function run() {
+    await tick();
+    await show('', false);
+    await settings();
+    check(document.querySelector('fieldset').disabled, 'unbound');
+    window.race = true;
+    await click('.ws-known-project');
+    await tick();
+    window.race = false;
+    window.snapshot = { ...window.snapshot, state: { ...window.snapshot.state, workspaceRoot: '/a', initialized: true } };
+    window.resolver({ structuredContent: window.snapshot });
+    await tick();
+    check(document.querySelector('.ws-card-path')?.textContent === '/a', 'explicit selection beats discovery');
+    await show('/fresh', false);
+    await settings();
+    for (const theme of ['light', 'dark']) {
+      document.documentElement.dataset.theme = theme;
+      const controls = all('fieldset button');
+      check(controls.length > 6 && controls.every(b => b.matches(':disabled')), 'project read-only');
+      const language = document.querySelector('.ws-select-trigger');
+      check(language.matches(':enabled'), 'language available');
+      const focus = document.createElement('div');
+      document.body.append(focus);
+      for (const name of ['ws-search-box','ws-filter-search','ws-select-search','ws-composer-box','ws-decision-custom']) {
+        focus.className = name;
+        focus.innerHTML = name === 'ws-composer-box' ? '<textarea></textarea>' : '<input>';
+        if (name === 'ws-decision-custom') focus.firstChild.className = 'ws-decision-input';
+        const input = focus.firstChild;
+        const styles = () => [focus, input].map(el => {
+          const s = getComputedStyle(el);
+          return [s.borderColor, s.boxShadow].join();
+        }).join();
+        const before = styles();
+        input.focus();
+        check(input.matches(':focus-visible') && styles() === before &&
+          [focus,input].every(el => getComputedStyle(el).outlineStyle === 'none'), theme + name);
+        if (name === 'ws-composer-box') check(getComputedStyle(focus).boxShadow !== 'none', 'floating shadow');
+      }
+      focus.innerHTML = '<button class="ws-send-btn">Send</button><a href="#">Link</a>';
+      for (const el of [...focus.children, language]) {
+        el.focus();
+        const s = getComputedStyle(el);
+        check(el.matches(':focus-visible') && s.outlineWidth === '2px' && s.outlineStyle === 'solid', theme + el.tagName);
+      }
+      focus.remove();
+      await click('.ws-select-trigger');
+      check(language.matches('.open') && getComputedStyle(language).boxShadow !== 'none', 'open select');
+      await click('.ws-select-trigger');
+    }
+    await click('.ws-select-trigger');
+    await click('.ws-select-item', 2);
+    check(saves[0].args.uiLanguage === 'zh-CN', 'language save');
+    saves[0].resolve({ isError: true });
+    await tick();
+    const failed = () => document.querySelector('.ws-toast')?.textContent.includes('Could not save');
+    check(document.documentElement.lang === 'en' && failed(), 'language rollback');
+    await show('/a', true);
+    const task = { id: 'TASK-1', title: 'Task', status: 'todo', links: [], updatedAt: '2026-12-29' };
+    const worker = { workerId: 'w', taskId: task.id, title: 'Run', provider: 'codex', status: 'completed', createdAt: task.updatedAt };
+    window.snapshot = { ...window.snapshot, tasks: [task], workers: [worker] };
+    window.bridge.ontoolresult({ structuredContent: window.snapshot });
+    await tick();
+    await click('.ws-dtab');
+    await click('.ws-task-row .ws-task-status');
+    check(document.querySelector('.ws-task-row.expanded') && !all('.ws-status-menu').length, 'read-only list status');
+    await click('.ws-seg button', 1);
+    const board = document.querySelector('.ws-board');
+    const item = board.querySelector('.ws-board-card');
+    check(!item.draggable && getComputedStyle(item).cursor !== 'pointer' && !item.querySelector('.ws-status-btn'), 'read-only board');
+    board.scrollLeft = 80;
+    check(board.scrollLeft > 0, 'horizontal board scroll');
+    await click('.ws-board-card .ws-task-status');
+    check(document.querySelector('.ws-dtab.active').textContent.includes(worker.title), 'card opens worker');
+    await click('.ws-dtab.active .ws-dtab-close');
+    await click('.ws-plus-wrap > button');
+    await click('.ws-popover-item', 2);
+    const fontTargets = [document.body, document.getElementById('root'), document.querySelector('.ws-pr-split > button')];
+    // Let Chrome resolve platform aliases (e.g. BlinkMacSystemFont) on both sides.
+    const reference = document.createElement('span');
+    document.body.append(reference);
+    const checkFonts = (stack, label) => {
+      reference.style.fontFamily = stack;
+      const expected = getComputedStyle(reference).fontFamily;
+      for (const el of fontTargets) {
+        const actual = getComputedStyle(el).fontFamily;
+        check(actual === expected, label + ' ' + el.tagName + ': ' + actual);
+      }
+    };
+    for (const theme of ['light', 'dark']) {
+      const root = document.documentElement;
+      root.dataset.theme = theme;
+      root.style.setProperty('--font-sans', '"Host Sans", serif');
+      checkFonts('"Host Sans", serif', theme + ' host font');
+      root.style.removeProperty('--font-sans');
+      checkFonts('-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+        theme + ' fallback font');
+    }
+    reference.remove();
+    await click('.ws-pr-split button');
+    check(window.mergeArgs.expectedRepo === 'org/one' && window.mergeArgs.prNumber === 7 &&
+      document.body.innerText.includes('merge queued'), 'merge error or repository missing');
+    await click('.ws-toolbar .ws-icon-btn');
+    check(!all('.ws-pr-row').length && document.body.innerText.includes('list offline'), 'stale list on error');
+    window.inboxMerges = [];
+    const card = { id: 'q_1', owner: 'orchestrator', status: 'pending', questions: [
+      { header: 'Review', question: 'Merge PR #7?', context: 'https://github.com/org/one/pull/7', options: ['Merge'] }
+    ] };
+    const bind = async (repo, pending = card) => {
+      window.snapshot = { ...window.snapshot, pendingQuestions: [pending],
+        state: { ...window.snapshot.state, githubProject: { enabled: true, owner: 'org', repo } } };
+      window.bridge.ontoolresult({ structuredContent: window.snapshot });
+      await tick();
+    };
+    await bind('one');
+    await click('.ws-dtab', 2);
+    check(document.body.innerText.includes('org/one #7'), 'approval target absent');
+    await bind('two');
+    await click('.ws-decision-confirm');
+    check(!window.inboxMerges.length && window.recordedAnswer?.questionSetId === 'q_1', 'cross-repo approval');
+    await bind('one');
+    await click('.ws-decision-confirm');
+    check(window.inboxMerges.length === 1 && window.inboxMerges[0].expectedRepo === 'org/one' &&
+      window.inboxMerges[0].prNumbers.join() === '7', 'approval identity lost');
+    const background = { ...card, id: 'q_2', prUrls: ['https://github.com/org/one/pull/7'], questions: [
+      { header: '审批', question: 'org/one#8 尚未审查，是否合并 PR #7？', context: '', options: ['合并', '暂缓'] }
+    ] };
+    window.snapshot = { ...window.snapshot, pendingQuestions: [background] };
+    window.bridge.ontoolresult({ structuredContent: window.snapshot });
+    await tick();
+    check(document.querySelector('.ws-decision-evidence')?.textContent.trim() === 'org/one #7', 'wrong approval preview');
+    await click('.ws-decision-confirm');
+    check(window.inboxMerges.length === 2 && window.inboxMerges[1].questionSetId === 'q_2' &&
+      window.inboxMerges[1].prNumbers.join() === '7' && window.inboxMerges[1].answers[0].answer === '合并',
+      'unreviewed background PR sent for merge');
+    const present = (id, ...questions) => bind('one', { ...card, id, questions });
+    const typeReply = async (reply, index = 0) => {
+      const input = all('.ws-decision-input')[index];
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, reply);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await tick();
+    };
+    for (const reply of ['可以合并吗', 'PR #7 是否合并']) {
+      await present('custom-' + reply, card.questions[0]);
+      await typeReply(reply);
+      await click('.ws-decision-confirm');
+      check(window.inboxMerges.length === 2 && window.recordedAnswer.answers[0].answer === reply,
+        'question treated as approval: ' + reply);
+    }
+    const choice = { header: '审批', question: '是否合并？', context: '', options: ['合并 org/one#7', '合并 org/one#8'] };
+    for (const multiSelect of [undefined, false]) {
+      await present('single-' + multiSelect, { ...choice, multiSelect });
+      await click('.ws-decision-option', 0);
+      await click('.ws-decision-option', 1);
+      await click('.ws-decision-confirm');
+      const last = window.inboxMerges.at(-1);
+      check(last.questionSetId === 'single-' + multiSelect && last.prNumbers.join() === '8' &&
+        last.answers[0].answer === choice.options[1], 'single choice accumulated selections');
+    }
+    await present('multi', { ...choice, multiSelect: true });
+    check(document.querySelector('.ws-decision-confirm').disabled, 'implicit multi-select approval');
+    for (const index of [0, 1, 1, 1]) await click('.ws-decision-option[role="checkbox"]', index);
+    await click('.ws-decision-confirm');
+    const multi = window.inboxMerges.at(-1);
+    check(window.inboxMerges.length === 5 && multi.questionSetId === 'multi' && multi.prNumbers.join() === '7,8' &&
+      multi.answers[0].answer.join() === choice.options.join(), 'wrong multi-select scope');
+    const stale = { ...card, id: 'stale', questions: [{ ...choice, options: ['合并 PR #7', '合并 org/one#7'] }] };
+    await bind('two', stale);
+    await click('.ws-decision-option', 0);
+    await bind('one', stale);
+    await click('.ws-decision-confirm');
+    check(window.inboxMerges.length === 5 && window.recordedAnswer.questionSetId === 'stale',
+      'unselected option supplied a repository after rebinding');
+    const first = { ...choice, question: '合并 org/one#7？', options: ['合并'] };
+    const veto = '暂缓合并 org/one#7';
+    const second = { ...choice, question: '还有其他要求？', options: ['继续'] };
+    for (const [id, reply] of [
+      ['custom-hold', veto], ['option-hold', null], ['global', '先暂缓合并'],
+      ['hold-zh', '暂缓合并所有 PR，等 PR #8 审完'], ['hold-en', 'Hold all PR merges until PR #8 is reviewed'],
+    ]) {
+      await present(id, first, reply ? second : { ...second, options: [veto] });
+      if (reply) await typeReply(reply, 1);
+      await click('.ws-decision-confirm');
+      check(window.inboxMerges.length === 5 && window.recordedAnswer.questionSetId === id &&
+        window.recordedAnswer.answers[1].answer === (reply || veto), 'missed veto ' + id);
+    }
+    await present('global-background', first, { ...second, context: '另有 PR #8 待审查' });
+    await typeReply('暂缓合并所有 PR', 1);
+    await click('.ws-decision-confirm');
+    check(window.inboxMerges.length === 5 && window.recordedAnswer.questionSetId === 'global-background',
+      'background PR narrowed a global veto');
+    await bind('one', { ...card, id: 'conflicting-link', prUrls: ['https://github.com/org/one/pull/7'],
+      questions: [{ ...first, question: '是否合并？', context: 'PR 8 已通过评审' }] });
+    await click('.ws-decision-confirm');
+    check(window.inboxMerges.length === 5 && window.recordedAnswer.questionSetId === 'conflicting-link',
+      'frozen link overrode a different PR in context');
+    await present('separate', first, { ...second, options: ['暂缓合并 org/one#8'] });
+    await click('.ws-decision-confirm');
+    check(window.inboxMerges.length === 5 && window.recordedAnswer.questionSetId === 'separate',
+      'hold on another PR did not veto the card');
+    for (const reply of ['否 (Recommended)', '否。', 'No.', '继续']) {
+      const id = 'confirm-' + reply;
+      await present(id, first, { ...second, question: '确认现在执行以上操作？', options: [reply, '是'] });
+      await click('.ws-decision-confirm');
+      check(window.inboxMerges.length === 5 && window.recordedAnswer.questionSetId === id &&
+        window.recordedAnswer.answers[1].answer === reply, 'mixed card or changed confirmation: ' + reply);
+    }
+    for (const [only, other] of [['仅合并 PR #7', '合并 org/one#8'], ['Merge only PR #7', 'Merge org/one#8']]) {
+      await present(only, { ...first, options: [only] }, { ...second, question: '合并 org/one#8？', options: [other] });
+      await click('.ws-decision-confirm');
+      check(window.inboxMerges.length === 5 && window.recordedAnswer.questionSetId === only,
+        'expanded exclusive answer: ' + only);
+    }
+    await present('all-approved', first, { ...first, question: '合并 org/one#8？' });
+    await click('.ws-decision-confirm');
+    const approved = window.inboxMerges.at(-1);
+    check(window.inboxMerges.length === 6 && approved.questionSetId === 'all-approved' &&
+      approved.expectedRepo === 'org/one' && approved.prNumbers.join() === '7,8', 'lost unanimous approval');
+    const recommended = '合并 PR #174 和 PR #175 (Recommended)';
+    await present('recommended', { ...first, question: '是否合并 org/one#174 和 org/one#175？', options: [recommended] });
+    await click('.ws-decision-confirm');
+    const batch = window.inboxMerges.at(-1);
+    check(window.inboxMerges.length === 7 && batch.questionSetId === 'recommended' &&
+      batch.prNumbers.join() === '174,175' && batch.answers[0].answer === recommended, 'lost recommended batch');
+    const wave = { ...first, options: ['执行本波次', '合并 org/one#7'],
+      mergeAction: { optionIndex: 0, repo: 'Org/ONE', prNumbers: [178, 179] } };
+    await present('wave', wave);
+    check(document.querySelector('.ws-decision-evidence')?.textContent.trim() === 'org/one #178, #179',
+      'structured approval preview');
+    await click('.ws-decision-confirm');
+    const merged = window.inboxMerges.at(-1);
+    check(window.inboxMerges.length === 8 && merged.questionSetId === 'wave' && !merged.taskId &&
+      merged.expectedRepo === 'org/one' && merged.prNumbers.join() === '178,179', 'structured wave without task');
+    const expectForwarded = async id => {
+      await click('.ws-decision-confirm');
+      check(window.inboxMerges.length === 8 && window.recordedAnswer.questionSetId === id, 'merged ' + id);
+    };
+    await present('other-option', wave);
+    await click('.ws-decision-option', 1);
+    await expectForwarded('other-option');
+    await present('typed-label', wave);
+    await typeReply('  ');
+    check(document.querySelector('.ws-decision-confirm').disabled, 'blank draft selected the default option');
+    await typeReply(wave.options[0]);
+    await expectForwarded('typed-label');
+    await present('mixed-wave', wave, first);
+    await expectForwarded('mixed-wave');
+    await present('rebound-wave', wave);
+    await bind('two', { ...card, id: 'rebound-wave', questions: [wave] });
+    await expectForwarded('rebound-wave');
+
+    for (const [action, answer, stale] of [
+      ['local_merge', '合并到 main', true], ['accept', '验收通过', true], ['accept', '验收通过', false],
+    ]) {
+      const git = action === 'local_merge';
+      const task = { id: 'TASK-1', title: 'Delivery', status: 'in_review', links: [], fields: {} };
+      const pending = { ...card, id: action + stale, taskId: task.id, prUrls: [],
+        questions: [{ header: 'Delivery', question: 'Ready?', context: '', options: [answer] }] };
+      const before = { ...window.snapshot, tasks: [task], pendingQuestions: [pending],
+        workers: [{ workerId: 'wrk_done', taskId: task.id, role: 'implementation', status: 'completed', branchName: 'ws/wrk_done' }],
+        capabilities: { hasGitRepo: git, hasGitWorktree: git, defaultBranch: git ? 'main' : null, hasGitHubRemote: false } };
+      const disk = structuredClone(before);
+      const calls = [];
+      window.delivery = (name, args) => {
+        // Ignore background polling outside the submission.
+        if (name !== 'app_get_snapshot' || (calls.length && calls.at(-1) !== name)) calls.push(name);
+        if (name === 'app_merge_and_verify') {
+          check(args.action === action && args.questionSetId === pending.id, 'wrong delivery target');
+          if (!stale) return { isError: true, content: [{ type: 'text', text: 'execution failed' }] };
+          disk.tasks[0].links.push({ pr_url: 'https://github.com/org/one/pull/7' });
+          return { isError: true, structuredContent: { ok: false, staleApproval: true, error: 'Review the linked pull request.' } };
+        }
+        if (name === 'app_answer_question') disk.pendingQuestions[0].status = 'answered';
+        return { structuredContent: disk };
+      };
+      window.bridge.ontoolresult({ structuredContent: before });
+      await tick();
+      await click('.ws-decision-confirm');
+      window.delivery = null;
+      const status = disk.pendingQuestions[0].status;
+      if (stale) {
+        check(status === 'pending' && disk.tasks[0].status === 'in_review' &&
+          calls.join() === 'app_merge_and_verify,app_get_snapshot', action + ' stale approval ' + status + ' ' + calls);
+        check(document.querySelector('.ws-toast')?.textContent.includes('pull request') &&
+          document.querySelector('.ws-decision-confirm:enabled'), action + ' missing notice or pending card');
+      } else {
+        check(status === 'answered' && calls.join() === 'app_merge_and_verify,app_answer_question,app_get_snapshot',
+          'ordinary failure lost answer');
+      }
+    }
+
+    await show('/a', true);
+    await settings();
+    window.snapshot.state = { ...window.snapshot.state, taskSource: 'github_project',
+      githubProject: { enabled: true, owner: 'org', repo: 'one', projectNumber: 1, lastError: 'offline' } };
+    window.bridge.ontoolresult({ structuredContent: { ...window.snapshot } });
+    await tick();
+    await click('.ws-inline-callout-actions button');
+    check(document.querySelector('.ws-toast')?.textContent.includes('GitHub sync failed'), 'sync failure shown as success');
+    await show('/a', true);
+    await click('fieldset .ws-select-trigger');
+    await click('.ws-select-item', 1);
+    const tier = 'fieldset .ws-select-trigger[title="Use Codex settings"]';
+    await click(tier);
+    await click('.ws-select-item', 1);
+    await click('.ws-roles-toggle');
+    await click('.ws-role-head .ws-select-trigger');
+    await click('.ws-select-item', 2);
+    await click(tier);
+    await click('.ws-select-item', 3);
+    await click('fieldset .primary');
+    check(saves[1].args.defaultProfile.serviceTier === 'fast' &&
+      saves[1].args.roleOverrides.research.serviceTier === 'flex', '默认档位与调研角色档位应独立保存');
+    await click('.ws-mode-select', 2);
+    await click('dialog .primary');
+    check(saves[1].args.defaultProfile.provider === 'codex' && saves[2].args.delegationMode === 'extreme' &&
+      saves.slice(1).every(s => s.args.workspaceRoot === '/a'), 'save targets');
+    await click('.ws-mode-select', 1);
+    check(document.querySelector('dialog'), 'pending confirmation');
+    await show('/b', true);
+    await settings();
+    check(!document.querySelector('dialog') && !document.querySelector('.ws-roles-body') &&
+      document.querySelector('fieldset .ws-select-trigger').title === 'droid', 'reset drafts');
+    await show('/a', true, 'balanced');
+    await settings();
+    saves[1].resolve({});
+    saves[2].resolve({ isError: true });
+    await tick();
+    check(!document.querySelector('.ws-toast') && all('.ws-mode-select')[1].matches('[aria-pressed=true]'),
+      'stale responses after A-B-A');
+    await click('fieldset .primary');
+    saves[3].resolve({isError:true});
+    await tick();
+    check(failed() && document.querySelector('fieldset .primary').matches(':enabled'), 'worker error');
+    await click('.ws-mode-select', 2);
+    await click('dialog .primary');
+    saves[4].resolve({isError:true});
+    await tick();
+    check(failed() && all('.ws-mode-select')[1].matches('[aria-pressed=true]'), 'mode rollback');
+    await click('.ws-select-trigger');
+    await click('.ws-select-item', 2);
+    window.snapshot.profiles.uiLanguage = 'zh-CN';
+    saves[5].resolve({});
+    await tick();
+    window.snapshot = undefined;
+    await click('.ws-card-head .ws-btn');
+    check(document.documentElement.lang === 'zh-CN', 'confirmed language on disconnect');
+    return 'PASS';
+  }
+  window.addEventListener('bridge-ready', () => run().catch(error => String(error)).then(result => document.body.textContent = result));
+`;
+
+const chrome = process.env.CHROME_BIN;
+if (chrome) it('checks read-only task views, light/dark focus and fonts, read-only settings, stale approvals, save errors and A-B-A rebinding in Chrome', async (t) => {
+  const { build } = await import('vite');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-settings-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
+  const entry = path.resolve(import.meta.dirname, 'settings-probe.tsx');
+  const output = await build({
+    configFile: false,
+    define: { 'process.env.NODE_ENV': '"production"' },
+    logLevel: 'error',
+    plugins: [{
+      name: 'settings-probe', enforce: 'pre',
+      resolveId: id => id === entry || id === '@modelcontextprotocol/ext-apps' ? id : null,
+      load: id => id === entry ? probe : id === '@modelcontextprotocol/ext-apps' ? bridge : null,
+    }],
+    build: { write: false, lib: { entry, formats: ['iife'], name: 'SettingsProbe' } },
+  });
+  assert.ok(Array.isArray(output));
+  fs.writeFileSync(path.join(tmp, 'probe.js'), output[0].output[0].code);
+  fs.copyFileSync(path.resolve(import.meta.dirname, '../ui/styles.css'), path.join(tmp, 'styles.css'));
+  const page = path.join(tmp, 'probe.html');
+  fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="styles.css">' +
+    '<div id="root"></div><script>window.onerror=m=>document.body.textContent=m;</script><script src="probe.js"></script>');
+  const html = execFileSync(chrome, [
+    '--headless=new', '--window-size=380,800', '--no-first-run', '--disable-background-networking', '--virtual-time-budget=8200',
+    '--user-data-dir=' + path.join(tmp, 'chrome'), '--dump-dom', pathToFileURL(page).href,
+  ], { encoding: 'utf8', timeout: 30000, stdio: 'pipe' });
+  assert.match(html.slice(0, 400), /<body>PASS<\/body>/);
+});

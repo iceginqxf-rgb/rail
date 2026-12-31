@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "workstream": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/server/index.js"],
+      "env": {
+        "WORKSTREAM_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

@@ -42,9 +42,13 @@ import type {
   WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../shared/types'
+import type { HostPluginStatus } from '../shared/host-plugins'
 import type { IssueReadTrigger } from '../shared/sync-policy'
 
 export interface RailApi {
+  listHostPlugins: () => Promise<HostPluginStatus[]>
+  probeHostPlugin: (id: HostPluginStatus['id']) => Promise<HostPluginStatus>
+  syncHostPlugin: (id: HostPluginStatus['id']) => Promise<HostPluginStatus>
   workstream: WorkstreamApi
   getSnapshot: () => Promise<RailSnapshot>
   refreshCurrentView: () => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
@@ -154,6 +158,9 @@ export interface RailApi {
 }
 
 const api: RailApi = {
+  listHostPlugins: () => ipcRenderer.invoke('rail:list-host-plugins'),
+  probeHostPlugin: (id) => ipcRenderer.invoke('rail:probe-host-plugin', id),
+  syncHostPlugin: (id) => ipcRenderer.invoke('rail:sync-host-plugin', id),
   workstream: {
     callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),
     getProjectBrief: (root, boardId) => ipcRenderer.invoke('rail:workstream-brief', root, boardId),

@@ -7,7 +7,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOST_REGISTRY, listRegisteredHosts } from '@rail/core/host-types'
 import { HostPluginManager } from '../src/main/host-plugins'
-import { buildGrokBotConnectorConfig, buildGrokBotSetupPrompt } from '../src/shared/host-plugins'
+import { buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, canSyncHostPlugin } from '../src/shared/host-plugins'
 
 const name = 'harness-workstream'
 const version = '0.1.0'
@@ -86,6 +86,11 @@ afterEach(() => {
 })
 
 describe('registry-driven probes', () => {
+  it('only offers a write action for hosts with a managed installation', () => {
+    const writable = listRegisteredHosts().filter(host => canSyncHostPlugin(host.id))
+    expect(writable.map(host => host.id)).toEqual(['antigravity', 'codex'])
+  })
+
   it('reports all missing installations in registry order without creating the home', async () => {
     expect(await manager.list()).toEqual(listRegisteredHosts().map(({ id, displayName, brand }) =>
       expect.objectContaining({ id, displayName, brand, installState: 'not_installed',

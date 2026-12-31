@@ -23,6 +23,11 @@ export interface HostPluginStatus {
   setup?: GrokBotSetup
 }
 
+// Claude Code manages its marketplace, and Grok Bot requires manual connector setup.
+export function canSyncHostPlugin(id: OrchestratorHost): boolean {
+  return id === 'antigravity' || id === 'codex'
+}
+
 // This module also runs in the renderer. Accept literal absolute paths only.
 function absoluteFile(path: string): string {
   if (typeof path !== 'string' || !/^(?:\/|[a-z]:[\\/]).+/i.test(path)

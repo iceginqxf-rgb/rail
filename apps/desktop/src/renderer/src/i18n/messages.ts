@@ -495,8 +495,54 @@ export const MESSAGES = {
   // Settings Modal
   'settings.title': { zh: '偏好设置', en: 'Settings' },
   'settings.closeTitle': { zh: '关闭设置', en: 'Close settings' },
+  'settings.tabHosts': { zh: '宿主插件', en: 'Host plugins' },
+  'settings.short.hosts': { zh: '插件', en: 'Plugins' },
+  'settings.short.dispatch': { zh: '派发', en: 'Workers' },
+  'settings.short.accounts': { zh: '账号', en: 'GitHub' },
+  'settings.short.repos': { zh: '仓库', en: 'Repos' },
+  'settings.short.appearance': { zh: '外观', en: 'Theme' },
+  'settings.hostTitle': { zh: 'Workstream 宿主插件', en: 'Workstream plugins' },
+  'settings.hostWorking': { zh: '处理中…', en: 'Working…' },
+  'settings.hostSync': { zh: '同步', en: 'Sync' },
+  'settings.hostReady': { zh: '{host} 插件已就绪', en: '{host} plugin ready' },
+  'settings.hostFailed': {
+    zh: '未能更新插件状态，显示的是上次结果。请重新检测。',
+    en: 'Could not update plugins. Refresh to get the latest status.'
+  },
+  'settings.hostVersions': {
+    zh: '本机 {installed} · 内置 {source} · 符号链接 {count}',
+    en: 'Local {installed} · Bundled {source} · Symlinks {count}'
+  },
+  'settings.hostState.synced': { zh: '已就绪', en: 'Ready' },
+  'settings.hostState.outdated': { zh: '待更新', en: 'Outdated' },
+  'settings.hostState.not_installed': { zh: '未安装', en: 'Not installed' },
+  'settings.hostState.broken': { zh: '异常', en: 'Needs attention' },
+  'settings.hostReason.ready': { zh: '文件完整', en: 'Files verified' },
+  'settings.hostReason.missing': { zh: '未找到本地插件。', en: 'Local plugin not found.' },
+  'settings.hostReason.version_mismatch': { zh: '插件版本不一致。', en: 'Plugin versions differ.' },
+  'settings.hostReason.wrong_target': { zh: '链接目标不符或目录已被占用。', en: 'Wrong link target or directory already in use.' },
+  'settings.hostReason.unsafe_link': { zh: '检测到不安全的路径，已停止操作。', en: 'Stopped because a path is unsafe.' },
+  'settings.hostReason.invalid_manifest': { zh: '缺少有效的插件清单。', en: 'Missing or invalid plugin manifest.' },
+  'settings.hostReason.invalid_installation': { zh: '安装记录无效。', en: 'Invalid installation record.' },
+  'settings.hostReason.missing_files': { zh: '插件文件缺失。', en: 'Missing plugin files.' },
+  'settings.hostReason.node_unavailable': { zh: '未找到可执行的 Node.js，请安装后重新检测。', en: 'Install Node.js and refresh to generate the connector.' },
+  'settings.hostReason.io_error': { zh: '读写失败，请检查目录权限。', en: 'Cannot access files. Check directory permissions.' },
+  'settings.claudeHint': { zh: 'Rail 只读检测。请在 Claude Code 中安装或更新。', en: 'Read-only check. Install or update in Claude Code.' },
+  'settings.grokHint': {
+    zh: '在 Grok Bot 的 Connect apps 中添加自定义连接器。配置只含本机启动参数，不含密钥。',
+    en: 'Add a custom connector in Grok Bot under Connect apps. The configuration contains local launch settings only, with no secrets.'
+  },
+  'settings.grokJson': { zh: '复制连接器 JSON', en: 'Copy connector JSON' },
+  'settings.grokPrompt': { zh: '复制配置提示词', en: 'Copy setup prompt' },
+  'settings.copyFailed': { zh: '未能写入剪贴板，请重试', en: 'Clipboard unavailable. Try again.' },
+  'settings.workerCount': { zh: 'Worker CLI · {count} 可用', en: 'Worker CLIs · {count} ready' },
+  'settings.workerInstall': { zh: '安装选项', en: 'Install options' },
+  'settings.workerFailed': { zh: 'Worker CLI 操作失败，请重试', en: 'Worker CLI action failed. Try again.' },
+  'settings.accountCount': { zh: 'GitHub · {count} 个账号与配额', en: 'GitHub · {count} accounts & quota' },
+  'settings.usageEmpty': { zh: '暂无用量，请检查账号是否启用。', en: 'No usage data. Check for enabled accounts.' },
+  'settings.usageUnknown': { zh: '暂时无法获取配额', en: 'Quota unavailable' },
   'settings.tabAppearance': { zh: '外观与同步', en: 'Appearance & Sync' },
-  'settings.tabAccounts': { zh: 'GitHub 账号', en: 'GitHub Accounts' },
+  'settings.tabAccounts': { zh: 'GitHub 账号与配额', en: 'GitHub & quota' },
   'settings.tabRepos': { zh: '默认仓库', en: 'Default Repos' },
   'settings.appearanceTitle': { zh: '外观与同步', en: 'Appearance & Sync' },
   'settings.appearanceDesc': {
@@ -928,11 +974,11 @@ export const MESSAGES = {
   },
 
   // Settings Dispatch Tab
-  'settings.tabDispatch': { zh: 'Agent 派发', en: 'Agent Dispatch' },
+  'settings.tabDispatch': { zh: 'Worker CLI 与派发', en: 'Worker CLIs' },
   'settings.reposLocalLabel': { zh: '本地克隆目录', en: 'Local clone' },
   'settings.reposLocalUnbound': { zh: '未绑定', en: 'Not bound' },
   'settings.reposBindBtn': { zh: '绑定目录', en: 'Bind' },
-  'settings.dispatchTitle': { zh: 'Agent TUI 派发与隔离 Worktree', en: 'Agent TUI Dispatch & Worktrees' },
+  'settings.dispatchTitle': { zh: 'Worker CLI 与隔离工作区', en: 'Worker CLIs & Worktrees' },
   'settings.dispatchDesc': {
     zh: '配置默认 Agent CLI、终端应用，以及清理 ~/.rail/worktrees 隔离工作区。',
     en: 'Configure default agent CLI, terminal app, and manage isolated ~/.rail/worktrees.'

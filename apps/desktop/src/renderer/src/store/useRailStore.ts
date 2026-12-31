@@ -9,6 +9,7 @@ import type {
   IssueFilterCondition,
   SortDirection
 } from '../../../shared/issue-filters'
+import { canSyncHostPlugin, type HostPluginStatus } from '../../../shared/host-plugins'
 import type { IssueReadTrigger } from '../../../shared/sync-policy'
 import type {
   BatchCleanupWorktreesResult,
@@ -294,6 +295,11 @@ interface RailState {
   toastMessage: string | null
   toastTone: ToastTone
   dispatchModalIssue: RailIssue | null
+  hostPlugins: HostPluginStatus[]
+  hostPluginBusy: 'list' | HostPluginStatus['id'] | null
+  hostPluginFailed: boolean
+  loadHostPlugins: () => Promise<void>
+  syncHostPlugin: (id: HostPluginStatus['id']) => Promise<void>
   dispatchEnv: DispatchEnvironment | null
   worktreeStatusByKey: Record<string, WorktreeRuntimeStatus>
 
@@ -534,6 +540,9 @@ export const useRailStore = create<RailState>((set, get) => ({
   toastMessage: null,
   toastTone: 'done',
   dispatchModalIssue: null,
+  hostPlugins: [],
+  hostPluginBusy: null,
+  hostPluginFailed: false,
   dispatchEnv: null,
   worktreeStatusByKey: {},
 
@@ -1140,6 +1149,40 @@ export const useRailStore = create<RailState>((set, get) => ({
   setCreateProjectOpen: (createProjectOpen) => set({ createProjectOpen }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+
+  loadHostPlugins: async () => {
+    if (get().hostPluginBusy) return
+    set({ hostPluginBusy: 'list', hostPluginFailed: false })
+    try {
+      set({ hostPlugins: await window.rail.listHostPlugins() })
+    } catch {
+      set({ hostPluginFailed: true })
+    } finally {
+      set({ hostPluginBusy: null })
+    }
+  },
+
+  syncHostPlugin: async (id) => {
+    if (get().hostPluginBusy) return
+    set({ hostPluginBusy: id, hostPluginFailed: false })
+    try {
+      const status = canSyncHostPlugin(id)
+        ? await window.rail.syncHostPlugin(id)
+        : await window.rail.probeHostPlugin(id)
+      set((state) => ({
+        hostPlugins: state.hostPlugins.map((host) => host.id === id ? status : host)
+      }))
+      if (status.installState === 'synced') {
+        get().showToast(translate(resolveLanguage(get().language), 'settings.hostReady', {
+          host: status.displayName
+        }))
+      }
+    } catch {
+      set({ hostPluginFailed: true })
+    } finally {
+      set({ hostPluginBusy: null })
+    }
+  },
 
   loadDispatchEnv: async (forceRefresh) => {
     const env = await window.rail.getDispatchEnvironment(forceRefresh)

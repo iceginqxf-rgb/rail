@@ -3,9 +3,9 @@ import type { AccountApiUsage } from '../../../shared/types'
 import { formatRecoveryTime, useI18n } from '../i18n'
 
 /** How much of GitHub's shared hourly quota is gone, and how much of that Rail spent itself. */
-export function ApiUsageSection(): React.ReactElement | null {
+export function ApiUsageSection(): React.ReactElement {
   const { t, resolvedLanguage } = useI18n()
-  const [usage, setUsage] = useState<AccountApiUsage[]>([])
+  const [usage, setUsage] = useState<AccountApiUsage[] | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -15,22 +15,19 @@ export function ApiUsageSection(): React.ReactElement | null {
         if (!cancelled) setUsage(rows)
       })
       .catch(() => {
-        // Usage is informational; without it the section stays hidden.
+        if (!cancelled) setUsage([])
       })
     return () => {
       cancelled = true
     }
   }, [])
 
-  const rows = usage.filter((u) => u.quota !== null || u.railRequests > 0)
-  if (rows.length === 0) return null
-
   const num = (value: number): string => value.toLocaleString(resolvedLanguage)
   const percent = (part: number, whole: number): string =>
     `${Math.min(100, (part / Math.max(1, whole)) * 100)}%`
 
   return (
-    <section className="pt-4 mt-4 border-t border-[var(--border-subtle)]">
+    <section className="pb-4">
       <h3 className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">
         {t('settings.usageTitle')}
       </h3>
@@ -39,10 +36,16 @@ export function ApiUsageSection(): React.ReactElement | null {
       </p>
 
       <div className="mt-3 space-y-3.5">
-        {rows.map(({ login, quota, railPoints, bySource }) => (
+        {!usage?.length && (
+          <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+            {t(usage ? 'settings.usageEmpty' : 'settings.hostWorking')}
+          </p>
+        )}
+        {usage?.map(({ login, quota, railPoints, bySource }) => (
           <div key={login} className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-3 text-[length:var(--fs-xs)]">
               <span className="truncate font-medium text-[var(--text-secondary)]">{login}</span>
+              {!quota && <span>{t('settings.usageUnknown')}</span>}
               {quota && (
                 <span className="shrink-0 tabular-nums text-[var(--text-muted)]">
                   <span className="font-medium text-[var(--text-primary)]">{num(quota.used)}</span>

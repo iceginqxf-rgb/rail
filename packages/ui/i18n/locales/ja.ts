@@ -32,6 +32,7 @@ export const ja: Messages = {
   'app.initFailed': 'Workstream の初期化に失敗しました。',
   'app.settingsSaved': '設定を保存しました',
   'app.workerStopped': 'ワーカーを停止しました',
+  'app.answerSaved': '回答を保存しました',
   'app.decisionSent': '決定を送信しました',
   'app.decisionsSent': '{{count}} 件の決定を送信しました',
   'app.queuedReady': 'キュー済み · {{count}} 件の送信待ち',

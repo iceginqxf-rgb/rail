@@ -126,7 +126,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   const connectInitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hostRawLocale, setHostRawLocale] = useState<string>(
-    typeof navigator !== 'undefined' ? (navigator.language || 'en') : 'en'
+    (bridge.hostOwnsDocumentLanguage && bridge.theme.read().locale) ||
+    (typeof navigator !== 'undefined' && navigator.language) || 'en'
   );
   const [uiLanguageOverride, setUiLanguageOverride] = useState<UiLanguagePreference | null>(null);
   const [delegationModeOverride, setDelegationModeOverride] = useState<DelegationMode | null>(null);
@@ -146,6 +147,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   const reportingRef = useRef(new Set<string>());
   const [connecting, setConnecting] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [connectionFailed, setConnectionFailed] = useState(false);
+  const [connectAttempt, setConnectAttempt] = useState(0);
 
   const savedUiLanguage: UiLanguagePreference = snapshot.profiles.uiLanguage ?? 'auto';
   const effectivePreference: UiLanguagePreference = uiLanguageOverride ?? savedUiLanguage;
@@ -162,8 +165,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   );
 
   useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
+    if (!bridge.hostOwnsDocumentLanguage) document.documentElement.lang = locale;
+  }, [bridge, locale]);
 
   const markHydrated = useCallback(() => {
     hydratedRef.current = true;
@@ -392,10 +395,12 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
 
     let disposed = false;
     let timer: ReturnType<typeof setInterval> | null = null;
+    setConnectionFailed(false);
     bridge.connect()
       .then(() => {
         if (disposed) return;
         applyTheme(bridge.theme.read());
+        if (bridge.pushesSnapshots) return;
         // Delay the first refresh so the open_workstream tool result
         // (delivered via onToolResult) can bind the workspace first; a
         // premature app_get_snapshot could otherwise clobber it.
@@ -406,8 +411,9 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
         timer = setInterval(() => void refreshSnapshot(), 3000);
       })
       .catch(() => {
-        // Standalone preview mode — never stall on the loading state.
-        if (!disposed) markHydrated();
+        if (disposed) return;
+        if (bridge.pushesSnapshots) setConnectionFailed(true);
+        else markHydrated(); // Standalone preview without an MCP host.
       });
 
     return () => {
@@ -419,7 +425,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
       if (connectInitTimerRef.current) clearTimeout(connectInitTimerRef.current);
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
-  }, [bridge, refreshSnapshot, applySnapshot, markHydrated, advanceBinding, isPicker, resetBindingUi]);
+  }, [bridge, connectAttempt, refreshSnapshot, applySnapshot, markHydrated, advanceBinding, isPicker, resetBindingUi]);
 
   // Once the owning project's workspaceRoot arrives (via /workstream ->
   // open_workstream -> snapshot), clear the connecting spinner.
@@ -566,7 +572,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   const flushBufferedAnswers = useCallback(async () => {
     const scope = inboxRef.current;
     const items = bufferedAnswers;
-    if (scope.sending || !items.length || scope.key !== inboxKey(snapshot.state)) return;
+    if (!bridge.canSendToOrchestrator || scope.sending || !items.length || scope.key !== inboxKey(snapshot.state)) return;
     scope.sending = true;
     scope.refused = false;
     const answers = items.filter(item => typeof item !== 'string');
@@ -672,11 +678,16 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
         } catch {
           // The next snapshot shows the card again if nothing was persisted.
         }
-        await tellOrchestrator(
-          `[Workstream] ${accept ? 'Auto-accept' : 'Auto-merge'} failed for ${prs}: ${failure}. Please inspect and resolve.`,
-          t(accept ? 'app.acceptFailedFallback' : 'app.mergeFailedFallback')
-        );
-      } else if (res?.needsPluginReload) {
+        if (scope !== inboxRef.current) return;
+        if (bridge.canSendToOrchestrator) {
+          await tellOrchestrator(
+            `[Workstream] ${accept ? 'Auto-accept' : 'Auto-merge'} failed for ${prs}: ${failure}. Please inspect and resolve.`,
+            t(accept ? 'app.acceptFailedFallback' : 'app.mergeFailedFallback')
+          );
+        } else {
+          flashNotice(failure);
+        }
+      } else if (res?.needsPluginReload && bridge.canSendToOrchestrator) {
         const commit = res.headCommit ? ` (${res.headCommit})` : '';
         await tellOrchestrator(
           `[Workstream] ${accept ? 'Accepted' : 'Merged & verified'} ${prs}${commit}. Please reload plugin (RefreshMcpServers).`,
@@ -686,7 +697,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
         flashNotice(accept ? t('app.accepted', { taskId: prs }) : t('app.mergeVerified', { prs }));
       }
       if (scope !== inboxRef.current) return;
-      if (recorded && rest.length > 0) {
+      if (recorded && rest.length > 0 && bridge.canSendToOrchestrator) {
         setBufferedAnswers(prev => [...prev, { ...reply, answers: rest }]);
       }
       await refreshSnapshot();
@@ -722,6 +733,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
       if (scope !== inboxRef.current) return;
       if (result.isError) {
         flashNotice(result.text || 'Answer rejected');
+      } else if (!bridge.canSendToOrchestrator) {
+        flashNotice(t('app.answerSaved'));
       } else {
         setBufferedAnswers(prev => [...prev, reply]);
         flashNotice(t('app.queuedReady', { count: bufferedAnswers.length + 1 }));
@@ -1060,7 +1073,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
 
   return (
     <I18nProvider rawLocale={effectiveRawLocale}>
-    <div className="ws-shell" data-wave={showWave ? 'on' : undefined}>
+    <div className="ws-shell" lang={locale} data-wave={showWave ? 'on' : undefined}>
       {isPicker && picker && (
         <form className="ws-picker" onSubmit={event => {
           event.preventDefault();
@@ -1149,7 +1162,14 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
       )}
 
       <main key={isPicker ? binding + activeTab.id : activeTab.id} className="ws-content">
-        {!hydrated && activeTab.kind !== 'agent_session' ? (
+        {connectionFailed ? (
+          <div className="ws-card ws-gate-center" role="alert">
+            <div className="ws-card-title">{t('app.bindProjectFailed')}</div>
+            <button type="button" className="ws-btn primary" onClick={() => setConnectAttempt(n => n + 1)}>
+              {t('settings.retry')}
+            </button>
+          </div>
+        ) : !hydrated && activeTab.kind !== 'agent_session' ? (
           <div className="ws-empty">{t('app.loading')}</div>
         ) : showProjectGate ? (
           <div className="ws-pane-pad">

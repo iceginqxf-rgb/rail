@@ -32,6 +32,7 @@ export const zhTW: Messages = {
   'app.initFailed': '初始化 Workstream 失敗。',
   'app.settingsSaved': '設定已儲存',
   'app.workerStopped': 'Worker 已停止',
+  'app.answerSaved': '回答已儲存',
   'app.decisionSent': '決定已傳送',
   'app.decisionsSent': '已傳送 {{count}} 個決定',
   'app.queuedReady': '已排隊 · {{count}} 個待傳送',

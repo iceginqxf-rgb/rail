@@ -690,3 +690,42 @@ export interface ActiveSyncContext {
   activeNav: SyncNavMode
   projectId: string | null
 }
+
+export interface LocalWorkstreamProject {
+  workspaceRoot: string
+  name: string
+  addedAt: string
+  lastOpenedAt: string
+}
+
+export type WorkstreamProject =
+  | (LocalWorkstreamProject & { source: 'local' })
+  | { workspaceRoot: string; name: string; source: 'github' }
+
+export type GlobalInboxItem = { workspaceRoot: string; projectName: string } & (
+  | ({ kind: 'question' } & import('@rail/core/types').PendingQuestionSet)
+  | ({ kind: 'attention' } & import('@rail/core/types').AttentionItem)
+)
+
+export interface GlobalInbox {
+  totalPending: number
+  items: GlobalInboxItem[]
+}
+
+export interface WorkstreamUpdate {
+  workspaceRoot: string
+  scope: 'project' | 'global_inbox'
+  changedAt: string
+}
+
+export interface WorkstreamApi {
+  callTool(root: string, name: string, args: Record<string, unknown>): Promise<import('@rail/ui/bridge/types').UiToolResult>
+  getProjectBrief(root: string): Promise<import('@rail/core/brief').WorkstreamBrief>
+  getGlobalInbox(): Promise<GlobalInbox>
+  listLocalProjects(): Promise<WorkstreamProject[]>
+  addLocalProject(root: string, name?: string): Promise<WorkstreamProject & { source: 'local' }>
+  removeLocalProject(root: string): Promise<void>
+  watchProject(root: string | null): Promise<void>
+  openLocalPath(root: string, path: string): Promise<boolean>
+  onUpdated(callback: (event: WorkstreamUpdate) => void): () => void
+}

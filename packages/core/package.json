@@ -12,6 +12,7 @@
     "./task-status": "./dist/task-status.js",
     "./types": "./dist/types.js",
     "./storage": "./dist/storage.js",
+    "./app-tools": "./dist/app-tools.js",
     "./brief": "./dist/brief.js",
     "./task-label": "./dist/task-label.js",
     "./service-tier": "./dist/service-tier.js",

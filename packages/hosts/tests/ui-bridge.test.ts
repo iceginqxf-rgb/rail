@@ -209,6 +209,7 @@ if (chrome) it('drives the real sidebar through an injected page without loading
   const probe = `
     import { createRoot } from 'react-dom/client';
     import { App } from '../../ui/App';
+    import { ElectronIpcBridge } from '../../../apps/desktop/src/renderer/src/bridge/electron-ipc-bridge';
     const snapshot = { ...${JSON.stringify(snap)}, host: 'grok-bot' };
     const page = (${mockPage.toString()})(snapshot);
     const { bridge, messages, polls, writes, copies, themes, results, acks, deliveries } = page;
@@ -269,7 +270,99 @@ if (chrome) it('drives the real sidebar through an injected page without loading
       root.render(null);
       await tick();
     }
+    async function checkSnapshotRetry() {
+      const app = (${mockPage.toString()})(snapshot);
+      let attempts = 0;
+      const host = {
+        ...app.bridge, workspaceMode: 'host-bound', pushesSnapshots: true, canSendToOrchestrator: false,
+        async connect() {
+          if (++attempts === 1) throw Error('Snapshot unavailable');
+          for (const listener of app.results) listener({ structuredContent: structuredClone(snapshot) });
+        }
+      };
+      root.render(<App bridge={host} />);
+      await tick(150);
+      check(document.querySelector('main [role="alert"] button'), '首个快照失败后未提供重试');
+      await click('main [role="alert"] button');
+      check(attempts === 2 && !app.polls.length && !document.querySelector('main [role="alert"]'),
+        '未重新建立推送连接');
+      await click('.ws-dtab', 1);
+      check(document.querySelector('.ws-agent-row'), '重试后未显示项目快照');
+      root.render(null);
+      await tick();
+      check(!app.results.size && !app.themes.size, '重试后残留订阅');
+    }
+    async function checkElectron() {
+      const project = structuredClone(snapshot);
+      delete project.pickerState;
+      const html = document.documentElement;
+      html.lang = 'en';
+      Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
+      const listeners = new Set(), saved = [], watches = [];
+      let malformed = false;
+      window.rail = { workstream: {
+        async watchProject(path) { watches.push(path); },
+        onUpdated(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        async callTool(path, name, args) {
+          check(path === '/demo', '桌面项目路径错误');
+          if (name === 'app_get_snapshot') {
+            const data = structuredClone(project);
+            if (malformed) delete data.profiles;
+            return { structuredContent: data };
+          }
+          if (name === 'app_answer_question') {
+            saved.push(args);
+            project.pendingQuestions = [];
+            return {};
+          }
+          throw Error(name);
+        }
+      } };
+      const desktop = new ElectronIpcBridge('/demo');
+      let sends = 0;
+      desktop.sendToOrchestrator = async () => { sends++; return false; };
+      root.render(<App bridge={desktop} />);
+      await tick(150);
+      await click('.ws-dtab', 2);
+      await click('.ws-decision-confirm');
+      check(saved.length === 1 && saved[0].questionSetId === 'q1' && saved[0].answers[0].answer === 'Small',
+        '桌面回答未保存');
+      check(!sends && !document.querySelector('.ws-inbox-batch-bar'), '桌面回答进入了聊天转发队列');
+      check(document.querySelector('.ws-toast')?.innerText === 'Answer saved', '桌面回答未提示保存成功');
+      const panelLanguage = () => document.querySelector('.ws-shell')?.lang;
+      check(html.lang === 'en' && panelLanguage() === 'en', '面板覆盖了桌面语言');
+      html.lang = 'fr';
+      await tick();
+      check(panelLanguage() === 'fr', '面板没有跟随桌面语言更新');
+      project.profiles.uiLanguage = 'zh-CN';
+      for (const update of listeners) update({ scope: 'project', workspaceRoot: '/demo' });
+      await tick();
+      check(html.lang === 'fr' && panelLanguage() === 'zh-CN', '面板偏好写回了桌面文档');
+      root.render(null);
+      await tick();
+
+      malformed = true;
+      root.render(<App bridge={desktop} />);
+      await tick(150);
+      check(!listeners.size && watches.at(-1) === null, '快照缺少 profiles 时未清理订阅');
+      check(document.querySelector('main [role="alert"] button'), '快照缺少 profiles 时没有重试入口');
+      malformed = false;
+      await click('main [role="alert"] button');
+      await click('.ws-dtab', 1);
+      check(document.querySelector('.ws-agent-row') && listeners.size === 1, '桌面快照重试没有恢复项目');
+      root.render(null);
+      await tick();
+      check(!listeners.size, '桌面重试后残留订阅');
+      delete navigator.language;
+      delete window.rail;
+      html.lang = 'en';
+    }
     async function run() {
+      await checkElectron();
+      await checkSnapshotRetry();
       await checkBrief();
       root.render(<App bridge={bridge} />);
       await tick(350);

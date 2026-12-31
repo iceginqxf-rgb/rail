@@ -32,6 +32,7 @@ export const zhCN: Messages = {
   'app.initFailed': '初始化 Workstream 失败。',
   'app.settingsSaved': '设置已保存',
   'app.workerStopped': 'Worker 已停止',
+  'app.answerSaved': '回答已保存',
   'app.decisionSent': '决定已发送',
   'app.decisionsSent': '已发送 {{count}} 个决定',
   'app.queuedReady': '已排队 · {{count}} 个待发送',

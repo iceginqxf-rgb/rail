@@ -1,0 +1,255 @@
+import { lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import { createProjectTools } from '@rail/core/app-tools'
+import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
+import { DATA_DIR } from '@rail/core/data-dir'
+import { INBOX_FILES, isDisallowedWorkspaceRoot, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
+import type { UiToolResult } from '@rail/ui/bridge/types'
+import type { GlobalInbox, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
+import type { RailDatabase } from './db'
+
+function projectRoot(path: string): string {
+  if (typeof path !== 'string' || !isAbsolute(path) || isDisallowedWorkspaceRoot(path)) {
+    throw new Error('Invalid workspace root')
+  }
+  const root = realpathSync.native(path)
+  const data = lstatSync(join(root, DATA_DIR), { throwIfNoEntry: false })
+  if (!statSync(root).isDirectory() || (data && !data.isDirectory())) {
+    throw new Error('Invalid Workstream directory')
+  }
+  return root
+}
+
+function localFile(root: string, path: string): string {
+  const file = realpathSync.native(resolve(root, path))
+  if (!file.startsWith(root + sep) || !statSync(file).isFile()) throw new Error('Invalid project file')
+  return file
+}
+
+interface Subscription {
+  close(): void
+  checkInitialized?(): void
+}
+
+export class WorkstreamWatcher {
+  private inbox = new Map<string, Subscription>()
+  private active?: Subscription
+
+  constructor(private readonly emit: (event: WorkstreamUpdate) => void, private readonly delay = 150) {}
+
+  private subscribe(workspaceRoot: string, scope: WorkstreamUpdate['scope']): Subscription | undefined {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let watcher: FSWatcher | undefined
+    const close = () => {
+      clearTimeout(timer)
+      watcher?.close()
+      watcher = undefined
+    }
+    const notify = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        this.emit({ workspaceRoot, scope, changedAt: new Date().toISOString() })
+      }, this.delay)
+    }
+    const replace = (next: FSWatcher) => {
+      watcher?.close()
+      watcher = next
+      next.on('error', () => {
+        if (watcher !== next) return
+        close()
+        if (scope === 'global_inbox') this.inbox.delete(workspaceRoot)
+      })
+    }
+    try {
+      const root = projectRoot(workspaceRoot)
+      const dir = join(root, DATA_DIR)
+      const attach = () => {
+        if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false
+        const data = watch(dir, { recursive: scope === 'project', persistent: false }, (_, file) => {
+          if (watcher !== data) return
+          if (file && scope === 'global_inbox' && !INBOX_FILES.includes(file)) return
+          if (file && /^(worktrees|locks)(\/|$)/.test(file)) return
+          notify()
+        })
+        replace(data)
+        return true
+      }
+      if (attach()) return { close }
+
+      const checkInitialized = () => {
+        try {
+          // Initial writes can precede the first directory event. Refresh on attach.
+          if (watcher === parent && attach()) notify()
+        } catch {
+          // Keep the parent watch if the directory vanished during initialization.
+        }
+      }
+      const parent = watch(root, { persistent: false }, (_, file) => {
+        if (!file || file === DATA_DIR) checkInitialized()
+      })
+      replace(parent)
+      // One deferred check covers creation while the OS is starting the root watch.
+      timer = setTimeout(checkInitialized, this.delay)
+      return { close, checkInitialized }
+    } catch {
+      close()
+      return undefined
+    }
+  }
+
+  watchProject(root: string | null): void {
+    this.active?.close()
+    this.active = root ? this.subscribe(root, 'project') : undefined
+  }
+
+  watchInbox(roots: string[]): void {
+    const wanted = new Set(roots)
+    for (const [root, subscription] of this.inbox) {
+      if (wanted.has(root)) continue
+      subscription.close()
+      this.inbox.delete(root)
+    }
+    for (const root of wanted) {
+      if (this.inbox.has(root)) continue
+      const subscription = this.subscribe(root, 'global_inbox')
+      if (subscription) this.inbox.set(root, subscription)
+    }
+  }
+
+  projectInitialized(root: string): void {
+    this.inbox.get(root)?.checkInitialized?.()
+    this.active?.checkInitialized?.()
+  }
+
+  dispose(): void {
+    this.watchProject(null)
+    this.watchInbox([])
+  }
+}
+
+export class WorkstreamBridge {
+  private readonly tools = new Map<string, ReturnType<typeof createProjectTools>>()
+  private readonly watcher: WorkstreamWatcher
+  private active: string | null = null
+
+  constructor(private readonly db: RailDatabase, emit: (event: WorkstreamUpdate) => void) {
+    this.watcher = new WorkstreamWatcher(emit)
+    this.refreshProjects()
+  }
+
+  listLocalProjects(): WorkstreamProject[] {
+    const projects = new Map<string, WorkstreamProject>()
+    const add = (project: WorkstreamProject) => {
+      try {
+        const workspaceRoot = projectRoot(project.workspaceRoot)
+        if (!projects.has(workspaceRoot)) projects.set(workspaceRoot, { ...project, workspaceRoot })
+      } catch {
+        // A disconnected volume or invalid binding must not hide other projects.
+      }
+    }
+    for (const project of this.db.listLocalWorkstreamProjects()) add({ ...project, source: 'local' })
+    for (const [name, workspaceRoot] of Object.entries(this.db.listRepoLocalPaths())) {
+      add({ workspaceRoot, name, source: 'github' })
+    }
+    return [...projects.values()]
+  }
+
+  private registered(path: string): WorkstreamProject {
+    const root = projectRoot(path)
+    const project = this.listLocalProjects().find(p => p.workspaceRoot === root)
+    if (!project) throw new Error('Unregistered workspace')
+    return project
+  }
+
+  refreshProjects(): void {
+    const roots = this.listLocalProjects().map(p => p.workspaceRoot)
+    if (this.active && !roots.includes(this.active)) this.watchProject(null)
+    for (const root of this.tools.keys()) if (!roots.includes(root)) this.tools.delete(root)
+    this.watcher.watchInbox(roots)
+  }
+
+  addLocalProject(path: string, name?: string): WorkstreamProject & { source: 'local' } {
+    const root = projectRoot(path)
+    const project = this.db.upsertLocalWorkstreamProject(root, name?.trim() || basename(root))
+    this.refreshProjects()
+    return { ...project, source: 'local' }
+  }
+
+  removeLocalProject(root: string): void {
+    this.db.removeLocalWorkstreamProject(root)
+    this.refreshProjects()
+  }
+
+  getGlobalInbox(): GlobalInbox {
+    const items: GlobalInbox['items'] = []
+    for (const { workspaceRoot, name: projectName } of this.listLocalProjects()) {
+      try {
+        const inbox = readLocalInbox(workspaceRoot)
+        for (const q of inbox.pendingQuestions) items.push({ ...q, workspaceRoot, projectName, kind: 'question' })
+        for (const a of inbox.attentionItems) items.push({ ...a, workspaceRoot, projectName, kind: 'attention' })
+      } catch {
+        // The directory may disappear between discovery and reading.
+      }
+    }
+    items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    return { totalPending: items.length, items }
+  }
+
+  private openStore(workspaceRoot: string): WorkstreamStore {
+    return new WorkstreamStore({ workspaceRoot, createIfMissing: false, followProjectHost: true })
+  }
+
+  getProjectBrief(path: string): WorkstreamBrief {
+    let workspaceRoot: string
+    try {
+      workspaceRoot = this.registered(path).workspaceRoot
+    } catch {
+      return buildWorkstreamBrief(undefined, false, typeof path === 'string' ? path : '')
+    }
+    const store = this.openStore(workspaceRoot)
+    return buildWorkstreamBrief(store, this.tools.get(workspaceRoot)?.isSyncing())
+  }
+
+  resolveLocalPath(path: string, file: string): string {
+    return localFile(this.registered(path).workspaceRoot, file)
+  }
+
+  async callTool(path: string, name: string, args: Record<string, unknown>): Promise<UiToolResult> {
+    try {
+      const root = this.registered(path).workspaceRoot
+      if (args.workspaceRoot !== undefined && args.workspaceRoot !== root) throw new Error('Workspace mismatch')
+      if (name === 'app_read_file') {
+        const input = args.path ?? args.relativePath
+        if (typeof input !== 'string') throw new Error('Expected a shared file path')
+        const shared = join(root, DATA_DIR, 'shared')
+        const file = localFile(shared, input)
+        if (statSync(file).size > 1024 * 1024) throw new Error('Shared file exceeds 1 MiB')
+        const content = readFileSync(file, 'utf8')
+        return { text: content, structuredContent: { path: file, content } }
+      }
+      let tools = this.tools.get(root)
+      if (!tools) {
+        tools = createProjectTools(this.openStore(root))
+        this.tools.set(root, tools)
+      }
+      const result = await tools.callTool(name, args)
+      if (name === 'app_init_workstream' && !result.isError) this.watcher.projectInitialized(root)
+      return { structuredContent: result.structuredContent, text: result.content[0]?.text, isError: result.isError }
+    } catch (error) {
+      return { isError: true, text: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  watchProject(path: string | null): void {
+    const project = path === null ? null : this.registered(path)
+    if (project?.source === 'local') this.db.upsertLocalWorkstreamProject(project.workspaceRoot, project.name)
+    this.active = project?.workspaceRoot ?? null
+    this.watcher.watchProject(this.active)
+  }
+
+  dispose(): void {
+    this.active = null
+    this.watcher.dispose()
+    this.tools.clear()
+  }
+}

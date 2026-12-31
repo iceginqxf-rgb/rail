@@ -32,6 +32,7 @@ export const ko: Messages = {
   'app.initFailed': 'Workstream 초기화에 실패했습니다.',
   'app.settingsSaved': '설정이 저장되었습니다',
   'app.workerStopped': '워커가 중지되었습니다',
+  'app.answerSaved': '답변을 저장했습니다',
   'app.decisionSent': '결정이 전송되었습니다',
   'app.decisionsSent': '{{count}}개의 결정을 전송했습니다',
   'app.queuedReady': '대기열에 추가됨 · {{count}}개 전송 대기',

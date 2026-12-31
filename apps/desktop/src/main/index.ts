@@ -26,6 +26,7 @@ import type {
   WorktreeLockInput
 } from '../shared/types'
 import type { IssueReadTrigger } from '../shared/sync-policy'
+import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
 import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
@@ -47,6 +48,7 @@ import {
 
 let mainWindow: BrowserWindow | null = null
 let db: RailDatabase
+let workstream: WorkstreamBridge
 let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
 
@@ -127,6 +129,7 @@ function createWindow(): void {
 
   win.on('closed', () => {
     if (mainWindow === win) {
+      workstream.watchProject(null)
       mainWindow = null
     }
     if (dockManager === currentDockManager) {
@@ -136,6 +139,18 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
+  ipcMain.handle('rail:workstream-call-tool', (_e, root, name, args) => workstream.callTool(root, name, args))
+  ipcMain.handle('rail:workstream-brief', (_e, root) => workstream.getProjectBrief(root))
+  ipcMain.handle('rail:workstream-inbox', () => workstream.getGlobalInbox())
+  ipcMain.handle('rail:workstream-list', () => workstream.listLocalProjects())
+  ipcMain.handle('rail:workstream-add', (_e, root, name) => workstream.addLocalProject(root, name))
+  ipcMain.handle('rail:workstream-remove', (_e, root) => workstream.removeLocalProject(root))
+  ipcMain.handle('rail:workstream-watch', (_e, root) => workstream.watchProject(root))
+  ipcMain.handle('rail:workstream-open', async (_e, root, file) => {
+    const path = workstream.resolveLocalPath(root, file)
+    return (await shell.openPath(path)) === ''
+  })
+
   ipcMain.handle('rail:get-snapshot', () => syncEngine.getSnapshot())
 
   ipcMain.handle('rail:refresh-current', async () => {
@@ -434,6 +449,7 @@ function registerIpc(): void {
     (_e, repoNameWithOwner: string, localPath: string | null) => {
       if (!localPath || !localPath.trim()) {
         db.setRepoLocalPath(repoNameWithOwner, null)
+        workstream.refreshProjects()
         syncEngine.notifyAppearanceChanged()
         return { snapshot: syncEngine.getSnapshot() }
       }
@@ -442,6 +458,7 @@ function registerIpc(): void {
         return { snapshot: syncEngine.getSnapshot(), validation }
       }
       db.setRepoLocalPath(repoNameWithOwner, validation.repoRoot)
+      workstream.refreshProjects()
       syncEngine.notifyAppearanceChanged()
       return { snapshot: syncEngine.getSnapshot(), validation }
     }
@@ -550,9 +567,12 @@ function registerIpc(): void {
 }
 
 void app.whenReady().then(async () => {
-  const dbPath = join(app.getPath('userData'), 'rail.db')
+  const dbPath = join(app.getPath('userData'), 'rail-v2.db')
   db = new RailDatabase(dbPath)
   await db.init()
+  workstream = new WorkstreamBridge(db, (event) => {
+    getLiveWindow(mainWindow)?.webContents.send('rail:workstream-updated', event)
+  })
 
   const initialTheme = db.getAppSettings().theme
   nativeTheme.themeSource = initialTheme
@@ -595,6 +615,7 @@ void app.whenReady().then(async () => {
 })
 
 app.on('before-quit', () => {
+  workstream?.dispose()
   dockManager?.dispose()
   syncEngine?.stopBackgroundSync()
   db?.close()

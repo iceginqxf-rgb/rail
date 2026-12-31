@@ -1,36 +1,35 @@
 #!/usr/bin/env node
+import { nonProjectMessage, taskBoard, unboundState, workstreamBriefResult } from './brief.js';
+import { buildSnapshot, registerAppTools, resumeServiceTier, skillApprovals, type RegisterTool, type WorkstreamRuntime } from './app-tools.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DATA_DIR, HOST, HOST_DESCRIPTOR, isPluginCacheDir, pluginDataDir } from './data-dir.js';
 import { getHostDescriptor } from './host-types.js';
-import { claimOnOpen, otherOrchestrator, requireOrchestrator, takeOver } from './orchestrator.js';
+import { claimOnOpen, requireOrchestrator, takeOver } from './orchestrator.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
-  BRIEF_BYTES, briefLedger, briefState, fitTaskPage, taskBrief, workerBrief,
-  boundedList, compactSnapshot, compactTranscript, FrameLimitedTransport, handoffSummary,
+  BRIEF_BYTES, briefLedger, briefState, fitTaskPage, taskBrief,
+  boundedList, FrameLimitedTransport, handoffSummary,
   jsonBytes, KiB, logTail, preview, taskSummary, workerPriority, workerSummary,
 } from './mcp-frame.js';
 import { jsonResult, nativeDispatchResult } from './mcp-result.js';
 import { z } from 'zod';
 import { taskLabels } from './task-label.js';
-import { isTerminalStatus, statusColumns } from './task-status.js';
-import { approvalRepository, hasMergeAction } from './github/pr-approval.js';
+import { isTerminalStatus } from './task-status.js';
 import { GitHubProjectSync } from './github/github-sync.js';
 import { ProjectPicker, SELECT_PROJECT_HINT } from './picker.js';
 import { projectRoot } from './project-root.js';
 import {
   AskQuestionItemSchema,
   CodexServiceTierSchema,
-  DelegationModeSchema,
   FieldValueSchema,
   HandoffSubmissionSchema,
   IntegerSchema,
   NonEmptyStringSchema,
   QuestionsSchema,
   ReasoningEffortSchema,
-  RoleOverridePatchSchema,
   SkillNameSchema,
   StageSchema,
   TaskRefSchema,
@@ -39,9 +38,7 @@ import {
   TaskStatusSchema,
   toolInputError,
   toolObject,
-  UiLanguagePreferenceSchema,
   UrlSchema,
-  WorkerProfileSelectionSchema,
   WorkerPromptSchema,
   WorkerProviderSchema,
   WorkerRoleSchema,
@@ -49,38 +46,28 @@ import {
 } from './schemas.js';
 import {
   compareTasks,
-  defaultGitHubProjectConfig,
   defaultLedger,
-  hasProjectFields,
   isDisallowedWorkspaceRoot,
   isPluginInstallDir,
   listKnownProjects,
   readActiveWorkspaceContext,
   readGlobalProfiles,
   resolveWorkspaceFromActiveContext,
-  updateGlobalProfiles,
   writeActiveWorkspaceContext,
   WorkstreamStore,
 } from './storage.js';
 import { hasWorkerResult, isNativeWorker } from './types.js';
-import type { HandoffRecord, TaskRecord, WorkerRole, WorkerRunMeta, WorkstreamBrief, WorkstreamSnapshot } from './types.js';
+import type { HandoffRecord, TaskRecord, WorkerRole, WorkerRunMeta, WorkstreamSnapshot } from './types.js';
 import {
   detectAllClis,
-  invalidateCliCache,
-  loadAntigravityModels,
   pickBestAvailableProfile,
-  startCliInstall,
 } from './workers/adapters.js';
 import { detectWorkspaceCapabilities, resolveBaseRef } from './workers/capabilities.js';
-import { SkillApprovals } from './workers/skill-approvals.js';
-import { createDefaultMergePipelineDeps, runMergeAndVerifyPipeline } from './workers/merge-pipeline.js';
 import {
   buildValidatorPrompt,
   selectWorkersForListing,
-  type WorkerRunner,
 } from './workers/runner.js';
 import { HostedWorkerRunner } from './workers/hosted-runner.js';
-import { parseWorkerTranscript } from './workers/transcript.js';
 
 // The SDK formats validation issues directly into MCP tool errors. Keep this
 // configuration in the stdio entry point, out of UI and library consumers.
@@ -111,10 +98,6 @@ const webApp = HOST_DESCRIPTOR.uiTier === 'shared-web' ? {
 const PANE_META = webApp && { ui: { resourceUri: APP_URI }, ...webApp.tool };
 const RESOURCE_META = { ui: { prefersBorder: false }, ...webApp?.resource };
 
-const APP_ONLY_META = {
-  ui: { visibility: ['app'] },
-};
-
 // === Per-Project Runtime Cache ===
 
 const picker = HOST_DESCRIPTOR.workspaceMode === 'picker' ? new ProjectPicker(pluginDataDir()) : null;
@@ -123,12 +106,6 @@ const exposeAppTools = process.env.WORKSTREAM_EXPOSE_APP_TOOLS === undefined
 
 function withBinding<T>(run: () => Promise<T>) {
   return picker ? picker.serialize(run) : run();
-}
-
-interface WorkstreamRuntime {
-  store: WorkstreamStore;
-  runner: WorkerRunner;
-  github: GitHubProjectSync;
 }
 
 async function syncLocalChange({ store, github }: WorkstreamRuntime, task: TaskRecord, parentChanged = false) {
@@ -364,11 +341,6 @@ async function resolveTargetWorkspace(explicitWorkspaceRoot?: string): Promise<s
   return null;
 }
 
-function nonProjectMessage(dir: string): string {
-  if (isPluginCacheDir(dir)) return `“${dir}”是插件缓存目录，请将真实仓库路径作为 workspaceRoot 传入。`;
-  return `"${dir}" is a home, root, temp or system directory, not a project folder. Nothing was created. Pass the workspaceRoot of a specific project folder.`;
-}
-
 async function requireWorkspaceRoot(explicitWorkspaceRoot?: string): Promise<string> {
   const resolved = await resolveTargetWorkspace(explicitWorkspaceRoot);
   if (!resolved) {
@@ -419,14 +391,6 @@ function openRuntime(resolved: string, explicitWorkspaceRoot?: string): Workstre
   return runtime;
 }
 
-function unboundState(): WorkstreamSnapshot['state'] {
-  const now = new Date().toISOString();
-  return {
-    active: false, initialized: false, title: 'Workstream', workspaceRoot: '', workstreamDir: '',
-    taskSource: 'native', githubProject: defaultGitHubProjectConfig(), createdAt: now, updatedAt: now,
-  };
-}
-
 function buildEmptyUnboundSnapshot(): WorkstreamSnapshot {
   const dataDir = pluginDataDir();
   const detectedClis = detectAllClis();
@@ -464,58 +428,9 @@ function nonProjectResult(dir: string) {
   return jsonResult(nonProjectMessage(dir), snap);
 }
 
-function buildSnapshot(runtime: WorkstreamRuntime): WorkstreamSnapshot {
-  const { store } = runtime;
-  const state = store.getState();
-  const ghProject = {
-    ...state.githubProject,
-    syncing: runtime.github.isSyncing(),
-  };
-  const allWorkers = store.listAllWorkers();
-  const { tasks, workers, handoffs, pendingQuestions, attentionItems, threads } =
-    store.readActiveSourceView(allWorkers);
-  const sharedFiles = store.listSharedFiles();
-  const profiles = store.getProfiles();
-  const detectedClis = detectAllClis();
-  const waitingTaskIds = store.computeWaitingTaskIds(workers, pendingQuestions);
-  return compactSnapshot({
-    ...(picker && { pickerState: picker.snapshot(store, allWorkers) }),
-    state: {
-      ...state,
-      // 仓库移动后，磁盘记录可能仍保留上次打开时的路径。
-      ...(picker && { workspaceRoot: store.workspaceRoot, workstreamDir: store.workstreamDir }),
-      githubProject: ghProject,
-      initialized: store.isInitialized(),
-    },
-    tasks: tasks.map(task => ({ ...task, planPath: store.taskPlanPath(task.id) })),
-    waitingTaskIds,
-    ledger: store.getLedger(),
-    workers,
-    handoffs: Object.fromEntries(Object.entries(handoffs)
-      .filter(([, record]) => record.workerId)
-      .map(([id, record]) => [id, runtime.runner.publicHandoff(id, record)])),
-    pendingQuestions: [...pendingQuestions, ...skillApprovals(store).cards(profiles.uiLanguage)],
-    attentionItems,
-    threads,
-    sharedFiles,
-    profiles: {
-      ...profiles,
-      defaultProfile: pickBestAvailableProfile(detectedClis, profiles.defaultProfile),
-    },
-    detectedClis,
-    knownProjects: listKnownProjects(pluginDataDir()),
-    capabilities: detectWorkspaceCapabilities(store.workspaceRoot),
-    host: HOST,
-  });
-}
-
-function skillApprovals(store: WorkstreamStore): SkillApprovals {
-  return new SkillApprovals(store.pluginDataDir, store.workspaceRoot);
-}
-
 // Only for app-only tools. The cards show skills that no model may see yet.
 function buildSidebarSnapshot(runtime: WorkstreamRuntime): WorkstreamSnapshot {
-  return { ...buildSnapshot(runtime), ...systemLocale() };
+  return { ...buildSnapshot(runtime, picker), ...systemLocale() };
 }
 
 let machineLocale: string | null | undefined;
@@ -625,77 +540,8 @@ if (webApp) {
   );
 }
 
-function elsewhereNote(store: WorkstreamStore): string {
-  const other = otherOrchestrator(store);
-  return other ? ` ${getHostDescriptor(other).displayName} orchestrates it now. To continue here, ask the user, then call take_over_workstream.` : '';
-}
-
-function taskBoard(store: WorkstreamStore | undefined, tasks: TaskRecord[]) {
-  const columns = store?.getStatusColumns(tasks) ?? statusColumns(null, []);
-  const countsByStatus: Record<string, number> = Object.fromEntries(columns.map(c => [c.key, 0]));
-  for (const { status } of tasks) countsByStatus[status] = (countsByStatus[status] ?? 0) + 1;
-  const doneTasksTotal = countsByStatus.done ?? 0;
-  const activeTasksTotal = tasks.length - doneTasksTotal - (countsByStatus.canceled ?? 0);
-  return { columns, countsByStatus, totalTasks: tasks.length, activeTasksTotal, doneTasksTotal };
-}
-
 function openWorkstreamResult(runtime?: WorkstreamRuntime, blockedDir?: string) {
-  const store = runtime?.store;
-  const source = store?.getState() ?? unboundState();
-  const state = briefState(source, store?.isInitialized() ?? false, runtime?.github.isSyncing() ?? false);
-  if (picker && store) state.workspaceRoot = store.workspaceRoot;
-  const allWorkers = store?.listAllWorkers() ?? [];
-  const { tasks, workers, pendingQuestions, attentionItems } = store?.readActiveSourceView(allWorkers, { brief: true })
-    ?? { tasks: [], workers: [], pendingQuestions: [], attentionItems: [] };
-  const board = taskBoard(store, tasks);
-  const label = taskLabels(tasks, source.githubProject);
-  const activeTasks = tasks.filter(t => !isTerminalStatus(t.status)).sort(compareTasks).slice(0, 15).map(t => taskBrief(t, label));
-  const { history, ...ledger } = briefLedger(store?.getLedger() ?? { ...defaultLedger(), current: '尚未绑定项目。' }, 3);
-  const brief: WorkstreamBrief = {
-    state, host: HOST, pickerState: picker?.snapshot(store, allWorkers),
-    ...(blockedDir && { workspaceBlockedReason: 'non_project_dir' }),
-    ledger: { ...ledger, recentHistory: history }, board,
-    activeTasks, activeTasksTruncated: board.activeTasksTotal > activeTasks.length,
-    workers: workerBrief(workers, label),
-    pendingQuestionsTotal: pendingQuestions.filter(q => q.status === 'pending').length,
-    attentionItemsTotal: attentionItems.filter(a => !a.dismissed).length,
-  };
-  if (!state.active) {
-    brief.knownProjects = boundedList(listKnownProjects(pluginDataDir())
-      .map(({ workspaceRoot, title }) => ({ workspaceRoot, title: preview(title, 128) })), 4 * KiB);
-  }
-
-  if (blockedDir) return jsonResult(nonProjectMessage(blockedDir), brief);
-  if (!store) return jsonResult(picker ? SELECT_PROJECT_HINT : '尚未绑定项目，请选择或打开项目。', brief);
-  if (!state.initialized) return jsonResult(`项目「${state.title}」尚未初始化，请先初始化 Workstream。`, brief);
-
-  const counts = preview(board.columns.filter(c => board.countsByStatus[c.key])
-    .map(c => `${c.label} ${board.countsByStatus[c.key]}`).join('，'), 320);
-  const overview = `「${state.title}」${state.taskSource} · ${ledger.progressEstimate}% ${preview(ledger.current, 160)}\n` +
-    `共 ${board.totalTasks} 项，未完成 ${board.activeTasksTotal} 项。${counts}\n` +
-    `Worker 共 ${workers.length} 个，运行 ${brief.workers.running}，排队 ${brief.workers.pending}，等待 ${brief.workers.waiting}，待复核 ${brief.workers.unreviewed}。` +
-    (elsewhereNote(store) || (state.orchestratorHost ? ' 当前宿主负责编排。' : ' 尚未指定编排宿主。'));
-  const next = '请确认跟进未完成任务还是新建任务。用 list_tasks 分页，read_task 查看详情，list_workers 复核交付。';
-  const render = (lines: string[]) => jsonResult([overview, ...lines, next].join('\n'), brief);
-
-  // 从完整响应扣除固定部分，保留所有计数，再为 Worker 和任务分配空间。
-  const active = brief.workers.active;
-  brief.workers.active = [];
-  brief.activeTasks = [];
-  brief.board = { ...board, columns: [] };
-  const budget = BRIEF_BYTES - jsonBytes(render([])) - 64;
-  const workerReserve = Math.min(jsonBytes(active), KiB);
-  const taskBudget = budget - workerReserve - (activeTasks.length ? 384 : 0);
-  const { tasks: visible, ...metadata } = fitTaskPage(board.columns, activeTasks, taskBudget);
-  brief.board = { ...board, ...metadata };
-  brief.activeTasks = visible;
-  brief.activeTasksTruncated = board.activeTasksTotal > brief.activeTasks.length;
-  const lines = brief.activeTasks.map(t => `${t.id} [${t.status}/${t.priority}] ${preview(t.title, 72)}`);
-  const remaining = BRIEF_BYTES - jsonBytes(render([])) - 32;
-  const shown = boundedList(lines, remaining - workerReserve);
-  brief.workers.active = boundedList(active, remaining - jsonBytes(shown));
-  if (brief.workers.active.length < active.length) brief.workers.truncated = true;
-  return render(shown);
+  return workstreamBriefResult(runtime?.store, runtime?.github.isSyncing(), blockedDir, picker);
 }
 
 if (picker) {
@@ -1184,10 +1030,6 @@ server.registerTool(
   }
 );
 
-const resumeServiceTier = CodexServiceTierSchema.nullish().describe(
-  'Codex only. Omit to keep the worker speed, or pass null to use the Codex default.'
-);
-
 server.registerTool(
   'send_worker_message',
   {
@@ -1519,534 +1361,12 @@ const sidebarSnapshot = async ({
 };
 
 // 不依赖客户端保留 visibility。模型通道从注册阶段就排除整个界面工具集。
-const appServer = exposeAppTools ? server : null;
-appServer?.registerTool(
-  'app_get_snapshot',
-  {
-    title: 'Get Workstream Snapshot',
-    description: 'Return the current Workstream state for the sidebar UI. Large snapshots include totals and a truncation hint.',
-    inputSchema: toolObject({
-      workspaceRoot: z.string().optional(),
-      acceptActiveContextAfter: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  sidebarSnapshot
-);
-
-appServer?.registerTool(
-  'app_answer_question',
-  {
-    title: 'Answer Queued Question',
-    description: 'Persist user answers to a pending AskUser question set.',
-    inputSchema: toolObject({
-      questionSetId: NonEmptyStringSchema,
-      answers: z.array(
-        toolObject({
-          header: z.string(),
-          question: z.string(),
-          answer: z.union([z.string(), z.array(z.string())]),
-          custom: z.boolean().optional(),
-        })
-      ),
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ questionSetId, answers, workspaceRoot }) => {
-    const { store } = await resolveRuntime(workspaceRoot);
-    const updated = SkillApprovals.isCard(questionSetId)
-      ? skillApprovals(store).answer(questionSetId, answers, store.getProfiles().uiLanguage)
-      : store.answerQuestionSet(questionSetId, answers);
-    return jsonResult(`Answered ${updated.id}`, { questionSet: updated });
-  }
-);
-
-appServer?.registerTool(
-  'app_dismiss_attention',
-  {
-    title: 'Dismiss Attention Item',
-    description: 'Mark a RequestAttention document review item as dismissed.',
-    inputSchema: toolObject({ id: NonEmptyStringSchema, workspaceRoot: z.string().optional() }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ id, workspaceRoot }) => {
-    const { store } = await resolveRuntime(workspaceRoot);
-    const item = store.dismissAttentionItem(id);
-    return jsonResult(`Dismissed ${id}`, { item });
-  }
-);
-
-appServer?.registerTool(
-  'app_update_worker_profile',
-  {
-    title: 'Update Worker Profile Settings',
-    description: 'Save the global UI language or settings for an explicitly bound, initialized project.',
-    inputSchema: toolObject({
-      defaultProfile: WorkerProfileSelectionSchema.optional(),
-      roleOverrides: RoleOverridePatchSchema.optional(),
-      autoNotifyOrchestrator: z.boolean().optional(),
-      uiLanguage: UiLanguagePreferenceSchema.optional(),
-      delegationMode: DelegationModeSchema.optional(),
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async (patch) => {
-    const { workspaceRoot, ...profilePatch } = patch;
-    const selected = picker?.resolve(workspaceRoot);
-    if (picker && !selected) throw new Error(SELECT_PROJECT_HINT);
-    let profiles;
-    if (hasProjectFields(profilePatch)) {
-      const root = selected ?? (workspaceRoot && path.isAbsolute(workspaceRoot) ? explicitRoot(workspaceRoot) : null);
-      if (!root || isDisallowedWorkspaceRoot(root) ||
-          !fs.statSync(path.join(root, DATA_DIR, 'state.json'), { throwIfNoEntry: false })?.isFile()) {
-        throw new Error('Select an initialized project before saving worker settings.');
-      }
-      profiles = getOrCreateRuntime(root, { createIfMissing: false }).store.updateProfiles(profilePatch);
-    } else {
-      // Opening a runtime can create layout directories. Language-only writes
-      // and empty patches must leave the project completely untouched.
-      profiles = patch.uiLanguage === undefined
-        ? readGlobalProfiles(pluginDataDir())
-        : updateGlobalProfiles(pluginDataDir(), { uiLanguage: patch.uiLanguage });
-    }
-    return jsonResult('Worker profile updated.', { profiles });
-  }
-);
-
-appServer?.registerTool(
-  'app_trigger_github_sync',
-  {
-    title: 'Trigger GitHub Project Sync',
-    description:
-      'Sync all tasks to the bound GitHub Project v2. When ifStaleMs is provided, only kick off a non-blocking background sync if the last sync is older than that many milliseconds.',
-    inputSchema: toolObject({
-      workspaceRoot: z.string().optional(),
-      ifStaleMs: IntegerSchema.min(0).optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workspaceRoot, ifStaleMs }) => {
-    const runtime = await resolveRuntime(workspaceRoot);
-    if (ifStaleMs !== undefined) {
-      const started = runtime.github.maybeAutoSync(ifStaleMs);
-      return jsonResult(
-        started ? 'GitHub sync started.' : 'GitHub sync not needed (fresh or already running).',
-        { started, syncing: runtime.github.isSyncing() }
-      );
-    }
-    const result = await runtime.github.syncAllTasks();
-    if (result.errors.length) {
-      const first = result.errors[0];
-      const syncError = preview(`GitHub sync failed (${result.errors.length}): ${first.taskId} — ${first.error}`, 2 * KiB);
-      return { ...jsonResult(syncError, { ...result, syncError }), isError: true };
-    }
-    return jsonResult(`Synced ${result.synced} task(s).`, result);
-  }
-);
-
-appServer?.registerTool(
-  'app_list_github_projects',
-  {
-    title: 'List GitHub Projects v2',
-    description: 'List GitHub Projects v2 boards available for the detected repository owner.',
-    inputSchema: toolObject({
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workspaceRoot }) => {
-    const runtime = await resolveInitializedRuntime(workspaceRoot);
-    if (!runtime) {
-      return jsonResult('Workspace is not initialized yet.', { owner: null, repo: null, projects: [] });
-    }
-    const result = await runtime.github.listRepoProjects();
-    return jsonResult(
-      `Found ${result.projects.length} project(s).`,
-      result
-    );
-  }
-);
-
-appServer?.registerTool(
-  'app_bind_github_project',
-  {
-    title: 'Bind GitHub Project v2',
-    description: 'Bind this workstream to a GitHub Projects v2 board and trigger an initial bidirectional sync.',
-    inputSchema: toolObject({
-      projectNumber: IntegerSchema.positive(),
-      owner: z.string().optional(),
-      repo: z.string().optional(),
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ projectNumber, owner, repo, workspaceRoot }) => {
-    const runtime = await resolveRuntime(workspaceRoot);
-    const ghProject = await runtime.github.bindProject({ projectNumber, owner, repo });
-    const sync = await runtime.github.syncAllTasks();
-    return jsonResult(
-      `Bound GitHub Project #${ghProject.projectNumber} (${ghProject.projectTitle}) and synced ${sync.synced} task(s).`,
-      { githubProject: ghProject, sync }
-    );
-  }
-);
-
-appServer?.registerTool(
-  'app_unbind_github_project',
-  {
-    title: 'Unbind GitHub Project v2',
-    description:
-      'Switch the task source back to native tasks. GitHub Project tasks stay on disk, hidden; Issues and the board are not changed. Refused while any worker is running or pending.',
-    inputSchema: toolObject({ workspaceRoot: z.string().optional() }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workspaceRoot }) => {
-    const runtime = await resolveRuntime(workspaceRoot);
-    const ghProject = await runtime.github.unbindProject();
-    return jsonResult('Switched to native tasks.', { githubProject: ghProject });
-  }
-);
-
-appServer?.registerTool(
-  'app_interrupt_worker',
-  {
-    title: 'Interrupt Worker (UI)',
-    description: 'Interrupt a running worker from the sidebar Agents tab.',
-    inputSchema: toolObject({ workerId: NonEmptyStringSchema, workspaceRoot: z.string().optional() }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workerId, workspaceRoot }) => {
-    const runtime = await resolveRuntime(workspaceRoot);
-    const worker = runtime.runner.interruptWorker(workerId);
-    return jsonResult(`Interrupted ${workerId}.`, { worker });
-  }
-);
-
-appServer?.registerTool(
-  'app_ack_worker_event',
-  {
-    title: 'Acknowledge Worker Completion Notification',
-    description: 'Mark a worker result as notified to the Orchestrator.',
-    inputSchema: toolObject({
-      workerId: NonEmptyStringSchema,
-      finishedAt: z.string().nullable().optional(),
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workerId, finishedAt, workspaceRoot }) => {
-    const { store } = await resolveRuntime(workspaceRoot);
-    const meta = store.ackTerminalWorker(workerId, finishedAt);
-    const text = meta.orchestratorNotified ? `Acknowledged ${workerId}.` : `Skipped stale or active turn for ${workerId}.`;
-    return jsonResult(text, { worker: meta });
-  }
-);
-
-appServer?.registerTool(
-  'app_detect_clis',
-  {
-    title: 'Detect Local Coding Agent CLIs',
-    description: 'Scan PATH and standard locations for installed coding agent CLIs.',
-    inputSchema: toolObject({
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workspaceRoot }) => {
-    if (picker) await requireWorkspaceRoot(workspaceRoot);
-    await loadAntigravityModels();
-    const clis = detectAllClis({ refreshCache: true });
-    return jsonResult(`Detected ${clis.filter((c) => c.available).length} available CLI(s).`, { clis });
-  }
-);
-
-appServer?.registerTool(
-  'app_refresh_cli_status',
-  {
-    title: 'Refresh CLI Login & Model Status',
-    description:
-      'Clear every CLI detection cache and rescan login state, installed versions, dynamic model lists, and per-model reasoning effort ladders. Never exposes credential material.',
-    inputSchema: toolObject({
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workspaceRoot }) => {
-    if (picker) await requireWorkspaceRoot(workspaceRoot);
-    await loadAntigravityModels();
-    invalidateCliCache();
-    const clis = detectAllClis({ refreshCache: true });
-    return jsonResult(
-      `Refreshed CLI status for ${clis.length} CLI(s).`,
-      { clis }
-    );
-  }
-);
-
-appServer?.registerTool(
-  'app_install_cli',
-  {
-    title: 'Install Local Coding Agent CLI',
-    description:
-      'Kick off an allowlisted one-click install for a missing coding agent CLI (codex, droid, pi, claude).',
-    inputSchema: toolObject({
-      provider: z.enum(['codex', 'droid', 'pi', 'claude']),
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ provider, workspaceRoot }) => {
-    if (picker) await requireWorkspaceRoot(workspaceRoot);
-    const result = startCliInstall(provider);
-    const clis = detectAllClis();
-    const text = result.started
-      ? `Started install for ${provider}.`
-      : `Install not started for ${provider}: ${result.error || 'unavailable'}.`;
-    return jsonResult(text, { started: result.started, error: result.error, cli: result.cli, clis });
-  }
-);
-
-appServer?.registerTool(
-  'app_get_worker_transcript',
-  {
-    title: 'Get Worker Transcript',
-    description: 'Parse a worker JSONL event stream into structured chat entries, action groups, and produced files.',
-    inputSchema: toolObject({ workerId: NonEmptyStringSchema, workspaceRoot: z.string().optional() }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workerId, workspaceRoot }) => {
-    const runtime = await resolveRuntime(workspaceRoot);
-    const { store } = runtime;
-    const worker = store.requireActiveWorker(workerId);
-    const eventsPath = store.workerEventsPath(workerId);
-    const transcript = compactTranscript(parseWorkerTranscript(
-      workerId,
-      eventsPath,
-      worker.worktreePath,
-      store.workspaceRoot,
-      worker.provider,
-      4 * 1024 * KiB
-    ));
-    const handoff = runtime.runner.publicHandoff(workerId, store.readHandoff(workerId));
-    const trimWorker = jsonBytes(worker) > 48 * KiB;
-    const trimHandoff = handoff && jsonBytes(handoff) > 64 * KiB;
-    return jsonResult(`Loaded transcript for ${workerId} (${transcript.entries.length} entries).`, {
-      worker: trimWorker ? workerSummary(worker) : worker,
-      handoff: trimHandoff ? handoffSummary(handoff) : handoff,
-      transcript,
-      ...(transcript.truncated || trimWorker || trimHandoff
-        ? { truncated: true, hint: 'Showing recent activity only. Full history remains in the worker event log.' } : {}),
-    });
-  }
-);
-
-appServer?.registerTool(
-  'app_send_worker_message',
-  {
-    title: 'Send Follow-up or Steer Worker',
-    description:
-      'Send a message to a worker from the sidebar Agent Session tab. If the worker is running, it is steered mid-run (the active turn is interrupted and the same CLI session resumes with the new direction); otherwise its session is resumed with the follow-up.',
-    inputSchema: toolObject({
-      workerId: NonEmptyStringSchema,
-      message: NonEmptyStringSchema,
-      model: z.string().optional(),
-      reasoningEffort: ReasoningEffortSchema.optional(),
-      serviceTier: resumeServiceTier,
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workerId, message, model, reasoningEffort, serviceTier, workspaceRoot }) => withBinding(async () => {
-    const runtime = picker ? await resolveOrchestratorRuntime(workspaceRoot) : await resolveRuntime(workspaceRoot);
-    const worker = await runtime.runner.resumeWorker(workerId, message, {
-      model,
-      reasoningEffort,
-      serviceTier,
-      directUserTurn: true,
-    });
-    return jsonResult(`Resumed ${workerId}.`, { worker });
-  })
-);
-
-appServer?.registerTool(
-  'app_archive_worker',
-  {
-    title: 'Archive or Unarchive Worker',
-    description: 'Toggle the archived flag on a worker from the sidebar Agents roster.',
-    inputSchema: toolObject({
-      workerId: NonEmptyStringSchema,
-      archived: z.boolean(),
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workerId, archived, workspaceRoot }) => {
-    const { store } = await resolveRuntime(workspaceRoot);
-    const meta = store.requireActiveWorker(workerId);
-    meta.archived = archived;
-    store.saveWorkerMeta(meta);
-    return jsonResult(`${archived ? 'Archived' : 'Unarchived'} ${workerId}.`, { worker: meta });
-  }
-);
-
-appServer?.registerTool(
-  'app_list_prs',
-  {
-    title: 'List Repository Pull Requests',
-    description: 'Fetch Pull Requests (Open/Merged/Closed) with diff stats and CI status via scoped gh CLI.',
-    inputSchema: toolObject({ forceRefresh: z.boolean().optional(), workspaceRoot: z.string().optional() }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ forceRefresh, workspaceRoot }) => {
-    const runtime = await resolveInitializedRuntime(workspaceRoot);
-    if (!runtime) return jsonResult('Workspace is not initialized yet.', { repo: null, prs: [] });
-    const result = await runtime.github.listPullRequests(Boolean(forceRefresh));
-    return jsonResult(`Loaded ${result.prs.length} PR(s).`, result);
-  }
-);
-
-appServer?.registerTool(
-  'app_merge_pr',
-  {
-    title: 'Merge Pull Request (UI)',
-    description:
-      '使用仓库对应的 GH_TOKEN 合并 PR，确认合并后完成所有关联任务，同步到 GitHub Projects v2 并关闭关联 Issue。',
-    inputSchema: toolObject({
-      prNumber: IntegerSchema.positive(),
-      expectedRepo: NonEmptyStringSchema,
-      method: z.enum(['squash', 'merge', 'rebase']).optional(),
-      deleteBranch: z.boolean().optional(),
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ prNumber, expectedRepo, method, deleteBranch, workspaceRoot }) => {
-    const runtime = await resolveRuntime(workspaceRoot);
-    const result = await runtime.github.mergePullRequest({
-      prNumber,
-      expectedRepo,
-      method: method ?? 'squash',
-      deleteBranch: deleteBranch ?? true,
-    });
-    if (result.merged !== true) return { ...jsonResult(result.reason, result), isError: true };
-    const cleanupResults = deleteBranch === false ? [] :
-      result.taskIds.map(id => runtime.runner.cleanupWorktreesForTask(id, result));
-    return jsonResult(`已通过 ${result.method} 合并 PR #${result.prNumber}。${result.syncErrors.join('。')}`,
-      { ...result, cleanup: cleanupResults[0], cleanupResults });
-  }
-);
-
-appServer?.registerTool(
-  'app_merge_and_verify',
-  {
-    title: 'Merge and Verify (UI)',
-    description:
-      'Deliver an approved result without spending Orchestrator tokens. With prNumbers: require a pending questionSetId and its answers, merge the approved PRs in order, clean up worker worktrees, fast-forward the default branch, and run the typecheck/build/test scripts. With taskId: squash-merge one task worker branch into the local default branch (no GitHub remote; workerId picks it, and is required when several hold work) or, without a Git worktree, accept the result and mark the task done.',
-    inputSchema: toolObject({
-      prNumbers: z.array(IntegerSchema.positive()).optional(),
-      expectedRepo: NonEmptyStringSchema.optional(),
-      taskId: TaskRefSchema.optional(),
-      action: z.enum(['local_merge', 'accept']).optional(),
-      workerId: z.string().optional(),
-      method: z.enum(['squash', 'merge', 'rebase']).optional(),
-      deleteBranch: z.boolean().optional(),
-      verify: z.boolean().optional(),
-      questionSetId: z.string().optional(),
-      answers: z
-        .array(
-          toolObject({
-            header: z.string(),
-            question: z.string(),
-            answer: z.union([z.string(), z.array(z.string())]),
-            custom: z.boolean().optional(),
-          })
-        )
-        .optional(),
-      workspaceRoot: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workspaceRoot, ...input }) => {
-    const runtime = await resolveRuntime(workspaceRoot);
-    // Validate the original card before the pipeline records any answers or runs gh.
-    const readCard = () => runtime.store.listQuestionSets().find(q => q.id === input.questionSetId);
-    let set = input.questionSetId ? readCard() : undefined;
-    if (set && hasMergeAction(set)) {
-      if (!input.prNumbers?.length) throw new Error('A mergeAction card requires PR targets.');
-      const current = await runtime.github.prRepo();
-      if (!current || `${current.owner}/${current.repo}`.toLowerCase() !== input.expectedRepo?.toLowerCase()) {
-        throw new Error('GitHub repository changed. Refresh before merging.');
-      }
-      // Another submission may have consumed the card while resolving origin.
-      set = readCard();
-    }
-    if (input.prNumbers?.length) {
-      const repo = set?.status === 'pending' && approvalRepository(set, input.prNumbers, input.answers);
-      if (!repo || repo !== input.expectedRepo?.toLowerCase()) {
-        throw new Error('Cannot confirm the requested repository and PR numbers from this approval.');
-      }
-    }
-    const result = await runMergeAndVerifyPipeline(createDefaultMergePipelineDeps(runtime), input);
-    if (result.staleApproval) return { ...jsonResult(result.error!, result), isError: true };
-    const merged =
-      [...result.mergedPrs.map((n) => `#${n}`), ...(result.mergedBranches ?? [])].join(', ') || 'none';
-    const done =
-      result.mode === 'accept'
-        ? `Accepted ${runtime.store.taskLabel(result.deliveredTaskId ?? input.taskId ?? '')} and marked it done.`
-        : `Merged ${merged}; ${result.baseBranch ?? 'default branch'} at ${result.headCommit ?? 'unknown'}.`;
-    return jsonResult(
-      result.ok ? done : `Merge and verify failed (merged: ${merged}): ${result.error}`,
-      result
-    );
-  }
-);
-
-// === Project Management Tools (sidebar project picker / switcher) ===
-appServer?.registerTool(
-  'app_init_workstream',
-  {
-    title: 'Initialize Workstream Project',
-    description:
-      'Create the workstream data folder inside the given workspace root, register the project, and return a fresh snapshot.',
-    inputSchema: toolObject({
-      workspaceRoot: picker ? NonEmptyStringSchema.optional() : NonEmptyStringSchema,
-      title: z.string().optional(),
-    }),
-    _meta: APP_ONLY_META,
-  },
-  async ({ workspaceRoot, title }) => {
-    const resolved = picker ? await requireWorkspaceRoot(workspaceRoot) : explicitRoot(workspaceRoot!);
-    if (!fs.existsSync(resolved)) {
-      throw new Error(`Workspace path does not exist: ${resolved}`);
-    }
-    if (isDisallowedWorkspaceRoot(resolved)) return nonProjectResult(resolved);
-    const runtime = getOrCreateRuntime(resolved);
-    if (!runtime.store.isInitialized()) {
-      runtime.store.initializeProject(title);
-    } else if (title) {
-      runtime.store.saveState({ title });
-    }
-    runtime.store.saveState({ active: true });
-    const snap = buildSidebarSnapshot(runtime);
-    return jsonResult(`Workstream initialized at ${resolved}.`, snap);
-  }
-);
-
-appServer?.registerTool(
-  'app_list_projects',
-  {
-    title: 'List Known Workstream Projects',
-    description: 'List all workstream projects previously opened on this machine, enriched with task and worker counts.',
-    inputSchema: {},
-    _meta: APP_ONLY_META,
-  },
-  async () => {
-    const projects = listKnownProjects(pluginDataDir());
-    return jsonResult(`Found ${projects.length} project(s).`, { projects });
-  }
-);
+if (exposeAppTools) {
+  registerAppTools(server.registerTool.bind(server) as RegisterTool, {
+    picker, explicitRoot, requireWorkspaceRoot, getOrCreateRuntime, resolveRuntime, resolveInitializedRuntime,
+    resolveOrchestratorRuntime, withBinding, nonProjectResult, buildSidebarSnapshot, sidebarSnapshot,
+  });
+}
 
 async function main() {
   await server.connect(transport);

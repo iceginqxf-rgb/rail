@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { ChevronRight, Copy, RefreshCw, Terminal, Users } from 'lucide-react'
 import grokIcon from '@lobehub/icons-static-svg/icons/grokbot.svg'
+import { availableWorkerCount } from '../../../shared/settings-api'
 import { canSyncHostPlugin, type HostPluginStatus } from '../../../shared/host-plugins'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -14,9 +15,11 @@ function HostRow({ host }: { host: HostPluginStatus }) {
   const { id, installState, detail, setup } = host
   const writable = canSyncHostPlugin(id)
   const ready = installState === 'synced'
-  const copy = async (value: string) => {
+  const copy = async (field: 'connectorJson' | 'setupPrompt') => {
+    const fresh = await syncHostPlugin('grok-bot')
+    if (fresh?.installState !== 'synced' || !fresh.setup) return
     try {
-      await navigator.clipboard.writeText(value)
+      await navigator.clipboard.writeText(fresh.setup[field])
       showToast(t('dispatch.installCopiedCmd'))
     } catch {
       showToast(t('settings.copyFailed'), 'waiting')
@@ -67,11 +70,11 @@ function HostRow({ host }: { host: HostPluginStatus }) {
           <div className="truncate font-mono select-text" title={setup.skillPath}>{setup.skillPath}</div>
           <div className="flex flex-wrap gap-2 pt-1">
             <button className={action} disabled={!!hostPluginBusy || hostPluginFailed}
-              onClick={() => void copy(setup.connectorJson)}>
+              onClick={() => void copy('connectorJson')}>
               <Copy className="size-3" />{t('settings.grokJson')}
             </button>
             <button className={action} disabled={!!hostPluginBusy || hostPluginFailed}
-              onClick={() => void copy(setup.setupPrompt)}>
+              onClick={() => void copy('setupPrompt')}>
               <Copy className="size-3" />{t('settings.grokPrompt')}
             </button>
           </div>
@@ -84,7 +87,7 @@ function HostRow({ host }: { host: HostPluginStatus }) {
 export function HostPluginsSection({ navigate }: { navigate: (tab: 'dispatch' | 'accounts') => void }) {
   const { t } = useI18n()
   const {
-    hostPlugins, hostPluginBusy, hostPluginFailed, loadHostPlugins, dispatchEnv, snapshot
+    hostPlugins, hostPluginBusy, hostPluginFailed, loadHostPlugins, workerClis, snapshot
   } = useRailStore()
 
   useEffect(() => { void loadHostPlugins() }, [loadHostPlugins])
@@ -103,7 +106,7 @@ export function HostPluginsSection({ navigate }: { navigate: (tab: 'dispatch' | 
       <div className="grid grid-cols-2 gap-2 mt-3">
         <button className={action} onClick={() => navigate('dispatch')}>
           <Terminal className="size-3" />{t('settings.workerCount', {
-            count: dispatchEnv?.agents.filter(agent => agent.installed).length ?? '—'
+            count: availableWorkerCount(workerClis) ?? '—'
           })}<ChevronRight className="size-3" />
         </button>
         <button className={action} onClick={() => navigate('accounts')}>

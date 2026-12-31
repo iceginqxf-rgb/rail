@@ -9,6 +9,7 @@ import type {
   IssueFilterCondition,
   SortDirection
 } from '../../../shared/issue-filters'
+import type { WorkerCli, WorkerCliId } from '../../../shared/settings-api'
 import { canSyncHostPlugin, type HostPluginStatus } from '../../../shared/host-plugins'
 import type { IssueReadTrigger } from '../../../shared/sync-policy'
 import type {
@@ -295,11 +296,14 @@ interface RailState {
   toastMessage: string | null
   toastTone: ToastTone
   dispatchModalIssue: RailIssue | null
+  workerClis: WorkerCli[] | null
+  workerBusy: boolean
+  refreshWorkers: (install?: WorkerCliId) => Promise<void>
   hostPlugins: HostPluginStatus[]
   hostPluginBusy: 'list' | HostPluginStatus['id'] | null
   hostPluginFailed: boolean
   loadHostPlugins: () => Promise<void>
-  syncHostPlugin: (id: HostPluginStatus['id']) => Promise<void>
+  syncHostPlugin: (id: HostPluginStatus['id']) => Promise<HostPluginStatus | undefined>
   dispatchEnv: DispatchEnvironment | null
   worktreeStatusByKey: Record<string, WorktreeRuntimeStatus>
 
@@ -540,6 +544,8 @@ export const useRailStore = create<RailState>((set, get) => ({
   toastMessage: null,
   toastTone: 'done',
   dispatchModalIssue: null,
+  workerClis: null,
+  workerBusy: false,
   hostPlugins: [],
   hostPluginBusy: null,
   hostPluginFailed: false,
@@ -1150,11 +1156,26 @@ export const useRailStore = create<RailState>((set, get) => ({
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
 
+  refreshWorkers: async (install) => {
+    if (get().workerBusy) return
+    set({ workerBusy: true })
+    try {
+      const workerClis = install
+        ? await window.rail.workerClis.install(install)
+        : await window.rail.workerClis.list()
+      set({ workerClis })
+    } catch {
+      get().showToast(translate(resolveLanguage(get().language), 'settings.workerFailed'), 'waiting')
+    } finally {
+      set({ workerBusy: false })
+    }
+  },
+
   loadHostPlugins: async () => {
     if (get().hostPluginBusy) return
     set({ hostPluginBusy: 'list', hostPluginFailed: false })
     try {
-      set({ hostPlugins: await window.rail.listHostPlugins() })
+      set({ hostPlugins: await window.rail.hostPlugins.listStatuses() })
     } catch {
       set({ hostPluginFailed: true })
     } finally {
@@ -1167,16 +1188,17 @@ export const useRailStore = create<RailState>((set, get) => ({
     set({ hostPluginBusy: id, hostPluginFailed: false })
     try {
       const status = canSyncHostPlugin(id)
-        ? await window.rail.syncHostPlugin(id)
-        : await window.rail.probeHostPlugin(id)
+        ? await window.rail.hostPlugins.syncHost(id)
+        : await window.rail.hostPlugins.getGrokBotConnector()
       set((state) => ({
         hostPlugins: state.hostPlugins.map((host) => host.id === id ? status : host)
       }))
-      if (status.installState === 'synced') {
+      if (canSyncHostPlugin(id) && status.installState === 'synced') {
         get().showToast(translate(resolveLanguage(get().language), 'settings.hostReady', {
           host: status.displayName
         }))
       }
+      return status
     } catch {
       set({ hostPluginFailed: true })
     } finally {

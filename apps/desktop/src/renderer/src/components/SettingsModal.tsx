@@ -56,6 +56,7 @@ export function SettingsModal({
     setFontSize,
     dispatchEnv,
     loadDispatchEnv,
+    refreshWorkers,
     pickAndBindLocalRepo,
     setRepoLocalPath,
     setDispatchPrefs,
@@ -104,13 +105,14 @@ export function SettingsModal({
       .catch(() => {
         // ignore if unsupported
       })
+    void refreshWorkers()
     void loadDispatchEnv().catch(() => {
       if (!cancelled) showToast(t('settings.workerFailed'), 'waiting')
     })
     return () => {
       cancelled = true
     }
-  }, [settingsOpen, loadDispatchEnv, showToast, t])
+  }, [settingsOpen, loadDispatchEnv, refreshWorkers, showToast, t])
 
   useEffect(() => {
     if (settingsOpen) void refreshWorktreeStatuses()
@@ -813,6 +815,11 @@ export function SettingsModal({
                   {t('settings.dispatchDesc')}
                 </p>
 
+                <WorkerCliSection />
+                <h3 className="pt-3 border-t border-[var(--border-subtle)] font-medium text-[length:var(--fs-base)]">
+                  {t('settings.desktopDispatch')}
+                </h3>
+
                 <div className="divide-y divide-[var(--border-subtle)]">
                   <div
                     className={`py-3.5 flex ${
@@ -933,15 +940,6 @@ export function SettingsModal({
                       />
                     </button>
                   </div>
-
-                  <WorkerCliSection refresh={async () => {
-                    try {
-                      await loadDispatchEnv(true)
-                      setRailSkillStatus(await window.rail.getRailSkillStatus())
-                    } catch {
-                      showToast(t('settings.workerFailed'), 'waiting')
-                    }
-                  }} />
 
                   {railSkillStatus?.supported && (
                     <div

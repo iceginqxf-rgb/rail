@@ -527,7 +527,14 @@ export const MESSAGES = {
   'settings.hostReason.missing_files': { zh: '插件文件缺失。', en: 'Missing plugin files.' },
   'settings.hostReason.node_unavailable': { zh: '未找到可执行的 Node.js，请安装后重新检测。', en: 'Install Node.js and refresh to generate the connector.' },
   'settings.hostReason.io_error': { zh: '读写失败，请检查目录权限。', en: 'Cannot access files. Check directory permissions.' },
-  'settings.claudeHint': { zh: 'Rail 只读检测。请在 Claude Code 中安装或更新。', en: 'Read-only check. Install or update in Claude Code.' },
+  'settings.hostReason.claude_unavailable': { zh: '请先安装 Claude Code CLI。', en: 'Install the Claude Code CLI first.' },
+  'settings.hostReason.marketplace_conflict': { zh: '已有安装来自其他市场或作用域，请在 Claude Code 中检查。', en: 'Check the existing marketplace or installation scope in Claude Code.' },
+  'settings.hostReason.install_failed': { zh: 'Claude Code 未能完成安装，请检查插件市场后重试。', en: 'Claude Code could not finish installation. Check the marketplace and retry.' },
+  'settings.claudeHint': { zh: '通过 Claude Code 本地插件市场同步。新开会话后生效。', en: 'Sync via the local Claude Code marketplace. Start a new session to apply.' },
+  'settings.desktopDispatch': { zh: '桌面终端派发（含其他 CLI）', en: 'Desktop terminal dispatch (includes other CLIs)' },
+  'settings.workerConfirm': { zh: '安装 {agent}', en: 'Install {agent}' },
+  'settings.workerInstalling': { zh: '正在安装，请稍后重新检测', en: 'Installing. Refresh shortly.' },
+  'settings.workerInstallFailed': { zh: '安装失败', en: 'Installation failed' },
   'settings.grokHint': {
     zh: '在 Grok Bot 的 Connect apps 中添加自定义连接器。配置只含本机启动参数，不含密钥。',
     en: 'Add a custom connector in Grok Bot under Connect apps. The configuration contains local launch settings only, with no secrets.'
@@ -980,8 +987,8 @@ export const MESSAGES = {
   'settings.reposBindBtn': { zh: '绑定目录', en: 'Bind' },
   'settings.dispatchTitle': { zh: 'Worker CLI 与隔离工作区', en: 'Worker CLIs & Worktrees' },
   'settings.dispatchDesc': {
-    zh: '配置默认 Agent CLI、终端应用，以及清理 ~/.rail/worktrees 隔离工作区。',
-    en: 'Configure default agent CLI, terminal app, and manage isolated ~/.rail/worktrees.'
+    zh: '管理 Workstream 支持的 CLI。桌面终端派发可单独选择其他工具。',
+    en: 'Manage supported Workstream CLIs. Desktop terminal dispatch also supports other tools.'
   },
   'settings.defaultAgentTitle': { zh: '默认 Coding Agent CLI', en: 'Default Coding Agent CLI' },
   'settings.defaultAgentDesc': {

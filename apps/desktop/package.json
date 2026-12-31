@@ -26,7 +26,7 @@
   "scripts": {
     "build:native": "node scripts/build-native-mac.mjs",
     "ensure:electron": "node scripts/ensure-electron.mjs",
-    "stage:hosts": "pnpm --filter @rail/ui build && node scripts/stage-host-plugins.mjs",
+    "stage:hosts": "pnpm --filter @rail/ui build && node ../../packages/hosts/scripts/build-claude-sidebar.mjs && node scripts/stage-host-plugins.mjs",
     "dev": "pnpm stage:hosts && pnpm build:native && pnpm ensure:electron && electron-vite dev",
     "build": "pnpm build:native && electron-vite build && pnpm stage:hosts",
     "preview": "pnpm ensure:electron && electron-vite preview",

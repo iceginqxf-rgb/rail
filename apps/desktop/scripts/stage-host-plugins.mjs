@@ -18,7 +18,8 @@ function copyFiles(folder, files) {
 
 copyFiles('.', [
   'plugin.json', 'assets/logo.svg', 'agents', 'rules', 'skills', 'hooks', 'hooks.json',
-  'mcp_config.json', 'LICENSE', '.claude-plugin/plugin.json'
+  'mcp_config.json', 'LICENSE', '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json',
+  'claude-code/mcp-server.mjs', 'claude-code/hook.mjs', 'claude-code/hooks.json', 'claude-code/dist'
 ])
 for (const [folder, label, files, extras] of [
   ['codex/harness-workstream', 'Codex', ['assets/logo.svg', 'hooks', 'mcp.json'], ['hooks']],

@@ -207,7 +207,7 @@ export function DisplayPopover({
           onClick={() => {
             setViewLayout('list')
             if (activeTab === 'overview' || activeTab === 'activity') {
-              setActiveTab('issues')
+              setActiveTab('tasks')
             }
           }}
           className={`flex items-center justify-center gap-1.5 h-[28px] rounded-full text-[12px] font-medium transition-colors ${
@@ -224,7 +224,7 @@ export function DisplayPopover({
           onClick={() => {
             setViewLayout('board')
             if (activeTab === 'overview' || activeTab === 'activity') {
-              setActiveTab('issues')
+              setActiveTab('tasks')
             }
           }}
           className={`flex items-center justify-center gap-1.5 h-[28px] rounded-full text-[12px] font-medium transition-colors ${

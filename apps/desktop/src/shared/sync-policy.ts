@@ -1,8 +1,8 @@
-import type { AccountApiQuota, AccountRateLimit, ActiveSyncContext, BudgetTier } from './types'
+import type { AccountApiQuota, AccountRateLimit, BudgetTier } from './types'
 
 export const MANUAL_REFRESH_COOLDOWN_MS = 10_000
 export const PROJECT_SELECT_COOLDOWN_MS = 10_000
-export const OVERVIEW_SYNC_COOLDOWN_MS = 30_000
+export const PR_SELECT_COOLDOWN_MS = 30_000
 export const FOCUS_SYNC_COOLDOWN_MS = 30_000
 /** How often a visible window looks for changes, and how old its data must be to do so. */
 export const POLL_INTERVAL_MS = 90_000
@@ -101,7 +101,7 @@ export function pickPrimaryRateLimit(
 export type RefreshTrigger = 'manual' | 'focus' | 'nav_switch' | 'poll'
 export type IssueReadTrigger = 'open' | 'manual'
 /** `catalog` is an account's list of boards, without their cards. */
-export type RefreshScope = 'project' | 'overview' | 'pull_requests' | 'catalog'
+export type RefreshScope = 'project' | 'pull_requests' | 'catalog'
 
 /** What is left of the shared hourly quota decides how freely Rail refreshes on its own. */
 export function budgetTier(quota: AccountApiQuota | null | undefined, nowMs: number): BudgetTier {
@@ -136,7 +136,7 @@ export function refreshCooldownMs(
           : POLL_MIN_AGE_MS
         : scope === 'project'
           ? PROJECT_SELECT_COOLDOWN_MS
-          : OVERVIEW_SYNC_COOLDOWN_MS
+          : PR_SELECT_COOLDOWN_MS
   return tier === 'saving' ? Math.max(normal, SAVING_REFRESH_INTERVAL_MS) : normal
 }
 
@@ -188,67 +188,6 @@ export interface ProbeProjectSummary {
   id: string
   updatedAt: string
   closed: boolean
-}
-
-export interface CachedProjectSummary {
-  updatedAt: string
-  itemCount: number
-}
-
-export function selectProjectsToRefreshAfterProbe(params: {
-  incomingProjects: ProbeProjectSummary[]
-  cachedProjectsById: Map<string, CachedProjectSummary>
-  activeContext: ActiveSyncContext
-  inProgressProjectIds: Set<string>
-  forceAll?: boolean
-  includeUncached?: boolean
-  includeInProgress?: boolean
-}): string[] {
-  const {
-    incomingProjects,
-    cachedProjectsById,
-    activeContext,
-    inProgressProjectIds,
-    forceAll = false,
-    includeUncached = false,
-    includeInProgress = false
-  } = params
-
-  const selected: ProbeProjectSummary[] = []
-  const seen = new Set<string>()
-
-  for (const p of incomingProjects) {
-    if (seen.has(p.id)) continue
-    const cached = cachedProjectsById.get(p.id)
-    const isActiveProject =
-      activeContext.activeNav === 'project' && activeContext.projectId === p.id
-    const shouldInclude =
-      forceAll ||
-      isActiveProject ||
-      !cached ||
-      (includeUncached && cached.itemCount === 0 && !p.closed) ||
-      cached.updatedAt !== p.updatedAt ||
-      (includeInProgress &&
-        activeContext.activeNav !== 'project' &&
-        !p.closed &&
-        inProgressProjectIds.has(p.id))
-
-    if (shouldInclude) {
-      seen.add(p.id)
-      selected.push(p)
-    }
-  }
-
-  selected.sort((a, b) => {
-    const aActive = activeContext.projectId === a.id ? 0 : 1
-    const bActive = activeContext.projectId === b.id ? 0 : 1
-    if (aActive !== bActive) return aActive - bActive
-    const aClosed = a.closed ? 1 : 0
-    const bClosed = b.closed ? 1 : 0
-    return aClosed - bClosed
-  })
-
-  return selected.map((p) => p.id)
 }
 
 /**

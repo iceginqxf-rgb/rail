@@ -20,7 +20,6 @@ import {
   refreshCooldownMs,
   REPO_PR_REFRESH_INTERVAL_MS,
   selectOutdatedBoards,
-  selectProjectsToRefreshAfterProbe,
   selectReposToRefreshPullRequests,
   MANUAL_REFRESH_COOLDOWN_MS,
   WORKFLOW_CHECK_REUSE_MS,
@@ -128,7 +127,7 @@ export class RailSyncEngine {
   private inFlightByScope = new Map<string, Promise<SyncRefreshResult>>()
   private lastSuccessAtByScope = new Map<string, number>()
   private lastFailureAtByScope = new Map<string, number>()
-  private activeContext: ActiveSyncContext = { activeNav: 'project', projectId: null }
+  private activeContext: ActiveSyncContext = { activeNav: 'inbox', projectId: null }
   /** Pull request lists by `login:owner/name`, shared by boards, the PR page and merges. */
   private repoPullRequests = new ReadGate<void>()
   private issueActivity = new ReadGate<IssueActivity>()
@@ -315,18 +314,6 @@ export class RailSyncEngine {
     } catch {
       // Errors are already recorded per account; the next focus or manual refresh retries.
     }
-  }
-
-  private getInProgressProjectIds(): Set<string> {
-    const ids = new Set<string>()
-    for (const issue of this.db.listIssues()) {
-      if (issue.state === 'CLOSED') continue
-      const k = normalizeStatusKey(issue.statusName)
-      if (k === 'in_progress' || k === 'in_review') {
-        ids.add(issue.projectId)
-      }
-    }
-    return ids
   }
 
   onSnapshot(listener: SyncListener): () => void {
@@ -543,7 +530,8 @@ export class RailSyncEngine {
   }
 
   private async discoverAccounts(): Promise<void> {
-    const ghAccounts = await discoverGhAccounts()
+    const offline = this.activeContext.activeNav !== 'project' || !this.activeContext.projectId
+    const ghAccounts = await discoverGhAccounts(offline)
     for (const acc of ghAccounts) {
       this.db.upsertAccount({
         login: acc.login,
@@ -551,6 +539,10 @@ export class RailSyncEngine {
       })
     }
 
+    if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) {
+      this.emitSnapshot()
+      return
+    }
     const allAccounts = this.db.listAccounts()
     await Promise.all(
       allAccounts.map(async (acc) => {
@@ -643,24 +635,17 @@ export class RailSyncEngine {
   private async refreshActiveView(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
     if (this.launch && trigger !== 'manual') await this.launch.catch(() => {})
     const { activeNav, projectId } = this.activeContext
-    if (activeNav !== 'pull_requests' && !(activeNav === 'project' && projectId)) {
-      return await this.refreshOverview(trigger)
-    }
-    const result =
-      activeNav === 'project' && projectId
-        ? await this.refreshProject(projectId, trigger)
-        : await this.refreshPullRequestsView(trigger)
-    // The overview reads every account's list of boards anyway; these two views do not.
+    // Global pages render from disk. Only the separate syncPullRequests action
+    // may query repositories from the PR page.
+    if (activeNav !== 'project' || !projectId) return { status: 'refreshed' }
+    const result = await this.refreshProject(projectId, trigger)
     if ((trigger === 'poll' || trigger === 'focus') && result.status !== 'error') {
       await this.discoverBoards(trigger)
     }
     return result
   }
 
-  /**
-   * Finds boards made elsewhere: the list of boards alone, plus the cards of boards never loaded
-   * while the quota is plentiful. Known boards are left for when they are opened.
-   */
+  /** Discover titles only. Cards load when their board is opened. */
   private async discoverBoards(trigger: RefreshTrigger): Promise<void> {
     const accounts = this.accountsAllowed(trigger, 'catalog')
     await Promise.all(
@@ -671,13 +656,7 @@ export class RailSyncEngine {
           return
         }
         try {
-          const boards = await this.readCatalog(login)
-          this.emitSnapshot()
-          for (const board of this.outdatedBoards(boards)) {
-            if (this.tierOf(login) !== 'normal' || this.isAccountBackedOff(login)) break
-            if (this.db.getProjectSyncState(board.id).itemsVersion !== '') continue
-            await this.syncProjectInternal(board.id, { skipFlush: true })
-          }
+          await this.readCatalog(login)
         } catch (err) {
           // Nothing on screen depends on this look, so only a rate limit is worth reporting.
           this.noteRateLimit(login, err)
@@ -760,13 +739,18 @@ export class RailSyncEngine {
 
   private async readAccountBoards(login: string): Promise<SyncRefreshResult> {
     try {
-      // An overview refresh under way reads the same list and boards, so wait and build on it.
+      // Account initialization reads the same catalog, so wait and build on it.
       await this.accountProbes.get(login)
       await this.flushOutbox()
       const pausedUntil = this.getEarliestRetryAt([login])
       if (pausedUntil) return { status: 'rate_limited', retryAt: pausedUntil }
 
       const boards = await this.recentCatalog(login)
+      // Global Inbox starts offline. Populate the repository picker on first account sync.
+      if (!this.db.listRepos().some(repo => repo.accountLogin === login)) {
+        const repos = await this.withToken(login, token => fetchViewerRepos(token, login))
+        this.db.replaceAccountRepos(login, repos)
+      }
       this.emitSnapshot()
 
       const outdated = this.outdatedBoards(boards)
@@ -815,10 +799,7 @@ export class RailSyncEngine {
       if (!acc) return
       // Switched off and on again: everything read a moment ago is still here.
       if (this.catalogs.isFresh(login, CATALOG_MANUAL_COOLDOWN_MS)) return
-      await this.probeAccountMetadata(acc.login, acc.nodeId, {
-        includeUncached: true,
-        forceRepos: true
-      })
+      await this.probeAccountMetadata(acc.login, acc.nodeId)
     })
   }
 
@@ -831,6 +812,7 @@ export class RailSyncEngine {
   private async runStartupSync(): Promise<void> {
     await this.runTracked(async () => {
       await this.flushOutbox()
+      if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) return
       const accounts = this.db.listAccounts().filter((a) => a.enabled)
       const cachedProjects = this.db.listProjects()
       const accountsWithProjects = new Set(cachedProjects.map((p) => p.accountLogin))
@@ -839,31 +821,17 @@ export class RailSyncEngine {
         accounts.map((acc) =>
           accountsWithProjects.has(acc.login)
             ? Promise.resolve()
-            : this.probeAccountMetadata(acc.login, acc.nodeId, {
-                includeUncached: true,
-                forceRepos: true
-              })
+            : this.probeAccountMetadata(acc.login, acc.nodeId)
         )
       )
 
-      if (this.activeContext.activeNav === 'project') {
-        const targetId =
-          this.activeContext.projectId ??
-          this.db.listProjects().find((p) => !p.closed)?.id ??
-          this.db.listProjects()[0]?.id ??
-          null
-        // An account seen for the first time already had its boards read above.
-        if (
-          targetId &&
-          !this.lastSuccessAtByScope.has(`project:${targetId}`) &&
-          this.boardCooldownMs(targetId, 'nav_switch') !== null
-        ) {
-          await this.syncProjectInternal(targetId, { skipFlush: true })
-        }
-      } else if (this.activeContext.activeNav === 'pull_requests') {
-        await this.refreshPullRequestsViewInternal('nav_switch', { skipFlush: true })
-      } else {
-        await this.refreshOverviewInternal('nav_switch', { skipFlush: true })
+      const targetId = this.activeContext.projectId
+      if (
+        this.activeContext.activeNav === 'project' && targetId &&
+        !this.lastSuccessAtByScope.has(`project:${targetId}`) &&
+        this.boardCooldownMs(targetId, 'nav_switch') !== null
+      ) {
+        await this.syncProjectInternal(targetId, { skipFlush: true })
       }
     })
   }
@@ -892,76 +860,15 @@ export class RailSyncEngine {
       .filter((a) => a.enabled && refreshCooldownMs(trigger, scope, this.tierOf(a.login)) !== null)
   }
 
-  private async refreshAcrossAccounts(
-    scope: 'overview' | 'pull_requests',
-    trigger: RefreshTrigger,
-    fn: () => Promise<SyncRefreshResult>
-  ): Promise<SyncRefreshResult> {
-    const cooldowns = this.accountsAllowed(trigger, scope).map(
-      (a) => refreshCooldownMs(trigger, scope, this.tierOf(a.login)) ?? 0
-    )
-    if (cooldowns.length === 0 && this.db.listAccounts().some((a) => a.enabled)) {
-      return { status: 'cooldown' }
-    }
-    return await this.runScopedRefresh(scope, Math.max(0, ...cooldowns), fn, {
-      quiet: trigger === 'poll',
-      automatic: trigger !== 'manual'
-    })
-  }
-
-  private async refreshOverview(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
-    return await this.refreshAcrossAccounts('overview', trigger, () =>
-      this.refreshOverviewInternal(trigger)
+  private async refreshPullRequestsView(): Promise<SyncRefreshResult> {
+    return this.runScopedRefresh('pull_requests', MANUAL_REFRESH_COOLDOWN_MS, () =>
+      this.refreshPullRequestsViewInternal()
     )
   }
 
-  private async refreshOverviewInternal(
-    trigger: RefreshTrigger,
-    opts?: { skipFlush?: boolean }
-  ): Promise<SyncRefreshResult> {
-    if (!opts?.skipFlush) {
-      await this.flushOutbox()
-    }
-    const accounts = this.accountsAllowed(trigger, 'overview')
-    const retryAt = this.getEarliestRetryAt(accounts.map((a) => a.login))
-    if (retryAt) {
-      return { status: 'rate_limited', retryAt }
-    }
-
-    let anySuccess = false
-    let anyError = false
-    await Promise.all(
-      accounts.map(async (acc) => {
-        if (this.isAccountBackedOff(acc.login)) return
-        const ok = await this.probeAccountMetadata(acc.login, acc.nodeId, {
-          forceRepos: trigger === 'manual',
-          includeInProgress: trigger === 'manual'
-        })
-        if (ok) anySuccess = true
-        else anyError = true
-      })
-    )
-
-    if (anySuccess) return { status: 'refreshed' }
-    const nextRetry = this.getEarliestRetryAt(accounts.map((a) => a.login))
-    if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
-    return { status: anyError ? 'error' : 'refreshed' }
-  }
-
-  private async refreshPullRequestsView(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
-    return await this.refreshAcrossAccounts('pull_requests', trigger, () =>
-      this.refreshPullRequestsViewInternal(trigger)
-    )
-  }
-
-  private async refreshPullRequestsViewInternal(
-    trigger: RefreshTrigger,
-    opts?: { skipFlush?: boolean }
-  ): Promise<SyncRefreshResult> {
-    if (!opts?.skipFlush) {
-      await this.flushOutbox()
-    }
-    const accounts = this.accountsAllowed(trigger, 'pull_requests')
+  private async refreshPullRequestsViewInternal(): Promise<SyncRefreshResult> {
+    await this.flushOutbox()
+    const accounts = this.accountsAllowed('manual', 'pull_requests')
     const retryAt = this.getEarliestRetryAt(accounts.map((a) => a.login))
     if (retryAt) {
       return { status: 'rate_limited', retryAt }
@@ -1027,7 +934,7 @@ export class RailSyncEngine {
               incomingRepos.map((r) => [r.nameWithOwner.toLowerCase(), r.updatedAt ?? ''])
             )
             const reuseMs =
-              refreshCooldownMs(trigger, 'pull_requests', this.tierOf(acc.login)) ?? 0
+              MANUAL_REFRESH_COOLDOWN_MS
             const failed = new Map<string, unknown>()
             for (const repoName of targetRepos) {
               const key = repoName.toLowerCase()
@@ -1073,12 +980,11 @@ export class RailSyncEngine {
 
   private async probeAccountMetadata(
     login: string,
-    existingNodeId: string,
-    opts: { includeUncached?: boolean; forceRepos?: boolean; includeInProgress?: boolean }
+    existingNodeId: string
   ): Promise<boolean> {
     const running = this.accountProbes.get(login)
     if (running) return await running
-    const probe = this.readAccountMetadata(login, existingNodeId, opts).finally(() =>
+    const probe = this.readAccountMetadata(login, existingNodeId).finally(() =>
       this.accountProbes.delete(login)
     )
     this.accountProbes.set(login, probe)
@@ -1087,24 +993,9 @@ export class RailSyncEngine {
 
   private async readAccountMetadata(
     login: string,
-    existingNodeId: string,
-    opts: {
-      includeUncached?: boolean
-      forceRepos?: boolean
-      includeInProgress?: boolean
-    }
+    existingNodeId: string
   ): Promise<boolean> {
     if (this.isAccountBackedOff(login)) return false
-
-    const cachedProjectsById = new Map(
-      this.db
-        .listProjects()
-        .filter((p) => p.accountLogin === login)
-        .map((p) => [
-          p.id,
-          { updatedAt: this.db.getProjectSyncState(p.id).itemsVersion, itemCount: p.itemCount }
-        ])
-    )
 
     try {
       let anyFailed = false
@@ -1120,23 +1011,13 @@ export class RailSyncEngine {
         }
 
         const projects = await this.recentCatalog(login)
-        if (opts.forceRepos) {
-          const repos = await fetchViewerRepos(token, login)
-          this.db.replaceAccountRepos(login, repos)
-        }
+        const repos = await fetchViewerRepos(token, login)
+        this.db.replaceAccountRepos(login, repos)
 
-        const selectedIds = selectProjectsToRefreshAfterProbe({
-          incomingProjects: projects,
-          cachedProjectsById,
-          activeContext: this.activeContext,
-          inProgressProjectIds: this.getInProgressProjectIds(),
-          includeUncached: opts.includeUncached,
-          includeInProgress: opts.includeInProgress
-        })
-
-        for (const pid of selectedIds) {
-          if (this.isAccountBackedOff(login)) break
-          const res = await this.syncProjectInternal(pid, { skipFlush: true })
+        const { activeNav, projectId } = this.activeContext
+        if (activeNav === 'project' && projectId && projects.some(p => p.id === projectId) &&
+            !this.isAccountBackedOff(login)) {
+          const res = await this.syncProjectInternal(projectId, { skipFlush: true })
           if (res.status !== 'refreshed') anyFailed = true
         }
 
@@ -1464,7 +1345,7 @@ export class RailSyncEngine {
     return await withApiUsage({ source: 'manual' }, () =>
       projectId
         ? this.syncProjectPullRequests(projectId)
-        : this.refreshPullRequestsView('manual')
+        : this.refreshPullRequestsView()
     )
   }
 

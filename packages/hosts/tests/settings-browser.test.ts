@@ -21,7 +21,7 @@ const bridge = `
       }
       if (name === 'app_list_prs') {
         return args.forceRefresh ? { isError: true, content: [{ type: 'text', text: 'list offline' }] }
-          : { structuredContent: { repo: 'org/one', prs: [{ number: 7, title: 'one', state: 'OPEN', repo: 'one' }] } };
+          : { structuredContent: { repo: 'org/one', prs: [{ number: 7, title: 'one', state: 'OPEN', repo: 'one', headRefOid: 'a'.repeat(40) }] } };
       }
       if (name === 'app_merge_pr') {
         window.mergeArgs = args;
@@ -273,7 +273,7 @@ const probe = `
     }
     reference.remove();
     await click('.ws-pr-split button');
-    check(window.mergeArgs.expectedRepo === 'org/one' && window.mergeArgs.prNumber === 7 &&
+    check(window.mergeArgs.expectedHeadOid === 'a'.repeat(40) && window.mergeArgs.expectedRepo === 'org/one' && window.mergeArgs.prNumber === 7 &&
       document.body.innerText.includes('merge queued'), 'merge error or repository missing');
     await click('.ws-toolbar .ws-icon-btn');
     check(!all('.ws-pr-row').length && document.body.innerText.includes('list offline'), 'stale list on error');
@@ -290,8 +290,30 @@ const probe = `
     await bind('one');
     await click('.ws-dtab', 2);
     check(document.body.innerText.includes('org/one #7'), 'approval target absent');
+    const enter = el => {
+      el.focus();
+      check(document.activeElement === el, 'focus failed');
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    };
+    const nav = document.createElement('nav');
+    nav.innerHTML = '<button>More views</button><button role="menuitem">Tasks</button><dialog open><button>Cancel</button></dialog>';
+    document.body.append(nav);
+    for (const el of [...nav.querySelectorAll('button'), document.querySelector('.ws-decision-option')]) {
+      enter(el);
+      await tick();
+      check(!window.inboxMerges.length && !window.recordedAnswer, 'Enter outside the decision submitted an answer');
+    }
+    nav.remove();
+    const inbox = document.querySelector('.ws-inbox-root');
+    inbox.focus();
+    for (const init of [{ isComposing: true }, { repeat: true }, { ctrlKey: true }]) {
+      inbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...init }));
+    }
+    await tick();
+    check(!window.inboxMerges.length && !window.recordedAnswer, 'modified Enter submitted an answer');
     await bind('two');
-    await click('.ws-decision-confirm');
+    enter(document.querySelector('.ws-inbox-root'));
+    await tick();
     check(!window.inboxMerges.length && window.recordedAnswer?.questionSetId === 'q_1', 'cross-repo approval');
     await bind('one');
     await click('.ws-decision-confirm');

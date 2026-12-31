@@ -778,7 +778,7 @@ export function ProjectPropertiesPanel({
                           key={row.key}
                           onClick={() => {
                             if (row.key !== '__unassigned__') {
-                              setActiveTab('issues')
+                              setActiveTab('tasks')
                               addFilter({
                                 field: 'assignee',
                                 operator: 'is',
@@ -818,7 +818,7 @@ export function ProjectPropertiesPanel({
                           key={row.key}
                           onClick={() => {
                             if (row.key !== '__nolabel__') {
-                              setActiveTab('issues')
+                              setActiveTab('tasks')
                               addFilter({
                                 field: 'label',
                                 operator: 'is',

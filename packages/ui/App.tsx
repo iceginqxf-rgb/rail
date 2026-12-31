@@ -74,7 +74,12 @@ async function sendOrThrow(bridge: UiHostBridge, text: string) {
   if (!await bridge.sendToOrchestrator(text)) throw new Error('Message refused');
 }
 
-export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
+export function App({ bridge: providedBridge, embeddedTab, onNavigate, confirmReviewedHead }: {
+  confirmReviewedHead?: (number: number, oid: string) => boolean;
+  bridge?: UiHostBridge;
+  embeddedTab?: BuiltinTabKey;
+  onNavigate?: (tab: 'tasks') => void;
+}) {
   const bridge = useMemo(() => providedBridge ?? createMcpAppBridge(), [providedBridge]);
   useEffect(() => {
     const timers = new Map<HTMLElement, number>();
@@ -136,7 +141,13 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   const taskLabelRef = useRef<(taskId: string) => string>((taskId) => taskId);
   taskLabelRef.current = taskLabels(snapshot.tasks, snapshot.state.githubProject);
   const [tabs, setTabs] = useState<DynamicTab[]>(DEFAULT_TABS);
-  const [activeTabId, setActiveTabId] = useState<string>('tasks');
+  const [selectedId, setActiveTabId] = useState<string>('tasks');
+  // An embedding shell owns top-level navigation. Sessions and settings stay local.
+  const nested = embeddedTab && (selectedId.startsWith('agent:') || selectedId === 'settings');
+  const activeTabId = embeddedTab && !nested ? embeddedTab : selectedId;
+  useEffect(() => {
+    if (embeddedTab) setActiveTabId('tasks');
+  }, [embeddedTab]);
   const [filePath, setFilePath] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -359,7 +370,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   useEffect(() => {
     const applyTheme = ({ theme, variables, locale }: UiTheme) => {
       const root = document.documentElement;
-      if (theme) {
+      if (theme && !bridge.hostOwnsDocumentLanguage) {
         root.dataset.theme = theme;
         root.style.colorScheme = theme;
       }
@@ -555,10 +566,10 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   );
 
   const handleMergePr = useCallback(
-    async (prNumber: number, method: MergeMethodUi, deleteBranch: boolean, expectedRepo: string) => {
+    async (prNumber: number, method: MergeMethodUi, deleteBranch: boolean, expectedRepo: string, expectedHeadOid: string) => {
       const res = await bridge.callTool({
         name: 'app_merge_pr',
-        arguments: { prNumber, method, deleteBranch, expectedRepo, ...wsArg() },
+        arguments: { prNumber, method, deleteBranch, expectedRepo, expectedHeadOid, ...wsArg() },
       });
       if (res.isError || res.structuredContent?.merged !== true) {
         throw new Error(res.text || 'Merge not confirmed');
@@ -836,7 +847,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
 
   useEffect(() => {
     const { taskSource, githubProject } = snapshot.state;
-    if (activeTabId !== 'tasks' || taskSource !== 'github_project' || !githubProject.enabled) return;
+    if (bridge.pushesSnapshots || activeTabId !== 'tasks' || taskSource !== 'github_project' || !githubProject.enabled) return;
     const timer = setInterval(() => {
       if (!document.hidden) {
         void bridge.callTool({
@@ -1064,7 +1075,9 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   );
 
   const wave = useMemo(() => getWaveState(snapshot), [snapshot]);
-  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  const activeTab: DynamicTab = embeddedTab && !nested
+    ? { id: embeddedTab, kind: 'builtin', title: embeddedTab }
+    : tabs.find((t) => t.id === activeTabId) || tabs[0];
   const showWave = activeTab.kind !== 'agent_session' && wave.visible;
   const showProjectGate =
     hydrated &&
@@ -1121,7 +1134,15 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
           <button type="button" className="ws-btn ws-btn-sm" onClick={() => setPickerRelay('')}>{t('files.close')}</button>
         </div>
       )}
-      <TabBar
+      {nested && (
+        <div className="ws-inline-callout">
+          <button className="ws-btn ws-btn-sm" onClick={() => setActiveTabId('tasks')}>
+            ← {t(`tab.${embeddedTab}`)}
+          </button>
+          {activeTab.kind === 'agent_session' ? activeTab.title : t('tab.settings')}
+        </div>
+      )}
+      {!embeddedTab && <TabBar
         tabs={tabs}
         activeTabId={activeTabId}
         runningCount={runningCount}
@@ -1131,7 +1152,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
         onSelect={setActiveTabId}
         onOpenBuiltin={openBuiltinTab}
         onCloseTab={closeTab}
-      />
+      />}
 
       {notice && (
         <div className={`ws-toast-layer${showWave ? ' above-dock' : ''}`}>
@@ -1246,7 +1267,10 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
             onNotifyOrchestrator={notifyOrchestratorForWorker}
             onOpenFile={handleOpenFile}
             onOpenExternal={handleOpenExternal}
-            onJumpToTask={() => openBuiltinTab('tasks', t('tab.tasks'))}
+            onJumpToTask={() => {
+              openBuiltinTab('tasks', t('tab.tasks'));
+              onNavigate?.('tasks');
+            }}
             onOpenSettings={() => openBuiltinTab('settings', t('tab.settings'))}
             onInstallCli={handleInstallCli}
           />
@@ -1275,6 +1299,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
             loadPrs={loadPrs}
             onOpenExternal={handleOpenExternal}
             onMergePr={handleMergePr}
+            confirmReviewedHead={confirmReviewedHead}
           />
         ) : activeTab.id === 'files' ? (
           <FilesTab snapshot={snapshot} onOpenFile={handleOpenFile} />

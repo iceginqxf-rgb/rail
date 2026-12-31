@@ -12,92 +12,12 @@ import {
   RATE_LIMIT_DEFAULT_BACKOFF_MS,
   refreshCooldownMs,
   selectOutdatedBoards,
-  selectProjectsToRefreshAfterProbe,
   selectReposToRefreshPullRequests,
   shouldRunFocusSync,
   shouldRunOnDemandProjectSync
 } from '../src/shared/sync-policy'
 
 describe('sync-policy', () => {
-  const incoming = [
-    { id: 'P_inactive_unchanged', updatedAt: '2026-12-08T00:00:00Z', closed: false },
-    { id: 'P_active', updatedAt: '2026-12-08T00:00:00Z', closed: false },
-    { id: 'P_inactive_changed', updatedAt: '2026-12-08T01:00:00Z', closed: false },
-    { id: 'P_new', updatedAt: '2026-12-08T00:30:00Z', closed: false },
-    { id: 'P_closed_unchanged', updatedAt: '2026-11-01T00:00:00Z', closed: true },
-    { id: 'P_in_progress', updatedAt: '2026-12-08T00:00:00Z', closed: false }
-  ]
-
-  const cached = new Map([
-    ['P_inactive_unchanged', { updatedAt: '2026-12-08T00:00:00Z', itemCount: 5 }],
-    ['P_active', { updatedAt: '2026-12-08T00:00:00Z', itemCount: 12 }],
-    ['P_inactive_changed', { updatedAt: '2026-12-07T00:00:00Z', itemCount: 8 }],
-    ['P_closed_unchanged', { updatedAt: '2026-11-01T00:00:00Z', itemCount: 0 }],
-    ['P_in_progress', { updatedAt: '2026-12-08T00:00:00Z', itemCount: 3 }]
-  ])
-
-  it('selects active, updatedAt-changed, and new projects while skipping unchanged inactive ones', () => {
-    const selected = selectProjectsToRefreshAfterProbe({
-      incomingProjects: incoming,
-      cachedProjectsById: cached,
-      activeContext: { activeNav: 'project', projectId: 'P_active' },
-      inProgressProjectIds: new Set(['P_in_progress'])
-    })
-
-    expect(selected).toEqual(['P_active', 'P_inactive_changed', 'P_new'])
-  })
-
-  it('in overview skips unchanged in-progress projects on auto probe, and includes them on manual refresh', () => {
-    const autoSelected = selectProjectsToRefreshAfterProbe({
-      incomingProjects: incoming,
-      cachedProjectsById: cached,
-      activeContext: { activeNav: 'all_active', projectId: 'P_active' },
-      inProgressProjectIds: new Set(['P_in_progress']),
-      includeInProgress: false
-    })
-    expect(autoSelected).toEqual(['P_inactive_changed', 'P_new'])
-
-    const manualSelected = selectProjectsToRefreshAfterProbe({
-      incomingProjects: incoming,
-      cachedProjectsById: cached,
-      activeContext: { activeNav: 'all_active', projectId: 'P_active' },
-      inProgressProjectIds: new Set(['P_in_progress']),
-      includeInProgress: true
-    })
-    expect(manualSelected).toEqual(['P_inactive_changed', 'P_new', 'P_in_progress'])
-    expect(manualSelected).not.toContain('P_closed_unchanged')
-  })
-
-  it('includes open uncached projects on startup when includeUncached is true', () => {
-    const withEmptyOpen = new Map(cached)
-    withEmptyOpen.set('P_inactive_unchanged', { updatedAt: '2026-12-08T00:00:00Z', itemCount: 0 })
-
-    const selected = selectProjectsToRefreshAfterProbe({
-      incomingProjects: incoming,
-      cachedProjectsById: withEmptyOpen,
-      activeContext: { activeNav: 'project', projectId: 'P_active' },
-      inProgressProjectIds: new Set(),
-      includeUncached: true
-    })
-
-    expect(selected).toContain('P_inactive_unchanged')
-    expect(selected).not.toContain('P_closed_unchanged')
-  })
-
-  it('includes all projects with active project first when forceAll is true', () => {
-    const selected = selectProjectsToRefreshAfterProbe({
-      incomingProjects: incoming,
-      cachedProjectsById: cached,
-      activeContext: { activeNav: 'project', projectId: 'P_active' },
-      inProgressProjectIds: new Set(),
-      forceAll: true
-    })
-
-    expect(selected[0]).toBe('P_active')
-    expect(selected[selected.length - 1]).toBe('P_closed_unchanged')
-    expect(selected).toHaveLength(incoming.length)
-  })
-
   it('selects only changed, open-PR, or unsynced project repos in PR queue probe', () => {
     const repos = selectReposToRefreshPullRequests({
       incomingRepos: [
@@ -199,7 +119,7 @@ describe('refresh budget', () => {
     for (const tier of ['normal', 'saving', 'critical'] as const) {
       expect(refreshCooldownMs('manual', 'project', tier)).toBe(MANUAL_REFRESH_COOLDOWN_MS)
     }
-    expect(refreshCooldownMs('poll', 'overview', 'critical')).toBeNull()
+    expect(refreshCooldownMs('poll', 'pull_requests', 'critical')).toBeNull()
     expect(refreshCooldownMs('poll', 'pull_requests', 'saving')).toBe(5 * 60_000)
   })
 

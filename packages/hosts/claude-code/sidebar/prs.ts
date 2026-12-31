@@ -28,10 +28,10 @@ function prRow(v: View, pr: PullRequestSummary, color: string): Node {
   const method = view.method.get(pr.number) ?? 'squash';
   const about = `${pr.repo} #${pr.number} · ${relativeTime(pr.updatedAt)}${pr.isDraft ? ` · ${t('prs.draft')}` : ''}`;
   const changed = pr.additions + pr.deletions > 0;
-  const mergeable = pr.state === 'OPEN' && !pr.isDraft;
+  const mergeable = pr.state === 'OPEN' && !pr.isDraft && !!pr.headRefOid;
   const flat = isDesktop(v);
   const merge = mergeable && [
-    buttonWhen(v, !merging && !view.loading, `merge:${pr.number}`, t(merging ? 'prs.merging' : 'prs.merge'), () => sb.run(sb.mergePr(pr.number))),
+    buttonWhen(v, !merging && !view.loading, `merge:${pr.number}`, t(merging ? 'prs.merging' : 'prs.merge'), () => sb.run(sb.mergePr(pr))),
     select(
       v, `method:${pr.number}`, method,
       (Object.keys(MERGE_METHOD_KEYS) as MergeMethodUi[]).map((value) => ({ value, label: t(MERGE_METHOD_KEYS[value].subKey) })),

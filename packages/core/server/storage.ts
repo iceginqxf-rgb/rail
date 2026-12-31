@@ -630,6 +630,20 @@ function attentionFile(dir: string) {
   return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
 }
 
+/** Inspect the binding without initializing a checkout or reconciling workers. */
+export function readLocalBoardBinding(workspaceRoot: string) {
+  const file = path.join(workspaceRoot, DATA_DIR, 'state.json');
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
+  const raw = readJsonSafe<WorkstreamState | null>(file, null);
+  if (!raw || raw.initialized === false) return;
+  const { taskSource, githubProject } = normalizeState(raw);
+  if (taskSource !== 'github_project' || githubProject.enabled !== true) return;
+  const { owner, repo, projectId: id, projectNumber: number } = githubProject;
+  if (typeof id !== 'string' || !id.trim() || !number || !Number.isSafeInteger(number) || number < 1 ||
+      typeof owner !== 'string' || !owner.trim() || typeof repo !== 'string' || !repo.trim()) return;
+  return { id, number, repo: `${owner}/${repo}` };
+}
+
 /** Read only the two inbox queues. Opening a store can create layout or reconcile workers. */
 export function readLocalInbox(workspaceRoot: string) {
   const dir = path.join(workspaceRoot, DATA_DIR);

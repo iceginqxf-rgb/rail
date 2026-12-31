@@ -816,7 +816,7 @@ if [ "$1" = auth ]; then echo fake; else echo '{"state":"OPEN"}'; fi
 `, { mode: 0o755 });
     await withServer(async call => {
       const merge = (expectedRepo: string) => call({
-        name: 'app_merge_pr', arguments: { workspaceRoot, prNumber: 7, expectedRepo },
+        name: 'app_merge_pr', arguments: { workspaceRoot, prNumber: 7, expectedRepo, expectedHeadOid: 'a'.repeat(40) },
       });
       assert.equal((await merge('other/widgets')).isError, true);
       assert.equal(fs.existsSync(path.join(home, 'calls')), false);

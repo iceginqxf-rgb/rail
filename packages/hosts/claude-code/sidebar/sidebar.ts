@@ -785,9 +785,10 @@ export class Sidebar {
     }
   }
 
-  async mergePr(prNumber: number): Promise<void> {
+  async mergePr(pr: PullRequestSummary): Promise<void> {
     const view = this.prs;
-    if (!view.repo || view.loading || view.merging.has(prNumber)) return;
+    const { number: prNumber, headRefOid: expectedHeadOid } = pr;
+    if (!view.repo || !expectedHeadOid || !view.prs.includes(pr) || view.loading || view.merging.has(prNumber)) return;
     view.error = null;
     view.merging.add(prNumber);
     this.host.redraw();
@@ -797,6 +798,7 @@ export class Sidebar {
         method: view.method.get(prNumber) ?? 'squash',
         deleteBranch: true,
         expectedRepo: view.repo,
+        expectedHeadOid,
       });
       if (res.isError || resultData<{ merged?: boolean }>(res)?.merged !== true) {
         throw new Error(resultText(res) || 'Merge not confirmed');

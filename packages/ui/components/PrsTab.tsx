@@ -9,7 +9,8 @@ import { IconCheck, IconChevronDown, IconPr, IconRefresh, IconSearch } from './I
 interface PrsTabProps {
   loadPrs: (forceRefresh?: boolean) => Promise<{ repo: string | null; prs: PullRequestSummary[] }>;
   onOpenExternal: (url: string) => void;
-  onMergePr: (prNumber: number, method: MergeMethodUi, deleteBranch: boolean, expectedRepo: string) => Promise<unknown>;
+  onMergePr: (prNumber: number, method: MergeMethodUi, deleteBranch: boolean, expectedRepo: string, expectedHeadOid: string) => Promise<unknown>;
+  confirmReviewedHead?: (number: number, oid: string) => boolean;
 }
 
 interface MergeState {
@@ -139,7 +140,7 @@ export function MergeSplitButton({ state = DEFAULT_MERGE, onSelect, onMerge }: M
   );
 }
 
-export function PrsTab({ loadPrs, onOpenExternal, onMergePr }: PrsTabProps) {
+export function PrsTab({ loadPrs, onOpenExternal, onMergePr, confirmReviewedHead }: PrsTabProps) {
   const { t } = useI18n();
   const [prs, setPrs] = useState<PullRequestSummary[]>([]);
   const [repo, setRepo] = useState<string | null>(null);
@@ -190,7 +191,8 @@ export function PrsTab({ loadPrs, onOpenExternal, onMergePr }: PrsTabProps) {
     ].filter((g) => g.items.length > 0);
   }, [prs, query, t]);
 
-  const canMerge = (pr: PullRequestSummary) => pr.state === 'OPEN' && !pr.isDraft;
+  const canMerge = (pr: PullRequestSummary) => pr.state === 'OPEN' && !pr.isDraft &&
+    /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(pr.headRefOid ?? '');
 
   const setMergeFor = (prNumber: number, patch: Partial<MergeState>) => {
     setMergeState((prev) => ({
@@ -199,12 +201,14 @@ export function PrsTab({ loadPrs, onOpenExternal, onMergePr }: PrsTabProps) {
     }));
   };
 
-  const handleMergeClick = async (prNumber: number, method: MergeMethodUi) => {
-    if (!repo || loading || mergeState[prNumber]?.busy) return;
+  const handleMergeClick = async (pr: PullRequestSummary, method: MergeMethodUi) => {
+    const { number: prNumber, headRefOid } = pr;
+    if (!repo || !headRefOid || loading || mergeState[prNumber]?.busy) return;
+    if (confirmReviewedHead && !confirmReviewedHead(prNumber, headRefOid)) return;
     setMergeError(null);
     setMergeFor(prNumber, { busy: true });
     try {
-      await onMergePr(prNumber, method, true, repo);
+      await onMergePr(prNumber, method, true, repo, headRefOid);
       await refresh(true);
     } catch (err) {
       setMergeError(err instanceof Error ? err.message : String(err));
@@ -286,7 +290,7 @@ export function PrsTab({ loadPrs, onOpenExternal, onMergePr }: PrsTabProps) {
                           <MergeSplitButton
                             state={mergeState[pr.number]}
                             onSelect={(method) => setMergeFor(pr.number, { method })}
-                            onMerge={(method) => void handleMergeClick(pr.number, method)}
+                            onMerge={(method) => void handleMergeClick(pr, method)}
                           />
                         )}
                       </div>

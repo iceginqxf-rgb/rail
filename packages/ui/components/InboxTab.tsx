@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { type KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { taskLabels } from '../../core/server/task-label';
 import type { AttentionItem, PendingQuestionSet, WorkstreamSnapshot } from '../types';
 import { useI18n } from '../i18n';
@@ -38,12 +38,6 @@ function OptionCheck({ selected }: { selected: boolean }) {
       </svg>
     </span>
   );
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  const tag = el?.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el?.isContentEditable;
 }
 
 function queueLabel(item: QueueItem, t: (key: import('../i18n').MessageKey) => string): string {
@@ -164,42 +158,39 @@ export function InboxTab({
 
   // Keyboard: 1-4 select option on active decision, Enter confirm,
   // ArrowUp/Down or [/ ] switch queue item.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (isEditableTarget(e.target)) return;
-      if (!activeItem) return;
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Only the focused inbox surface owns shortcuts. Controls and portals handle their own Enter.
+    if (e.target !== e.currentTarget || e.defaultPrevented || e.nativeEvent.isComposing || e.repeat ||
+        e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !activeItem) return;
 
-      if (e.key === 'ArrowUp' || e.key === '[') {
-        e.preventDefault();
-        moveActive(-1);
-        return;
-      }
-      if (e.key === 'ArrowDown' || e.key === ']') {
-        e.preventDefault();
-        moveActive(1);
-        return;
-      }
+    if (e.key === 'ArrowUp' || e.key === '[') {
+      e.preventDefault();
+      moveActive(-1);
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === ']') {
+      e.preventDefault();
+      moveActive(1);
+      return;
+    }
 
-      if (activeItem.kind !== 'decision') return;
-      const set = activeItem.set;
-      const q = set.questions[0];
-      if (!q) return;
+    if (activeItem.kind !== 'decision') return;
+    const set = activeItem.set;
+    const q = set.questions[0];
+    if (!q) return;
 
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        submitSet(set);
-        return;
-      }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitSet(set);
+      return;
+    }
 
-      const digit = Number.parseInt(e.key, 10);
-      if (Number.isNaN(digit) || digit < 1) return;
-      const opt = q.options[digit - 1];
-      if (!opt) return;
-      pickOption(set, 0, opt);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
+    const digit = Number.parseInt(e.key, 10);
+    if (Number.isNaN(digit) || digit < 1) return;
+    const opt = q.options[digit - 1];
+    if (!opt) return;
+    pickOption(set, 0, opt);
+  };
 
   const batchBar = bufferedCount > 0 && (
     <div className="ws-inbox-batch-bar">
@@ -374,7 +365,7 @@ export function InboxTab({
                     value={custom[set.id]?.[idx] || ''}
                     onChange={(e) => setCustomText(set.id, idx, e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat && e.currentTarget.value.trim()) {
                         e.preventDefault();
                         submitSet(set);
                       }
@@ -471,7 +462,7 @@ export function InboxTab({
   );
 
   return (
-    <div className="ws-inbox-root">
+    <div className="ws-inbox-root" tabIndex={0} onKeyDown={onKey}>
       {batchBar}
       {queueItems.length >= 2 && (
         <div className="ws-inbox-queue" role="listbox" aria-label={t('inbox.queue')}>

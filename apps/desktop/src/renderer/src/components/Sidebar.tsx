@@ -5,16 +5,17 @@ import {
   ChevronRight,
   Columns2,
   GitPullRequest,
-  Layers,
+  Inbox,
+  Folder,
+  X,
   Pin,
   Plus,
   Search,
   Settings,
   SquarePen,
-  Star,
-  Zap
+  Star
 } from 'lucide-react'
-import { isCompletedStatus, normalizeStatusKey } from '../../../shared/helpers'
+import { workspaceForBoard } from '../../../shared/project-navigation'
 import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { AccountSyncButton } from './AccountSyncButton'
@@ -47,6 +48,12 @@ export function Sidebar({
     selectProject,
     setCreateProjectOpen,
     openCreateIssueModal,
+    workspaces,
+    globalInbox,
+    localRoot,
+    selectLocal,
+    refreshLocal,
+    showToast,
     setSettingsOpen,
     setCommandPaletteOpen,
     toggleAlwaysOnTop,
@@ -62,18 +69,25 @@ export function Sidebar({
     if (overlay) onClose?.()
   }
 
-  const { accounts, projects, issues, syncStatus, settings } = snapshot
+  const { accounts, projects, syncStatus, settings } = snapshot
   const enabledAccounts = accounts.filter((a) => a.enabled)
   const openProjects = projects.filter((p) => !p.closed)
-  const favoriteProjects = openProjects.filter((p) => settings.favoriteProjectIds.includes(p.id))
-
-  const allActiveCount = issues.filter(
-    (i) => i.state === 'OPEN' && !isCompletedStatus(i.statusName)
-  ).length
-  const inProgressCount = issues.filter((i) => {
-    const k = normalizeStatusKey(i.statusName)
-    return k === 'in_progress' || k === 'in_review'
-  }).length
+  const enabled = new Set(enabledAccounts.map(a => a.login))
+  const bound = new Set(openProjects.filter(p => enabled.has(p.accountLogin))
+    .map(p => workspaceForBoard(p, snapshot.repoLocalPaths, workspaces)))
+  const local = workspaces.filter(w => w.source === 'local' || !bound.has(w))
+  const addLocal = async () => {
+    try {
+      const { path } = await window.rail.pickLocalRepoDir()
+      if (!path) return
+      const workspace = await window.rail.workstream.addLocalProject(path)
+      await refreshLocal()
+      selectLocal(workspace.workspaceRoot)
+      closeIfOverlay()
+    } catch {
+      showToast(t('workspace.error'), 'waiting')
+    }
+  }
   const openPrCount = (snapshot.pullRequests ?? []).filter((pr) => pr.state === 'OPEN').length
 
   return (
@@ -112,7 +126,7 @@ export function Sidebar({
           >
             <Search className="w-3.5 h-3.5" />
           </button>
-          <button
+          {activeNav === 'project' && <button
             onClick={() => {
               closeIfOverlay()
               openCreateIssueModal()
@@ -121,7 +135,7 @@ export function Sidebar({
             title={t('sidebar.newIssueTooltip')}
           >
             <SquarePen className="w-3.5 h-3.5" />
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -131,53 +145,27 @@ export function Sidebar({
         <div className="space-y-0.5">
           <button
             onClick={() => {
-              setActiveNav('all_active')
+              setActiveNav('inbox')
               closeIfOverlay()
             }}
             className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[length:var(--fs-ui)] font-medium transition-colors ${
-              activeNav === 'all_active'
+              activeNav === 'inbox'
                 ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
             <span className="flex items-center gap-2 min-w-0">
-              <Layers
+              <Inbox
                 className={`w-3.5 h-3.5 shrink-0 ${
-                  activeNav === 'all_active'
+                  activeNav === 'inbox'
                     ? 'text-[var(--text-primary)]'
                     : 'text-[var(--text-secondary)]'
                 }`}
               />
-              <span className="truncate">{t('sidebar.allActive')}</span>
+              <span className="truncate">{t('sidebar.inbox')}</span>
             </span>
             <span className="text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
-              {allActiveCount}
-            </span>
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveNav('in_progress')
-              closeIfOverlay()
-            }}
-            className={`w-full h-[30px] flex items-center justify-between px-2 rounded-[6px] text-[length:var(--fs-ui)] font-medium transition-colors ${
-              activeNav === 'in_progress'
-                ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-            }`}
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <Zap
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  activeNav === 'in_progress'
-                    ? 'text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)]'
-                }`}
-              />
-              <span className="truncate">{t('sidebar.inProgressReview')}</span>
-            </span>
-            <span className="text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
-              {inProgressCount}
+              {globalInbox.totalPending}
             </span>
           </button>
 
@@ -208,41 +196,6 @@ export function Sidebar({
           </button>
         </div>
 
-        {/* Favorites section (1:1 Linear) */}
-        {favoriteProjects.length > 0 && (
-          <div className="space-y-0.5">
-            <div className="px-2 py-0.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] flex items-center gap-1">
-              <span>{t('sidebar.favorites')}</span>
-            </div>
-            {favoriteProjects.map((proj) => {
-              const active = activeNav === 'project' && proj.id === selectedProjectId
-              const badgeColor = projectBadgeColor(proj.id)
-              return (
-                <button
-                  key={`fav-${proj.id}`}
-                  onClick={() => {
-                    selectProject(proj.id)
-                    closeIfOverlay()
-                  }}
-                  className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[length:var(--fs-base)] font-medium transition-colors ${
-                    active
-                      ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <Box className="w-3.5 h-3.5 shrink-0" style={{ color: badgeColor }} />
-                    <span className="inline-flex items-center px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--text-primary)] truncate">
-                      {proj.title}
-                    </span>
-                  </span>
-                  <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0 ml-1" />
-                </button>
-              )
-            })}
-          </div>
-        )}
-
         {/* GitHub Accounts & Projects */}
         <div className="space-y-4">
           <div className="flex items-center justify-between px-2">
@@ -262,6 +215,34 @@ export function Sidebar({
             </button>
           </div>
 
+          <div>
+            <div className="flex items-center gap-2 h-8 px-2 font-semibold text-[length:var(--fs-ui)]">
+              <Folder className="w-4 h-4" />
+              {t('workspace.local')}
+              <button className="ml-auto p-1 rounded hover:bg-[var(--bg-hover)]"
+                title={t('workspace.add')} onClick={() => void addLocal()}>
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+            {!local.length && <button className="ml-6 py-1 text-[length:var(--fs-sm)] text-[var(--accent-text)]"
+              onClick={() => void addLocal()}>{t('workspace.add')}</button>}
+            {local.map(w => (
+              <div key={w.workspaceRoot} className={`group flex items-center ml-4 rounded-md hover:bg-[var(--bg-hover)] ${localRoot === w.workspaceRoot ? 'bg-[var(--bg-active-nav)]' : ''}`}>
+                <button className="flex items-center gap-2 min-w-0 flex-1 px-2 h-8 text-[length:var(--fs-base)]"
+                  title={w.workspaceRoot} onClick={() => { selectLocal(w.workspaceRoot); closeIfOverlay() }}>
+                  <Box className="w-3.5 h-3.5 shrink-0" style={{ color: projectBadgeColor(w.workspaceRoot) }} />
+                  <span className="truncate">{w.name}</span>
+                </button>
+                {w.source === 'local' && <button title={t('workspace.remove')}
+                  className="p-1 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                  onClick={() => void window.rail.workstream.removeLocalProject(w.workspaceRoot)
+                    .then(refreshLocal).catch(() => showToast(t('workspace.error'), 'waiting'))}>
+                  <X className="w-3.5 h-3.5" />
+                </button>}
+              </div>
+            ))}
+          </div>
+
           {enabledAccounts.length === 0 && (
             <div className="px-2 py-2 text-[length:var(--fs-meta)] text-[var(--text-muted)] leading-relaxed">
               {t('sidebar.noEnabledAccountHint')}
@@ -271,6 +252,7 @@ export function Sidebar({
           <div className="space-y-4">
             {enabledAccounts.map((acc) => {
               const accProjects = openProjects.filter((p) => p.accountLogin === acc.login)
+                .sort((a, b) => Number(settings.favoriteProjectIds.includes(b.id)) - Number(settings.favoriteProjectIds.includes(a.id)))
               const isCollapsed = Boolean(collapsedAccounts[acc.login])
               const rateLimit = syncStatus.rateLimits.find((r) => r.login === acc.login)
               return (
@@ -348,6 +330,7 @@ export function Sidebar({
                                   className="w-3.5 h-3.5 shrink-0"
                                   style={{ color: badgeColor }}
                                 />
+                                {settings.favoriteProjectIds.includes(proj.id) && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
                                 {active ? (
                                   <span className="inline-flex items-center px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--text-primary)] truncate">
                                     {proj.title}

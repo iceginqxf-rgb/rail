@@ -10,17 +10,22 @@ import {
   CATALOG_MANUAL_COOLDOWN_MS,
   CATALOG_POLL_MIN_AGE_MS,
   CATALOG_SAVING_MIN_AGE_MS,
-  FOCUS_SYNC_COOLDOWN_MS,
   FULL_BOARD_READ_INTERVAL_MS,
   ISSUE_OPEN_PR_REUSE_MS,
   ISSUE_UNCHANGED_REUSE_MS,
   MANUAL_REFRESH_COOLDOWN_MS,
-  OVERVIEW_SYNC_COOLDOWN_MS,
+  FOCUS_SYNC_COOLDOWN_MS,
   POLL_INTERVAL_MS,
   PROJECT_SELECT_COOLDOWN_MS,
   SAVING_REFRESH_INTERVAL_MS
 } from '../src/shared/sync-policy'
 import type { RailIssue, RailPullRequest } from '../src/shared/types'
+
+// Never discover the developer's real accounts or invoke gh in this suite.
+vi.mock('../src/main/gh-auth', () => ({
+  discoverGhAccounts: async () => [],
+  getGhTokenForUser: async () => null
+}))
 
 interface GraphQLCall {
   kind: 'viewer' | 'projects' | 'repos' | 'items' | 'content' | 'prs' | 'other'
@@ -335,40 +340,18 @@ describe('RailSyncEngine unified on-demand sync', () => {
     expect(calls).toEqual([])
   })
 
-  it('overview probe fetches only changed projects on nav switch, and includes in-progress + repos on manual refresh', async () => {
-    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
-    await engine.syncStartup()
-
-    // Only PVT_B changed updatedAt remotely; PVT_A is In Progress (unchanged updatedAt); PVT_C is unchanged
-    remoteProjects = [
-      makeRemoteProject('PVT_A', 1, '2026-12-08T00:00:00Z'),
-      makeRemoteProject('PVT_B', 2, '2026-12-08T02:00:00Z'),
-      makeRemoteProject('PVT_C', 3, '2026-12-08T00:00:00Z')
-    ]
-    remoteItemsByProject.PVT_B = [makeRemoteItem('PVT_B', 9, 'Changed externally')]
-
-    calls = []
-    nowMs += OVERVIEW_SYNC_COOLDOWN_MS
-    engine.setActiveContext({ activeNav: 'all_active', projectId: 'PVT_A' }, { triggerImmediateSync: true })
-    await vi.waitFor(() => {
-      expect(db.listIssues().some((i) => i.title === 'Changed externally')).toBe(true)
-    })
-    expect(calls).toEqual([
-      { kind: 'projects' },
-      { kind: 'items', projectId: 'PVT_B' },
-      { kind: 'content', ids: ['I_PVT_B_9'] }
-    ])
-
-    // Manual refresh after 10s cooldown also refreshes repos & In Progress PVT_A, while still skipping dormant PVT_C
-    calls = []
-    nowMs += MANUAL_REFRESH_COOLDOWN_MS
-    expect(await engine.refreshCurrentView('manual')).toEqual({ status: 'refreshed' })
-    expect(calls).toEqual([
-      { kind: 'projects' },
-      { kind: 'repos' },
-      { kind: 'items', projectId: 'PVT_A' }
-    ])
-  })
+  it.each(['inbox', 'local', 'pull_requests', 'project'] as const)(
+    'never probes GitHub on startup or view refresh of %s without a selected board',
+    async activeNav => {
+      engine.setActiveContext({ activeNav, projectId: null }, { triggerImmediateSync: true })
+      await engine.start()
+      for (const trigger of ['nav_switch', 'focus', 'poll', 'manual'] as const) {
+        nowMs += 60 * 60_000
+        await engine.refreshCurrentView(trigger)
+      }
+      expect(calls).toEqual([])
+    }
+  )
 
   it('pull_requests view runs 1 repo probe and refreshes only changed, unsynced, or open-PR repos', async () => {
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
@@ -384,8 +367,9 @@ describe('RailSyncEngine unified on-demand sync', () => {
     ]
 
     calls = []
-    nowMs += OVERVIEW_SYNC_COOLDOWN_MS
-    engine.setActiveContext({ activeNav: 'pull_requests', projectId: 'PVT_A' }, { triggerImmediateSync: true })
+    nowMs += FOCUS_SYNC_COOLDOWN_MS
+    engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: true })
+    await engine.syncPullRequests()
     await vi.waitFor(() => {
       expect(calls).toEqual([
         { kind: 'repos' },
@@ -395,7 +379,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     // Foolproof 10s cooldown blocks rapid manual refresh in PR view
     calls = []
-    expect(await engine.refreshCurrentView('manual')).toMatchObject({ status: 'cooldown' })
+    expect(await engine.syncPullRequests()).toMatchObject({ status: 'cooldown' })
     expect(calls).toEqual([])
   })
 
@@ -449,8 +433,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
     await engine.syncStartup()
-    // Three boards, each read in full exactly once.
-    expect(itemQueries.filter((q) => q.includes('closedByPullRequestsReferences'))).toHaveLength(3)
+    // Only the selected board is read.
+    expect(itemQueries.filter((q) => q.includes('closedByPullRequestsReferences'))).toHaveLength(1)
     expect(providers()).toEqual(['claude'])
 
     itemQueries.length = 0
@@ -598,7 +582,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     it('tries a changed board again when reading its cards was cut short', async () => {
       await openBoard()
-      engine.setActiveContext({ activeNav: 'all_active', projectId: null }, { triggerImmediateSync: false })
+      await engine.syncProject('PVT_B')
+      engine.setActiveContext({ activeNav: 'inbox', projectId: null })
       remoteProjects = [
         makeRemoteProject('PVT_A', 1, '2026-12-08T00:00:00Z'),
         makeRemoteProject('PVT_B', 2, '2026-12-08T02:00:00Z'),
@@ -606,10 +591,13 @@ describe('RailSyncEngine unified on-demand sync', () => {
       ]
       remoteItemsByProject.PVT_B[0].status = { optionId: 'OPT_Done', name: 'Done' }
       nextItemsErrorByProject.PVT_B = { status: 403, body: 'API rate limit already exceeded' }
-      await refresh()
+      nowMs += 60_000
+      await engine.syncAccount('alice')
       expect(stored('PVTI_PVT_B_1').statusName).not.toBe('Done')
       nowMs += 10 * 60_000
-      expect(await refresh()).toEqual([{ kind: 'items', projectId: 'PVT_B' }])
+      calls = []
+      await engine.syncAccount('alice')
+      expect(calls.filter(c => c.kind === 'items')).toEqual([{ kind: 'items', projectId: 'PVT_B' }])
       expect(stored('PVTI_PVT_B_1').statusName).toBe('Done')
       expect(await refresh()).toEqual([])
     })
@@ -674,7 +662,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
     it('reads a new account\'s board once, not once for the catalog and once for the view', async () => {
       onProject('PVT_A')
       await engine.start()
-      expect(boards().sort()).toEqual(['PVT_A', 'PVT_B', 'PVT_C'])
+      expect(boards()).toEqual(['PVT_A'])
     })
 
     it('joins a read already under way, but reads again after a change that needs fresh data', async () => {
@@ -756,8 +744,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
       for (const trigger of ['focus', 'nav_switch', 'poll'] as const) {
         expect(await engine.refreshCurrentView(trigger)).toEqual({ status: 'cooldown' })
       }
-      engine.setActiveContext({ activeNav: 'all_active', projectId: null }, { triggerImmediateSync: false })
-      expect(await engine.refreshCurrentView('focus')).toEqual({ status: 'cooldown' })
+      engine.setActiveContext({ activeNav: 'inbox', projectId: null })
+      expect(await engine.refreshCurrentView('focus')).toEqual({ status: 'refreshed' })
       expect(calls).toEqual([])
 
       onProject('PVT_B')
@@ -859,6 +847,9 @@ describe('RailSyncEngine unified on-demand sync', () => {
     beforeEach(async () => {
       engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
       await engine.start()
+      // These account tests start with all three boards already cached.
+      await engine.syncProject('PVT_B')
+      await engine.syncProject('PVT_C')
       calls = []
       nowMs += MANUAL_REFRESH_COOLDOWN_MS
     })
@@ -914,17 +905,13 @@ describe('RailSyncEngine unified on-demand sync', () => {
         expect(boards()).toContain('PVT_B')
       })
 
-      it('builds on an overview refresh already under way', async () => {
-        engine.setActiveContext({ activeNav: 'all_active', projectId: null }, { triggerImmediateSync: false })
-        nowMs += OVERVIEW_SYNC_COOLDOWN_MS
+      it('keeps the inbox offline until the account is explicitly synced', async () => {
+        engine.setActiveContext({ activeNav: 'inbox', projectId: null })
         addBoardOnGitHub('PVT_NEW')
-        const overview = engine.refreshCurrentView('focus')
-        await vi.waitFor(() => expect(kinds()).toContain('projects'))
-        await Promise.all([overview, engine.syncAccount('alice')])
-        expect(calls.filter((c) => c.kind === 'projects' || c.kind === 'items')).toEqual([
-          { kind: 'projects' },
-          { kind: 'items', projectId: 'PVT_NEW' }
-        ])
+        await engine.refreshCurrentView('focus')
+        expect(calls).toEqual([])
+        await engine.syncAccount('alice')
+        expect(boards()).toEqual(['PVT_NEW'])
       })
 
       it('reads only the list when little quota is left, and says what it skipped', async () => {
@@ -1009,8 +996,11 @@ describe('RailSyncEngine unified on-demand sync', () => {
         const lists: string[] = []
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
           const { query } = JSON.parse(String(init.body)) as { query: string }
-          if (!query.includes('projectsV2(first: 50')) return await inner(url, init)
           const isBob = String((init.headers as Record<string, string>).Authorization).includes('pat_bob')
+          if (isBob && query.includes('repositories(first: 100')) {
+            return Response.json({ data: { viewer: { repositories: { nodes: [] } } } })
+          }
+          if (!query.includes('projectsV2(first: 50')) return await inner(url, init)
           lists.push(isBob ? 'bob' : 'alice')
           return isBob
             ? Response.json({ data: { viewer: { projectsV2: { nodes: [makeRemoteProject('PVT_BOB', 1, '2026-12-09T00:00:00Z')] } } } })
@@ -1041,11 +1031,10 @@ describe('RailSyncEngine unified on-demand sync', () => {
         nowMs += CATALOG_POLL_MIN_AGE_MS
         calls = []
         await engine.refreshCurrentView('poll')
-        // The new board is loaded; the known one that changed waits until it is opened.
+        // Only the catalog is loaded until the new board is opened.
         expect(calls.filter((c) => c.kind !== 'prs')).toEqual([
           { kind: 'items', projectId: 'PVT_A' },
-          { kind: 'projects' },
-          { kind: 'items', projectId: 'PVT_NEW' }
+          { kind: 'projects' }
         ])
         calls = []
         nowMs += POLL_INTERVAL_MS
@@ -1053,12 +1042,12 @@ describe('RailSyncEngine unified on-demand sync', () => {
         expect(calls).toEqual([{ kind: 'items', projectId: 'PVT_A' }])
       })
 
-      it('looks sooner when the window gets focus, also from the pull requests', async () => {
+      it('does not discover boards from the global PR page', async () => {
         addBoardOnGitHub('PVT_NEW')
         engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: false })
         nowMs += CATALOG_FOCUS_MIN_AGE_MS
         await engine.refreshCurrentView('focus')
-        expect(titles()).toContain('PVT_NEW')
+        expect(titles()).not.toContain('PVT_NEW')
       })
 
       it('looks less often below half of the quota, for the list alone, and not at all below a fifth', async () => {
@@ -1279,6 +1268,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     it('one repository that cannot be read does not hold back the others on the PR page', async () => {
       db.replaceRepoPullRequests('alice', 'alice/demo', [])
+      db.setProjectDefaultRepo('PVT_C', 'R_2', 'alice/dormant')
       db.replaceRepoPullRequests('alice', 'alice/dormant', [])
       for (const repo of remoteRepos) repo.updatedAt = '2026-12-09T05:00:00Z'
       engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: false })
@@ -1290,12 +1280,12 @@ describe('RailSyncEngine unified on-demand sync', () => {
       }
       nowMs += 60 * 60_000
       calls = []
-      expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+      expect((await engine.syncPullRequests()).status).toBe('refreshed')
       const second = calls.filter((c) => c.kind === 'prs').map((c) => c.repoName)
       expect(second).toHaveLength(1)
       calls = []
       nowMs += MANUAL_REFRESH_COOLDOWN_MS
-      await engine.refreshCurrentView('manual')
+      await engine.syncPullRequests()
       // Only the one that is still missing.
       expect(calls.filter((c) => c.kind === 'prs').map((c) => c.repoName)).not.toEqual(second)
       expect(calls.filter((c) => c.kind === 'prs')).toHaveLength(1)
@@ -1330,15 +1320,16 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     it('still sees which repositories changed after a refresh of the PR page was cut short', async () => {
       db.replaceRepoPullRequests('alice', 'alice/demo', [])
+      db.setProjectDefaultRepo('PVT_C', 'R_2', 'alice/dormant')
       db.replaceRepoPullRequests('alice', 'alice/dormant', [])
       remoteRepos[1].updatedAt = '2026-12-09T05:00:00Z'
       engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: false })
       answer = (query) => (query.includes('pullRequests(first: 30') ? new Response('Oops', { status: 500 }) : undefined)
       nowMs += 60 * 60_000
-      expect((await engine.refreshCurrentView('manual')).status).toBe('error')
+      expect((await engine.syncPullRequests()).status).toBe('error')
       answer = () => undefined
       calls = []
-      expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+      expect((await engine.syncPullRequests()).status).toBe('refreshed')
       expect(calls).toContainEqual({ kind: 'prs', repoName: 'alice/dormant' })
     })
 

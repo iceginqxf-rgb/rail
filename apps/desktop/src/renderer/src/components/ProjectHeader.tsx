@@ -1,18 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   Box,
   ExternalLink,
   GitPullRequest,
-  Layers,
+  Inbox,
   ListFilter,
   PanelRight,
   Plus,
   SlidersHorizontal,
-  Star,
-  Zap
+  Star
 } from 'lucide-react'
-import { buildIssueRepoNumberLookup, resolvePrLinkedIssues } from '../../../shared/helpers'
+import { ProjectTabs } from './ProjectTabs'
 import type { ProjectFieldOption, RailIssue, RailProject } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore, type NavMode } from '../store/useRailStore'
@@ -23,6 +22,9 @@ import { FilterMenu } from './FilterMenu'
 interface Props {
   project: RailProject | null
   activeNav: NavMode
+  workspaceName?: string
+  shared: boolean
+  width: number
   compact: boolean
   canShowInspector?: boolean
   issues: RailIssue[]
@@ -33,6 +35,7 @@ interface Props {
 export function ProjectHeader({
   project,
   activeNav,
+  workspaceName, shared, width,
   compact,
   canShowInspector = true,
   issues,
@@ -41,9 +44,7 @@ export function ProjectHeader({
 }: Props) {
   const { t } = useI18n()
   const {
-    snapshot,
-    activeTab,
-    setActiveTab,
+    activeTab, favorites,
     filters,
     filterMenuOpen,
     setFilterMenuOpen,
@@ -53,9 +54,8 @@ export function ProjectHeader({
     toggleFavorite
   } = useRailStore(
     useShallow((s) => ({
-      snapshot: s.snapshot,
+      favorites: s.snapshot?.settings.favoriteProjectIds,
       activeTab: s.activeTab,
-      setActiveTab: s.setActiveTab,
       filters: s.filters,
       filterMenuOpen: s.filterMenuOpen,
       setFilterMenuOpen: s.setFilterMenuOpen,
@@ -87,35 +87,9 @@ export function ProjectHeader({
     }
   }, [displayOpen])
 
-  const favorites = snapshot?.settings.favoriteProjectIds ?? []
-  const isFavorited = project ? favorites.includes(project.id) : false
+  const isFavorited = project && favorites?.includes(project.id)
+  const boardTasks = project && !shared && activeTab === 'tasks'
   const hasActiveFilter = filters.length > 0
-
-  const pullRequests = snapshot?.pullRequests
-  const { projectOpenPrCount, globalOpenPrCount } = useMemo(() => {
-    const prs = pullRequests ?? []
-    const projectRepos = new Set<string>()
-    if (project?.defaultRepoNameWithOwner) projectRepos.add(project.defaultRepoNameWithOwner)
-    const projectIssueIds = new Set<string>()
-    for (const iss of issues) {
-      projectIssueIds.add(iss.issueId)
-      if (iss.repoNameWithOwner) projectRepos.add(iss.repoNameWithOwner)
-    }
-    const issueLookup = buildIssueRepoNumberLookup(issues)
-    let projectOpen = 0
-    let globalOpen = 0
-    for (const pr of prs) {
-      if (pr.state !== 'OPEN') continue
-      globalOpen += 1
-      if (
-        projectRepos.has(pr.repoNameWithOwner) ||
-        resolvePrLinkedIssues(pr, issues, issueLookup).some((ci) => projectIssueIds.has(ci.id))
-      ) {
-        projectOpen += 1
-      }
-    }
-    return { projectOpenPrCount: projectOpen, globalOpenPrCount: globalOpen }
-  }, [pullRequests, project?.defaultRepoNameWithOwner, issues])
 
   return (
     <header className="shrink-0 bg-[var(--bg-canvas)] select-none z-20">
@@ -157,23 +131,17 @@ export function ProjectHeader({
                 <Star className={`w-3.5 h-3.5 ${isFavorited ? 'fill-[#E5A00D]' : ''}`} />
               </button>
             </>
-          ) : activeNav === 'all_active' ? (
-            <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
-              <Layers className="w-3.5 h-3.5 text-[var(--text-primary)]" />
-              <span>{t('sidebar.allActive')}</span>
-            </span>
+          ) : workspaceName ? (
+            <span className="font-semibold truncate text-[length:var(--fs-ui)]">{workspaceName}</span>
           ) : activeNav === 'pull_requests' ? (
             <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
               <GitPullRequest className="w-3.5 h-3.5 text-[var(--text-primary)]" />
               <span>{t('sidebar.pullRequests')}</span>
-              <span className="px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums">
-                {globalOpenPrCount}
-              </span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
-              <Zap className="w-3.5 h-3.5 text-[var(--text-primary)]" />
-              <span>{t('sidebar.inProgressReview')}</span>
+              <Inbox className="w-3.5 h-3.5 text-[var(--text-primary)]" />
+              <span>{t('sidebar.inbox')}</span>
             </span>
           )}
         </div>
@@ -189,7 +157,7 @@ export function ProjectHeader({
             </button>
           )}
 
-          <button
+          {boardTasks && <button
             onClick={() => openCreateIssueModal()}
             className={`inline-flex items-center justify-center rounded-full text-[length:var(--fs-ui)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors ${
               compact ? 'w-[28px] h-[28px] px-0' : 'gap-1 h-[28px] px-3'
@@ -197,88 +165,15 @@ export function ProjectHeader({
             title={t('header.newIssueTooltip')}
           >
             <Plus className="w-3.5 h-3.5" />
-            {!compact && <span>{t('header.newIssueBtn')}</span>}
-          </button>
+            {width >= 860 && <span>{t('header.newIssueBtn')}</span>}
+          </button>}
         </div>
       </div>
 
-      {/* Tier 2: Overview | Activity | Issues pill tabs + Filter / Display / Inspector */}
-      <div
-        className={`h-[40px] pb-1 flex items-center justify-between relative ${
-          compact ? 'px-3 gap-1.5' : 'px-5 gap-2'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {activeNav === 'project' && project ? (
-            <>
-              <button
-                onClick={() => setActiveTab('overview')}
-                className={`h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
-                  compact ? 'px-2.5' : 'px-3'
-                } ${
-                  activeTab === 'overview'
-                    ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
-                    : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                {t('header.overview')}
-              </button>
-              <button
-                onClick={() => setActiveTab('activity')}
-                className={`h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
-                  compact ? 'px-2.5' : 'px-3'
-                } ${
-                  activeTab === 'activity'
-                    ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
-                    : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                {t('header.activity')}
-              </button>
-              <button
-                onClick={() => setActiveTab('issues')}
-                className={`h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
-                  compact ? 'px-2.5' : 'px-3'
-                } ${
-                  activeTab === 'issues'
-                    ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
-                    : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                {t('header.issues')}
-              </button>
-              <button
-                onClick={() => setActiveTab('prs')}
-                className={`inline-flex items-center gap-1.5 h-[28px] rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
-                  compact ? 'px-2.5' : 'px-3'
-                } ${
-                  activeTab === 'prs'
-                    ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
-                    : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                <span>{t('header.prs')}</span>
-                {projectOpenPrCount > 0 && (
-                  <span className="px-1.5 py-[1px] rounded-full bg-[var(--bg-surface)] text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums">
-                    {projectOpenPrCount}
-                  </span>
-                )}
-              </button>
-            </>
-          ) : activeNav === 'pull_requests' ? (
-            <span className="inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full text-[length:var(--fs-ui)] bg-[var(--bg-active-nav)] text-[var(--text-primary)] font-medium">
-              <span>{t('header.reviewQueue')}</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center h-[28px] px-3 rounded-full text-[length:var(--fs-ui)] bg-[var(--bg-active-nav)] text-[var(--text-primary)] font-medium">
-              {t('header.issues')}
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Structured Filter menu & Display popover (only on Issues view) */}
-          {activeNav !== 'pull_requests' && (activeTab === 'issues' || activeNav !== 'project') && (
+      {(project || workspaceName) && <div className="flex flex-wrap items-center justify-between px-3 pb-2 gap-1">
+        <ProjectTabs width={width} />
+        <div className="flex items-center gap-1 shrink-0">
+          {boardTasks && (
             <>
               <div className="relative">
                 <button
@@ -318,7 +213,7 @@ export function ProjectHeader({
                     setDisplayOpen((o) => !o)
                   }}
                   className={`inline-flex items-center justify-center rounded-full text-[length:var(--fs-ui)] font-medium transition-colors ${
-                    compact ? 'w-[28px] h-[28px] px-0' : 'gap-1.5 h-[28px] px-3'
+                    width < 860 ? 'w-[28px] h-[28px] px-0' : 'gap-1.5 h-[28px] px-3'
                   } ${
                     displayOpen
                       ? 'bg-[var(--bg-active-nav)] border border-transparent text-[var(--text-primary)]'
@@ -327,7 +222,7 @@ export function ProjectHeader({
                   title={compact ? t('header.displayCompactTooltip') : t('header.displayTooltip')}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  {!compact && <span>{t('header.display')}</span>}
+                  {width >= 860 && <span>{t('header.display')}</span>}
                 </button>
 
                 {displayOpen && <DisplayPopover onClose={() => setDisplayOpen(false)} />}
@@ -349,10 +244,9 @@ export function ProjectHeader({
             </button>
           )}
         </div>
-      </div>
+      </div>}
 
-      {/* Linear-style structured active Filter Pills Bar */}
-      {activeNav !== 'pull_requests' && (activeTab === 'issues' || activeNav !== 'project') && (
+      {boardTasks && (
         <FilterBar
           issues={issues}
           statusOptions={statusOptions}

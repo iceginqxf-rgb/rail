@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { buildWorkstreamBrief } from '@rail/core/brief'
 import { WorkstreamStore } from '@rail/core/storage'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { workspaceForBoard } from '../src/shared/project-navigation'
 import { RailDatabase } from '../src/main/db'
 import { WorkstreamBridge, WorkstreamWatcher } from '../src/main/workstream-bridge'
 import type { WorkstreamUpdate } from '../src/shared/types'
@@ -97,6 +98,51 @@ describe('Desktop Workstream', () => {
     expect(bridge.listLocalProjects().map(p => p.source)).toEqual(['github', 'github'])
     writeFileSync(a.questionsPath, '{')
     expect(bridge.getGlobalInbox().totalPending).toBe(1)
+  })
+
+  it('keeps the remote board for missing, native, disabled and rebound workspaces', async () => {
+    const root = join(dir, 'checkout')
+    mkdirSync(root)
+    const board = { id: 'PVT_A', number: 8, defaultRepoNameWithOwner: 'org/example' }
+    db.replaceAccountProjects('org', [{
+      ...board, title: 'Board A', shortDescription: '', url: '', closed: false,
+      statusFieldId: null, priorityFieldId: null, updatedAt: new Date().toISOString(), fields: []
+    }])
+    db.setProjectDefaultRepo(board.id, 'R_1', board.defaultRepoNameWithOwner)
+    const alias = join(dir, 'checkout-alias')
+    symlinkSync(root, alias, 'dir')
+    bridge.addLocalProject(root)
+    db.setRepoLocalPath('org/example', alias)
+    bridge.refreshProjects()
+    const match = () => workspaceForBoard(board, db.listRepoLocalPaths(), bridge.listLocalProjects())
+    expect(match()).toBeUndefined()
+    expect(existsSync(join(root, '.workstream'))).toBe(false)
+    const store = project('checkout')
+    const githubProject = { enabled: true, owner: 'Org', repo: 'Example', projectId: 'PVT_A', projectNumber: 8, autoSyncOnTaskUpdate: false }
+    store.saveState({ taskSource: 'native', githubProject })
+    expect(match()).toBeUndefined()
+    store.saveState({ taskSource: 'github_project', githubProject: { ...githubProject, enabled: false } })
+    expect(match()).toBeUndefined()
+    store.saveState({ taskSource: 'github_project', githubProject })
+    expect(match()?.workspaceRoot).toBe(root)
+    expect(bridge.getProjectBrief(root, board.id).state.initialized).toBe(true)
+    expect((await bridge.callTool(root, 'app_get_snapshot', {}, board.id)).isError).toBeFalsy()
+    await vi.waitFor(() => expect(events.some(e => e.scope === 'global_inbox')).toBe(true))
+    events.length = 0
+    store.saveState({ githubProject: { ...githubProject, projectId: 'PVT_B', projectNumber: 9 } })
+    expect(match()).toBeUndefined()
+    await vi.waitFor(() => expect(events.some(e => e.scope === 'global_inbox')).toBe(true))
+    expect((await bridge.callTool(root, 'app_get_snapshot', {}, board.id)).isError).toBe(true)
+    expect(bridge.getProjectBrief(root, board.id).workspaceBlockedReason).toBeDefined()
+  })
+
+  it('rejects desktop PR merges without the reviewed commit before invoking a tool', async () => {
+    const root = project('review').workspaceRoot
+    bridge.addLocalProject(root)
+    for (const expectedHeadOid of [undefined, 'short', '0'.repeat(40)]) {
+      const result = await bridge.callTool(root, 'app_merge_pr', { prNumber: 7, expectedRepo: 'org/demo', expectedHeadOid })
+      expect(result).toMatchObject({ isError: true, text: expect.stringMatching(/reviewed commit/i) })
+    }
   })
 
   it('shares the open_workstream brief, including live changes and uninitialized projects', () => {

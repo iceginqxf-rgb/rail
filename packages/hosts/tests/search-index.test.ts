@@ -116,6 +116,115 @@ it('切换来源时隔离任务、计划、交付、混合线程、账本及关�
   }
 });
 
+async function assertInvisible(f: ReturnType<typeof fixture>, ...markers: string[]) {
+  const { workspaceRoot, cache } = f;
+  const embedded: string[] = [];
+  const provider: EmbeddingProvider = {
+    embed(text) { embedded.push(text); return [1]; },
+  };
+  await searchWorkstream({ workspaceRoot, provider, query: 'probe' });
+  assert.ok(embedded.includes('probe'));
+  for (const query of markers) {
+    const hits = await searchWorkstream({ workspaceRoot, query });
+    assert.deepEqual(hits, [], query);
+    assert.ok(!embedded.some(text => text.toLowerCase().includes(query)), '嵌入模型收到 ' + query);
+    assert.ok(!fs.readFileSync(cache, 'utf8').includes(query), '索引包含 ' + query);
+  }
+}
+
+it('真实编号冲突和跨仓 Issue 引用在双向切源时隔离，歧义或未知引用不公开', async t => {
+  const f = fixture(t);
+  const { store, workspaceRoot } = f;
+  const local = store.createTask({ title: 'local' });
+  const second = store.createTask({ title: 'second' });
+  store.saveState({ githubProject: { ...store.getState().githubProject, owner: 'org', repo: 'repo', enabled: true } });
+  const issue = (repo: string) => ({
+    owner: 'org', repo, number: 1, url: 'https://github.com/org/' + repo + '/issues/1',
+  });
+  const remote = store.createTask({ title: 'remote', importedIssue: issue('repo') });
+  const cross = store.createTask({ title: 'also remote', importedIssue: issue('other.repo') });
+  const draft = store.createTask({ title: 'draft' });
+  assert.equal(local.id, 'TASK-1');
+  assert.equal(remote.id, 'GH-1');
+  assert.equal(store.taskLabel(remote), local.id);
+  assert.equal(cross.id, 'GH-org-other-repo-1');
+  assert.equal(draft.id, 'DRAFT-1');
+
+  const refs = [remote.id, '#1', 'ORG/Repo#1', cross.id, 'org/other.repo#1', issue('other.repo').url, draft.id];
+  for (const ref of refs) {
+    store.postThreadUpdate({ text: 'cloudpost ' + ref });
+    store.updateLedger({ historyEntry: 'cloudledger ' + ref });
+  }
+  store.postThreadUpdate({ text: 'localpost ' + second.id });
+  store.updateLedger({ current: 'localledger ' + second.id });
+  for (const ref of ['TASK-1', 'GH-999', 'unknown/repo#1', '#999', 'DRAFT-999']) {
+    store.postThreadUpdate({ text: 'unresolved ' + ref });
+  }
+
+  for (const taskSource of ['native', 'github_project', 'native'] as const) {
+    const native = taskSource === 'native';
+    store.saveState({ taskSource, githubProject: {
+      ...store.getState().githubProject, enabled: !native,
+      owner: native ? undefined : 'org', repo: native ? undefined : 'repo',
+    } });
+    await assertInvisible(f, ...(native ? ['cloudpost', 'cloudledger'] : ['localpost', 'localledger']), 'unresolved');
+    for (const query of native ? ['localpost', 'localledger'] : ['cloudpost', 'cloudledger']) {
+      const hits = await searchWorkstream({ workspaceRoot, query });
+      assert.equal(hits.length, native ? 1 : refs.length);
+      assert.ok(hits.every(hit => hit.taskSource === taskSource && hit.taskId));
+    }
+  }
+});
+
+it('仅附件指向隐藏任务也排除整组讨论，回复关联的产物按所有者隔离', async t => {
+  const f = fixture(t);
+  const { store, workspaceRoot } = f;
+  store.createTask({ title: 'local' });
+  store.createTask({ id: 'TASK-2', taskSource: 'github_project', title: 'remote',
+    links: [{ document: { path: 'shared/reports' } }] });
+  const root = store.postThreadUpdate({ text: 'planpost', attachments: ['tasks/TASK-2/plan.md'] });
+  store.postThreadUpdate({ threadId: root.threadId, text: 'planreply' });
+  const reply = store.postThreadUpdate({ text: 'reportpost' });
+  store.postThreadUpdate({ threadId: reply.threadId, text: 'reportreply',
+    attachments: ['document://shared/reports/file.md#result'] });
+  fs.mkdirSync(path.join(store.sharedDir, 'reports'));
+  fs.writeFileSync(path.join(store.sharedDir, 'reports/file.md'), 'reporttext');
+  fs.writeFileSync(path.join(store.sharedDir, 'memo.txt'), 'memotext');
+  store.addAttentionItem({ target: 'shared/memo.txt', note: 'memo', taskId: 'TASK-2' });
+  store.postThreadUpdate({ text: 'memopost', attachments: ['.workstream/shared/memo.txt'] });
+  store.postThreadUpdate({ text: 'nativepost', attachments: ['tasks/TASK-1/plan.md'] });
+  store.postThreadUpdate({ text: 'mixedpost', attachments: ['tasks/TASK-1/plan.md', 'tasks/TASK-2/plan.md'] });
+  store.postThreadUpdate({ text: 'unknownpost', attachments: ['tasks/unknown/plan.md'] });
+  const remote = ['planpost', 'planreply', 'reportpost', 'reportreply', 'reporttext', 'memopost', 'memotext'];
+  for (const taskSource of ['native', 'github_project', 'native'] as const) {
+    store.saveState({ taskSource });
+    const native = taskSource === 'native';
+    await assertInvisible(f, ...(native ? remote : ['nativepost']), 'mixedpost', 'unknownpost');
+    for (const query of native ? ['nativepost'] : remote) {
+      const hits = await searchWorkstream({ workspaceRoot, query });
+      assert.deepEqual(hits.map(h => [h.taskSource, h.taskId]), [[taskSource, native ? 'TASK-1' : 'TASK-2']], query);
+    }
+  }
+});
+
+it('同一产物连接的讨论继承归属，附件顺序和发帖顺序不改变隔离结果', async t => {
+  const f = fixture(t);
+  const { store, workspaceRoot } = f;
+  store.createTask({ id: 'TASK-2', taskSource: 'github_project', title: 'remote' });
+  fs.writeFileSync(path.join(store.sharedDir, 'linked.md'), 'linkedtext');
+  fs.writeFileSync(path.join(store.sharedDir, 'note.md'), 'notetext TASK-2');
+  store.postThreadUpdate({ text: 'earlypost', attachments: ['linked.md'] });
+  store.postThreadUpdate({ text: 'latepost', attachments: ['shared/linked.md', 'tasks/TASK-2/plan.md'] });
+  store.postThreadUpdate({ text: 'notepost', attachments: [path.join(store.sharedDir, 'note.md')] });
+  const markers = ['earlypost', 'latepost', 'linkedtext', 'notetext', 'notepost'];
+  await assertInvisible(f, ...markers);
+  store.saveState({ taskSource: 'github_project' });
+  for (const query of markers) {
+    const hits = await searchWorkstream({ workspaceRoot, query });
+    assert.deepEqual(hits.map(h => h.taskId), ['TASK-2'], query);
+  }
+});
+
 it('限量读取文本，不跟随共享文件、目录或缓存链接', async t => {
   const { store, workspaceRoot, home, cache } = fixture(t);
   const outside = path.join(home, 'outside');

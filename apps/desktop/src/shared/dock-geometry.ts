@@ -10,10 +10,10 @@ export interface DockRect {
 export interface ComputeDockedBoundsInput {
   target: DockRect
   workArea: DockRect
-  railWidth: number
+  railWidth?: number
   minHeight?: number
   minTargetWidth?: number
-  side: DockSide
+  side?: DockSide
   gap?: number
 }
 
@@ -27,6 +27,14 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max)
 }
 
+export const DEFAULT_DOCK_WIDTH = 430
+
+export function dockWidth(value: number): number {
+  return Number.isFinite(value) && value > 0
+    ? clamp(Math.round(value), 340, 760)
+    : DEFAULT_DOCK_WIDTH
+}
+
 /**
  * Computes flushed companion window bounds beside a target window within a display workArea,
  * plus optional fittedTargetBounds when the companion would otherwise overflow the screen edge.
@@ -34,10 +42,10 @@ function clamp(value: number, min: number, max: number): number {
 export function computeDockedBounds({
   target,
   workArea,
-  railWidth,
+  railWidth = DEFAULT_DOCK_WIDTH,
   minHeight = 500,
   minTargetWidth = 520,
-  side,
+  side = 'right',
   gap = 6
 }: ComputeDockedBoundsInput): ComputeDockedBoundsResult {
   const workX = Math.round(workArea.x)
@@ -45,74 +53,34 @@ export function computeDockedBounds({
   const workW = Math.round(workArea.width)
   const workH = Math.round(workArea.height)
 
-  const width = Math.round(clamp(railWidth, 340, Math.max(340, workW - 200)))
-  const height = Math.max(minHeight, Math.min(Math.round(target.height), workH))
-  const y = Math.round(clamp(target.y, workY, workY + workH - height))
-
+  const width = Math.min(dockWidth(railWidth), workW)
+  const height = Math.min(workH, Math.max(minHeight, Math.round(target.height)))
+  const y = clamp(Math.round(target.y), workY, workY + workH - height)
   const targetX = Math.round(target.x)
-  const targetY = Math.round(target.y)
   const targetW = Math.round(target.width)
-  const targetH = Math.round(target.height)
+  const spacing = Math.max(0, Math.round(gap))
+  const right = side === 'right'
+  const desiredX = right ? targetX + targetW + spacing : targetX - spacing - width
+  const x = clamp(desiredX, workX, workX + workW - width)
+  const railBounds = { x, y, width, height }
 
-  if (side === 'right') {
-    const desiredX = Math.round(targetX + targetW + gap)
-    if (desiredX + width <= workX + workW) {
-      return {
-        railBounds: { x: desiredX, y, width, height },
-        fittedTargetBounds: null
-      }
-    }
-
-    const railX = Math.round(workX + workW - width)
-    const railBounds: DockRect = { x: railX, y, width, height }
-    const availableForTarget = railX - gap - workX
-
-    if (availableForTarget >= minTargetWidth) {
-      const fittedWidth = Math.min(targetW, Math.round(availableForTarget))
-      let fittedX = Math.min(targetX, Math.round(railX - gap - fittedWidth))
-      fittedX = Math.max(workX, fittedX)
-      return {
-        railBounds,
-        fittedTargetBounds: {
-          x: fittedX,
-          y: targetY,
-          width: fittedWidth,
-          height: targetH
-        }
-      }
-    }
-
+  // Only fit when Rail would overlap its host on the requested side.
+  const overflow = right ? desiredX > x : desiredX < x
+  const available = workW - width - spacing
+  if (!overflow || available < Math.min(minTargetWidth, targetW)) {
     return { railBounds, fittedTargetBounds: null }
   }
 
-  // side === 'left'
-  const desiredX = Math.round(targetX - gap - width)
-  if (desiredX >= workX) {
-    return {
-      railBounds: { x: desiredX, y, width, height },
-      fittedTargetBounds: null
+  const fittedWidth = Math.min(targetW, available)
+  return {
+    railBounds,
+    fittedTargetBounds: {
+      x: right ? x - spacing - fittedWidth : x + width + spacing,
+      y: Math.round(target.y),
+      width: fittedWidth,
+      height: Math.round(target.height)
     }
   }
-
-  const railX = workX
-  const railBounds: DockRect = { x: railX, y, width, height }
-  const targetStartX = railX + width + gap
-  const availableForTarget = workX + workW - targetStartX
-
-  if (availableForTarget >= minTargetWidth) {
-    const fittedWidth = Math.min(targetW, Math.round(availableForTarget))
-    return {
-      railBounds,
-      fittedTargetBounds: {
-        x: Math.round(targetStartX),
-        y: targetY,
-        width: fittedWidth,
-        height: targetH
-      }
-    }
-  }
-
-  return { railBounds, fittedTargetBounds: null }
 }
 
 /**

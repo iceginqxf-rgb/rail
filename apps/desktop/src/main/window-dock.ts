@@ -3,7 +3,7 @@ import { type ChildProcessByStdio, execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import { computeDockedBounds, type DockRect, isDraggedAway } from '../shared/dock-geometry'
+import { computeDockedBounds, dockWidth, type DockRect, isDraggedAway } from '../shared/dock-geometry'
 import type {
   DockAttachInput,
   DockOptionsInput,
@@ -23,6 +23,8 @@ interface DaemonWindowRect {
 
 interface DaemonStateMessage {
   type: 'state'
+  canFitTarget: boolean
+  targetBundleId?: string
   axTrusted: boolean
   targetRunning: boolean
   targetHidden: boolean
@@ -30,10 +32,6 @@ interface DaemonStateMessage {
   frontmostBundleId: string | null
   frontmostPid: number | null
   window: DaemonWindowRect | null
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max)
 }
 
 function resolveDockHelperPath(): string | null {
@@ -76,7 +74,6 @@ export class MacWindowDockManager {
   private autoHideWithTarget: boolean
   private dockWidth: number
   private status: DockTargetStatus = 'detached'
-  private readonly gap = 6
 
   private pendingInitialFit = false
   private lastDaemonState: DaemonStateMessage | null = null
@@ -97,8 +94,7 @@ export class MacWindowDockManager {
     this.side = savedSide === 'left' ? 'left' : 'right'
     this.autoFitTarget = db.getSetting('dockAutoFitTarget', 'true') !== 'false'
     this.autoHideWithTarget = db.getSetting('dockAutoHideWithTarget', 'true') !== 'false'
-    const parsedWidth = Number(db.getSetting('dockWidth', '430'))
-    this.dockWidth = Number.isFinite(parsedWidth) ? clamp(Math.round(parsedWidth), 340, 760) : 430
+    this.dockWidth = dockWidth(Number(db.getSetting('dockWidth', '')))
     this.axTrusted = this.checkAxTrusted()
 
     this.bindWindowEvents()
@@ -118,7 +114,7 @@ export class MacWindowDockManager {
   private bindWindowEvents(): void {
     this.win.on('focus', () => {
       if (this.win.isDestroyed()) return
-      const nextTrusted = this.checkAxTrusted(false)
+      const nextTrusted = this.checkAxTrusted(this.lastDaemonState?.axTrusted)
       if (nextTrusted !== this.axTrusted) {
         this.axTrusted = nextTrusted
         this.emitState()
@@ -127,7 +123,7 @@ export class MacWindowDockManager {
     this.win.on('resize', () => {
       if (this.win.isDestroyed() || !this.enabled || this.isProgrammaticMove) return
       const bounds = this.win.getBounds()
-      const nextWidth = clamp(Math.round(bounds.width), 340, 760)
+      const nextWidth = dockWidth(bounds.width)
       if (Math.abs(nextWidth - this.dockWidth) >= 2) {
         this.dockWidth = nextWidth
         this.db.setSetting('dockWidth', String(nextWidth))
@@ -165,7 +161,6 @@ export class MacWindowDockManager {
   }
 
   getState(): DockState {
-    this.axTrusted = this.checkAxTrusted(false)
     return {
       supported: Boolean(this.helperPath),
       enabled: this.enabled,
@@ -239,6 +234,7 @@ export class MacWindowDockManager {
       this.db.setSetting('dockAutoHideWithTarget', String(this.autoHideWithTarget))
     }
 
+    this.clearTimers()
     this.enabled = true
     this.targetBundleId = input.bundleId
     this.targetAppName = input.appName
@@ -249,8 +245,8 @@ export class MacWindowDockManager {
     this.axTrusted = this.checkAxTrusted(false)
 
     const currentBounds = this.win.getBounds()
-    if (currentBounds.width > 560) {
-      this.db.setSetting('compactMode', 'true')
+    this.db.setSetting('compactMode', 'true')
+    if (currentBounds.width !== this.dockWidth) {
       this.beginProgrammaticMove()
       this.win.setSize(this.dockWidth, currentBounds.height, false)
     }
@@ -371,6 +367,7 @@ export class MacWindowDockManager {
 
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
+      if (this.daemon !== child) return
       this.stdoutBuffer += chunk
       let newlineIdx = this.stdoutBuffer.indexOf('\n')
       while (newlineIdx !== -1) {
@@ -446,6 +443,7 @@ export class MacWindowDockManager {
   }
 
   private clearTimers(): void {
+    this.isProgrammaticMove = false
     this.clearHideTimer()
     this.clearUnfloatTimer()
     if (this.programmaticTimer) {
@@ -459,14 +457,11 @@ export class MacWindowDockManager {
   }
 
   private applyDaemonState(msg: DaemonStateMessage): void {
-    if (this.win.isDestroyed()) return
+    // Ignore startup and in-flight frames from a previously selected host.
+    if (this.win.isDestroyed() || !this.enabled || msg.targetBundleId !== this.targetBundleId) return
     this.lastDaemonState = msg
+    const previousTrust = this.axTrusted
     this.axTrusted = this.checkAxTrusted(msg.axTrusted)
-
-    if (!this.enabled || !this.targetBundleId) {
-      this.emitState()
-      return
-    }
 
     const railIsFront =
       msg.frontmostPid === process.pid ||
@@ -478,6 +473,7 @@ export class MacWindowDockManager {
       this.clearHideTimer()
       this.clearUnfloatTimer()
       this.status = 'waiting_target'
+      this.pendingInitialFit = true
       this.expectedBounds = null
       const savedAlwaysOnTop = this.db.getSetting('alwaysOnTop', 'false') === 'true'
       this.win.setAlwaysOnTop(savedAlwaysOnTop, 'floating')
@@ -486,6 +482,7 @@ export class MacWindowDockManager {
     }
 
     if (msg.targetHidden || !msg.onStage || !msg.window) {
+      if (!this.autoHideWithTarget || railIsFront) this.clearHideTimer()
       this.clearUnfloatTimer()
       this.status = 'target_hidden'
       if (this.autoHideWithTarget && !railIsFront) {
@@ -517,13 +514,12 @@ export class MacWindowDockManager {
       target: msg.window,
       workArea: display.workArea,
       railWidth: this.dockWidth,
-      side: this.side,
-      gap: this.gap
+      side: this.side
     })
 
-    if (this.pendingInitialFit) {
+    if (this.pendingInitialFit && msg.axTrusted && msg.canFitTarget) {
       this.pendingInitialFit = false
-      if (this.autoFitTarget && msg.axTrusted && fittedTargetBounds) {
+      if (this.autoFitTarget && fittedTargetBounds) {
         this.sendDaemonCommand({
           cmd: 'fit_target',
           bundleId: this.targetBundleId,
@@ -558,9 +554,10 @@ export class MacWindowDockManager {
       }, 150)
     }
 
-    if (this.status !== 'docked') {
+    // Geometry is native-only. Avoid re-rendering the workspace on each motion frame.
+    if (this.status !== 'docked' || this.axTrusted !== previousTrust) {
       this.status = 'docked'
+      this.emitState()
     }
-    this.emitState()
   }
 }

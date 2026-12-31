@@ -1,4 +1,4 @@
-import { constants } from 'node:fs'
+import { constants, statSync } from 'node:fs'
 import {
   access, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink
 } from 'node:fs/promises'
@@ -14,6 +14,11 @@ import {
 const plugin = 'harness-workstream'
 const skill = 'skills/workstream/SKILL.md'
 const server = 'mcp/server.mjs'
+const claudeFiles = [
+  'claude-code/mcp-server.mjs',
+  '../core/dist/index.js',
+  'claude-code/dist/hosts/claude-code/sidebar/register.ts'
+]
 const runtimeFiles = [
   server, skill, 'runtime/dist/server/index.js', 'runtime/dist/ui/index.html',
   'runtime/scripts/watch-worker.mjs', 'runtime/node_modules/@modelcontextprotocol/sdk/package.json',
@@ -41,12 +46,11 @@ async function entry(path: string) {
   }
 }
 
-async function hasFiles(root: string, files: string[]) {
+async function firstMissingFile(root: string, files: string[]) {
   for (const file of files) {
     const info = await entry(join(root, file))
-    if (!info?.isFile() || !info.size) return false
+    if (!info?.isFile() || !info.size) return file
   }
-  return true
 }
 
 async function manifestVersion(path: string): Promise<string | null> {
@@ -89,7 +93,7 @@ async function cachedVersion(root: string, version: string) {
 }
 
 async function checkCodexPackage(root: string, version: string): Promise<Reason> {
-  if (!await hasFiles(root, codexFiles)) return 'missing_files'
+  if (await firstMissingFile(root, codexFiles)) return 'missing_files'
   const runtime = await manifestVersion(join(root, 'runtime/package.json'))
   if (!runtime) return 'invalid_manifest'
   return runtime === version ? 'ready' : 'version_mismatch'
@@ -128,12 +132,15 @@ async function refreshCache(source: string, target: string, version: string): Pr
   }
 }
 
-async function findNode() {
-  if (!process.versions.electron) return process.execPath
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
-    if (!isAbsolute(dir)) continue
-    const binary = join(dir, 'node')
+async function findNode(explicitPath?: string) {
+  const direct = explicitPath ?? (process.versions.electron ? undefined : process.execPath)
+  const candidates = direct === undefined
+    ? (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).map(dir => join(dir, 'node'))
+    : [direct]
+  for (const binary of candidates) {
     try {
+      // X_OK alone also succeeds for searchable directories. Follow executable symlinks.
+      if (!isAbsolute(binary) || !statSync(binary).isFile()) continue
       await access(binary, constants.X_OK)
       return binary
     } catch { /* Continue searching the desktop PATH. */ }
@@ -192,7 +199,7 @@ export class HostPluginManager {
       if (current && !current.isSymbolicLink()) return 'wrong_target'
       status.symlinkCount = current ? 1 : 0
       if (!current && !sync) return 'missing'
-      if (!await hasFiles(this.hosts, ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'])) {
+      if (await firstMissingFile(this.hosts, ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'])) {
         return 'missing_files'
       }
       const source = await realpath(this.hosts)
@@ -247,6 +254,12 @@ export class HostPluginManager {
       status.installedVersion = await manifestVersion(join(status.targetPath, HOST_REGISTRY['claude-code'].installEntry))
       if (!status.installedVersion) return 'invalid_manifest'
       if (recorded && recorded !== status.installedVersion) return 'invalid_installation'
+      // The MCP entry resolves the sibling core package from its real installation.
+      const missing = await firstMissingFile(await realpath(status.targetPath), claudeFiles)
+      if (missing) {
+        status.missingFile = missing
+        return 'missing_files'
+      }
       return status.installedVersion === status.sourceVersion ? 'ready' : 'version_mismatch'
     },
 
@@ -284,15 +297,10 @@ export class HostPluginManager {
       if (status.symlinkCount) return 'unsafe_link'
       status.installedVersion = await manifestVersion(join(runtime, 'package.json'))
       if (!status.installedVersion) return 'invalid_manifest'
-      if (!await hasFiles(root, runtimeFiles)) return 'missing_files'
+      if (await firstMissingFile(root, runtimeFiles)) return 'missing_files'
       if (status.installedVersion !== status.sourceVersion) return 'version_mismatch'
-      const nodeBinaryPath = this.options.nodeBinaryPath ?? await findNode()
-      if (!nodeBinaryPath || !isAbsolute(nodeBinaryPath)) return 'node_unavailable'
-      try {
-        await access(nodeBinaryPath, constants.X_OK)
-      } catch {
-        return 'node_unavailable'
-      }
+      const nodeBinaryPath = await findNode(this.options.nodeBinaryPath)
+      if (!nodeBinaryPath) return 'node_unavailable'
       const connectorJson = buildGrokBotConnectorConfig({ nodeBinaryPath, serverEntryPath: join(root, server) })
       const skillPath = join(root, skill)
       status.setup = { connectorJson, skillPath, setupPrompt: buildGrokBotSetupPrompt({ connectorJson, skillPath }) }

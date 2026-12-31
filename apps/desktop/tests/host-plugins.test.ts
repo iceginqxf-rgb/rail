@@ -3,7 +3,7 @@ import {
   renameSync, rmSync, symlinkSync, writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOST_REGISTRY, listRegisteredHosts } from '@rail/core/host-types'
 import { HostPluginManager } from '../src/main/host-plugins'
@@ -44,8 +44,15 @@ function runtime(dir: string, release = version) {
   }
 }
 
+const claudeFiles = [
+  'claude-code/mcp-server.mjs',
+  '../core/dist/index.js',
+  'claude-code/dist/hosts/claude-code/sidebar/register.ts'
+]
+
 function installClaude(release = version) {
   manifest(join(claude, HOST_REGISTRY['claude-code'].installEntry), release)
+  for (const file of claudeFiles) write(join(claude, file))
   write(record, JSON.stringify({ version: 2, plugins: {
     [`${name}@${name}`]: [{ scope: 'user', installPath: claude, version: release }]
   } }))
@@ -74,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -139,6 +147,30 @@ describe('Antigravity', () => {
 })
 
 describe('Claude Code', () => {
+  it.each(claudeFiles)('reports a missing %s even when both versions match', async file => {
+    claude = hosts
+    installClaude()
+    const before = readFileSync(record)
+    rmSync(join(claude, file))
+    for (const action of ['probe', 'sync'] as const) {
+      expect(await manager[action]('claude-code')).toMatchObject({
+        installState: 'broken', detail: 'missing_files', missingFile: file, installedVersion: version
+      })
+    }
+    expect(readFileSync(record)).toEqual(before)
+    expect(existsSync(join(claude, file))).toBe(false)
+  })
+
+  it('checks the core next to the installed plugin, including cache-only installs', async () => {
+    installClaude()
+    rmSync(join(claude, '../core/dist/index.js'))
+    expect(existsSync(join(hosts, '../core/dist/index.js'))).toBe(true)
+    expect((await manager.probe('claude-code')).installState).toBe('broken')
+    rmSync(record)
+    expect((await manager.sync('claude-code')).installState).toBe('broken')
+    expect(existsSync(record)).toBe(false)
+  })
+
   it('validates the local marketplace record and manifest without rewriting either', async () => {
     claude = hosts
     installClaude()
@@ -220,6 +252,33 @@ describe('Codex', () => {
 })
 
 describe('Grok Bot', () => {
+  it('withholds setup when the explicit Node path is a searchable directory', async () => {
+    runtime(grok)
+    rmSync(node)
+    mkdirSync(node, { mode: 0o755 })
+    for (const action of ['probe', 'sync'] as const) {
+      const status = await manager[action]('grok-bot')
+      expect(status).toMatchObject({ installState: 'broken', detail: 'node_unavailable' })
+      expect(status.setup).toBeUndefined()
+    }
+  })
+
+  it('skips directories on the desktop PATH and accepts a link to an executable file', async () => {
+    runtime(grok)
+    const first = join(root, 'first')
+    const second = join(root, 'second')
+    mkdirSync(join(first, 'node'), { recursive: true })
+    mkdirSync(second)
+    symlinkSync(node, join(second, 'node'))
+    vi.stubGlobal('process', { ...process, versions: { ...process.versions, electron: 'test' } })
+    vi.stubEnv('PATH', [first, second].join(delimiter))
+    const desktop = new HostPluginManager({ hostsDir: hosts, homeDir: home })
+    const result = await desktop.probe('grok-bot')
+    expect(JSON.parse(result.setup!.connectorJson).mcpServers.workstream.command).toBe(join(second, 'node'))
+    chmodSync(node, 0o644)
+    expect((await desktop.sync('grok-bot')).detail).toBe('node_unavailable')
+  })
+
   it('only supplies copyable setup for a matching, complete, link-free runtime', async () => {
     runtime(grok, old)
     expect(await manager.sync('grok-bot')).toMatchObject({ installState: 'outdated', installedVersion: old })

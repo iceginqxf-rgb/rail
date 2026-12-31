@@ -1,0 +1,38 @@
+{
+  "name": "@rail/core",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    "./host-types": "./dist/host-types.js",
+    "./task-status": "./dist/task-status.js",
+    "./types": "./dist/types.js",
+    "./storage": "./dist/storage.js",
+    "./brief": "./dist/brief.js",
+    "./task-label": "./dist/task-label.js",
+    "./service-tier": "./dist/service-tier.js",
+    "./question-answers": "./dist/question-answers.js",
+    "./github/pr-approval": "./dist/github/pr-approval.js",
+    "./data-dir": "./dist/data-dir.js",
+    "./project-root": "./dist/project-root.js",
+    "./server": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit --noUnusedLocals --noUnusedParameters"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "smol-toml": "^1.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.9.3"
+  }
+}

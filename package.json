@@ -1,74 +1,30 @@
 {
   "name": "rail",
-  "productName": "Rail",
-  "version": "0.3.4",
-  "description": "The bridge between humans and AI agents — a local-first, Linear-inspired macOS workspace backed by GitHub Projects v2 to keep long-horizon agentic development in flow.",
-  "license": "MIT",
-  "homepage": "https://github.com/iceginqxf-rgb/rail",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/iceginqxf-rgb/rail.git"
-  },
-  "bugs": {
-    "url": "https://github.com/iceginqxf-rgb/rail/issues"
-  },
-  "keywords": [
-    "ai-agents",
-    "github-projects",
-    "kanban",
-    "linear",
-    "electron",
-    "macos",
-    "local-first"
-  ],
   "private": true,
-  "main": "./out/main/index.js",
-  "scripts": {
-    "build:native": "node scripts/build-native-mac.mjs",
-    "ensure:electron": "node scripts/ensure-electron.mjs",
-    "dev": "pnpm build:native && pnpm ensure:electron && electron-vite dev",
-    "build": "pnpm build:native && electron-vite build",
-    "preview": "pnpm ensure:electron && electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "test": "vitest run",
-    "package:mac": "pnpm ensure:electron && pnpm build && node scripts/package-mac.mjs",
-    "install:mac": "pnpm ensure:electron && pnpm build && node scripts/package-mac.mjs --install",
-    "typecheck:workstream": "pnpm --filter harness-workstream typecheck",
-    "build:workstream": "pnpm --filter harness-workstream build",
-    "build:codex": "pnpm --filter harness-workstream build:codex",
-    "build:grok-bot": "pnpm --filter harness-workstream build:grok-bot",
-    "test:workstream": "pnpm --filter harness-workstream test",
-    "test:governance": "pnpm --filter harness-workstream exec node --import tsx --test tests/governance-gates.test.ts"
-  },
-  "dependencies": {
-    "@fontsource-variable/inter": "^5.3.0",
-    "lucide-react": "^0.511.0",
-    "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1",
-    "sql.js": "^1.13.0",
-    "zustand": "^5.0.5"
-  },
-  "devDependencies": {
-    "@electron-toolkit/tsconfig": "^1.0.1",
-    "@lobehub/icons-static-svg": "^1.107.0",
-    "@tailwindcss/vite": "^4.1.8",
-    "@types/node": "^22.15.29",
-    "@types/react": "^19.1.6",
-    "@types/react-dom": "^19.1.5",
-    "@types/sql.js": "^1.4.9",
-    "@vitejs/plugin-react": "^4.5.1",
-    "electron": "44.10.2",
-    "electron-vite": "^3.1.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "tailwindcss": "^4.1.8",
-    "typescript": "^5.8.3",
-    "vite": "^6.3.5",
-    "vitest": "^3.2.1"
-  },
+  "license": "MIT",
   "pnpm": {
     "onlyBuiltDependencies": [
       "esbuild"
     ]
+  },
+  "scripts": {
+    "build:native": "pnpm --filter @rail/desktop build:native",
+    "ensure:electron": "pnpm --filter @rail/desktop ensure:electron",
+    "dev": "pnpm --filter @rail/desktop dev",
+    "build": "pnpm --filter @rail/desktop build",
+    "preview": "pnpm --filter @rail/desktop preview",
+    "typecheck": "pnpm --filter @rail/desktop typecheck",
+    "test": "pnpm --filter @rail/desktop test",
+    "package:mac": "pnpm --filter @rail/desktop package:mac",
+    "install:mac": "pnpm --filter @rail/desktop install:mac",
+    "typecheck:workstream": "pnpm --filter harness-workstream... run typecheck",
+    "build:workstream": "pnpm --filter harness-workstream build",
+    "test:workstream": "pnpm --filter harness-workstream test",
+    "test:governance": "pnpm --filter harness-workstream exec node --import tsx --test tests/governance-gates.test.ts",
+    "build:codex": "pnpm --filter harness-workstream build:codex",
+    "build:grok-bot": "pnpm --filter harness-workstream build:grok-bot",
+    "build:core": "pnpm --filter @rail/core build",
+    "build:ui": "pnpm --filter @rail/ui build",
+    "typecheck:all": "pnpm typecheck && pnpm typecheck:workstream"
   }
 }

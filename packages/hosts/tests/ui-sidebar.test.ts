@@ -1,0 +1,417 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { it } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { I18nProvider } from '../../ui/i18n/index.js';
+import type { HandoffRecord, TaskRecord, TranscriptRound, WorkerRunMeta, WorkstreamSnapshot } from '../../ui/types.js';
+
+registerHooks({
+  load: (url, context, next) =>
+    url.endsWith('.svg')
+      ? { format: 'module', source: `export default ${JSON.stringify(url.split('/').pop())}`, shortCircuit: true }
+      : next(url, context),
+});
+const { SessionConversation } = await import('../../ui/components/AgentSessionTab.js');
+const { getWaveState } = await import('../../ui/utils/agent-groups.js');
+const { TasksTab } = await import('../../ui/components/TasksTab.js');
+
+const timestamp = '2026-12-28T12:00:00Z';
+const task: TaskRecord = {
+  id: 'TASK-74', title: 'Layout', notes: '', stage: null, status: 'in_progress', links: [], updatedAt: timestamp,
+  githubIssue: { owner: 'demo', repo: 'demo', number: 151, url: 'https://example.invalid/issues/151' },
+};
+const worker: WorkerRunMeta = {
+  taskId: task.id, workerId: 'a', title: task.title, role: 'implementation', provider: 'codex',
+  model: 'model', reasoningEffort: 'high', status: 'completed', orchestratorNotified: false, createdAt: timestamp,
+};
+const noop = () => {};
+const snapshot = (...workers: WorkerRunMeta[]): WorkstreamSnapshot => ({
+  state: {
+    active: true, title: 'Demo', workspaceRoot: '/demo', workstreamDir: '/demo/.workstream',
+    taskSource: 'native', githubProject: { enabled: false, autoSyncOnTaskUpdate: false },
+  },
+  tasks: [task], workers, waitingTaskIds: [], handoffs: {}, pendingQuestions: [], attentionItems: [],
+  threads: [], sharedFiles: [], detectedClis: [],
+  ledger: { progressEstimate: 0, current: '', history: [], updatedAt: timestamp },
+  profiles: { defaultProfile: worker, roleOverrides: {}, autoNotifyOrchestrator: true, updatedAt: timestamp },
+});
+
+it('shows the task number and date without the linked issue in collapsed list rows', () => {
+  const html = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'zh-CN',
+    children: createElement(TasksTab, {
+      snapshot: snapshot(worker), onOpenAgentSession: noop, onOpenExternal: noop,
+      onOpenFile: noop,
+    }),
+  }));
+  assert.match(html, />TASK-74<\/span>/);
+  assert.match(html, /class="ws-task-date">[^<]+/);
+  assert.doesNotMatch(html, /#151/);
+  assert.match(html, /<span class="ws-task-status" title="[^"]+"><svg/);
+  assert.doesNotMatch(html, /ws-status-btn|ws-status-menu/);
+});
+
+it('renders all project tasks once including waiting, missing and unset groups', () => {
+  const snap = snapshot(worker);
+  snap.state.taskSource = 'github_project';
+  const issue = task.githubIssue!;
+  snap.state.githubProject = { enabled: true, autoSyncOnTaskUpdate: false, projectId: 'P', statusFieldId: 'F',
+    owner: issue.owner, repo: issue.repo, statusColumns: [{ id: 'Q', name: 'QA' }] };
+  snap.tasks = (['staging', 'gh:P:Q', 'gh:P:', 'gh:P:old', 'canceled'] as const)
+    .map((status, i) => ({ ...task, status, id: i ? 'TASK-' + i : task.id, githubIssue: { ...issue, number: 200 + i } }));
+  snap.waitingTaskIds = [task.id];
+  const html = renderToStaticMarkup(createElement(TasksTab, {
+    snapshot: snap, onOpenAgentSession: noop, onOpenExternal: noop, onOpenFile: noop,
+  }));
+  for (const t of snap.tasks) assert.equal(html.split(`>TASK-${t.githubIssue!.number}<`).length, 2);
+  assert.match(html, />QA</);
+  assert.match(html, />Unset</);
+  assert.equal(getWaveState(snap).activeWorkers.length, 0);
+  assert.equal(getWaveState(snap).visible, false);
+});
+
+it('批次显隐优先保留同任务未归档的运行或失败锚点', () => {
+  const running = { ...worker, status: 'running' as const };
+  const failed = { ...worker, status: 'failed' as const };
+  assert.equal(getWaveState(snapshot()).visible, false);
+  for (const status of ['pending', 'waiting', 'completed', 'interrupted'] as const) {
+    assert.equal(getWaveState(snapshot({ ...worker, status })).visible, false);
+  }
+  assert.equal(getWaveState(snapshot({ ...running, archived: true })).visible, false);
+  assert.equal(getWaveState(snapshot({ ...failed, orchestratorNotified: true })).visible, false);
+  assert.equal(getWaveState(snapshot(failed)).visible, true);
+  const newer = { ...worker, workerId: 'b', updatedAt: '2026-12-28T12:01:00Z' };
+  assert.equal(getWaveState(snapshot(running, newer)).visible, true);
+  const wave = getWaveState(snapshot(newer, failed, { ...running, workerId: 'c', taskId: 'TASK-75' }));
+  assert.equal(wave.visible, true);
+  assert.equal(wave.hasFailed, true);
+  assert.deepEqual(wave.activeWorkers.map(w => w.workerId), ['a', 'c']);
+});
+
+it('网页侧栏在单任务和并行任务下显示共享的批次进度', async () => {
+  const { MilestoneBar } = await import('../../ui/components/MilestoneBar.js');
+  const running = { ...worker, status: 'running' as const };
+  const past = { ...worker, workerId: 'b', taskId: 'TASK-75', finishedAt: timestamp };
+  const resumed = { ...running, createdAt: '2026-12-01T00:00:00Z', turnStartedAt: '2026-12-29T00:00:00Z' };
+  const review = { ...worker, workerId: 'review', role: 'review' as const, finishedAt: timestamp };
+  for (const [workers, progress] of [
+    [[running], '0/1'], [[running, past], '1/2'], [[resumed, past, review], '0/1'],
+  ] as [WorkerRunMeta[], string][]) {
+    const html = renderToStaticMarkup(createElement(I18nProvider, {
+      rawLocale: 'zh-CN',
+      children: createElement(MilestoneBar, {
+        wave: getWaveState(snapshot(...workers)), taskLabel: (id: string) => id, onOpenAgentSession: noop,
+      }),
+    }));
+    assert.ok(html.includes(progress));
+  }
+});
+
+it('shows unexpected interruptions in the agent list and wave until reviewed', async () => {
+  const { AgentsTab } = await import('../../ui/components/AgentsTab.js');
+  const { workerStatusLabelKey } = await import('../../ui/utils/agent-groups.js');
+  const lost = { ...worker, status: 'interrupted' as const, failureReason: 'process_exited_unexpectedly' };
+  const snap = snapshot(lost);
+  assert.deepEqual(countActiveAgents(snap), { waitingCount: 1, runningCount: 0 });
+  assert.equal(getWaveState(snap).hasFailed, true);
+  assert.equal(workerStatusLabelKey(lost.status), 'session.status.interrupted');
+  const html = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'zh-CN',
+    children: createElement(AgentsTab, {
+      snapshot: snap, onOpenSession: noop, onInterrupt: noop, onNotifyOrchestrator: noop, onArchiveWorker: noop,
+    }),
+  }));
+  assert.match(html, /意外中断/);
+  lost.orchestratorNotified = true;
+  assert.equal(getWaveState(snap).visible, false);
+});
+
+it('shares safe Markdown between both prompts and unfinished items', () => {
+  const text = [
+    '检查 `resumeWorker` **literal** <b> https://example.invalid',
+    '``literal `nested` text``',
+    '\\`literal\\` then `code`',
+    'unclosed `',
+    '```ts', '', '`fenced`', '```',
+  ].join('\r\n');
+  const handoff: HandoffRecord = {
+    workerId: worker.workerId, taskId: task.id, timestamp, successState: 'partial', returnToOrchestrator: true,
+    handoff: {
+      whatWasImplemented: 'Done', whatWasLeftUndone: text + '\n待验证 `ui/App.tsx`', salientSummary: 'Summary',
+      verification: { commandsRun: [] }, discoveredIssues: [],
+    },
+  };
+  const html = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'zh-CN',
+    children: createElement(SessionConversation, {
+      worker, handoff, onOpenFile: noop, onOpenExternal: noop, onJumpToTask: noop,
+      rounds: (['orchestrator', 'user'] as const).map((kind, index) => ({
+        index, prompt: { kind, text, ts: timestamp }, segments: [], producedFiles: [],
+      })),
+    }),
+  }));
+  assert.deepEqual([...html.matchAll(/<code class="ws-inline-code">([^<]+)<\/code>/g)].map(m => m[1]),
+    ['resumeWorker', 'literal `nested` text', 'code', 'resumeWorker', 'literal `nested` text', 'code', 'resumeWorker', 'literal `nested` text', 'code', 'ui/App.tsx']);
+  assert.equal(html.split('<strong>literal</strong> &lt;b&gt; <a href="https://example.invalid"').length - 1, 3);
+  assert.ok(html.includes('<code class="ws-inline-code">literal `nested` text</code>'));
+  assert.equal(html.split('<pre class="ws-pre"><code>\n`fenced`</code></pre>').length - 1, 3);
+  for (const [, body] of html.matchAll(/<div class="ws-md">([\s\S]*?)<\/div>/g)) {
+    assert.doesNotMatch(body, /<b>|<script|<img|\*\*/);
+  }
+});
+
+function renderPrompt(text: string, kind: 'user' | 'orchestrator' = 'user', host?: TranscriptRound['prompt']['host']) {
+  return renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'zh-CN',
+    children: createElement(SessionConversation, {
+      worker, handoff: null, onOpenFile: noop, onOpenExternal: noop, onJumpToTask: noop,
+      rounds: [{ index: 1, prompt: { kind, text, host }, segments: [], producedFiles: [] }],
+    }),
+  }));
+}
+
+it('shows the sending host’s icon and name, with Antigravity for legacy and unknown hosts', () => {
+  for (const host of ['claude-code', 'antigravity', 'codex', undefined, 'other'] as const) {
+    const html = renderPrompt('Review', 'orchestrator', host as TranscriptRound['prompt']['host']);
+    const header = html.split('class="ws-msg ws-msg-orchestrator"')[1].split('class="ws-msg-body')[0];
+    const [name, icon] = host === 'codex' ? ['Codex Desktop', 'codex.svg']
+      : host === 'claude-code' ? ['Claude Code', 'claude.svg'] : ['Antigravity', 'antigravity.svg'];
+    assert.ok(header.includes(`aria-label="${name}"`) && header.includes(`title="${name}"`));
+    assert.ok(header.includes(`<img src="${icon}"`));
+    assert.match(header, /width:14px;height:14px/);
+  }
+  const user = renderPrompt('Hello').split('class="ws-msg ws-msg-user"')[1].split('class="ws-msg-body')[0];
+  assert.match(user, /<svg/);
+  assert.doesNotMatch(user, /<img|Claude Code|Antigravity/);
+});
+
+it('only applies backslash escapes outside single-backtick code', () => {
+  const code = (value: string) => '<code class="ws-inline-code">' + value + '</code>';
+  const odd = '\\'.repeat(3);
+  const cases = [
+    ['保留 \\`TASK-74\\` 后执行 `./run.sh`，再执行 `pnpm test`。',
+      '保留 \\`TASK-74\\` 后执行 ' + code('./run.sh') + '，再执行 ' + code('pnpm test') + '。'],
+    ['保留 \\`ui/App.tsx\\`后执行`./run.sh`，再执行`pnpm test`。',
+      '保留 \\`ui/App.tsx\\`后执行' + code('./run.sh') + '，再执行' + code('pnpm test') + '。'],
+    ['保留 \\`原文\\`后执行`./run.sh`，再执行`pnpm test`。',
+      '保留 \\`原文\\`后执行' + code('./run.sh') + '，再执行' + code('pnpm test') + '。'],
+    ['在\\`后输入`，`。', '在\\`后输入' + code('，') + '。'],
+    ['用 \\` 表示反引号，执行 `pnpm test`。', '用 \\` 表示反引号，执行 ' + code('pnpm test') + '。'],
+    ['用\\`表示反引号后执行`./run.sh` 和 `未闭合',
+      '用\\`表示反引号后执行' + code('./run.sh') + ' 和 `未闭合'],
+    [odd + '`字面' + odd + '`紧接`./run.sh` 和 `未闭合',
+      odd + '`字面' + odd + '`紧接' + code('./run.sh') + ' 和 `未闭合'],
+    ['偶数个反斜杠 \\\\`code`', '偶数个反斜杠 \\\\' + code('code')],
+    ['路径 `C:\\dir\\` 后接 `ok`', '路径 ' + code('C:\\dir\\') + ' 后接 ' + code('ok')],
+    ['路径 `C:\\\\dir\\\\` 后接 `ok`', '路径 ' + code('C:\\\\dir\\\\') + ' 后接 ' + code('ok')],
+  ];
+  for (const [text, expected] of cases) {
+    assert.equal(renderPrompt(text).match(/<p class="ws-md-p">(.*?)<\/p>/)?.[1], expected, text);
+  }
+});
+
+it('uses matching GFM backtick runs and preserves literal ticks inside code', () => {
+  const text = [
+    '*原样* ``多重 `标记` 示例`` 和 `ok`',
+    '```literal``` 后接 `next`',
+    '`a``b` 和 ``',
+  ].join('\n');
+  const expected = [
+    '<em>原样</em> <code class="ws-inline-code">多重 `标记` 示例</code> 和 <code class="ws-inline-code">ok</code>',
+    '<code class="ws-inline-code">literal</code> 后接 <code class="ws-inline-code">next</code>',
+    '<code class="ws-inline-code">a``b</code> 和 ``',
+  ].join('<br/>');
+  assert.ok(renderPrompt(text).includes('<p class="ws-md-p">' + expected + '</p>'));
+  assert.ok(renderPrompt('`跨\n行`').includes('<code class="ws-inline-code">跨 行</code>'));
+});
+
+const { TabBar } = await import('../../ui/components/TabBar.js');
+const { computeAgentGroups, countActiveAgents } = await import('../../ui/utils/agent-groups.js');
+
+it('renders the combined agents badge, accessible breakdown and separate Inbox count', () => {
+  const running = { ...worker, workerId: 'b', status: 'running' as const };
+  const pending = { ...worker, workerId: 'c', status: 'pending' as const };
+  const snap = snapshot(worker, running, pending);
+  function check(waitingCount: number, runningCount: number, badge?: string) {
+    const counts = countActiveAgents(snap);
+    assert.deepEqual(counts, { waitingCount, runningCount });
+    const html = renderToStaticMarkup(createElement(I18nProvider, {
+      rawLocale: 'zh-CN',
+      children: createElement(TabBar, {
+        tabs: [{ kind: 'builtin', id: 'agents', title: '' }, { kind: 'builtin', id: 'inbox', title: '' }],
+        activeTabId: 'agents', ...counts, inboxCount: 5, onSelect: noop, onOpenBuiltin: noop, onCloseTab: noop,
+      }),
+    }));
+    const label = `智能体 · 等待你处理 ${waitingCount} · 运行中 ${runningCount}`;
+    assert.ok(html.includes(`aria-label="${label}"`) && html.includes(`title="${label}"`));
+    assert.deepEqual(Array.from(html.matchAll(/ws-badge (\w+)">(\d+)/g), m => m[1] + ' ' + m[2]),
+      badge ? [badge, 'warn 5'] : ['warn 5']);
+  }
+  check(1, 2, 'warn 3');
+  snap.workers[0] = { ...worker, orchestratorNotified: true };
+  check(0, 2, 'ok 2');
+  snap.pendingQuestions = ['q1', 'q2'].map(id => ({
+    id, owner: 'o', taskId: task.id, status: 'pending', questions: [], createdAt: timestamp,
+  }));
+  check(3, 0, 'warn 3');
+  snap.pendingQuestions.forEach(q => { q.status = 'answered'; });
+  check(0, 2, 'ok 2');
+  snap.workers = [{ ...worker, status: 'failed' }, { ...running, archived: true }];
+  check(1, 0, 'warn 1');
+  snap.workers = [{ ...worker, archived: true }, { ...worker, status: 'interrupted' }];
+  check(0, 0);
+});
+
+it('keeps agent groups exclusive with terminal tasks, explicit archive preferences and filters', () => {
+  const statuses = ['done', 'canceled', 'staging', 'in_review', 'gh:P:QA', 'done'];
+  const idle = statuses.map((_, i) => ({
+    ...worker, taskId: String(i), workerId: String(i), orchestratorNotified: true, archived: i === 5 ? false : undefined,
+  }));
+  const snap = snapshot(...idle, { ...worker, status: 'waiting' },
+    { ...worker, workerId: 'b', status: 'running' }, { ...worker, workerId: 'c', taskId: '0', status: 'pending' },
+    { ...worker, workerId: 'd', taskId: '0', status: 'failed' }, { ...worker, workerId: 'e', archived: true });
+  snap.waitingTaskIds = [task.id]; // One waiting worker must not mark its sibling waiting.
+  assert.deepEqual(countActiveAgents(snap), { waitingCount: 2, runningCount: 2 });
+  const map = new Map(statuses.map((status, i) => [String(i), status]));
+  const grouped = (workers: WorkerRunMeta[], window: 'all' | '1h') =>
+    computeAgentGroups(workers, map, new Set(), window, window).groups.map(g => [g.key, g.items.map(w => w.workerId)]);
+  assert.deepEqual(grouped(snap.workers, 'all'), [
+    ['waiting', ['a', 'd']], ['running', ['b', 'c']], ['idle', ['2', '3', '4', '5']], ['archived', ['0', '1', 'e']],
+  ]);
+  assert.deepEqual(grouped(snap.workers.slice(idle.length, -2), '1h'), [['waiting', ['a']], ['running', ['b', 'c']]]);
+  assert.deepEqual(countActiveAgents(snap), { waitingCount: 2, runningCount: 2 });
+});
+
+const chrome = process.env.CHROME_BIN;
+if (chrome) it('opens canonical plans and retries only undelivered Inbox messages within their source', async t => {
+  const { build } = await import('vite');
+  const { execFileSync } = await import('node:child_process');
+  const { default: fs } = await import('node:fs');
+  const { default: path } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { pathToFileURL } = await import('node:url');
+  const tmp = fs.mkdtempSync(path.join(tmpdir(), 'ws-inbox-ui-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
+  const snap = snapshot();
+  snap.host = 'antigravity';
+  snap.state.initialized = true;
+  snap.state.orchestratorHost = 'claude-code';
+  snap.state.taskSource = 'github_project';
+  snap.state.githubProject = { enabled: true, owner: 'org', repo: 'one', autoSyncOnTaskUpdate: false };
+  snap.tasks = [{ ...task, githubIssue: { ...task.githubIssue!, owner: 'org', repo: 'one' }, planPath: '/canonical/plan.md' },
+    { ...task, id: 'TASK-2', links: [{ document: { path: 'other.md' } }] }];
+  const bridge = `
+    export const applyDocumentTheme = () => {}, applyHostStyleVariables = () => {};
+    export class App {
+      async connect() { window.bridge = this; window.dispatchEvent(new Event('ready')); }
+      getHostContext() { return { locale: 'en' }; }
+      request({ params }) { window.opened = params.uri; }
+      sendMessage({ content }) { return window.send(content[0].text); }
+      callServerTool({ name }) {
+        if (name === 'app_answer_question' || name === 'app_merge_and_verify') {
+          window.writes.push(name);
+          window.snap.pendingQuestions = [];
+          return { structuredContent: { ok: true, needsPluginReload: true } };
+        }
+        return { structuredContent: structuredClone(window.snap) };
+      }
+    }`;
+  const probe = `
+    import '../../ui/main';
+    const snap = window.snap = ${JSON.stringify(snap)};
+    const writes = window.writes = [], messages = [];
+    const tick = () => new Promise(resolve => setTimeout(resolve, 60));
+    const check = (ok, name) => { if (!ok) throw Error(name + ' ' + document.body.innerText.slice(-180)); };
+    const click = async (selector, index = 0) => {
+      const el = document.querySelectorAll(selector)[index];
+      check(el, selector);
+      el.click();
+      await tick();
+    };
+    const show = async () => {
+      window.bridge.ontoolresult({ structuredContent: structuredClone(snap) });
+      await tick();
+    };
+    const submit = async (id, merge = false) => {
+      snap.pendingQuestions = [{ id, taskId: snap.tasks[0].id, owner: 'orchestrator', status: 'pending', questions: [{
+        header: 'Scope', question: merge ? 'Merge PR #7?' : 'Size?', context: 'https://github.com/org/one/pull/7',
+        options: [merge ? 'Merge' : 'Small'],
+      }] }];
+      await show();
+      await click('.ws-decision-confirm');
+    };
+    const resend = '.ws-inbox-batch-bar-send';
+    async function run() {
+      await show();
+      check(document.querySelector('.ws-take-over img') && document.body.innerText.includes('Claude Code'), 'holder');
+      await click('.ws-plus-wrap button');
+      await click('.ws-popover-item', 3);
+      await click('.ws-file-card button');
+      check(window.opened === 'file:///canonical/plan.md', 'canonical');
+      await click('.ws-file-card button', 1);
+      check(window.opened === 'file:///demo/.workstream/tasks/TASK-2/plan.md', 'fallback');
+      await click('.ws-dtab', 2);
+      window.send = text => { messages.push(text); throw Error('offline'); };
+      await submit('ordinary');
+      check(messages[0]?.includes('TASK-151'), 'missing Issue label');
+      snap.tasks[0].id = 'TASK-151';
+      await show();
+      check(messages.length === 1 && document.body.innerText.includes('Failed to send message'), 'silent or repeated send');
+      check(!document.body.innerText.includes('Decision sent') && document.querySelector(resend), 'false success');
+      window.send = text => { messages.push(text); return {}; };
+      await click(resend);
+      check(messages.length === 2 && writes.length === 1, 'replayed answer');
+      check(messages[0] === messages[1], 'retry changed after renumbering: ' + messages.join(' vs '));
+      check(!document.querySelector(resend) && document.body.innerText.includes('Decision sent'), 'missing success');
+      window.send = text => { messages.push(text); return { isError: true }; };
+      await submit('merge', true);
+      await show();
+      check(messages.length === 3 && messages[2].includes('reload plugin'), 'merge notice lost');
+      window.send = text => { messages.push(text); return {}; };
+      await click(resend);
+      check(messages[3] === messages[2] && writes.join() === 'app_answer_question,app_merge_and_verify', 'replayed merge');
+      let reject;
+      window.send = () => new Promise((_, fail) => { reject = fail; });
+      await submit('late');
+      snap.state.taskSource = 'native';
+      await show();
+      reject(Error('late'));
+      await tick();
+      check(!document.querySelector(resend), 'stale retry after source change');
+      window.send = () => { throw Error('offline'); };
+      await submit('rebind');
+      check(document.querySelector(resend), 'missing retry');
+      snap.state.githubProject.repo = 'two';
+      await show();
+      check(!document.querySelector(resend), 'stale retry after repository change');
+      await submit('other-project');
+      check(document.querySelector(resend), 'missing retry after repository change');
+      snap.state.workspaceRoot = '/another';
+      await show();
+      await click('.ws-dtab', 2);
+      check(!document.querySelector(resend), 'stale retry after project change');
+      return 'PASS';
+    }
+    window.addEventListener('ready', () => run().catch(String).then(result => document.body.textContent = result));
+  `;
+  const entry = path.resolve(import.meta.dirname, 'inbox-probe.tsx');
+  const output = await build({
+    configFile: false, logLevel: 'error', define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{
+      name: 'inbox-probe', enforce: 'pre',
+      resolveId: id => id === entry || id === '@modelcontextprotocol/ext-apps' ? id : null,
+      load: id => id === entry ? probe : id === '@modelcontextprotocol/ext-apps' ? bridge : null,
+    }],
+    build: { write: false, lib: { entry, formats: ['iife'], name: 'InboxProbe' } },
+  });
+  assert.ok(Array.isArray(output));
+  const page = path.join(tmp, 'probe.html');
+  fs.writeFileSync(path.join(tmp, 'probe.js'), output[0].output[0].code);
+  fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="probe.js"></script>');
+  const html = execFileSync(chrome, [
+    '--headless=new', '--no-first-run', '--disable-background-networking', '--virtual-time-budget=5000',
+    '--user-data-dir=' + path.join(tmp, 'chrome'), '--dump-dom', pathToFileURL(page).href,
+  ], { encoding: 'utf8', timeout: 30000, stdio: 'pipe' });
+  assert.match(html.slice(0, 500), /<body>PASS<\/body>/);
+});

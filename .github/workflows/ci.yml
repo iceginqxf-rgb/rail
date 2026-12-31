@@ -24,10 +24,10 @@ jobs:
         pnpm: ['10.28.0', '12.31.0']
     name: check (pnpm ${{ matrix.pnpm }})
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       - name: Install dependencies
@@ -43,8 +43,13 @@ jobs:
       - run: pnpm build:workstream
       - run: pnpm build:codex
       - run: pnpm build:grok-bot
-      - name: Workstream offline packages, native sidebar and snapshot contract
-        run: >-
-          pnpm --filter harness-workstream exec node --import tsx --test
-          tests/codex-package.test.ts tests/grok-bot-package.test.ts
-          tests/claude-sidebar.test.ts tests/snapshot-contract.test.ts
+      - name: Workstream full suite including offline packages and native sidebar
+        env:
+          CHROME_BIN: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+          GIT_AUTHOR_NAME: CI
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_NAME: CI
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+        run: |
+          test -x "$CHROME_BIN"
+          pnpm test:workstream

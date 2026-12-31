@@ -110,6 +110,7 @@ it('派工可覆盖角色档位，修改偏好后恢复仍使用原记录', asyn
 
   // 旧记录即使带有残留档位，其他提供方恢复时也不应保留或传给 CLI。
   store.saveWorkerMeta({ ...worker, provider: 'droid' });
+  t.mock.method(CLI_ADAPTERS.droid, 'detect', () => ({ provider: 'droid', available: true }));
   t.mock.method(CLI_ADAPTERS.droid, 'buildResumeCommand', fake);
   await turn(onStatusChange => runner.resumeWorker(worker.workerId, '继续', { serviceTier: 'fast', onStatusChange }));
   assert.equal(tiers.length, 4);

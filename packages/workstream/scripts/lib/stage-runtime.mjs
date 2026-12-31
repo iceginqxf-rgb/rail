@@ -6,6 +6,14 @@ import { fileURLToPath } from 'node:url';
 export const root = fileURLToPath(new URL('../../', import.meta.url));
 const manifest = dir => JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
 
+// pnpm 的虚拟仓库位于工作区根。独立检出时仍将查找范围限定在包内。
+function dependencyRoot() {
+  for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) return dir + path.sep;
+    if (fs.existsSync(path.join(dir, '.git')) || dir === path.dirname(dir)) return root;
+  }
+}
+
 export function stageRuntime(plugin, output, displayName, extraFiles = []) {
   const runtime = path.join(plugin, 'runtime');
   const out = output === undefined ? runtime : path.resolve(output);
@@ -26,10 +34,11 @@ export function stageRuntime(plugin, output, displayName, extraFiles = []) {
   }
 
   // 从每个实际包的位置查找其依赖，兼容 pnpm 虚拟仓库以及禁止导出 package.json 的包。
+  const boundary = dependencyRoot();
   const copied = new Map();
   function collect(parent, destination, dependency, optional = false) {
     const lookup = createRequire(path.join(parent, 'package.json')).resolve.paths(dependency);
-    const source = lookup.filter(dir => dir.startsWith(root)).map(dir => path.join(dir, dependency))
+    const source = lookup.filter(dir => dir.startsWith(boundary)).map(dir => path.join(dir, dependency))
       .find(dir => fs.existsSync(path.join(dir, 'package.json')));
     if (!source && optional) return;
     if (!source) throw new Error(`找不到 ${parent} 的依赖 ${dependency}`);

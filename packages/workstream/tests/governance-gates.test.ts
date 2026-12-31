@@ -72,6 +72,7 @@ it('keeps host selection in the registry and prevents new host branches in share
 it('仓库根不注册会被其他宿主自动加载的配置', () => {
   for (const file of ['.mcp.json', 'hooks/hooks.json']) {
     assert.ok(!existsSync(new URL('../' + file, import.meta.url)), file);
+    assert.ok(!existsSync(new URL('../../../' + file, import.meta.url)), 'Monorepo 根目录 ' + file);
   }
 });
 

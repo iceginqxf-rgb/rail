@@ -38,3 +38,13 @@ jobs:
       - run: pnpm test
       # Builds, then assembles Rail.app, which needs the Electron download.
       - run: pnpm package:mac
+      - run: pnpm typecheck:workstream
+      - run: pnpm test:governance
+      - run: pnpm build:workstream
+      - run: pnpm build:codex
+      - run: pnpm build:grok-bot
+      - name: Workstream offline packages, native sidebar and snapshot contract
+        run: >-
+          pnpm --filter harness-workstream exec node --import tsx --test
+          tests/codex-package.test.ts tests/grok-bot-package.test.ts
+          tests/claude-sidebar.test.ts tests/snapshot-contract.test.ts

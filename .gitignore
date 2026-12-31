@@ -8,3 +8,7 @@ out
 .env.local
 resources/icon.icns
 resources/bin/
+.workstream/
+packages/workstream/dist/
+packages/workstream/codex/harness-workstream/runtime/
+packages/workstream/grok-bot/runtime/

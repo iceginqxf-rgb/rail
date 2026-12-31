@@ -32,7 +32,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "package:mac": "pnpm ensure:electron && pnpm build && node scripts/package-mac.mjs",
-    "install:mac": "pnpm ensure:electron && pnpm build && node scripts/package-mac.mjs --install"
+    "install:mac": "pnpm ensure:electron && pnpm build && node scripts/package-mac.mjs --install",
+    "typecheck:workstream": "pnpm --filter harness-workstream typecheck",
+    "build:workstream": "pnpm --filter harness-workstream build",
+    "build:codex": "pnpm --filter harness-workstream build:codex",
+    "build:grok-bot": "pnpm --filter harness-workstream build:grok-bot",
+    "test:workstream": "pnpm --filter harness-workstream test",
+    "test:governance": "pnpm --filter harness-workstream exec node --import tsx --test tests/governance-gates.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
@@ -59,5 +65,10 @@
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
     "vitest": "^3.2.1"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

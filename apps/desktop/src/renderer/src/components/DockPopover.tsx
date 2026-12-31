@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Magnet, RefreshCw, Search, ShieldAlert, X } from 'lucide-react'
+import { Check, Magnet, Pin, RefreshCw, Search, ShieldAlert, X } from 'lucide-react'
+import { classifyDockTarget, sortDockApps } from '../../../shared/dock-targets'
 import type { RunningAppInfo } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -22,7 +23,7 @@ function renderSwitch(
       onClick={() => onToggle(!checked)}
       className={`relative w-[28px] h-[16px] rounded-full border transition-colors shrink-0 ${
         checked
-          ? 'bg-[var(--text-secondary)]/70 border-transparent'
+          ? 'bg-[var(--accent)] border-transparent'
           : 'bg-[var(--bg-surface)] border-[var(--border-strong)]'
       }`}
     >
@@ -59,6 +60,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
     if (!open) return
     void refreshRunningApps()
     setQuery('')
+    setActiveIdx(0)
     requestAnimationFrame(() => inputRef.current?.focus())
 
     const onPointerDown = (e: MouseEvent): void => {
@@ -80,32 +82,16 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
     }
   }, [open, refreshRunningApps])
 
-  const filteredApps = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return runningApps
-    return runningApps.filter(
-      (a) => a.name.toLowerCase().includes(q) || a.bundleId.toLowerCase().includes(q)
-    )
-  }, [runningApps, query])
+  const filteredApps = useMemo(() => sortDockApps(runningApps, query), [runningApps, query])
 
   useEffect(() => {
     setActiveIdx(0)
-  }, [query])
-
-  useEffect(() => {
-    if (filteredApps.length === 0) {
-      setActiveIdx(0)
-      return
-    }
-    if (activeIdx >= filteredApps.length) {
-      setActiveIdx(filteredApps.length - 1)
-    }
-  }, [filteredApps.length, activeIdx])
+  }, [filteredApps])
 
   useEffect(() => {
     if (!open) return
     rowRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' })
-  }, [open, activeIdx])
+  }, [open, activeIdx, filteredApps])
 
   const isAttached = Boolean(dockState?.enabled && dockState.targetBundleId)
   const side = dockState?.side ?? 'right'
@@ -127,6 +113,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
   )
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       if (filteredApps.length > 0) {
@@ -160,6 +147,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
     <div ref={containerRef} className={`relative no-drag ${isAttached ? 'min-w-0' : 'shrink-0'}`}>
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={`inline-flex max-w-full items-center gap-1.5 h-[26px] px-2 rounded-md text-[length:var(--fs-ui)] font-medium transition-colors ${
           isAttached
@@ -190,7 +178,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
       {open && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute right-0 top-[32px] z-50 w-[272px] rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden select-none"
+          className="absolute right-0 top-[32px] z-50 flex flex-col w-[272px] max-h-[calc(100vh-48px)] rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden select-none"
         >
           {/* Quiet Header */}
           <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between">
@@ -252,7 +240,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
           </div>
 
           {/* Clean App List */}
-          <div className="pl-1.5 pr-2.5 pb-1.5 max-h-[240px] overflow-y-auto space-y-0.5">
+          <div className="min-h-0 pl-1.5 pr-2.5 pb-1.5 max-h-[240px] overflow-y-auto space-y-0.5">
             {loadingRunningApps && filteredApps.length === 0 ? (
               <div className="px-2.5 py-4 text-center text-[11px] font-medium text-[var(--text-muted)]">
                 {t('dock.loadingApps')}
@@ -263,11 +251,13 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
               </div>
             ) : (
               filteredApps.map((appItem, idx) => {
+                const { hostName } = classifyDockTarget(appItem)
                 const selected = dockState?.enabled && dockState.targetBundleId === appItem.bundleId
                 const isHighlighted = idx === activeIdx
                 return (
                   <button
                     key={appItem.bundleId}
+                    title={appItem.bundleId}
                     ref={(el) => {
                       rowRefs.current[idx] = el
                     }}
@@ -298,6 +288,9 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                     </span>
 
                     <span className="flex items-center gap-1.5 shrink-0">
+                      {hostName && (
+                        <Pin aria-label={hostName} className="w-3 h-3 text-[var(--accent-text)]" />
+                      )}
                       {appItem.hasVisibleWindow && (
                         <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
                           {t('dock.visible')}

@@ -28,6 +28,8 @@ struct WindowRectPayload: Encodable, Equatable {
 struct DaemonStatePayload: Encodable, Equatable {
   let type: String
   let axTrusted: Bool
+  let canFitTarget: Bool
+  let targetBundleId: String?
   let targetRunning: Bool
   let targetHidden: Bool
   let onStage: Bool
@@ -56,28 +58,28 @@ private func isRailApp(_ app: NSRunningApplication, excludePid: Int32?) -> Bool 
     return true
   }
   if let bid = app.bundleIdentifier {
-    if bid == "app.rail.desktop" || bid == "com.github.Electron" {
+    if bid == "app.rail.desktop" || bid == "app.rail.lite" || bid == "com.github.Electron" {
       return true
     }
   }
   return false
 }
 
-private func visibleWindowRects(for pid: pid_t) -> [CGRect] {
+private func visibleWindows(for pid: pid_t? = nil) -> [pid_t: [CGRect]] {
   guard
     let rawList = CGWindowListCopyWindowInfo(
       [.optionOnScreenOnly, .excludeDesktopElements],
       kCGNullWindowID
     ) as? [[String: Any]]
   else {
-    return []
+    return [:]
   }
 
-  var result: [CGRect] = []
+  var result: [pid_t: [CGRect]] = [:]
   for item in rawList {
     guard
       let ownerPid = item[kCGWindowOwnerPID as String] as? Int32,
-      ownerPid == pid,
+      pid == nil || ownerPid == pid,
       let layer = item[kCGWindowLayer as String] as? Int,
       layer == 0,
       let boundsDict = item[kCGWindowBounds as String] as? NSDictionary,
@@ -86,38 +88,21 @@ private func visibleWindowRects(for pid: pid_t) -> [CGRect] {
       continue
     }
     if rect.width >= minRealWindowWidth && rect.height >= minRealWindowHeight {
-      result.append(rect)
+      result[ownerPid, default: []].append(rect)
     }
   }
   return result
 }
 
-private func visibleRealWindowPids() -> Set<pid_t> {
-  guard
-    let rawList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]]
-  else {
-    return []
-  }
-
-  var pids = Set<pid_t>()
-  for item in rawList {
-    guard
-      let ownerPid = item[kCGWindowOwnerPID as String] as? Int32,
-      let layer = item[kCGWindowLayer as String] as? Int,
-      layer == 0,
-      let boundsDict = item[kCGWindowBounds as String] as? NSDictionary,
-      let rect = CGRect(dictionaryRepresentation: boundsDict)
-    else {
-      continue
-    }
-    if rect.width >= minRealWindowWidth && rect.height >= minRealWindowHeight {
-      pids.insert(ownerPid)
-    }
-  }
-  return pids
+// A background helper can share the bundle ID of the interactive host.
+// Use the same preference for listing, activation and tracking.
+private func preferredApp(
+  _ apps: [NSRunningApplication], visible: [pid_t: [CGRect]]
+) -> NSRunningApplication? {
+  guard apps.count > 1 else { return apps.first }
+  let onStage = apps.filter { visible[$0.processIdentifier] != nil }
+  let candidates = onStage.isEmpty ? apps : onStage
+  return candidates.first(where: { $0.isActive }) ?? candidates.first
 }
 
 private func encodeAppIconBase64(_ image: NSImage?) -> String {
@@ -174,11 +159,7 @@ private func getPrimaryAXWindow(pid: pid_t) -> AXUIElement? {
   return (winRef as! AXUIElement)
 }
 
-private func readAXWindowFrame(pid: pid_t) -> CGRect? {
-  guard let winEl = getPrimaryAXWindow(pid: pid) else {
-    return nil
-  }
-
+private func readAXWindowFrame(_ winEl: AXUIElement) -> CGRect? {
   var posRef: CFTypeRef?
   var sizeRef: CFTypeRef?
   let posErr = AXUIElementCopyAttributeValue(winEl, kAXPositionAttribute as CFString, &posRef)
@@ -201,11 +182,7 @@ private func readAXWindowFrame(pid: pid_t) -> CGRect? {
   return CGRect(origin: origin, size: size)
 }
 
-private func writeAXWindowFrame(pid: pid_t, x: Double, y: Double, width: Double, height: Double) {
-  guard let winEl = getPrimaryAXWindow(pid: pid) else {
-    return
-  }
-
+private func writeAXWindowFrame(_ winEl: AXUIElement, x: Double, y: Double, width: Double, height: Double) {
   var pt = CGPoint(x: x, y: y)
   var sz = CGSize(width: width, height: height)
   if let posVal = AXValueCreate(.cgPoint, &pt) {
@@ -223,35 +200,28 @@ private func writeAXWindowFrame(pid: pid_t, x: Double, y: Double, width: Double,
 // MARK: - List Apps Mode
 
 private func runListApps(excludePid: Int32?) {
-  let visiblePids = visibleRealWindowPids()
-  let regularApps = NSWorkspace.shared.runningApplications.filter {
-    $0.activationPolicy == .regular && !$0.isTerminated && !isRailApp($0, excludePid: excludePid)
+  let visible = visibleWindows()
+  let candidates = NSWorkspace.shared.runningApplications.filter {
+    !$0.isTerminated && !isRailApp($0, excludePid: excludePid) &&
+      ($0.activationPolicy == .regular ||
+        ($0.activationPolicy == .accessory && visible[$0.processIdentifier] != nil))
   }
 
-  var byBundleId: [String: AppInfoPayload] = [:]
-  for app in regularApps {
-    guard let bundleId = app.bundleIdentifier, !bundleId.isEmpty else { continue }
+  let groups = Dictionary(grouping: candidates, by: { $0.bundleIdentifier ?? "" })
+  let apps = groups.compactMap { bundleId, matches -> AppInfoPayload? in
+    guard !bundleId.isEmpty, let app = preferredApp(matches, visible: visible) else { return nil }
     let pid = app.processIdentifier
-    let name = app.localizedName ?? bundleId
-    let hasVisible = visiblePids.contains(pid)
-    let candidate = AppInfoPayload(
+    return AppInfoPayload(
       bundleId: bundleId,
-      name: name,
+      name: app.localizedName ?? bundleId,
       pid: pid,
-      hasVisibleWindow: hasVisible,
+      hasVisibleWindow: visible[pid] != nil,
       isActive: app.isActive,
       iconDataUrl: encodeAppIconBase64(app.icon)
     )
-    if let existing = byBundleId[bundleId] {
-      if (!existing.hasVisibleWindow && candidate.hasVisibleWindow) || (!existing.isActive && candidate.isActive) {
-        byBundleId[bundleId] = candidate
-      }
-    } else {
-      byBundleId[bundleId] = candidate
-    }
   }
 
-  let sorted = byBundleId.values.sorted { a, b in
+  let sorted = apps.sorted { a, b in
     if a.hasVisibleWindow != b.hasVisibleWindow {
       return a.hasVisibleWindow && !b.hasVisibleWindow
     }
@@ -291,6 +261,7 @@ final class DockDaemon: @unchecked Sendable {
   private var currentIntervalMs: Int = 150
   private var lastMotionTime: TimeInterval = 0
   private var lastRect: WindowRectPayload?
+  private var fitWindow: AXUIElement?
   private var lastEmitted: DaemonStatePayload?
   private let encoder = JSONEncoder()
 
@@ -350,7 +321,6 @@ final class DockDaemon: @unchecked Sendable {
       }
       lastEmitted = nil
       lastMotionTime = ProcessInfo.processInfo.systemUptime
-      syncObserverIfNeeded()
       emitState(force: true)
 
     case "unwatch":
@@ -361,7 +331,7 @@ final class DockDaemon: @unchecked Sendable {
 
     case "activate_target":
       if let bundleId = cmd.bundleId ?? targetBundleId,
-         let app = findTargetApp(bundleId: bundleId)
+         let (app, _) = targetSnapshot(bundleId: bundleId)
       {
         if app.isHidden {
           app.unhide()
@@ -371,21 +341,20 @@ final class DockDaemon: @unchecked Sendable {
       }
 
     case "fit_target":
-      if let bundleId = cmd.bundleId ?? targetBundleId,
-         let app = findTargetApp(bundleId: bundleId),
+      // Only resize the visible AX window that supplied this watch's geometry.
+      if cmd.bundleId == targetBundleId, let winEl = fitWindow,
          let x = cmd.x,
          let y = cmd.y,
          let w = cmd.width,
          let h = cmd.height
       {
-        writeAXWindowFrame(pid: app.processIdentifier, x: x, y: y, width: w, height: h)
+        writeAXWindowFrame(winEl, x: x, y: y, width: w, height: h)
         bumpMotionAndEmit()
       }
 
     case "prompt_ax":
       let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
       _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
-      syncObserverIfNeeded()
       emitState(force: true)
 
     default:
@@ -399,15 +368,17 @@ final class DockDaemon: @unchecked Sendable {
 
   private func bumpMotionAndEmit() {
     lastMotionTime = ProcessInfo.processInfo.systemUptime
-    syncObserverIfNeeded()
     emitState(force: false)
   }
 
-  private func findTargetApp(bundleId: String) -> NSRunningApplication? {
+  private func targetSnapshot(bundleId: String) -> (NSRunningApplication, [CGRect])? {
     let matches = NSWorkspace.shared.runningApplications.filter {
       $0.bundleIdentifier == bundleId && !$0.isTerminated && !isRailApp($0, excludePid: excludePid)
     }
-    return matches.first(where: { $0.isActive }) ?? matches.first
+    guard let first = matches.first else { return nil }
+    let visible = visibleWindows(for: matches.count == 1 ? first.processIdentifier : nil)
+    guard let app = preferredApp(matches, visible: visible) else { return nil }
+    return (app, visible[app.processIdentifier] ?? [])
   }
 
   private func teardownObserver() {
@@ -422,15 +393,11 @@ final class DockDaemon: @unchecked Sendable {
     observedPid = nil
   }
 
-  private func syncObserverIfNeeded() {
-    guard let bundleId = targetBundleId,
-          let app = findTargetApp(bundleId: bundleId)
-    else {
+  private func syncObserverIfNeeded(pid: pid_t?) {
+    guard let pid else {
       teardownObserver()
       return
     }
-
-    let pid = app.processIdentifier
     if observedPid == pid && axObserver != nil {
       return
     }
@@ -471,13 +438,13 @@ final class DockDaemon: @unchecked Sendable {
       withTimeInterval: Double(intervalMs) / 1000.0,
       repeats: true
     ) { [weak self] _ in
-      self?.syncObserverIfNeeded()
       self?.emitState(force: false)
     }
   }
 
   private func emitState(force: Bool) {
-    var axTrusted = AXIsProcessTrusted()
+    let axTrusted = AXIsProcessTrusted()
+    fitWindow = nil
     let frontApp = NSWorkspace.shared.frontmostApplication
     let frontBundleId = frontApp?.bundleIdentifier
     let frontPid = frontApp?.processIdentifier
@@ -487,17 +454,25 @@ final class DockDaemon: @unchecked Sendable {
     var onStage = false
     var windowRect: WindowRectPayload? = nil
 
-    if let bundleId = targetBundleId, let app = findTargetApp(bundleId: bundleId) {
+    let snapshot = targetBundleId.flatMap { targetSnapshot(bundleId: $0) }
+    syncObserverIfNeeded(pid: axTrusted ? snapshot?.0.processIdentifier : nil)
+    if let (app, cgRects) = snapshot {
       targetRunning = true
       targetHidden = app.isHidden
       if !targetHidden {
         let pid = app.processIdentifier
-        let cgRects = visibleWindowRects(for: pid)
         onStage = !cgRects.isEmpty
         if onStage {
           let chosenRect: CGRect?
-          if let axRect = readAXWindowFrame(pid: pid) {
-            axTrusted = true
+          // A focused Electron window can be minimized or on another Space.
+          // In that case follow a visible window without resizing the hidden one.
+          if axTrusted, let winEl = getPrimaryAXWindow(pid: pid),
+             let axRect = readAXWindowFrame(winEl),
+             cgRects.contains(where: { rect in
+               rect.insetBy(dx: -2, dy: -2).contains(axRect) &&
+                 axRect.insetBy(dx: -2, dy: -2).contains(rect)
+             }) {
+            fitWindow = winEl
             chosenRect = axRect
           } else {
             chosenRect = cgRects.max(by: { ($0.width * $0.height) < ($1.width * $1.height) })
@@ -535,6 +510,8 @@ final class DockDaemon: @unchecked Sendable {
     let payload = DaemonStatePayload(
       type: "state",
       axTrusted: axTrusted,
+      canFitTarget: fitWindow != nil,
+      targetBundleId: targetBundleId,
       targetRunning: targetRunning,
       targetHidden: targetHidden,
       onStage: onStage,

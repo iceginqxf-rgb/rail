@@ -6,9 +6,8 @@ out
 *.db-tmp
 .env
 .env.local
-resources/icon.icns
-resources/bin/
+apps/desktop/resources/icon.icns
+apps/desktop/resources/bin/
 .workstream/
-packages/workstream/dist/
-packages/workstream/codex/harness-workstream/runtime/
-packages/workstream/grok-bot/runtime/
+packages/hosts/codex/harness-workstream/runtime/
+packages/hosts/grok-bot/runtime/

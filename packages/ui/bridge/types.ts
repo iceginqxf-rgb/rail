@@ -24,6 +24,8 @@ export interface UiHostBridge {
   readonly workspaceMode: 'host-bound' | 'picker';
   /** The host delivers initial and changed snapshots through onToolResult. */
   readonly pushesSnapshots?: boolean;
+  /** Embedded sidebars can read the host document language but only set their own subtree's language. */
+  readonly hostOwnsDocumentLanguage?: boolean;
   connect(): Promise<void>;
   onToolInput: Subscribe<Record<string, unknown>>;
   onToolResult: Subscribe<UiToolResult>;

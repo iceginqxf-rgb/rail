@@ -32,6 +32,7 @@ export const fr: Messages = {
   'app.initFailed': "Échec de l'initialisation de Workstream.",
   'app.settingsSaved': 'Paramètres enregistrés',
   'app.workerStopped': 'Worker arrêté',
+  'app.answerSaved': 'Réponse enregistrée',
   'app.decisionSent': 'Décision envoyée',
   'app.decisionsSent': '{{count}} décisions envoyées',
   'app.queuedReady': 'En file · {{count}} prêtes',

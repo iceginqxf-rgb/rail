@@ -32,6 +32,7 @@ export const ptBR: Messages = {
   'app.initFailed': 'Falha ao inicializar o Workstream.',
   'app.settingsSaved': 'Configurações salvas',
   'app.workerStopped': 'Worker parado',
+  'app.answerSaved': 'Resposta salva',
   'app.decisionSent': 'Decisão enviada',
   'app.decisionsSent': '{{count}} decisões enviadas',
   'app.queuedReady': 'Na fila · {{count}} prontas',

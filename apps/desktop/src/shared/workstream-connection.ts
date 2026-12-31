@@ -3,6 +3,35 @@ import type { WorkstreamApi } from './types'
 
 type SnapshotApi = Pick<WorkstreamApi, 'watchProject' | 'onUpdated' | 'callTool'>
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isProfile(value: unknown): boolean {
+  return isRecord(value) && typeof value.provider === 'string' && typeof value.model === 'string' &&
+    typeof value.reasoningEffort === 'string'
+}
+
+function isRecordList(value: unknown): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.every(isRecord)
+}
+
+// Validate the structures the sidebar dereferences before publishing an IPC snapshot.
+function usableSnapshot(data: unknown): boolean {
+  if (!isRecord(data)) return false
+  const { state, profiles, ledger } = data
+  if (!isRecord(state) || typeof state.workspaceRoot !== 'string' || !isRecord(state.githubProject)) return false
+  if (!isRecord(profiles) || !isProfile(profiles.defaultProfile) || !isRecord(profiles.roleOverrides) ||
+      !Object.values(profiles.roleOverrides).every(isProfile)) return false
+  if (!isRecord(ledger) || !isRecordList(ledger.history) || !isRecord(data.handoffs)) return false
+  if (!Array.isArray(data.waitingTaskIds) || !data.waitingTaskIds.every(id => typeof id === 'string')) return false
+  return isRecordList(data.tasks) && isRecordList(data.workers) && isRecordList(data.pendingQuestions) &&
+    data.pendingQuestions.every(set => isRecordList(set.questions) &&
+      set.questions.every(question => Array.isArray(question.options))) &&
+    isRecordList(data.attentionItems) && isRecordList(data.threads) && isRecordList(data.sharedFiles) &&
+    isRecordList(data.detectedClis) && (data.knownProjects === undefined || isRecordList(data.knownProjects))
+}
+
 /** The renderer has one active project. Keep the IPC lifecycle independent of the DOM. */
 export class WorkstreamConnection {
   private static watching?: WorkstreamConnection
@@ -52,10 +81,7 @@ export class WorkstreamConnection {
     const revision = ++this.revision
     const result = await this.callTool({ name: 'app_get_snapshot', arguments: {} })
     if (revision !== this.revision) return
-    const snapshot = result.structuredContent
-    if (result.isError || !snapshot?.state || !Array.isArray(snapshot.tasks) || !Array.isArray(snapshot.workers)) {
-      throw new Error(result.text || 'Invalid Workstream snapshot')
-    }
+    if (result.isError) throw new Error(result.text || 'Invalid Workstream snapshot')
     this.listeners.forEach(listener => listener(result))
   }
 
@@ -69,6 +95,13 @@ export class WorkstreamConnection {
     void this.api.watchProject(null).catch(error => console.error(error))
   }
 
-  callTool: UiHostBridge['callTool'] = ({ name, arguments: args }) =>
-    this.api.callTool(this.workspaceRoot, name, args)
+  callTool: UiHostBridge['callTool'] = async ({ name, arguments: args }) => {
+    const result = await this.api.callTool(this.workspaceRoot, name, args)
+    // Explicit refreshes and initialization also return snapshots directly to the sidebar.
+    if (!result.isError && (name === 'app_get_snapshot' || name === 'app_init_workstream') &&
+        !usableSnapshot(result.structuredContent)) {
+      return { isError: true, text: 'Invalid Workstream snapshot' }
+    }
+    return result
+  }
 }

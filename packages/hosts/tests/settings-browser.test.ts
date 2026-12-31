@@ -12,6 +12,7 @@ const bridge = `
   export class App {
     async connect() { window.bridge = this; window.dispatchEvent(new Event("bridge-ready")); }
     getHostContext() { return { locale: 'en' }; }
+    getHostCapabilities() { return { message: {} }; }
     callServerTool({ name, arguments: args }) {
       if (window.delivery) return window.delivery(name, args);
       if (name === 'app_trigger_github_sync' && !args.ifStaleMs) {

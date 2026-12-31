@@ -1,9 +1,12 @@
+import { createFallbackSnapshot } from '@rail/ui/utils/fallback-snapshot'
 import { describe, expect, it, vi } from 'vitest'
 import type { WorkstreamApi, WorkstreamUpdate } from '../src/shared/types'
 import { WorkstreamConnection } from '../src/shared/workstream-connection'
 
 const root = 'project'
-const snapshot = { structuredContent: { state: { workspaceRoot: root }, tasks: [], workers: [] } }
+const data = createFallbackSnapshot()
+data.state.workspaceRoot = root
+const snapshot = { structuredContent: { ...data } }
 
 function setup() {
   const callTool = vi.fn<WorkstreamApi['callTool']>().mockResolvedValue(snapshot)
@@ -49,6 +52,32 @@ describe('Electron IPC snapshot connection', () => {
     }
     expect(listeners.size).toBe(0)
     expect(watchProject).toHaveBeenLastCalledWith(null)
+  })
+
+  it.each([
+    ['profiles', { profiles: undefined }],
+    ['profiles.defaultProfile', { profiles: { ...data.profiles, defaultProfile: null } }],
+    ['profiles.defaultProfile.model', { profiles: { ...data.profiles, defaultProfile: {} } }],
+    ['profiles.roleOverrides', { profiles: { ...data.profiles, roleOverrides: undefined } }],
+    ['profiles.roleOverrides.review', { profiles: { ...data.profiles, roleOverrides: { review: {} } } }],
+    ['state.githubProject', { state: { ...data.state, githubProject: undefined } }],
+    ['pendingQuestions', { pendingQuestions: undefined }],
+    ['attentionItems', { attentionItems: null }],
+    ['ledger.history', { ledger: { ...data.ledger, history: undefined } }],
+    ['detectedClis', { detectedClis: {} }]
+  ] as const)('rejects invalid %s before publishing and accepts a valid retry', async (_, invalid) => {
+    const { bridge, callTool, watchProject, listeners, receive, off } = setup()
+    try {
+      callTool.mockResolvedValueOnce({ structuredContent: { ...data, ...invalid } })
+      await expect(bridge.connect()).rejects.toThrow('Invalid Workstream snapshot')
+      expect(receive).not.toHaveBeenCalled()
+      expect(listeners.size).toBe(0)
+      expect(watchProject).toHaveBeenLastCalledWith(null)
+      await bridge.connect()
+      expect(receive).toHaveBeenCalledExactlyOnceWith(snapshot)
+    } finally {
+      off()
+    }
   })
 
   it('keeps an early push from masking a failed initial snapshot', async () => {

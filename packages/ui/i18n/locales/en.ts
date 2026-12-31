@@ -30,6 +30,7 @@ export const en = {
   'app.initFailed': 'Failed to initialize Workstream.',
   'app.settingsSaved': 'Settings saved',
   'app.workerStopped': 'Worker stopped',
+  'app.answerSaved': 'Answer saved',
   'app.decisionSent': 'Decision sent',
   'app.decisionsSent': 'Sent {{count}} decisions',
   'app.queuedReady': 'Queued · {{count}} ready',

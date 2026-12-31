@@ -306,6 +306,7 @@ if (chrome) it('opens canonical plans and retries only undelivered Inbox message
     export class App {
       async connect() { window.bridge = this; window.dispatchEvent(new Event('ready')); }
       getHostContext() { return { locale: 'en' }; }
+      getHostCapabilities() { return { message: {} }; }
       request({ params }) { window.opened = params.uri; }
       sendMessage({ content }) { return window.send(content[0].text); }
       callServerTool({ name }) {

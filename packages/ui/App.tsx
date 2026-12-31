@@ -126,7 +126,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   const connectInitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hostRawLocale, setHostRawLocale] = useState<string>(
-    typeof navigator !== 'undefined' ? (navigator.language || 'en') : 'en'
+    (bridge.hostOwnsDocumentLanguage && bridge.theme.read().locale) ||
+    (typeof navigator !== 'undefined' && navigator.language) || 'en'
   );
   const [uiLanguageOverride, setUiLanguageOverride] = useState<UiLanguagePreference | null>(null);
   const [delegationModeOverride, setDelegationModeOverride] = useState<DelegationMode | null>(null);
@@ -164,8 +165,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   );
 
   useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
+    if (!bridge.hostOwnsDocumentLanguage) document.documentElement.lang = locale;
+  }, [bridge, locale]);
 
   const markHydrated = useCallback(() => {
     hydratedRef.current = true;
@@ -571,7 +572,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   const flushBufferedAnswers = useCallback(async () => {
     const scope = inboxRef.current;
     const items = bufferedAnswers;
-    if (scope.sending || !items.length || scope.key !== inboxKey(snapshot.state)) return;
+    if (!bridge.canSendToOrchestrator || scope.sending || !items.length || scope.key !== inboxKey(snapshot.state)) return;
     scope.sending = true;
     scope.refused = false;
     const answers = items.filter(item => typeof item !== 'string');
@@ -677,11 +678,16 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
         } catch {
           // The next snapshot shows the card again if nothing was persisted.
         }
-        await tellOrchestrator(
-          `[Workstream] ${accept ? 'Auto-accept' : 'Auto-merge'} failed for ${prs}: ${failure}. Please inspect and resolve.`,
-          t(accept ? 'app.acceptFailedFallback' : 'app.mergeFailedFallback')
-        );
-      } else if (res?.needsPluginReload) {
+        if (scope !== inboxRef.current) return;
+        if (bridge.canSendToOrchestrator) {
+          await tellOrchestrator(
+            `[Workstream] ${accept ? 'Auto-accept' : 'Auto-merge'} failed for ${prs}: ${failure}. Please inspect and resolve.`,
+            t(accept ? 'app.acceptFailedFallback' : 'app.mergeFailedFallback')
+          );
+        } else {
+          flashNotice(failure);
+        }
+      } else if (res?.needsPluginReload && bridge.canSendToOrchestrator) {
         const commit = res.headCommit ? ` (${res.headCommit})` : '';
         await tellOrchestrator(
           `[Workstream] ${accept ? 'Accepted' : 'Merged & verified'} ${prs}${commit}. Please reload plugin (RefreshMcpServers).`,
@@ -691,7 +697,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
         flashNotice(accept ? t('app.accepted', { taskId: prs }) : t('app.mergeVerified', { prs }));
       }
       if (scope !== inboxRef.current) return;
-      if (recorded && rest.length > 0) {
+      if (recorded && rest.length > 0 && bridge.canSendToOrchestrator) {
         setBufferedAnswers(prev => [...prev, { ...reply, answers: rest }]);
       }
       await refreshSnapshot();
@@ -727,6 +733,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
       if (scope !== inboxRef.current) return;
       if (result.isError) {
         flashNotice(result.text || 'Answer rejected');
+      } else if (!bridge.canSendToOrchestrator) {
+        flashNotice(t('app.answerSaved'));
       } else {
         setBufferedAnswers(prev => [...prev, reply]);
         flashNotice(t('app.queuedReady', { count: bufferedAnswers.length + 1 }));
@@ -1065,7 +1073,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
 
   return (
     <I18nProvider rawLocale={effectiveRawLocale}>
-    <div className="ws-shell" data-wave={showWave ? 'on' : undefined}>
+    <div className="ws-shell" lang={locale} data-wave={showWave ? 'on' : undefined}>
       {isPicker && picker && (
         <form className="ws-picker" onSubmit={event => {
           event.preventDefault();

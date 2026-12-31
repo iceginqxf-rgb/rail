@@ -31,6 +31,7 @@ export const ru: Messages = {
   'app.initFailed': 'Не удалось инициализировать Workstream.',
   'app.settingsSaved': 'Настройки сохранены',
   'app.workerStopped': 'Worker остановлен',
+  'app.answerSaved': 'Ответ сохранён',
   'app.decisionSent': 'Решение отправлено',
   'app.decisionsSent': 'Отправлено решений: {{count}}',
   'app.queuedReady': 'В очереди · готово: {{count}}',

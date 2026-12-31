@@ -11,6 +11,7 @@ export class ElectronIpcBridge extends WorkstreamConnection implements UiHostBri
   readonly workspaceMode = 'host-bound'
   readonly canSendToOrchestrator = false
   readonly pushesSnapshots = true
+  readonly hostOwnsDocumentLanguage = true
 
   constructor(workspaceRoot: string) {
     super(workspaceRoot, window.rail.workstream)

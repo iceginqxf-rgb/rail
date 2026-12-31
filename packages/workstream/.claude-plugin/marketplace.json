@@ -1,0 +1,14 @@
+{
+  "name": "harness-workstream",
+  "description": "Local marketplace for the Workstream plugin in this checkout.",
+  "owner": {
+    "name": "iceginqxf-rgb"
+  },
+  "plugins": [
+    {
+      "name": "harness-workstream",
+      "source": "./",
+      "description": "Workstream orchestrator with local coding CLI workers."
+    }
+  ]
+}

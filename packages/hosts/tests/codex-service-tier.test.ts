@@ -65,6 +65,12 @@ it('MCP 校验并保存默认和角色档位，切换 CLI 后清理磁盘字段�
     assert.ok(result.isError);
     assert.match(result.content[0].text, /serviceTier/);
   }
+  for (const name of ['send_worker_message', 'app_send_worker_message']) {
+    const args = { workerId: 'wrk_test', message: '继续', serviceTier: 'slow' };
+    const result = await rpc('tools/call', { name, arguments: args }, name, undefined, true);
+    assert.ok(result.isError);
+    assert.match(result.content[0].text, /serviceTier/);
+  }
   await save('droid');
   assert.doesNotMatch(fs.readFileSync(store.profilesPath, 'utf8'), /serviceTier/);
   const pi = { ...profile, provider: 'pi' } as const;
@@ -101,9 +107,17 @@ it('派工可覆盖角色档位，修改偏好后恢复仍使用原记录', asyn
   await turn(done => runner.resumeWorker(worker.workerId, '继续', done));
   assert.equal(resume.mock.callCount(), 1);
   assert.deepEqual(tiers, ['flex', 'ultrafast', 'ultrafast']);
+
+  // 旧记录即使带有残留档位，其他提供方恢复时也不应保留或传给 CLI。
+  store.saveWorkerMeta({ ...worker, provider: 'droid' });
+  t.mock.method(CLI_ADAPTERS.droid, 'buildResumeCommand', fake);
+  await turn(onStatusChange => runner.resumeWorker(worker.workerId, '继续', { serviceTier: 'fast', onStatusChange }));
+  assert.equal(tiers.length, 4);
+  assert.equal(tiers.at(-1), undefined);
+  assert.ok(!('serviceTier' in store.requireActiveWorker(worker.workerId)));
 });
 
-it('网页与原生侧栏只为 Codex 显示档位，角色可单独跟随配置', async t => {
+it('网页与原生侧栏只为 Codex 显示档位，角色可单独切回默认', async t => {
   const hooks = registerHooks({
     load: (url, ctx, next) => url.endsWith('.svg')
       ? { format: 'module', source: 'export default ""', shortCircuit: true } : next(url, ctx),
@@ -160,7 +174,12 @@ it('网页与原生侧栏只为 Codex 显示档位，角色可单独跟随配置
 
 it('十份字典均提供速度档位标签与全部选项', () => {
   assert.equal(Object.keys(DICTIONARIES).length, 10);
-  for (const messages of Object.values(DICTIONARIES)) {
+  const labels = {
+    en: 'Default', 'zh-CN': '默认', 'zh-TW': '預設', ja: 'デフォルト', ko: '기본값',
+    de: 'Standard', fr: 'Par défaut', es: 'Predeterminado', 'pt-BR': 'Padrão', ru: 'По умолчанию',
+  };
+  for (const [locale, messages] of Object.entries(DICTIONARIES)) {
+    assert.equal(messages['settings.serviceTier.inherit'], labels[locale as keyof typeof labels]);
     assert.ok(messages['settings.serviceTier'].trim());
     const options = serviceTierOptions(key => messages[key]);
     assert.deepEqual(options.map(o => o.value), ['inherit', 'fast', 'ultrafast', 'flex']);

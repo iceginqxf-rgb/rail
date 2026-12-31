@@ -2,6 +2,7 @@ import { hasWorkerResult, unexpectedInterruption } from '../../core/server/types
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { taskLabels } from '../../core/server/task-label';
 import type {
+  CodexServiceTier,
   HandoffRecord,
   ReasoningEffort,
   TranscriptRound,
@@ -12,7 +13,8 @@ import type {
   WorkstreamSnapshot,
 } from '../types';
 import { useI18n } from '../i18n';
-import { SelectMenu } from './Controls';
+import { supportsServiceTier } from '../utils/cli-models';
+import { SelectMenu, ServiceTierMenu } from './Controls';
 import { AgentBrandIcon, IconAlert, IconChevron, IconSend, IconStop, IconUser } from './Icons';
 import { RoleChip } from './WorkerIdentity';
 import { MarkdownView } from './MarkdownView';
@@ -41,7 +43,8 @@ interface AgentSessionTabProps {
     workerId: string,
     message: string,
     model?: string,
-    reasoningEffort?: ReasoningEffort
+    reasoningEffort?: ReasoningEffort,
+    serviceTier?: CodexServiceTier | null
   ) => Promise<void>;
   onInterrupt: (workerId: string) => void;
   onNotifyOrchestrator: (worker: WorkerRunMeta) => void;
@@ -754,6 +757,8 @@ export function AgentSessionTab({
   const [sending, setSending] = useState(false);
   const [model, setModel] = useState(initialWorker?.model || '');
   const [effort, setEffort] = useState<ReasoningEffort>(initialWorker?.reasoningEffort || 'high');
+  // Until edited, follow the live worker. A null draft explicitly clears its override.
+  const [tierDraft, setTierDraft] = useState<CodexServiceTier | null>();
   const [sendError, setSendError] = useState<string | null>(null);
   const missingCli = worker?.failureReason === 'cli_not_found';
   const { scrollRef, wrapRef, inputRef, pinned } = useSessionLayout(
@@ -813,8 +818,9 @@ export function AgentSessionTab({
     setSendError(null);
     setDraft('');
     try {
-      await onSendMessage(worker.workerId, text, model || undefined, effort);
+      await onSendMessage(worker.workerId, text, model || undefined, effort, tierDraft);
       await refresh();
+      setTierDraft(current => current === tierDraft ? undefined : current);
       pinned.current = true;
       if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     } catch (err) {
@@ -936,7 +942,7 @@ export function AgentSessionTab({
               }
             />
             <div className="ws-composer-foot">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flex: 1 }}>
+              <div className="ws-composer-choices">
                 <SelectMenu
                   compact
                   searchable
@@ -959,6 +965,14 @@ export function AgentSessionTab({
                   options={effortChoices}
                   onChange={(val) => setEffort(val as ReasoningEffort)}
                 />
+                {supportsServiceTier(worker.provider) && (
+                  <ServiceTierMenu
+                    compact
+                    placement="up"
+                    value={tierDraft === undefined ? worker.serviceTier : tierDraft ?? undefined}
+                    onChange={(tier) => setTierDraft(tier ?? null)}
+                  />
+                )}
               </div>
               {showStopButton ? (
                 <button

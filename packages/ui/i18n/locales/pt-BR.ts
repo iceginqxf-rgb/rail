@@ -271,7 +271,7 @@ export const ptBR: Messages = {
   'settings.cli': 'CLI',
   'settings.model': 'Modelo',
   'settings.serviceTier': 'Velocidade',
-  'settings.serviceTier.inherit': 'Usar configurações do Codex',
+  'settings.serviceTier.inherit': 'Padrão',
   'settings.serviceTier.fast': 'Fast',
   'settings.serviceTier.ultrafast': 'Ultrafast',
   'settings.serviceTier.flex': 'Flex',

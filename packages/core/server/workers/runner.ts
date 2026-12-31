@@ -6,7 +6,7 @@ import readline from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DATA_DIR, HOST, NATIVE_PROVIDER } from '../data-dir.js';
 import { assertNativeDispatchFits, type NativeDispatch } from '../mcp-result.js';
-import { serviceTierFields } from '../service-tier.js';
+import { serviceTierFields, supportsServiceTier } from '../service-tier.js';
 import { isNativeWorker } from '../types.js';
 import { HANDOFF_JSON_SCHEMA, HandoffSubmissionSchema, WorkerSkillsSchema } from '../schemas.js';
 import { isSameRealPath, type WorkstreamStore } from '../storage.js';
@@ -185,6 +185,7 @@ interface StoppingChild {
 export interface ResumeWorkerOptions {
   model?: string;
   reasoningEffort?: ReasoningEffort;
+  serviceTier?: CodexServiceTier | null;
   directUserTurn?: boolean;
   autoRetry?: RetryAttempt;
   onStatusChange?: SpawnWorkerOptions['onStatusChange'];
@@ -937,6 +938,8 @@ export class WorkerRunner {
 
     if (options.model) meta.model = options.model;
     if (options.reasoningEffort) meta.reasoningEffort = options.reasoningEffort;
+    if (!supportsServiceTier(meta.provider) || options.serviceTier === null) delete meta.serviceTier;
+    else if (options.serviceTier !== undefined) meta.serviceTier = options.serviceTier;
     meta.directUserTurn = directUserTurn;
 
     const eventType: 'orchestrator_steer' | 'user_steer' | 'orchestrator_rework' | 'user_followup' =

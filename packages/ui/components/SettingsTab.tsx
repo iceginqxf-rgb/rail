@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { positionMenu } from './positionMenu';
 import type {
-  CodexServiceTier,
   DelegationMode,
   ReasoningEffort,
   UiLanguagePreference,
@@ -20,11 +19,11 @@ import {
 } from '../i18n';
 import {
   bestAvailableCli, buildModelOptions, firstModel, resolveEffortChoices,
-  selectedServiceTier, serviceTierOptions, supportsServiceTier,
+  supportsServiceTier,
 } from '../utils/cli-models';
 import { MODES, resolvePendingMode } from '../utils/delegation-mode';
 import { WORKER_ROLES } from '../utils/worker-roles';
-import { SelectMenu } from './Controls';
+import { SelectMenu, ServiceTierMenu } from './Controls';
 import { AgentBrandIcon, IconChevronDown, IconRefresh } from './Icons';
 import { KnownProjectList } from './KnownProjectList';
 import { RoleChip } from './WorkerIdentity';
@@ -358,17 +357,6 @@ export function SettingsTab({
 
   const handleSave = () => onSaveProfile({ provider, model, reasoningEffort: effort, serviceTier }, roleDrafts);
 
-  const tierPicker = (value: CodexServiceTier | undefined, change: (tier?: CodexServiceTier) => void) => (
-    <div className="ws-field">
-      <label className="ws-label">{t('settings.serviceTier')}</label>
-      <SelectMenu
-        value={value ?? 'inherit'}
-        options={serviceTierOptions(t)}
-        onChange={(val) => change(selectedServiceTier(val))}
-      />
-    </div>
-  );
-
   const missingCli = selectedCli && !selectedCli.available ? selectedCli : null;
   const fallbackCli = missingCli
     ? bestAvailableCli(snapshot.detectedClis)
@@ -549,7 +537,12 @@ export function SettingsTab({
             </div>
           </div>
 
-          {supportsServiceTier(provider) && tierPicker(serviceTier, setServiceTier)}
+          {supportsServiceTier(provider) && (
+            <div className="ws-field">
+              <label className="ws-label">{t('settings.serviceTier')}</label>
+              <ServiceTierMenu value={serviceTier} onChange={setServiceTier} />
+            </div>
+          )}
 
           <button
             type="button"
@@ -629,10 +622,14 @@ export function SettingsTab({
                             })
                           }
                         />
+                        {supportsServiceTier(draft.provider) && (
+                          <ServiceTierMenu
+                            compact
+                            value={draft.serviceTier}
+                            onChange={(tier) => setRoleDraft(role, { ...draft, serviceTier: tier })}
+                          />
+                        )}
                       </div>
-                    )}
-                    {draft && supportsServiceTier(draft.provider) && tierPicker(draft.serviceTier, (tier) =>
-                      setRoleDraft(role, { ...draft, serviceTier: tier })
                     )}
                   </div>
                 );

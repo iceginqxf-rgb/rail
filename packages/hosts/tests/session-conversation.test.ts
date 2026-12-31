@@ -846,7 +846,7 @@ describe('session typography and reading width', () => {
   });
 
   it('lets the effort anchor grow to the menu width next to short model names', () => {
-    const anchor = declarations('.ws-composer-foot .ws-select-wrap:last-child');
+    const anchor = declarations('.ws-composer-foot .ws-select-wrap:nth-child(2)');
     const menu = declarations('.ws-composer-foot .ws-select-menu.right');
     assert.equal(anchor.get('flex'), '1 0 auto');
     assert.equal(anchor.get('--effort-menu-width'), '110px');

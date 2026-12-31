@@ -1184,6 +1184,10 @@ server.registerTool(
   }
 );
 
+const resumeServiceTier = CodexServiceTierSchema.nullish().describe(
+  'Codex only. Omit to keep the worker speed, or pass null to use the Codex default.'
+);
+
 server.registerTool(
   'send_worker_message',
   {
@@ -1193,12 +1197,13 @@ server.registerTool(
     inputSchema: toolObject({
       workerId: NonEmptyStringSchema,
       message: NonEmptyStringSchema,
+      serviceTier: resumeServiceTier,
       workspaceRoot: z.string().optional(),
     }),
   },
-  async ({ workerId, message, workspaceRoot }) => withBinding(async () => {
+  async ({ workerId, message, serviceTier, workspaceRoot }) => withBinding(async () => {
     const runtime = await resolveOrchestratorRuntime(workspaceRoot);
-    const meta = await runtime.runner.resumeWorker(workerId, message);
+    const meta = await runtime.runner.resumeWorker(workerId, message, { serviceTier });
     return jsonResult(`Resumed ${workerId} (${meta.status}).`, { worker: meta });
   })
 );
@@ -1848,15 +1853,17 @@ appServer?.registerTool(
       message: NonEmptyStringSchema,
       model: z.string().optional(),
       reasoningEffort: ReasoningEffortSchema.optional(),
+      serviceTier: resumeServiceTier,
       workspaceRoot: z.string().optional(),
     }),
     _meta: APP_ONLY_META,
   },
-  async ({ workerId, message, model, reasoningEffort, workspaceRoot }) => withBinding(async () => {
+  async ({ workerId, message, model, reasoningEffort, serviceTier, workspaceRoot }) => withBinding(async () => {
     const runtime = picker ? await resolveOrchestratorRuntime(workspaceRoot) : await resolveRuntime(workspaceRoot);
     const worker = await runtime.runner.resumeWorker(workerId, message, {
       model,
       reasoningEffort,
+      serviceTier,
       directUserTurn: true,
     });
     return jsonResult(`Resumed ${workerId}.`, { worker });

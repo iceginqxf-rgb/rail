@@ -15,6 +15,7 @@ import { TabBar } from './components/TabBar';
 import { TasksTab } from './components/TasksTab';
 import type {
   BuiltinTabKey,
+  CodexServiceTier,
   DelegationMode,
   DynamicTab,
   HandoffRecord,
@@ -518,11 +519,12 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
     workerId: string,
     message: string,
     model?: string,
-    reasoningEffort?: ReasoningEffort
+    reasoningEffort?: ReasoningEffort,
+    serviceTier?: CodexServiceTier | null
   ) => {
     const res = await bridge.callTool({
       name: 'app_send_worker_message',
-      arguments: { workerId, message, model, reasoningEffort, ...wsArg() },
+      arguments: { workerId, message, model, reasoningEffort, ...(serviceTier !== undefined && { serviceTier }), ...wsArg() },
     });
     // Tool errors resolve normally; throwing keeps the draft and shows the reason.
     if (res.isError) {

@@ -545,7 +545,7 @@ describe('Claude Code sidebar: look', () => {
   for (const [tab, key] of [
     ['tasks', 'filter'], ['tasks', 'tab-menu'], ['tasks', 'wave'], ['agents', 'wave'], ['agents', 'window-archived'], ['agents', 'agent-menu:w1'],
     ['settings', 'default-cli'], ['settings', 'mode-help:balanced'], ['settings', 'mode:extreme'], ['prs', 'method:7'],
-    ['session', 'model:w1'], ['session', 'effort:w1'],
+    ['session', 'model:w1'], ['session', 'effort:w1'], ['session', 'tier:w1'],
   ] as const) {
     it(`closes ${key} in ${tab} on either press or both orders and reopens it`, async () => {
       const { sb, show, host } = await start();
@@ -850,7 +850,7 @@ describe('Claude Code sidebar: look', () => {
     const tail = drawSidebar({ sb, el, surface: 'desktop', rows: 28, scrollOffset: 12, atEnd: true }) as Drawn;
     assert.equal((tail.children.at(-1) as Drawn).props.bottom, 0);
     assert.equal((tail.children.at(-1) as Drawn).props.top, undefined);
-    for (const key of ['model:w1', 'effort:w1']) {
+    for (const key of ['model:w1', 'effort:w1', 'tier:w1']) {
       draw().press(key);
       const menu = draw();
       assert.ok(menu.nodes.some((n) => n.props.bottom > 0 && walk(n).includes(menu.get(/^pick:/))));
@@ -1749,6 +1749,40 @@ describe('Claude Code sidebar: workers', () => {
       await sb.tick(0);
       assert.deepEqual({ loads: loads() - before.loads, redraws: host.redraws - before.redraws }, { loads: expected, redraws: expected });
     }
+  });
+
+  it('跟随 Codex 会话档位，刷新和发送失败保留选择，可切回默认，其他 CLI 隐藏档位', async () => {
+    const { host, sb, show } = await start();
+    const worker = host.snapshot.workers[0]!;
+    worker.serviceTier = 'fast';
+    sb.openSession(worker);
+    await settle();
+    const tier = () => show('terminal').get('tier:w1').props;
+    assert.equal(tier().value, 'fast');
+    show().press('tier:w1');
+    show().press('pick:tier:w1:flex');
+    await sb.loadSession('w1');
+    assert.equal(tier().value, 'flex');
+    host.answers.app_send_worker_message = () => ({ isError: true });
+    await sb.sendToWorker('w1', '继续');
+    assert.equal(tier().value, 'flex');
+    assert.equal(host.of('app_send_worker_message').at(-1)?.serviceTier, 'flex');
+    delete host.answers.app_send_worker_message;
+    tier().onSelect('inherit');
+    assert.equal(tier().value, 'inherit');
+    delete worker.serviceTier;
+    await sb.sendToWorker('w1', '重试');
+    assert.equal(host.of('app_send_worker_message').at(-1)?.serviceTier, null);
+    worker.serviceTier = 'ultrafast';
+    await sb.loadSession('w1');
+    assert.equal(tier().value, 'ultrafast');
+    const other = host.snapshot.workers[1]!;
+    other.provider = 'droid';
+    sb.openSession(other);
+    await settle();
+    assert.equal(show().find(/^tier:/), undefined);
+    await sb.sendToWorker(other.workerId, '继续');
+    assert.ok(!('serviceTier' in host.of('app_send_worker_message').at(-1)!));
   });
 
   it('messages a worker, and puts the draft back when that fails', async () => {

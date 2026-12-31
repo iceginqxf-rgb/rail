@@ -271,7 +271,7 @@ export const ko: Messages = {
   'settings.cli': 'CLI',
   'settings.model': '모델',
   'settings.serviceTier': '속도',
-  'settings.serviceTier.inherit': 'Codex 설정 따르기',
+  'settings.serviceTier.inherit': '기본값',
   'settings.serviceTier.fast': 'Fast',
   'settings.serviceTier.ultrafast': 'Ultrafast',
   'settings.serviceTier.flex': 'Flex',

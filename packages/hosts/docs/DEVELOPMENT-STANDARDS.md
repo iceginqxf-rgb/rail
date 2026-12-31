@@ -81,7 +81,7 @@ GH_TOKEN=$(gh auth token -u iceginqxf-rgb 2>/dev/null || gh auth token) GODEBUG=
 | `buildResumeCommand` | 用原 `sessionId` 和新消息继续。Claude 用 `--resume`，Pi 用 `--session` 且启动、恢复均用 `--mode json`，Codex 用 `exec resume`。缺会话时明确处理重新启动，禁止伪报已恢复 |
 | `parseEventLine` | 按行提取 `ParsedCliEvent` 中的会话 ID、活动、文本、错误及 `candidateHandoffJson`。验证噪声行、坏 JSON、迟到的会话 ID 和错误退出 |
 
-优先读取 CLI 的 `modelOptions`，缺失时用 `suggestedModels`。按模型的 `supportedReasoningEfforts` 与 `defaultReasoningEffort` 校验推理档位，切换提供方时不要沿用其他 CLI 的模型。新增可选参数须覆盖保存、读取、启动、恢复和缺省兼容。Codex CLI 的 `serviceTier` 可选 `fast`、`ultrafast` 或 `flex`。派工参数优先于所选角色或默认配置，恢复沿用 Worker 记录。未设置时省略 `service_tier` 参数，由 Codex 读取本机配置。
+优先读取 CLI 的 `modelOptions`，缺失时用 `suggestedModels`。按模型的 `supportedReasoningEfforts` 与 `defaultReasoningEffort` 校验推理档位，切换提供方时不要沿用其他 CLI 的模型。新增可选参数须覆盖保存、读取、启动、恢复和缺省兼容。Codex CLI 的 `serviceTier` 可选 `fast`、`ultrafast` 或 `flex`。派工参数优先于所选角色或默认配置，会话输入框选定的速度档位随下一条消息生效。`send_worker_message` 和 `app_send_worker_message` 省略 `serviceTier` 时沿用 Worker 记录，传入新档位时更新记录，传入 `null` 时清除覆盖。未设置时省略 `service_tier` 参数，由 Codex 读取本机配置。
 
 ### 2. 验证生命周期与交接
 

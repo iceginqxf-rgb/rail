@@ -271,7 +271,7 @@ export const ja: Messages = {
   'settings.cli': 'CLI',
   'settings.model': 'モデル',
   'settings.serviceTier': '速度',
-  'settings.serviceTier.inherit': 'Codex の設定に従う',
+  'settings.serviceTier.inherit': 'デフォルト',
   'settings.serviceTier.fast': 'Fast',
   'settings.serviceTier.ultrafast': 'Ultrafast',
   'settings.serviceTier.flex': 'Flex',

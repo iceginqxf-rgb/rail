@@ -271,7 +271,7 @@ export const zhCN: Messages = {
   'settings.cli': 'CLI',
   'settings.model': '模型',
   'settings.serviceTier': '速度档位',
-  'settings.serviceTier.inherit': '跟随 Codex 配置',
+  'settings.serviceTier.inherit': '默认',
   'settings.serviceTier.fast': 'Fast',
   'settings.serviceTier.ultrafast': 'Ultrafast',
   'settings.serviceTier.flex': 'Flex',

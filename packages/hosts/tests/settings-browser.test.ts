@@ -136,7 +136,7 @@ const probe = `
     check(document.documentElement.lang === 'en' && failed(), 'language rollback');
     await show('/a', true);
     const task = { id: 'TASK-1', title: 'Task', status: 'todo', links: [], updatedAt: '2026-12-29' };
-    const worker = { workerId: 'w', taskId: task.id, title: 'Run', provider: 'codex', status: 'completed', createdAt: task.updatedAt };
+    const worker = { workerId: 'w', taskId: task.id, title: 'Run', provider: 'codex', model: 'long-model-name-for-a-narrow-sidebar', reasoningEffort: 'high', serviceTier: 'fast', status: 'completed', createdAt: task.updatedAt };
     window.snapshot = { ...window.snapshot, tasks: [task], workers: [worker] };
     window.bridge.ontoolresult({ structuredContent: window.snapshot });
     await tick();
@@ -149,8 +149,53 @@ const probe = `
     check(!item.draggable && getComputedStyle(item).cursor !== 'pointer' && !item.querySelector('.ws-status-btn'), 'read-only board');
     board.scrollLeft = 80;
     check(board.scrollLeft > 0, 'horizontal board scroll');
+    const messages = [];
+    window.delivery = (name, args) => {
+      if (name === 'app_get_worker_transcript') {
+        return { structuredContent: { worker: { ...worker }, transcript: { rounds: [], metrics: {} } } };
+      }
+      if (name === 'app_send_worker_message') {
+        messages.push(args);
+        if (messages.length === 1) return { isError: true };
+        worker.serviceTier = args.serviceTier ?? undefined;
+        return { structuredContent: { worker } };
+      }
+      return { structuredContent: window.snapshot };
+    };
     await click('.ws-board-card .ws-task-status');
     check(document.querySelector('.ws-dtab.active').textContent.includes(worker.title), 'card opens worker');
+    const speed = '.ws-composer-foot .ws-select-trigger[aria-label^="Speed"]';
+    const composer = document.querySelector('.ws-composer-box');
+    composer.style.width = '240px';
+    check(document.querySelector(speed)?.title === 'Fast' && composer.scrollWidth <= composer.clientWidth,
+      'narrow composer shows current speed without overflow');
+    const send = async () => {
+      const input = document.querySelector('.ws-composer-box textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'continue');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await tick();
+      await click('.ws-send-btn');
+    };
+    await click(speed);
+    await click('.ws-select-item', 2);
+    await send();
+    check(messages[0].serviceTier === 'ultrafast' && composer.querySelector('textarea').value === 'continue' &&
+      document.querySelector(speed).title === 'Ultrafast', 'retry keeps speed and draft');
+    await click('.ws-send-btn');
+    check(messages[1].serviceTier === 'ultrafast' && document.querySelector(speed).title === 'Ultrafast', 'speed saved');
+    await click(speed);
+    await click('.ws-select-item', 0);
+    await send();
+    check(messages[2].serviceTier === null && document.querySelector(speed).title === 'Default', 'speed reset');
+    await click('.ws-dtab.active .ws-dtab-close');
+    worker.provider = 'droid';
+    await click('.ws-dtab');
+    await click('.ws-seg button', 1);
+    await click('.ws-board-card .ws-task-status');
+    check(!document.querySelector(speed), 'other providers hide speed');
+    await send();
+    check(!('serviceTier' in messages[3]), 'other providers omit speed');
+    window.delivery = null;
     await click('.ws-dtab.active .ws-dtab-close');
     await click('.ws-plus-wrap > button');
     await click('.ws-popover-item', 2);
@@ -379,12 +424,17 @@ const probe = `
     await show('/a', true);
     await click('fieldset .ws-select-trigger');
     await click('.ws-select-item', 1);
-    const tier = 'fieldset .ws-select-trigger[title="Use Codex settings"]';
+    const tier = 'fieldset .ws-select-trigger[aria-label="Speed · Default"]';
     await click(tier);
     await click('.ws-select-item', 1);
     await click('.ws-roles-toggle');
     await click('.ws-role-head .ws-select-trigger');
     await click('.ws-select-item', 2);
+    const detail = document.querySelector('.ws-role-detail');
+    detail.style.width = '125px';
+    const compact = all('.ws-role-detail .ws-select-trigger.compact');
+    check(compact.length === 3 && compact[2].matches(tier) && compact[2].getBoundingClientRect().top > compact[0].getBoundingClientRect().top &&
+      detail.scrollWidth <= detail.clientWidth, 'role model, effort and speed wrap without overflow');
     await click(tier);
     await click('.ws-select-item', 3);
     await click('fieldset .primary');
@@ -430,7 +480,7 @@ const probe = `
 `;
 
 const chrome = process.env.CHROME_BIN;
-if (chrome) it('checks read-only task views, light/dark focus and fonts, read-only settings, stale approvals, save errors and A-B-A rebinding in Chrome', async (t) => {
+if (chrome) it('checks Codex session and role speed controls, read-only task views, light/dark focus and fonts, read-only settings, stale approvals, save errors and A-B-A rebinding in Chrome', async (t) => {
   const { build } = await import('vite');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-settings-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));

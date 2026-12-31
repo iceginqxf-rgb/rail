@@ -152,6 +152,7 @@ if (fs.existsSync(home + '/watch-writes')) {
 }
 if (!process.env.PATH.includes(home + '/.local/bin') || process.env.HTTPS_PROXY !== 'http://example.invalid:1234' ||
     process.env.CODEX_HOME !== home + '/codex' || process.env.TEST_SECRET !== 'test-' + require('node:path').basename(home)) process.exit(2);
+fs.writeFileSync(home + '/args-' + process.pid, JSON.stringify(process.argv.slice(2)));
 fs.appendFileSync(home + '/runs', JSON.stringify([process.pid, ...process.argv.slice(3, 5)]) + '\\n');
 if ('WORKSTREAM_HOST' in process.env) fs.writeFileSync(home + '/leaked-host', process.env.WORKSTREAM_HOST);
 console.log(JSON.stringify({ type: 'thread.started', thread_id: 'probe' }));
@@ -297,6 +298,31 @@ setTimeout(() => process.exit(1), 30000);
 }
 
 describe('worker lifetime', { skip: !fs.existsSync(server) || process.platform === 'win32', concurrency: 3 }, () => {
+  it('两个消息入口在运行中切换、保留和清除 Codex 速度档位', async t => {
+    const { open, home, runs } = project(t, false, 'other-os');
+    const { launch, call } = await open(true);
+    const { id, meta, finish } = await launch();
+    for (const [name, patch, expected] of [
+      ['send_worker_message', { serviceTier: 'fast' }, 'fast'],
+      ['app_send_worker_message', {}, 'fast'],
+      ['app_send_worker_message', { serviceTier: 'flex' }, 'flex'],
+      ['send_worker_message', { serviceTier: null }, undefined],
+      ['app_send_worker_message', { serviceTier: 'ultrafast' }, 'ultrafast'],
+      ['app_send_worker_message', { serviceTier: null }, undefined],
+    ] as const) {
+      const { worker } = await call(name, { workerId: id, message: 'Continue', ...patch });
+      await until('resumed CLI', () => runs().at(-1)[0] === worker.pid);
+      assert.equal(worker.serviceTier, expected);
+      assert.equal(meta().serviceTier, expected);
+      assert.equal('serviceTier' in meta(), expected !== undefined);
+      const args: string[] = JSON.parse(fs.readFileSync(home + '/args-' + worker.pid, 'utf8'));
+      assert.deepEqual(args.slice(0, 3), ['exec', 'resume', 'probe']);
+      const tiers = args.flatMap((arg, i) => arg.startsWith('service_tier=') ? [args[i - 1], arg] : []);
+      assert.deepEqual(tiers, expected ? ['-c', `service_tier="${expected}"`] : []);
+    }
+    await finish();
+  });
+
   for (const action of ['resume', 'spawn']) {
     it('blocks ' + action + ' while ps cannot identify an orphaned interrupted CLI', async t => {
       const { open, home, runs, terminate } = project(t, false, 'other-os');

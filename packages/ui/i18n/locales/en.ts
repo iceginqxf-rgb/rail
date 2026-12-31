@@ -269,7 +269,7 @@ export const en = {
   'settings.cli': 'CLI',
   'settings.model': 'Model',
   'settings.serviceTier': 'Speed',
-  'settings.serviceTier.inherit': 'Use Codex settings',
+  'settings.serviceTier.inherit': 'Default',
   'settings.serviceTier.fast': 'Fast',
   'settings.serviceTier.ultrafast': 'Ultrafast',
   'settings.serviceTier.flex': 'Flex',

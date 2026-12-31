@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Check, PanelLeft, RefreshCw } from 'lucide-react'
-import { isCompletedStatus, normalizeStatusKey } from '../../shared/helpers'
+import { workspaceForBoard } from '../../shared/project-navigation'
+import { ConnectRepository, GlobalInboxView, WorkstreamViews } from './components/WorkstreamViews'
 import { applyIssueFilters } from '../../shared/issue-filters'
 import type { FontSizePreference, ProjectField, RepoSummary } from '../../shared/types'
 import { CommandPalette } from './components/CommandPalette'
@@ -34,6 +35,9 @@ export function App(): React.ReactElement {
     snapshot,
     activeNav,
     selectedProjectId,
+    localRoot,
+    workspaces,
+    refreshLocal,
     selectedIssueItemId,
     activeTab,
     viewLayout,
@@ -66,6 +70,9 @@ export function App(): React.ReactElement {
       snapshot: s.snapshot,
       activeNav: s.activeNav,
       selectedProjectId: s.selectedProjectId,
+      localRoot: s.localRoot,
+      workspaces: s.workspaces,
+      refreshLocal: s.refreshLocal,
       selectedIssueItemId: s.selectedIssueItemId,
       activeTab: s.activeTab,
       viewLayout: s.viewLayout,
@@ -101,6 +108,9 @@ export function App(): React.ReactElement {
   const compact = windowWidth < 680
 
   useEffect(() => {
+    const unsubscribeLocal = window.rail.workstream.onUpdated(event => {
+      if (event.scope === 'global_inbox') void refreshLocal()
+    })
     void init()
     void initDock()
     const unsubscribeSync = window.rail.onSyncUpdated((nextSnap) => {
@@ -110,10 +120,11 @@ export function App(): React.ReactElement {
       setDockState(nextDock)
     })
     return () => {
+      unsubscribeLocal()
       unsubscribeSync()
       unsubscribeDock()
     }
-  }, [init, initDock, setSnapshot, setDockState])
+  }, [init, initDock, setSnapshot, setDockState, refreshLocal])
 
   // Rail only looks for changes while its window can be seen
   useEffect(() => {
@@ -190,6 +201,19 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
+  const project = useMemo(
+    () =>
+      activeNav === 'project'
+        ? snapshot?.projects.find((p) => p.id === selectedProjectId) ?? null
+        : null,
+    [snapshot, selectedProjectId, activeNav]
+  )
+
+  const workspace = activeNav === 'local'
+    ? workspaces.find(w => w.workspaceRoot === localRoot)
+    : project && snapshot ? workspaceForBoard(project, snapshot.repoLocalPaths, workspaces) : undefined
+  const boardKeys = activeNav === 'project' && !workspace
+
   // Linear-style global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -248,7 +272,7 @@ export function App(): React.ReactElement {
         return
       }
 
-      if (isInput) return
+      if (isInput || !boardKeys) return
 
       if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault()
@@ -256,14 +280,11 @@ export function App(): React.ReactElement {
       } else if (
         e.key.toLowerCase() === 'v' &&
         !e.metaKey &&
-        !e.ctrlKey &&
-        activeNav !== 'pull_requests'
+        !e.ctrlKey
       ) {
         e.preventDefault()
         setViewLayout(viewLayout === 'board' ? 'list' : 'board')
-        if (activeTab === 'overview' || activeTab === 'activity' || activeTab === 'prs') {
-          setActiveTab('issues')
-        }
+        setActiveTab('tasks')
       } else if (
         e.key.toLowerCase() === 'f' &&
         !e.metaKey &&
@@ -274,8 +295,7 @@ export function App(): React.ReactElement {
         !createProjectOpen &&
         !settingsOpen &&
         !commandPaletteOpen &&
-        activeNav !== 'pull_requests' &&
-        (activeTab === 'issues' || activeNav !== 'project')
+        activeTab === 'tasks'
       ) {
         e.preventDefault()
         setFilterMenuOpen(!filterMenuOpen)
@@ -285,7 +305,7 @@ export function App(): React.ReactElement {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
-    activeNav,
+    boardKeys,
     activeTab,
     commandPaletteOpen,
     compact,
@@ -306,14 +326,6 @@ export function App(): React.ReactElement {
     refreshCurrentView,
     viewLayout
   ])
-
-  const project = useMemo(
-    () =>
-      activeNav === 'project'
-        ? snapshot?.projects.find((p) => p.id === selectedProjectId) ?? null
-        : null,
-    [snapshot, selectedProjectId, activeNav]
-  )
 
   const projectFields = useMemo(
     () => snapshot?.fields.filter((f) => f.projectId === project?.id) ?? [],
@@ -340,15 +352,6 @@ export function App(): React.ReactElement {
 
   const baseIssues = useMemo(() => {
     const all = snapshot?.issues ?? []
-    if (activeNav === 'all_active') {
-      return all.filter((i) => i.state === 'OPEN' && !isCompletedStatus(i.statusName))
-    }
-    if (activeNav === 'in_progress') {
-      return all.filter((i) => {
-        const k = normalizeStatusKey(i.statusName)
-        return k === 'in_progress' || k === 'in_review'
-      })
-    }
     return project ? all.filter((i) => i.projectId === project.id) : []
   }, [snapshot?.issues, activeNav, project])
 
@@ -382,7 +385,7 @@ export function App(): React.ReactElement {
     if (project) {
       return accounts.find((a) => a.login === project.accountLogin) ?? null
     }
-    return accounts.find((a) => a.enabled) ?? accounts[0] ?? null
+    return null
   }, [snapshot?.accounts, project])
 
   const syncing = snapshot?.syncStatus.syncing ?? false
@@ -436,7 +439,7 @@ export function App(): React.ReactElement {
             <StuckWritesNotice compact={windowWidth < 760} />
             <RateLimitNotice compact={windowWidth < 760} activeLogin={activeAccount?.login ?? null} />
             <DockPopover compact={compact} />
-            <button
+            {activeNav !== 'pull_requests' && <button
               type="button"
               disabled={syncing}
               aria-busy={syncing}
@@ -446,8 +449,8 @@ export function App(): React.ReactElement {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--accent)]' : ''}`} />
               {!compact && <span>{t('common.sync')}</span>}
-            </button>
-            {!compact && <LastUpdated />}
+            </button>}
+            {!compact && project && <LastUpdated />}
           </div>
         </div>
       </div>
@@ -495,6 +498,9 @@ export function App(): React.ReactElement {
               <ProjectHeader
                 project={project}
                 activeNav={activeNav}
+                workspaceName={workspace?.name}
+                shared={Boolean(workspace)}
+                width={windowWidth - (sidebarCollapsed || compact ? 0 : 250)}
                 compact={compact}
                 canShowInspector={windowWidth >= 1020}
                 issues={baseIssues}
@@ -504,9 +510,13 @@ export function App(): React.ReactElement {
 
               <div className="flex-1 min-h-0 flex overflow-hidden relative">
                 <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-                  {activeNav === 'pull_requests' ? (
+                  {activeNav === 'inbox' ? (
+                    <GlobalInboxView />
+                  ) : activeNav === 'pull_requests' ? (
                     <PullRequestListView mode="global" compact={compact} />
-                  ) : activeNav === 'project' && !project ? (
+                  ) : workspace ? (
+                    <WorkstreamViews key={workspace.workspaceRoot} root={workspace.workspaceRoot} view={activeTab} />
+                  ) : !project ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6 text-center">
                       <p className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
                         {t('app.loadingProjects')}
@@ -515,12 +525,14 @@ export function App(): React.ReactElement {
                         {t('app.emptyProjectsHint')}
                       </p>
                     </div>
-                  ) : activeNav === 'project' && project && activeTab === 'overview' ? (
+                  ) : activeTab === 'overview' ? (
                     <ProjectOverview project={project} issues={baseIssues} compact={compact} />
-                  ) : activeNav === 'project' && project && activeTab === 'activity' ? (
+                  ) : activeTab === 'activity' ? (
                     <ProjectActivity project={project} issues={baseIssues} compact={compact} />
-                  ) : activeNav === 'project' && project && activeTab === 'prs' ? (
+                  ) : activeTab === 'prs' ? (
                     <PullRequestListView mode="project" project={project} compact={compact} />
+                  ) : activeTab !== 'tasks' ? (
+                    <ConnectRepository project={project} />
                   ) : viewLayout === 'board' ? (
                     <IssueBoardView
                       project={project}

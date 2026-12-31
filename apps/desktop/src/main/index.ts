@@ -436,6 +436,7 @@ function registerIpc(): void {
       return { canceled: true }
     }
     const chosenPath = res.filePaths[0]
+    if (!expectedRepo) return { canceled: false, path: chosenPath }
     const validation = validateLocalGitRepo(chosenPath, expectedRepo)
     return {
       canceled: false,

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -37,7 +38,49 @@ export function parseGhAuthStatus(output: string): DiscoveredGhAccount[] {
   return accounts
 }
 
-export async function discoverGhAccounts(): Promise<DiscoveredGhAccount[]> {
+// gh auth status validates accounts over the network. Offline views only need
+// login names from gh's generated github.com entry, including legacy single-user files.
+export function configuredGhLogins(config: string): string[] {
+  const names = new Set<string>()
+  let github = false
+  let users = false
+  let fieldIndent = 0
+  let loginIndent = 0
+  for (const line of config.split(/\r?\n/)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    const indent = line.length - line.trimStart().length
+    if (!indent) {
+      github = line.trim() === 'github.com:'
+      fieldIndent = loginIndent = 0
+      users = false
+    } else if (github) {
+      fieldIndent ||= indent
+      if (indent === fieldIndent) {
+        users = line.trim() === 'users:'
+        const login = line.trim().match(/^user:\s*["']?([\w-]+)["']?$/)?.[1]
+        if (login) names.add(login)
+      } else if (users) {
+        loginIndent ||= indent
+        const login = line.trim().match(/^["']?([\w-]+)["']?:\s*(?:\{\})?$/)?.[1]
+        if (indent === loginIndent && login) names.add(login)
+      }
+    }
+  }
+  return [...names]
+}
+
+async function offlineAccounts(): Promise<DiscoveredGhAccount[]> {
+  const dir = process.env.GH_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'gh')
+  try {
+    const names = configuredGhLogins(await readFile(join(dir, 'hosts.yml'), 'utf8'))
+    return names.map(login => ({ login, active: false }))
+  } catch {
+    return []
+  }
+}
+
+export async function discoverGhAccounts(offline = false): Promise<DiscoveredGhAccount[]> {
+  if (offline) return offlineAccounts()
   try {
     const { stdout, stderr } = await execFileAsync('gh', ['auth', 'status'], {
       env: GH_EXEC_ENV,

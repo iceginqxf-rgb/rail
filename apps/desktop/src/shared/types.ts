@@ -684,7 +684,7 @@ export interface StuckWrite {
   error: string | null
 }
 
-export type SyncNavMode = 'all_active' | 'in_progress' | 'pull_requests' | 'project'
+export type SyncNavMode = 'inbox' | 'local' | 'pull_requests' | 'project'
 
 export interface ActiveSyncContext {
   activeNav: SyncNavMode

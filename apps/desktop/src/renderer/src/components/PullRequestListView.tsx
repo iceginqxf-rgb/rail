@@ -72,7 +72,6 @@ export function PullRequestListView({
     markPrReadyFromList,
     selectProject,
     selectIssue,
-    setActiveNav,
     setActiveTab
   } = useRailStore(
     useShallow((s) => ({
@@ -82,7 +81,6 @@ export function PullRequestListView({
       markPrReadyFromList: s.markPrReadyFromList,
       selectProject: s.selectProject,
       selectIssue: s.selectIssue,
-      setActiveNav: s.setActiveNav,
       setActiveTab: s.setActiveTab
     }))
   )
@@ -328,8 +326,7 @@ export function PullRequestListView({
     const matched = issuesById.get(ci.id) ?? issuesByRepoNum.get(`${repoLower}#${ci.number}`)
     if (matched) {
       selectProject(matched.projectId)
-      setActiveNav('project')
-      setActiveTab('issues')
+      setActiveTab('tasks')
       selectIssue(matched.projectItemId)
       return
     }
@@ -340,7 +337,6 @@ export function PullRequestListView({
 
   const handleOpenProject = (proj: RailProject) => {
     selectProject(proj.id)
-    setActiveNav('project')
     setActiveTab('prs')
   }
 

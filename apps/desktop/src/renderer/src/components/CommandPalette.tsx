@@ -64,7 +64,8 @@ export function CommandPalette(): React.ReactElement | null {
     selectIssue,
     openCreateIssueModal,
     setCreateProjectOpen,
-    activeTab,
+    activeNav,
+    selectedProjectId,
     setActiveTab,
     viewLayout,
     setViewLayout,
@@ -82,7 +83,9 @@ export function CommandPalette(): React.ReactElement | null {
   const scopes = useMemo<{ id: PaletteScope; label: string; placeholder: string }[]>(
     () => [
       { id: 'all', label: t('cmd.scopeAll'), placeholder: t('cmd.scopeAllPlaceholder') },
-      { id: 'issues', label: t('header.issues'), placeholder: t('cmd.scopeIssuesPlaceholder') },
+      ...(activeNav === 'project' ? [
+        { id: 'issues' as const, label: t('header.issues'), placeholder: t('cmd.scopeIssuesPlaceholder') }
+      ] : []),
       { id: 'projects', label: t('sidebar.projects'), placeholder: t('cmd.scopeProjectsPlaceholder') },
       {
         id: 'commands',
@@ -90,7 +93,7 @@ export function CommandPalette(): React.ReactElement | null {
         placeholder: t('cmd.scopeCommandsPlaceholder')
       }
     ],
-    [t]
+    [activeNav, t]
   )
 
   const [query, setQuery] = useState('')
@@ -169,13 +172,13 @@ export function CommandPalette(): React.ReactElement | null {
         shortcuts: ['V'],
         run: () => {
           setViewLayout(viewLayout === 'board' ? 'list' : 'board')
-          if (activeTab === 'overview' || activeTab === 'activity') setActiveTab('issues')
+          setActiveTab('tasks')
           close()
         }
       },
       {
-        id: 'sync-all',
-        label: t('cmd.syncAll'),
+        id: 'refresh',
+        label: t('cmd.refresh'),
         keywords: 'sync refresh github tongbu shuaxin 同步',
         icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
         shortcuts: ['⌘R'],
@@ -293,11 +296,12 @@ export function CommandPalette(): React.ReactElement | null {
       }
     })
 
-    return items
+    return activeNav === 'project' ? items : items.filter(item =>
+      item.id !== 'create-issue' && item.id !== 'toggle-view')
   }, [
     snapshot,
     viewLayout,
-    activeTab,
+    activeNav,
     dockState,
     close,
     openCreateIssueModal,
@@ -343,18 +347,19 @@ export function CommandPalette(): React.ReactElement | null {
   }, [snapshot, q, scope])
 
   const matchingIssues = useMemo(() => {
-    if (!snapshot) return []
+    if (!snapshot || !selectedProjectId) return []
+    const issues = snapshot.issues.filter(issue => issue.projectId === selectedProjectId)
     const numericTarget = q.startsWith('#') ? q.slice(1) : q
     const isNumericQuery = /^\d+$/.test(numericTarget)
 
     if (!q) {
-      return snapshot.issues
+      return issues
         .filter((i) => i.state === 'OPEN')
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .slice(0, scope === 'issues' ? 20 : 6)
     }
 
-    return snapshot.issues
+    return issues
       .filter(
         (i) =>
           i.title.toLowerCase().includes(q) ||
@@ -370,7 +375,7 @@ export function CommandPalette(): React.ReactElement | null {
         return b.updatedAt.localeCompare(a.updatedAt)
       })
       .slice(0, scope === 'issues' ? 20 : 10)
-  }, [snapshot, q, scope])
+  }, [snapshot, selectedProjectId, q, scope])
 
   const sections = useMemo<PaletteSection[]>(() => {
     const cmdEntries: PaletteEntry[] = matchingCommands.map((command) => ({

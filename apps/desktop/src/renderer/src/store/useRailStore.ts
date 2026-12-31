@@ -41,6 +41,9 @@ import type {
   RunningAppInfo,
   SetupWorkflowSyncInput,
   SyncRefreshResult,
+  SyncNavMode,
+  GlobalInbox,
+  WorkstreamProject,
   ThemePreference,
   UpdateIssueAssigneesInput,
   UpdateIssueContentInput,
@@ -64,8 +67,8 @@ import {
 
 /** `done` confirms something happened; `waiting` reports a pause such as a rate limit. */
 export type ToastTone = 'done' | 'waiting'
-export type NavMode = 'project' | 'all_active' | 'in_progress' | 'pull_requests'
-export type ActiveTab = 'overview' | 'activity' | 'issues' | 'prs'
+export type NavMode = SyncNavMode
+export type ActiveTab = import('../../../shared/project-navigation').ProjectView
 export type ViewLayout = 'list' | 'board'
 export type GroupingMode = 'status' | 'priority' | 'assignee' | 'agent' | 'repo' | 'none'
 export type OrderingMode = 'priority' | 'updated' | 'number'
@@ -248,6 +251,12 @@ interface IssueActivityState {
 interface RailState {
   snapshot: RailSnapshot | null
   activeNav: NavMode
+  localRoot: string | null
+  workspaces: WorkstreamProject[]
+  globalInbox: GlobalInbox
+  localRevision: number
+  refreshLocal: () => Promise<void>
+  selectLocal: (root: string, tab?: ActiveTab) => void
   selectedProjectId: string | null
   selectedIssueItemId: string | null
   activeTab: ActiveTab
@@ -302,7 +311,7 @@ interface RailState {
   refreshCurrentView: () => Promise<SyncRefreshResult>
   syncAccount: (login: string) => Promise<SyncRefreshResult>
   syncProject: (projectId: string) => Promise<SyncRefreshResult>
-  setActiveNav: (nav: NavMode) => void
+  setActiveNav: (nav: 'inbox' | 'pull_requests') => void
   selectProject: (projectId: string | null) => void
   selectIssue: (projectItemId: string | null) => void
   setActiveTab: (tab: ActiveTab) => void
@@ -428,6 +437,7 @@ interface RailState {
   ) => Promise<boolean>
 }
 
+let localRequest = 0
 let toastTimer: number | null = null
 
 function notifyRefreshGuard(
@@ -464,10 +474,35 @@ function withActivity(
 
 export const useRailStore = create<RailState>((set, get) => ({
   snapshot: null,
-  activeNav: 'project',
+  activeNav: 'inbox',
+  localRoot: null,
+  workspaces: [],
+  globalInbox: { totalPending: 0, items: [] },
+  localRevision: 0,
+  refreshLocal: async () => {
+    const request = ++localRequest
+    try {
+      const [workspaces, globalInbox] = await Promise.all([
+        window.rail.workstream.listLocalProjects(),
+        window.rail.workstream.getGlobalInbox()
+      ])
+      if (request !== localRequest) return
+      set({ workspaces, globalInbox })
+      if (get().activeNav === 'local' && !workspaces.some(w => w.workspaceRoot === get().localRoot)) {
+        get().setActiveNav('inbox')
+      }
+    } catch {
+      get().showToast(translate(resolveLanguage(get().language), 'workspace.error'), 'waiting')
+    }
+  },
+  selectLocal: (localRoot, activeTab = 'tasks') => {
+    set({ activeNav: 'local', localRoot, activeTab, selectedProjectId: null,
+      selectedIssueItemId: null, filters: [], filterMenuOpen: false })
+    void window.rail.setActiveContext({ activeNav: 'local', projectId: null }, false)
+  },
   selectedProjectId: null,
   selectedIssueItemId: null,
-  activeTab: 'issues',
+  activeTab: 'tasks',
   viewLayout: initialDisplayPrefs.viewLayout,
   grouping: initialDisplayPrefs.grouping,
   groupingDirection: initialDisplayPrefs.groupingDirection,
@@ -511,23 +546,18 @@ export const useRailStore = create<RailState>((set, get) => ({
 
   setSnapshot: (snapshot) => {
     const prevSnapshot = get().snapshot
-    const prevProjectId = get().selectedProjectId
-    set((state) => {
-      let nextProjectId = state.selectedProjectId
-      if (!nextProjectId || !snapshot.projects.some((p) => p.id === nextProjectId)) {
-        nextProjectId = snapshot.projects.find((p) => !p.closed)?.id ?? snapshot.projects[0]?.id ?? null
-      }
-      return { snapshot, selectedProjectId: nextProjectId }
-    })
+    set({ snapshot })
+    if (get().activeNav === 'project' && !snapshot.projects.some(p => p.id === get().selectedProjectId)) {
+      get().setActiveNav('inbox')
+    }
+    if (JSON.stringify(snapshot.repoLocalPaths) !== JSON.stringify(prevSnapshot?.repoLocalPaths)) {
+      void get().refreshLocal()
+    }
     if (
       prevSnapshot !== null &&
       snapshot.syncStatus.stuckWrites.length > prevSnapshot.syncStatus.stuckWrites.length
     ) {
       get().showToast(translate(resolveLanguage(get().language), 'toast.writeStuck'), 'waiting')
-    }
-    const { activeNav, selectedProjectId } = get()
-    if (selectedProjectId !== prevProjectId) {
-      void window.rail.setActiveContext({ activeNav, projectId: selectedProjectId }, false)
     }
   },
 
@@ -539,6 +569,12 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   refreshCurrentView: async () => {
+    const { activeNav } = get()
+    if (activeNav === 'local' || activeNav === 'inbox') {
+      await get().refreshLocal()
+      set(s => ({ localRevision: s.localRevision + 1 }))
+      return { status: 'refreshed' }
+    }
     const res = await window.rail.refreshCurrentView()
     get().setSnapshot(res.snapshot)
     notifyRefreshGuard(res.result, get().language, get().showToast)
@@ -570,11 +606,13 @@ export const useRailStore = create<RailState>((set, get) => ({
       selectedIssueItemId: null,
       filters: [],
       filterMenuOpen: false,
-      activeTab: activeNav === 'project' ? get().activeTab : 'issues'
+      selectedProjectId: null,
+      localRoot: null,
+      activeTab: 'tasks'
     })
     void window.rail.setActiveContext(
-      { activeNav, projectId: get().selectedProjectId },
-      true
+      { activeNav, projectId: null },
+      false
     )
   },
 
@@ -582,6 +620,8 @@ export const useRailStore = create<RailState>((set, get) => ({
     set({
       activeNav: 'project',
       selectedProjectId: projectId,
+      activeTab: 'tasks',
+      localRoot: null,
       selectedIssueItemId: null,
       filters: [],
       filterMenuOpen: false
@@ -599,7 +639,7 @@ export const useRailStore = create<RailState>((set, get) => ({
     }
   },
 
-  setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveTab: (activeTab) => set({ activeTab, filterMenuOpen: false }),
   addProjectUpdate: (projectId, health, body, authorLogin) =>
     set((s) => {
       const trimmed = body.trim()
@@ -843,7 +883,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   createProject: async (input) => {
     const res = await window.rail.createProject(input)
     get().setSnapshot(res.snapshot)
-    set({ activeNav: 'project', selectedProjectId: res.projectId, selectedIssueItemId: null })
+    get().selectProject(res.projectId)
     return { projectId: res.projectId, url: res.url }
   },
 

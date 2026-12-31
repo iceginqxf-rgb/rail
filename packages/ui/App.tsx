@@ -146,6 +146,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
   const reportingRef = useRef(new Set<string>());
   const [connecting, setConnecting] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [connectionFailed, setConnectionFailed] = useState(false);
+  const [connectAttempt, setConnectAttempt] = useState(0);
 
   const savedUiLanguage: UiLanguagePreference = snapshot.profiles.uiLanguage ?? 'auto';
   const effectivePreference: UiLanguagePreference = uiLanguageOverride ?? savedUiLanguage;
@@ -392,6 +394,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
 
     let disposed = false;
     let timer: ReturnType<typeof setInterval> | null = null;
+    setConnectionFailed(false);
     bridge.connect()
       .then(() => {
         if (disposed) return;
@@ -407,8 +410,9 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
         timer = setInterval(() => void refreshSnapshot(), 3000);
       })
       .catch(() => {
-        // Standalone preview mode — never stall on the loading state.
-        if (!disposed) markHydrated();
+        if (disposed) return;
+        if (bridge.pushesSnapshots) setConnectionFailed(true);
+        else markHydrated(); // Standalone preview without an MCP host.
       });
 
     return () => {
@@ -420,7 +424,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
       if (connectInitTimerRef.current) clearTimeout(connectInitTimerRef.current);
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
-  }, [bridge, refreshSnapshot, applySnapshot, markHydrated, advanceBinding, isPicker, resetBindingUi]);
+  }, [bridge, connectAttempt, refreshSnapshot, applySnapshot, markHydrated, advanceBinding, isPicker, resetBindingUi]);
 
   // Once the owning project's workspaceRoot arrives (via /workstream ->
   // open_workstream -> snapshot), clear the connecting spinner.
@@ -1150,7 +1154,14 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
       )}
 
       <main key={isPicker ? binding + activeTab.id : activeTab.id} className="ws-content">
-        {!hydrated && activeTab.kind !== 'agent_session' ? (
+        {connectionFailed ? (
+          <div className="ws-card ws-gate-center" role="alert">
+            <div className="ws-card-title">{t('app.bindProjectFailed')}</div>
+            <button type="button" className="ws-btn primary" onClick={() => setConnectAttempt(n => n + 1)}>
+              {t('settings.retry')}
+            </button>
+          </div>
+        ) : !hydrated && activeTab.kind !== 'agent_session' ? (
           <div className="ws-empty">{t('app.loading')}</div>
         ) : showProjectGate ? (
           <div className="ws-pane-pad">

@@ -26,57 +26,99 @@ function localFile(root: string, path: string): string {
   return file
 }
 
+interface Subscription {
+  close(): void
+  checkInitialized?(): void
+}
+
 export class WorkstreamWatcher {
-  private inbox = new Map<string, () => void>()
-  private active?: () => void
+  private inbox = new Map<string, Subscription>()
+  private active?: Subscription
 
   constructor(private readonly emit: (event: WorkstreamUpdate) => void, private readonly delay = 150) {}
 
-  private subscribe(workspaceRoot: string, scope: WorkstreamUpdate['scope']): (() => void) | undefined {
+  private subscribe(workspaceRoot: string, scope: WorkstreamUpdate['scope']): Subscription | undefined {
     let timer: ReturnType<typeof setTimeout> | undefined
-    let watcher: FSWatcher
+    let watcher: FSWatcher | undefined
     const close = () => {
       clearTimeout(timer)
-      watcher.close()
+      watcher?.close()
+      watcher = undefined
     }
-    try {
-      const dir = join(projectRoot(workspaceRoot), DATA_DIR)
-      watcher = watch(dir, { recursive: scope === 'project', persistent: false }, (_, file) => {
-        if (file && scope === 'global_inbox' && !INBOX_FILES.includes(file)) return
-        if (file && /^(worktrees|locks)(\/|$)/.test(file)) return
-        clearTimeout(timer)
-        timer = setTimeout(() => {
-          this.emit({ workspaceRoot, scope, changedAt: new Date().toISOString() })
-        }, this.delay)
-      })
-      watcher.on('error', () => {
+    const notify = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        this.emit({ workspaceRoot, scope, changedAt: new Date().toISOString() })
+      }, this.delay)
+    }
+    const replace = (next: FSWatcher) => {
+      watcher?.close()
+      watcher = next
+      next.on('error', () => {
+        if (watcher !== next) return
         close()
         if (scope === 'global_inbox') this.inbox.delete(workspaceRoot)
       })
-      return close
+    }
+    try {
+      const root = projectRoot(workspaceRoot)
+      const dir = join(root, DATA_DIR)
+      const attach = () => {
+        if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false
+        const data = watch(dir, { recursive: scope === 'project', persistent: false }, (_, file) => {
+          if (watcher !== data) return
+          if (file && scope === 'global_inbox' && !INBOX_FILES.includes(file)) return
+          if (file && /^(worktrees|locks)(\/|$)/.test(file)) return
+          notify()
+        })
+        replace(data)
+        return true
+      }
+      if (attach()) return { close }
+
+      const checkInitialized = () => {
+        try {
+          // Initial writes can precede the first directory event. Refresh on attach.
+          if (watcher === parent && attach()) notify()
+        } catch {
+          // Keep the parent watch if the directory vanished during initialization.
+        }
+      }
+      const parent = watch(root, { persistent: false }, (_, file) => {
+        if (!file || file === DATA_DIR) checkInitialized()
+      })
+      replace(parent)
+      // One deferred check covers creation while the OS is starting the root watch.
+      timer = setTimeout(checkInitialized, this.delay)
+      return { close, checkInitialized }
     } catch {
-      // A registered project may not have been initialized yet.
+      close()
       return undefined
     }
   }
 
   watchProject(root: string | null): void {
-    this.active?.()
+    this.active?.close()
     this.active = root ? this.subscribe(root, 'project') : undefined
   }
 
   watchInbox(roots: string[]): void {
     const wanted = new Set(roots)
-    for (const [root, close] of this.inbox) {
+    for (const [root, subscription] of this.inbox) {
       if (wanted.has(root)) continue
-      close()
+      subscription.close()
       this.inbox.delete(root)
     }
     for (const root of wanted) {
       if (this.inbox.has(root)) continue
-      const close = this.subscribe(root, 'global_inbox')
-      if (close) this.inbox.set(root, close)
+      const subscription = this.subscribe(root, 'global_inbox')
+      if (subscription) this.inbox.set(root, subscription)
     }
+  }
+
+  projectInitialized(root: string): void {
+    this.inbox.get(root)?.checkInitialized?.()
+    this.active?.checkInitialized?.()
   }
 
   dispose(): void {
@@ -191,10 +233,7 @@ export class WorkstreamBridge {
         this.tools.set(root, tools)
       }
       const result = await tools.callTool(name, args)
-      if (name === 'app_init_workstream') {
-        this.refreshProjects()
-        if (root === this.active) this.watcher.watchProject(root)
-      }
+      if (name === 'app_init_workstream' && !result.isError) this.watcher.projectInitialized(root)
       return { structuredContent: result.structuredContent, text: result.content[0]?.text, isError: result.isError }
     } catch (error) {
       return { isError: true, text: error instanceof Error ? error.message : String(error) }

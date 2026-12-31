@@ -186,6 +186,51 @@ describe('Desktop Workstream', () => {
     }
   })
 
+  it('notices external initialization and keeps watching nested files and both inbox queues', async () => {
+    const root = join(dir, 'external')
+    mkdirSync(root)
+    bridge.addLocalProject(root)
+    bridge.watchProject(root)
+    writeFileSync(join(root, 'README.md'), 'unrelated')
+    await delay(300)
+    expect(events).toEqual([])
+
+    // Another host creates and populates the directory before the event loop resumes.
+    const store = project('external')
+    store.queueQuestions({ questions: [question] })
+    const scopes = () => events.map(event => event.scope).sort()
+    await vi.waitFor(() => expect(scopes()).toEqual(['global_inbox', 'project']), { timeout: 3000 })
+    expect(bridge.getGlobalInbox().totalPending).toBe(1)
+    expect(bridge.getProjectBrief(root).state.initialized).toBe(true)
+
+    events.length = 0
+    store.updateLedger({ current: 'external change' })
+    await vi.waitFor(() => expect(scopes()).toEqual(['project']), { timeout: 3000 })
+    events.length = 0
+    for (let i = 0; i < 3; i++) store.addAttentionItem({ target: 'report', note: 'review' })
+    await vi.waitFor(() => expect(scopes()).toEqual(['global_inbox', 'project']), { timeout: 3000 })
+    expect(bridge.getGlobalInbox().totalPending).toBe(4)
+  })
+
+  it('cancels root watches before external initialization on switch, removal and disposal', async () => {
+    const roots = ['first', 'second', 'third'].map(name => join(dir, name))
+    for (const root of roots) {
+      mkdirSync(root)
+      bridge.addLocalProject(root)
+      bridge.watchProject(root)
+    }
+    bridge.removeLocalProject(roots[1])
+    project('first')
+    project('second')
+    await vi.waitFor(() => expect(events).toMatchObject([
+      { workspaceRoot: roots[0], scope: 'global_inbox' }
+    ]), { timeout: 3000 })
+    bridge.dispose()
+    project('third')
+    await delay(350)
+    expect(events).toHaveLength(1)
+  })
+
   it('attaches both watches when a project is initialized after selection', async () => {
     const root = join(dir, 'new')
     mkdirSync(root)

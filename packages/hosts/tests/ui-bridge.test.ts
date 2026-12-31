@@ -269,7 +269,30 @@ if (chrome) it('drives the real sidebar through an injected page without loading
       root.render(null);
       await tick();
     }
+    async function checkSnapshotRetry() {
+      const app = (${mockPage.toString()})(snapshot);
+      let attempts = 0;
+      const host = {
+        ...app.bridge, workspaceMode: 'host-bound', pushesSnapshots: true, canSendToOrchestrator: false,
+        async connect() {
+          if (++attempts === 1) throw Error('Snapshot unavailable');
+          for (const listener of app.results) listener({ structuredContent: structuredClone(snapshot) });
+        }
+      };
+      root.render(<App bridge={host} />);
+      await tick(150);
+      check(document.querySelector('main [role="alert"] button'), '首个快照失败后未提供重试');
+      await click('main [role="alert"] button');
+      check(attempts === 2 && !app.polls.length && !document.querySelector('main [role="alert"]'),
+        '未重新建立推送连接');
+      await click('.ws-dtab', 1);
+      check(document.querySelector('.ws-agent-row'), '重试后未显示项目快照');
+      root.render(null);
+      await tick();
+      check(!app.results.size && !app.themes.size, '重试后残留订阅');
+    }
     async function run() {
+      await checkSnapshotRetry();
       await checkBrief();
       root.render(<App bridge={bridge} />);
       await tick(350);

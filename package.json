@@ -16,7 +16,7 @@
     "typecheck": "pnpm build:core && pnpm --filter @rail/desktop typecheck",
     "test": "pnpm build:core && pnpm --filter @rail/desktop test",
     "package:mac": "pnpm build:core && pnpm --filter @rail/desktop package:mac",
-    "install:mac": "pnpm --filter @rail/desktop install:mac",
+    "install:mac": "pnpm build:core && pnpm --filter @rail/desktop install:mac",
     "typecheck:workstream": "pnpm --filter harness-workstream... run typecheck",
     "build:workstream": "pnpm --filter harness-workstream build",
     "test:workstream": "pnpm --filter harness-workstream test",

@@ -15,6 +15,7 @@ import {
   jsonBytes, KiB, logTail, preview, taskSummary, workerPriority, workerSummary,
 } from './mcp-frame.js';
 import { jsonResult, nativeDispatchResult } from './mcp-result.js';
+import { SEARCH_KINDS, searchWorkstream, type SearchHit } from './search/index.js';
 import { z } from 'zod';
 import { taskLabels } from './task-label.js';
 import { isTerminalStatus } from './task-status.js';
@@ -724,6 +725,49 @@ server.registerTool(
     }
     return jsonResult(title, { task, planPath, plan });
   }
+);
+
+server.registerTool(
+  'search_workstream',
+  {
+    title: 'Search Workstream',
+    description: '在当前项目和任务源按需检索任务、计划、共享文本、交付摘要和进度。默认 8 条，最多 20 条。摘录仅作参考，文件路径相对 .workstream/，用 read_task 或 list_workers 回查详情。',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: toolObject({
+      query: z.string().trim().min(1).max(512),
+      limit: IntegerSchema.positive().max(20).optional(),
+      // Reject oversized lists before Zod emits a separate validation error for each element.
+      kinds: z.preprocess((value: string[]) =>
+        Array.isArray(value) && value.length > SEARCH_KINDS.length ? null : value,
+      z.array(z.enum(SEARCH_KINDS, { error: '未知的检索类型。' })).max(SEARCH_KINDS.length)).optional(),
+      rebuild: z.boolean().optional(),
+      workspaceRoot: z.string().min(1).optional(),
+    }),
+  },
+  async (args, request) => withBinding(async () => {
+    try {
+      if (args.workspaceRoot && isDisallowedWorkspaceRoot(args.workspaceRoot)) throw new Error('目录受限。');
+      const workspaceRoot = await requireWorkspaceRoot(args.workspaceRoot);
+      const matches = await searchWorkstream({ ...args, workspaceRoot });
+      const hits: SearchHit[] = [];
+      const result = () => jsonResult(
+        hits.map(hit => [hit.kind, hit.workerId ?? hit.artifactPath ?? hit.taskId, hit.snippet].join(' ')).join('\n')
+          || '没有可显示的命中。请确认项目已初始化或调整查询。',
+        { hits, truncated: hits.length < matches.length }
+      );
+      for (const hit of matches) {
+        hits.push(hit);
+        const frame = { jsonrpc: '2.0', id: request.requestId, result: result() };
+        if (jsonBytes(frame) + 1 >= 8 * KiB) {
+          hits.pop();
+          break;
+        }
+      }
+      return result();
+    } catch {
+      return { ...jsonResult(picker ? SELECT_PROJECT_HINT : '无法检索，请检查项目路径和记录。', { hits: [] }), isError: true };
+    }
+  })
 );
 
 server.registerTool(

@@ -297,6 +297,9 @@ describe('Desktop Workstream', () => {
   it('debounces atomic replacements, tracks nested changes, switches and disposes', async () => {
     const a = project('first')
     const b = project('second')
+    // macOS can deliver the two state.json creation events after the watches
+    // start. Let fixture writes settle before measuring the question burst.
+    await delay(350)
     const watcher = new WorkstreamWatcher(event => events.push(event))
     try {
       watcher.watchProject(dir)
@@ -304,7 +307,10 @@ describe('Desktop Workstream', () => {
       watcher.watchProject(a.workspaceRoot)
       for (let i = 0; i < 4; i++) a.queueQuestions({ questions: [question] })
       await vi.waitFor(() => expect(events.map(e => e.scope).sort()).toEqual(['global_inbox', 'project']), { timeout: 3000 })
+      expect(events.map(event => event.workspaceRoot)).toEqual([a.workspaceRoot, a.workspaceRoot])
       watcher.watchProject(b.workspaceRoot)
+      // Starting a new recursive OS watch is asynchronous on macOS.
+      await delay(150)
       a.updateLedger({ current: 'old' })
       b.updateLedger({ current: 'new' })
       await vi.waitFor(() => expect(events[2]).toMatchObject({ workspaceRoot: b.workspaceRoot, scope: 'project' }), { timeout: 3000 })

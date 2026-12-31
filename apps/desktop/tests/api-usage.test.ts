@@ -100,6 +100,27 @@ describe('usage history', () => {
     expect(db.summarizeApiUsage('bob', 0)).toHaveLength(1)
   })
 
+  it('shares quota reads across settings visits and skips paused accounts', async () => {
+    for (const login of ['available', 'paused']) {
+      db.upsertAccount({ login, nodeId: login, source: 'pat', patToken: 'test-token', enabled: true })
+    }
+    db.setAccountPausedUntil('paused', Date.now() + 60_000)
+    const engine = new RailSyncEngine(db)
+    const read = vi.fn(async () => Response.json({
+      resources: { graphql: { limit: 5000, remaining: 3900, reset: (Date.now() + HOUR) / 1000 } }
+    }))
+    vi.stubGlobal('fetch', read)
+    try {
+      await Promise.all([engine.getApiUsage(), engine.getApiUsage()])
+      const rows = await engine.getApiUsage()
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(rows.find(row => row.login === 'available')?.quota?.used).toBe(1100)
+      expect(rows.find(row => row.login === 'paused')?.quota).toBeNull()
+    } finally {
+      engine.stopBackgroundSync()
+    }
+  })
+
   it('separates what Rail spent from what the whole account spent in this window', async () => {
     db.upsertAccount({ login: 'alice', nodeId: 'U_alice', source: 'pat', patToken: 'test-token', enabled: true })
     db.upsertAccount({ login: 'off', nodeId: 'U_off', source: 'pat', patToken: 'test-token', enabled: false })

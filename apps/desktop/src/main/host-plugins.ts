@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { constants, statSync } from 'node:fs'
 import {
   access, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink
@@ -12,6 +14,7 @@ import {
 } from '../shared/host-plugins'
 
 const plugin = 'harness-workstream'
+const versionPattern = /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/
 const skill = 'skills/workstream/SKILL.md'
 const server = 'mcp/server.mjs'
 const claudeFiles = [
@@ -32,6 +35,7 @@ export interface HostPluginOptions {
   hostsDir?: string
   homeDir?: string
   nodeBinaryPath?: string
+  claudeBinaryPath?: string
 }
 
 type Reason = HostPluginStatus['detail']
@@ -57,7 +61,7 @@ async function manifestVersion(path: string): Promise<string | null> {
   if (!(await entry(path))?.isFile()) return null
   const { name, version } = JSON.parse(await readFile(path, 'utf8')) ?? {}
   // Version also becomes a cache directory name.
-  return name === plugin && typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)
+  return name === plugin && typeof version === 'string' && versionPattern.test(version)
     ? version : null
 }
 
@@ -189,6 +193,118 @@ export class HostPluginManager {
     return status
   }
 
+  private async checkClaude(status: HostPluginStatus, sourceVersion: string): Promise<Reason> {
+    const root = join(this.home, '.claude/plugins')
+    const record = join(root, 'installed_plugins.json')
+    const cache = join(root, 'cache', plugin, plugin)
+    status.targetPath = cache
+    if (!await safeParent(this.home, '.claude', 'plugins')) return 'unsafe_link'
+    let recorded: string | undefined
+    const index = await entry(record)
+    if (index) {
+      if (!index.isFile()) return 'invalid_installation'
+      const plugins = JSON.parse(await readFile(record, 'utf8'))?.plugins
+      if (!plugins || typeof plugins !== 'object' || Array.isArray(plugins)) return 'invalid_installation'
+      const records = plugins[`${plugin}@${plugin}`]
+      if (records === undefined || (Array.isArray(records) && !records.length)) return 'missing'
+      if (!Array.isArray(records)) return 'invalid_installation'
+      const item = records.find(item => item?.scope === 'user') ?? records[0]
+      if (typeof item?.installPath !== 'string' || !isAbsolute(item.installPath)) return 'invalid_installation'
+      status.targetPath = item.installPath
+      recorded = item.version
+    } else {
+      if (!await safeParent(root, 'cache', plugin, plugin)) return 'unsafe_link'
+      const version = await cachedVersion(cache, sourceVersion)
+      status.targetPath = join(cache, version)
+      if (!await entry(status.targetPath)) return 'missing'
+      recorded = version
+    }
+    status.installedVersion = await manifestVersion(join(status.targetPath, HOST_REGISTRY['claude-code'].installEntry))
+    if (!status.installedVersion) return 'invalid_manifest'
+    if (recorded && recorded !== status.installedVersion) {
+      // An in-place Rail upgrade can advance the local marketplace before Claude's index.
+      if (status.targetPath !== this.hosts || typeof recorded !== 'string' ||
+        !versionPattern.test(recorded)) return 'invalid_installation'
+      status.installedVersion = recorded
+    }
+    // The MCP entry resolves the sibling core package from its real installation.
+    const missing = await firstMissingFile(await realpath(status.targetPath), claudeFiles)
+    if (missing) {
+      status.missingFile = missing
+      return 'missing_files'
+    }
+    return status.installedVersion === status.sourceVersion ? 'ready' : 'version_mismatch'
+  }
+
+  private async syncClaude(status: HostPluginStatus, version: string, update: boolean): Promise<Reason> {
+    const binary = this.options.claudeBinaryPath
+    if (!binary || !isAbsolute(binary)) return 'claude_unavailable'
+    const root = join(this.home, '.claude/plugins')
+    const marketplace = '.claude-plugin/marketplace.json'
+    const missing = await firstMissingFile(this.hosts, [
+      ...claudeFiles, marketplace, 'claude-code/hooks.json', 'claude-code/hook.mjs'
+    ])
+    if (missing) {
+      status.missingFile = missing
+      return 'missing_files'
+    }
+    const source = JSON.parse(await readFile(join(this.hosts, marketplace), 'utf8'))
+    if (source?.name !== plugin || !Array.isArray(source.plugins) ||
+      !source.plugins.some((p: { name?: string; source?: string }) =>
+        p?.name === plugin && p.source === './')) return 'invalid_manifest'
+
+    // Claude owns both registries. Never replace a different marketplace or edit
+    // a project's installation, even if the plugin name and version match.
+    const registry = join(root, 'known_marketplaces.json')
+    const info = await entry(registry)
+    if (info && !info.isFile()) return 'unsafe_link'
+    const known = info ? JSON.parse(await readFile(registry, 'utf8')) : {}
+    if (!known || typeof known !== 'object' || Array.isArray(known)) return 'invalid_installation'
+    const existing = known[plugin]
+    if (existing !== undefined && (existing?.source?.source !== 'directory' ||
+      existing.source.path !== this.hosts || (existing.installLocation && existing.installLocation !== this.hosts))) {
+      return 'marketplace_conflict'
+    }
+    if (!await safeParent(root, 'cache', plugin, plugin) ||
+      !await safeParent(root, 'marketplaces', plugin)) return 'unsafe_link'
+    const record = join(root, 'installed_plugins.json')
+    const index = await entry(record)
+    if (index && !index.isFile()) return 'invalid_installation'
+    const data = index ? JSON.parse(await readFile(record, 'utf8')) : { version: 2, plugins: {} }
+    if (data?.version !== 2 || !data.plugins || typeof data.plugins !== 'object' ||
+      Array.isArray(data.plugins)) return 'invalid_installation'
+    const key = `${plugin}@${plugin}`
+    const records = data.plugins[key] ?? []
+    if (!Array.isArray(records) || records.length !== (update ? 1 : 0)) return 'invalid_installation'
+    if (update && (!existing || !status.installedVersion || records[0]?.scope !== 'user' ||
+      records[0].version !== status.installedVersion ||
+      records[0].installPath !== status.targetPath ||
+      (status.targetPath !== this.hosts && status.targetPath !== join(root, 'cache', plugin, plugin, status.installedVersion)))) {
+      return 'marketplace_conflict'
+    }
+    const args = ['plugin', update ? 'update' : 'install', key, '--scope', 'user']
+    const run = promisify(execFile)
+    const options = {
+      cwd: this.hosts, timeout: 60_000,
+      env: { ...process.env, HOME: this.home, CLAUDE_CONFIG_DIR: join(this.home, '.claude') }
+    }
+    try {
+      if (!existing) await run(binary, ['plugin', 'marketplace', 'add', this.hosts], options)
+      await run(binary, args, options)
+    } catch {
+      return 'install_failed'
+    }
+    // A zero exit alone does not prove an installation was recorded or is usable.
+    if (!await safeParent(this.home, '.claude', 'plugins') || !(await entry(record))?.isFile()) {
+      return 'install_failed'
+    }
+    const written = JSON.parse(await readFile(record, 'utf8'))?.plugins?.[key]
+    if (!Array.isArray(written) || !written.some(item =>
+      item?.scope === 'user' && item.version === version)) return 'install_failed'
+    const result = await this.checkClaude(status, version)
+    return result === 'missing' ? 'install_failed' : result
+  }
+
   private readonly checks: Record<OrchestratorHost, Check> = {
     antigravity: async (status, sync) => {
       const parts = ['.gemini', 'config', 'plugins']
@@ -225,42 +341,10 @@ export class HostPluginManager {
       return actual === source ? 'ready' : 'wrong_target'
     },
 
-    'claude-code': async (status, _sync, sourceVersion) => {
-      const root = join(this.home, '.claude/plugins')
-      const record = join(root, 'installed_plugins.json')
-      const cache = join(root, 'cache', plugin, plugin)
-      status.targetPath = cache
-      if (!await safeParent(this.home, '.claude', 'plugins')) return 'unsafe_link'
-      let recorded: string | undefined
-      const index = await entry(record)
-      if (index) {
-        if (!index.isFile()) return 'invalid_installation'
-        const plugins = JSON.parse(await readFile(record, 'utf8'))?.plugins
-        if (!plugins || typeof plugins !== 'object' || Array.isArray(plugins)) return 'invalid_installation'
-        const records = plugins[`${plugin}@${plugin}`]
-        if (records === undefined || (Array.isArray(records) && !records.length)) return 'missing'
-        if (!Array.isArray(records)) return 'invalid_installation'
-        const item = records.find(item => item?.scope === 'user') ?? records[0]
-        if (typeof item?.installPath !== 'string' || !isAbsolute(item.installPath)) return 'invalid_installation'
-        status.targetPath = item.installPath
-        recorded = item.version
-      } else {
-        if (!await safeParent(root, 'cache', plugin, plugin)) return 'unsafe_link'
-        const version = await cachedVersion(cache, sourceVersion)
-        status.targetPath = join(cache, version)
-        if (!await entry(status.targetPath)) return 'missing'
-        recorded = version
-      }
-      status.installedVersion = await manifestVersion(join(status.targetPath, HOST_REGISTRY['claude-code'].installEntry))
-      if (!status.installedVersion) return 'invalid_manifest'
-      if (recorded && recorded !== status.installedVersion) return 'invalid_installation'
-      // The MCP entry resolves the sibling core package from its real installation.
-      const missing = await firstMissingFile(await realpath(status.targetPath), claudeFiles)
-      if (missing) {
-        status.missingFile = missing
-        return 'missing_files'
-      }
-      return status.installedVersion === status.sourceVersion ? 'ready' : 'version_mismatch'
+    'claude-code': async (status, sync, version) => {
+      const result = await this.checkClaude(status, version)
+      if (!sync || (result !== 'missing' && result !== 'version_mismatch')) return result
+      return this.syncClaude(status, version, result === 'version_mismatch')
     },
 
     codex: async (status, sync, version) => {

@@ -26,6 +26,8 @@ import type {
   WorktreeLockInput
 } from '../shared/types'
 import type { IssueReadTrigger } from '../shared/sync-policy'
+import { resolveHostsDir, settingsHandlers, workerTools } from './settings-ipc'
+import { HostPluginManager } from './host-plugins'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
@@ -41,6 +43,7 @@ import {
   removeRecordedIssueWorktree,
   installAgentCli,
   launchTerminalTab,
+  resolveAgentBinary,
   preflightIssueWorktree,
   setRecordedWorktreeLock,
   validateLocalGitRepo
@@ -139,6 +142,23 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
+  const hostsDir = resolveHostsDir(app.getAppPath(), __dirname, app.isPackaged)
+  const tools = workerTools(app.getPath('userData'))
+  const handlers = settingsHandlers(() => new HostPluginManager({
+    hostsDir,
+    nodeBinaryPath: resolveAgentBinary('node') ?? undefined,
+    claudeBinaryPath: resolveAgentBinary('claude') ?? undefined
+  }), tools.callTool)
+
+  for (const [channel, handler] of Object.entries(handlers)) {
+    ipcMain.handle(channel, (event, ...args) => {
+      const contents = getLiveWindow(mainWindow)?.webContents
+      if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame ||
+        args.length !== handler.length) throw new Error('Invalid settings request')
+      return handler(args[0])
+    })
+  }
+
   ipcMain.handle('rail:workstream-call-tool', (_e, root, name, args, boardId) => workstream.callTool(root, name, args, boardId))
   ipcMain.handle('rail:workstream-brief', (_e, root, boardId) => workstream.getProjectBrief(root, boardId))
   ipcMain.handle('rail:workstream-inbox', () => workstream.getGlobalInbox())

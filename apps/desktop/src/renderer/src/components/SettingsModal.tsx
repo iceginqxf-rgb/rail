@@ -6,6 +6,7 @@ import {
   Lock,
   Palette,
   Plus,
+  Plug,
   RefreshCw,
   Terminal,
   Trash2,
@@ -31,9 +32,11 @@ import type {
 } from '../../../shared/types'
 import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n, type LanguagePreference } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
+import { HostPluginsSection } from './HostPluginsSection'
+import { WorkerCliSection } from './WorkerCliSection'
 import { ApiUsageSection } from './ApiUsageSection'
 
-type SettingsTab = 'appearance' | 'accounts' | 'repos' | 'dispatch'
+type SettingsTab = 'hosts' | 'appearance' | 'accounts' | 'repos' | 'dispatch'
 
 export function SettingsModal({
   compact = false
@@ -53,6 +56,7 @@ export function SettingsModal({
     setFontSize,
     dispatchEnv,
     loadDispatchEnv,
+    refreshWorkers,
     pickAndBindLocalRepo,
     setRepoLocalPath,
     setDispatchPrefs,
@@ -67,7 +71,7 @@ export function SettingsModal({
 
   const { language, resolvedLanguage, setLanguage, t } = useI18n()
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
+  const [activeTab, setActiveTab] = useState<SettingsTab>('hosts')
   const [patInput, setPatInput] = useState('')
   const [patError, setPatError] = useState<string | null>(null)
   const [addingPat, setAddingPat] = useState(false)
@@ -101,11 +105,14 @@ export function SettingsModal({
       .catch(() => {
         // ignore if unsupported
       })
-    void loadDispatchEnv()
+    void refreshWorkers()
+    void loadDispatchEnv().catch(() => {
+      if (!cancelled) showToast(t('settings.workerFailed'), 'waiting')
+    })
     return () => {
       cancelled = true
     }
-  }, [settingsOpen, loadDispatchEnv])
+  }, [settingsOpen, loadDispatchEnv, refreshWorkers, showToast, t])
 
   useEffect(() => {
     if (settingsOpen) void refreshWorktreeStatuses()
@@ -177,10 +184,11 @@ export function SettingsModal({
   }
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-    { id: 'appearance', label: t('settings.tabAppearance'), icon: <Palette className="w-3.5 h-3.5" /> },
+    { id: 'hosts', label: t('settings.tabHosts'), icon: <Plug className="w-3.5 h-3.5" /> },
+    { id: 'dispatch', label: t('settings.tabDispatch'), icon: <Terminal className="w-3.5 h-3.5" /> },
     { id: 'accounts', label: t('settings.tabAccounts'), icon: <Users className="w-3.5 h-3.5" /> },
     { id: 'repos', label: t('settings.tabRepos'), icon: <FolderGit2 className="w-3.5 h-3.5" /> },
-    { id: 'dispatch', label: t('settings.tabDispatch'), icon: <Terminal className="w-3.5 h-3.5" /> }
+    { id: 'appearance', label: t('settings.tabAppearance'), icon: <Palette className="w-3.5 h-3.5" /> }
   ]
 
   return (
@@ -199,7 +207,7 @@ export function SettingsModal({
         }
       >
         {compact ? (
-          /* Compact top header + 3-column horizontal pill switcher */
+          /* Compact top header + navigation */
           <div className="shrink-0 bg-[var(--bg-shell)] border-b border-[var(--border-subtle)] px-3.5 pt-3 pb-2.5 space-y-2.5 select-none">
             <div className="flex items-center justify-between">
               <span className="text-[length:var(--fs-base)] font-semibold text-[var(--text-primary)]">
@@ -214,21 +222,21 @@ export function SettingsModal({
               </button>
             </div>
 
-            <div className="grid grid-cols-4 gap-1 p-0.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+            <div className="grid grid-cols-5 gap-1 p-0.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
               {navItems.map((item) => {
                 const active = activeTab === item.id
                 return (
                   <button
                     key={item.id}
                     onClick={() => setActiveTab(item.id)}
-                    className={`h-[28px] px-1.5 rounded-[6px] flex items-center justify-center gap-1.5 text-[length:var(--fs-meta)] font-medium transition-colors truncate ${
+                    className={`py-1 rounded-[6px] flex flex-col items-center justify-center gap-1 text-[length:var(--fs-xs)] font-medium transition-colors truncate ${
                       active
                         ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs'
                         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     <span className="shrink-0">{item.icon}</span>
-                    <span className="truncate">{item.label}</span>
+                    <span className="max-w-full truncate" title={item.label}>{t(`settings.short.${item.id}`)}</span>
                   </button>
                 )
               })}
@@ -280,7 +288,8 @@ export function SettingsModal({
             </div>
           )}
 
-          <div className={`flex-1 overflow-y-auto ${compact ? 'px-4 py-4' : 'px-7 pb-7'}`}>
+          <div key={activeTab} className={`flex-1 overflow-y-auto ${compact ? 'px-4 py-4' : 'px-7 pb-7'}`}>
+            {activeTab === 'hosts' && <HostPluginsSection navigate={setActiveTab} />}
             {activeTab === 'appearance' && (
               <div>
                 <h2
@@ -525,6 +534,7 @@ export function SettingsModal({
                 </p>
 
                 <div className="divide-y divide-[var(--border-subtle)]">
+                  <ApiUsageSection key={JSON.stringify(accounts.filter(a => a.enabled).map(a => a.login))} />
                   {accounts.map((acc) => {
                     const accProjects = projects.filter((p) => p.accountLogin === acc.login)
                     const rateLimit = syncStatus.rateLimits.find((r) => r.login === acc.login)
@@ -636,8 +646,6 @@ export function SettingsModal({
                   </button>
                 </form>
                 {patError && <div className="text-[length:var(--fs-xs)] text-red-500 mt-2">{patError}</div>}
-
-                <ApiUsageSection />
               </div>
             )}
 
@@ -806,6 +814,11 @@ export function SettingsModal({
                 >
                   {t('settings.dispatchDesc')}
                 </p>
+
+                <WorkerCliSection />
+                <h3 className="pt-3 border-t border-[var(--border-subtle)] font-medium text-[length:var(--fs-base)]">
+                  {t('settings.desktopDispatch')}
+                </h3>
 
                 <div className="divide-y divide-[var(--border-subtle)]">
                   <div

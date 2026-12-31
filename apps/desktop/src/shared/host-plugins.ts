@@ -18,9 +18,15 @@ export interface HostPluginStatus {
   /** Stable reason for localization. Never forward file contents or command errors. */
   detail: 'ready' | 'missing' | 'version_mismatch' | 'wrong_target' | 'unsafe_link'
     | 'invalid_manifest' | 'invalid_installation' | 'missing_files' | 'node_unavailable' | 'io_error'
+    | 'claude_unavailable' | 'marketplace_conflict' | 'install_failed'
   /** First missing artifact relative to the installation root, when known. */
   missingFile?: string
   setup?: GrokBotSetup
+}
+
+// Grok Bot requires manual connector setup.
+export function canSyncHostPlugin(id: OrchestratorHost): boolean {
+  return id === 'antigravity' || id === 'claude-code' || id === 'codex'
 }
 
 // This module also runs in the renderer. Accept literal absolute paths only.

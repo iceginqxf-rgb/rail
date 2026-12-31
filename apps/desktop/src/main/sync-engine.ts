@@ -142,6 +142,7 @@ export class RailSyncEngine {
   private rateLimitBackoffUntil = new Map<string, number>()
   private rateLimitEpisodes = new Map<string, { until: number; streak: number; resumed: boolean }>()
   private rateLimitResumeTimer: NodeJS.Timeout | null = null
+  private quotaReads = new ReadGate<void>()
   private apiQuotaByLogin = new Map<string, AccountApiQuota>()
   private boardReads = new Map<string, Promise<SyncRefreshResult>>()
   private accountProbes = new Map<string, Promise<boolean>>()
@@ -461,10 +462,14 @@ export class RailSyncEngine {
     const accounts = this.db.listAccounts().filter((a) => a.enabled)
     return await Promise.all(
       accounts.map(async ({ login }) => {
-        const fresh = await this.withToken(login, (token) => fetchGraphQLQuota(token)).catch(
-          () => null
-        )
-        if (fresh) this.apiQuotaByLogin.set(login, fresh)
+        // Switching settings tabs or enabling another account can remount the panel.
+        if (!this.isAccountBackedOff(login) && !this.isRestPaused(login) &&
+          !this.quotaReads.isFresh(login, 30_000) && !this.quotaReads.failedWithin(login, 30_000)) {
+          await this.quotaReads.read(login, async () => {
+            const fresh = await this.withToken(login, fetchGraphQLQuota)
+            if (fresh) this.apiQuotaByLogin.set(login, fresh)
+          }).catch(() => { /* Keep the previous quota until its reset time. */ })
+        }
         const known = this.apiQuotaByLogin.get(login) ?? null
         const nowMs = Date.now()
         const quota = known && known.resetAt > nowMs ? known : null

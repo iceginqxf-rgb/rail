@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOST_REGISTRY, listRegisteredHosts } from '@rail/core/host-types'
+import { settingsHandlers } from '../src/main/settings-ipc'
+import { channels } from '../src/shared/settings-api'
 import { HostPluginManager } from '../src/main/host-plugins'
-import { buildGrokBotConnectorConfig, buildGrokBotSetupPrompt } from '../src/shared/host-plugins'
+import { buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, canSyncHostPlugin } from '../src/shared/host-plugins'
 
 const name = 'harness-workstream'
 const version = '0.1.0'
@@ -86,6 +88,11 @@ afterEach(() => {
 })
 
 describe('registry-driven probes', () => {
+  it('only offers a write action for hosts with a managed installation', () => {
+    const writable = listRegisteredHosts().filter(host => canSyncHostPlugin(host.id))
+    expect(writable.map(host => host.id)).toEqual(['antigravity', 'claude-code', 'codex'])
+  })
+
   it('reports all missing installations in registry order without creating the home', async () => {
     expect(await manager.list()).toEqual(listRegisteredHosts().map(({ id, displayName, brand }) =>
       expect.objectContaining({ id, displayName, brand, installState: 'not_installed',
@@ -191,7 +198,8 @@ describe('Claude Code', () => {
     rmSync(record)
     expect((await manager.probe('claude-code')).installState).toBe('synced')
     write(record, '{"plugins":{}}')
-    expect((await manager.sync('claude-code')).installState).toBe('not_installed')
+    expect((await manager.probe('claude-code')).installState).toBe('not_installed')
+    expect((await manager.sync('claude-code')).detail).toBe('claude_unavailable')
     write(record, '{')
     expect((await manager.probe('claude-code')).installState).toBe('broken')
   })
@@ -252,6 +260,17 @@ describe('Codex', () => {
 })
 
 describe('Grok Bot', () => {
+  it('revalidates Grok artifacts at copy time even after a successful status list', async () => {
+    runtime(grok)
+    const handlers = settingsHandlers(() => manager, vi.fn())
+    const snapshot = await handlers[channels.list]()
+    expect(snapshot.find(row => row.id === 'grok-bot')?.setup).toBeDefined()
+    rmSync(join(grok, 'skills/workstream/SKILL.md'))
+    const fresh = await handlers[channels.grok]()
+    expect(fresh.detail).toBe('missing_files')
+    expect(fresh.setup).toBeUndefined()
+  })
+
   it('withholds setup when the explicit Node path is a searchable directory', async () => {
     runtime(grok)
     rmSync(node)
@@ -327,4 +346,98 @@ describe('Grok Bot', () => {
       const connectorJson = buildGrokBotConnectorConfig({ nodeBinaryPath: node, serverEntryPath: node })
       expect(() => buildGrokBotSetupPrompt({ connectorJson, skillPath: path })).toThrow()
     })
+})
+
+describe('Claude Code local marketplace sync', () => {
+  const key = `${name}@${name}`
+  let binary: string
+  let log: string
+  let known: string
+  beforeEach(() => {
+    binary = join(root, 'bin/claude')
+    log = join(home, 'actions')
+    known = join(dirname(record), 'known_marketplaces.json')
+    for (const file of [...claudeFiles, 'claude-code/hooks.json', 'claude-code/hook.mjs']) write(join(hosts, file))
+    write(join(hosts, '.claude-plugin/marketplace.json'), JSON.stringify({
+      name, plugins: [{ name, source: './' }]
+    }))
+    write(binary, `#!/usr/bin/env node
+const fs = require('node:fs')
+const root = process.env.CLAUDE_CONFIG_DIR + '/plugins'
+fs.mkdirSync(root, { recursive: true })
+const args = process.argv.slice(2)
+fs.appendFileSync(process.env.HOME + '/actions', JSON.stringify(args) + '\\n')
+if (args[1] === 'marketplace') {
+  fs.writeFileSync(root + '/known_marketplaces.json', JSON.stringify({
+    '${name}': { source: { source: 'directory', path: args[3] } }
+  }))
+} else {
+  const file = root + '/installed_plugins.json'
+  const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : { version: 2, plugins: {} }
+  data.plugins[args[2]] = [{ scope: args[4], installPath: process.cwd(), version: '${version}' }]
+  fs.writeFileSync(file, JSON.stringify(data))
+}
+`)
+    chmodSync(binary, 0o755)
+    manager = new HostPluginManager({ hostsDir: hosts, homeDir: home, claudeBinaryPath: binary })
+  })
+
+  it('installs from the bundled marketplace, verifies, and leaves other records intact', async () => {
+    const other = { other: [{ scope: 'project', version: old }] }
+    write(record, JSON.stringify({ version: 2, plugins: other }))
+    expect((await manager.probe('claude-code')).detail).toBe('missing')
+    expect(existsSync(log)).toBe(false)
+    expect(await manager.sync('claude-code')).toMatchObject({
+      installState: 'synced', installedVersion: version, targetPath: hosts
+    })
+    expect(JSON.parse(readFileSync(record, 'utf8')).plugins).toMatchObject(other)
+    await manager.sync('claude-code')
+    expect(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      ['plugin', 'marketplace', 'add', hosts], ['plugin', 'install', key, '--scope', 'user']
+    ])
+  })
+
+  it('updates a verified local user installation after an in-place upgrade', async () => {
+    write(known, JSON.stringify({ [name]: { source: { source: 'directory', path: hosts } } }))
+    write(record, JSON.stringify({ version: 2, plugins: {
+      [key]: [{ scope: 'user', version: old, installPath: hosts }]
+    } }))
+    expect((await manager.probe('claude-code')).installState).toBe('outdated')
+    expect((await manager.sync('claude-code')).installState).toBe('synced')
+    expect(JSON.parse(readFileSync(log, 'utf8'))).toEqual(['plugin', 'update', key, '--scope', 'user'])
+  })
+
+  it('does not run commands for conflicting marketplaces, malformed records or unsafe links', async () => {
+    write(known, JSON.stringify({ [name]: { source: { source: 'directory', path: root } } }))
+    expect((await manager.sync('claude-code')).detail).toBe('marketplace_conflict')
+    rmSync(known)
+    for (const content of ['{', '{"version":1,"plugins":{}}', '{"plugins":[]}']) {
+      write(record, content)
+      expect((await manager.sync('claude-code')).installState).toBe('broken')
+      expect(readFileSync(record, 'utf8')).toBe(content)
+    }
+    rmSync(record)
+    symlinkSync(node, record)
+    expect((await manager.sync('claude-code')).detail).toBe('invalid_installation')
+    expect(existsSync(log)).toBe(false)
+  })
+
+  it('protects an existing project installation even with a matching marketplace', async () => {
+    write(known, JSON.stringify({ [name]: { source: { source: 'directory', path: hosts } } }))
+    const prior = JSON.stringify({ version: 2, plugins: {
+      [key]: [{ scope: 'project', version: old, installPath: hosts }]
+    } })
+    write(record, prior)
+    expect((await manager.sync('claude-code')).detail).toBe('marketplace_conflict')
+    expect(readFileSync(record, 'utf8')).toBe(prior)
+    expect(existsSync(log)).toBe(false)
+  })
+
+  it.each([0, 1])('never reports success without a valid installation after exit %i', async code => {
+    write(binary, `#!/bin/sh\necho secret-fixture >&2\nexit ${code}\n`)
+    const result = await manager.sync('claude-code')
+    expect(result.detail).toBe('install_failed')
+    expect(JSON.stringify(result)).not.toContain('secret-fixture')
+    expect(existsSync(record)).toBe(false)
+  })
 })

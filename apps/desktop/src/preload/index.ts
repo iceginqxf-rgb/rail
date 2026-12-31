@@ -42,9 +42,12 @@ import type {
   WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../shared/types'
+import { settingsApi, type HostPluginsApi, type WorkerClisApi } from '../shared/settings-api'
 import type { IssueReadTrigger } from '../shared/sync-policy'
 
 export interface RailApi {
+  hostPlugins: HostPluginsApi
+  workerClis: WorkerClisApi
   workstream: WorkstreamApi
   getSnapshot: () => Promise<RailSnapshot>
   refreshCurrentView: () => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
@@ -154,6 +157,7 @@ export interface RailApi {
 }
 
 const api: RailApi = {
+  ...settingsApi((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   workstream: {
     callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),
     getProjectBrief: (root, boardId) => ipcRenderer.invoke('rail:workstream-brief', root, boardId),

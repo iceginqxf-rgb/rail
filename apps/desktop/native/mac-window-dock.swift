@@ -58,7 +58,7 @@ private func isRailApp(_ app: NSRunningApplication, excludePid: Int32?) -> Bool 
     return true
   }
   if let bid = app.bundleIdentifier {
-    if bid == "app.rail.desktop" || bid == "com.github.Electron" {
+    if bid == "app.rail.desktop" || bid == "app.rail.lite" || bid == "com.github.Electron" {
       return true
     }
   }

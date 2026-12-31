@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Magnet, Pin, RefreshCw, Search, ShieldAlert, X } from 'lucide-react'
-import { dockTargets } from '../../../shared/dock-targets'
+import { classifyDockTarget, sortDockApps } from '../../../shared/dock-targets'
 import type { RunningAppInfo } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -82,7 +82,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
     }
   }, [open, refreshRunningApps])
 
-  const filteredApps = useMemo(() => dockTargets(runningApps, query), [runningApps, query])
+  const filteredApps = useMemo(() => sortDockApps(runningApps, query), [runningApps, query])
 
   useEffect(() => {
     setActiveIdx(0)
@@ -128,7 +128,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
       e.preventDefault()
       const target = filteredApps[activeIdx]
       if (target) {
-        selectApp(target.app)
+        selectApp(target)
       }
     } else if (e.key === 'Escape') {
       e.preventDefault()
@@ -250,7 +250,8 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
                 {t('dock.noMatchingApps')}
               </div>
             ) : (
-              filteredApps.map(({ app: appItem, hostName }, idx) => {
+              filteredApps.map((appItem, idx) => {
+                const { hostName } = classifyDockTarget(appItem)
                 const selected = dockState?.enabled && dockState.targetBundleId === appItem.bundleId
                 const isHighlighted = idx === activeIdx
                 return (

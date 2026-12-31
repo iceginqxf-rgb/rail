@@ -5,7 +5,8 @@ import { inferStateTaskSource } from '../storage.js';
 import { TaskReferences } from './references.js';
 import { taskLabel } from '../task-label.js';
 import type {
-  AttentionItem, HandoffRecord, LedgerRecord, TaskRecord, TaskSource, ThreadPost, WorkerRunMeta, WorkstreamState,
+  AttentionItem, HandoffRecord, LedgerRecord, PendingQuestionSet, TaskRecord, TaskSource, ThreadPost, WorkerRunMeta,
+  WorkstreamState,
 } from '../types.js';
 
 export const SEARCH_KINDS = ['task', 'plan', 'artifact', 'handoff', 'ledger'] as const;
@@ -178,12 +179,23 @@ export function documents({ root, source, state }: Project) {
     b.neighbors.add(a);
   }
 
+  // Inbox links still establish ownership after dismissal or resolution.
+  // Only attach IDs, never notes, questions or answers.
+  const thread = (id: string) => group('thread:' + id);
+  type ThreadLink = Pick<PendingQuestionSet, 'taskId' | 'threadId'>;
+  function linkThread({ threadId, taskId }: ThreadLink) {
+    if (threadId && taskId) thread(threadId).ids.add(taskId);
+  }
   for (const name of ['attention-requests.json', 'attention.json']) {
     for (const item of record<AttentionItem[]>(path.join(root, name)) ?? []) {
       if (!item.taskId) continue;
-      associate(item.target, item.taskId);
+      linkThread(item);
+      if (item.target) associate(item.target, item.taskId);
       if (item.resolvedPath) associate(item.resolvedPath, item.taskId);
     }
+  }
+  for (const item of record<ThreadLink[]>(path.join(root, 'pending-questions.json')) ?? []) {
+    linkThread(item);
   }
 
   function artifact(file: string) {
@@ -223,7 +235,7 @@ export function documents({ root, source, state }: Project) {
       } catch {
         continue; // A concurrent append may leave an incomplete final line.
       }
-      const discussion = group('thread:' + (post.threadId || post.id));
+      const discussion = thread(post.threadId || post.id);
       for (const id of post.taskIds ?? []) discussion.ids.add(id);
       scan(discussion, post.text);
       for (const target of post.attachments ?? []) attach(discussion, target);

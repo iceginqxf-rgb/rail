@@ -225,6 +225,67 @@ it('同一产物连接的讨论继承归属，附件顺序和发帖顺序不改�
   }
 });
 
+for (const file of ['attention-requests.json', 'attention.json', 'pending-questions.json']) {
+  it(file + ' 仅通过收件箱关联的主帖和回复随任务源切换，审批正文不入索引', async t => {
+    const f = fixture(t);
+    const { store, workspaceRoot, cache } = f;
+    const local = store.createTask({ title: 'local' });
+    const board = store.createTask({ taskSource: 'github_project', title: 'board' });
+    const threads = [local, board].map((task, i) => {
+      const marker = i ? 'cloud' : 'offline';
+      const { threadId } = store.postThreadUpdate({ text: marker + 'post' });
+      store.postThreadUpdate({ threadId, text: marker + 'reply' });
+      return { taskId: task.id, threadId, markers: [marker + 'post', marker + 'reply'] };
+    });
+    // A previously public discussion must disappear even when its text hasn't changed.
+    await searchWorkstream({ workspaceRoot, query: 'cloudpost' });
+    assert.match(fs.readFileSync(cache, 'utf8'), /cloudpost/);
+    for (const { taskId, threadId } of threads) {
+      if (file === 'pending-questions.json') {
+        store.queueQuestions({ taskId, threadId, questions: [{
+          header: 'approvalheader', question: 'approvalbody', context: 'approvalcontext', options: ['approvaloption'],
+        }] });
+      } else {
+        store.addAttentionItem({ taskId, threadId, note: 'approvalbody', target: 'shared/' + threadId + '.md' });
+      }
+    }
+    if (file === 'attention.json') fs.renameSync(store.attentionPath, path.join(store.workstreamDir, file));
+
+    for (const taskSource of ['native', 'github_project', 'native'] as const) {
+      store.saveState({ taskSource });
+      const [visible, hidden] = taskSource === 'native' ? threads : [...threads].reverse();
+      await assertInvisible(f, ...hidden.markers, 'approvalbody', 'approvalcontext', 'approvalheader', 'approvaloption');
+      for (const query of visible.markers) {
+        const hits = await searchWorkstream({ workspaceRoot, query });
+        assert.deepEqual(hits.map(h => [h.taskSource, h.taskId]), [[taskSource, visible.taskId]]);
+      }
+    }
+  });
+}
+
+it('收件箱跨来源关联排除整个讨论，已处理的记录仍保留归属', async t => {
+  const f = fixture(t);
+  const { store, workspaceRoot } = f;
+  const local = store.createTask({ title: 'local' });
+  const board = store.createTask({ taskSource: 'github_project', title: 'board' });
+  const { threadId } = store.postThreadUpdate({ text: 'mixedroot' });
+  store.postThreadUpdate({ threadId, text: 'mixedreply' });
+  const attention = store.addAttentionItem({ threadId, taskId: local.id, note: 'reviewnote', target: 'report.md' });
+  store.dismissAttentionItem(attention.id);
+  const question = store.queueQuestions({ threadId, taskId: board.id, questions: [{
+    header: 'reviewheader', question: 'reviewdecision', context: 'reviewcontext', options: ['reviewanswer'],
+  }] });
+  store.answerQuestionSet(question.id, [{ header: 'reviewheader', question: 'reviewdecision', answer: 'reviewanswer' }]);
+  const publicPost = store.postThreadUpdate({ text: 'publicpost' });
+  store.addAttentionItem({ threadId: publicPost.threadId, note: 'reviewnote', target: 'other.md' });
+  for (const taskSource of ['native', 'github_project'] as const) {
+    store.saveState({ taskSource });
+    await assertInvisible(f, 'mixedroot', 'mixedreply', 'reviewnote', 'reviewdecision', 'reviewanswer');
+    const hits = await searchWorkstream({ workspaceRoot, query: 'publicpost' });
+    assert.deepEqual(hits.map(hit => hit.taskSource), ['shared']);
+  }
+});
+
 it('限量读取文本，不跟随共享文件、目录或缓存链接', async t => {
   const { store, workspaceRoot, home, cache } = fixture(t);
   const outside = path.join(home, 'outside');

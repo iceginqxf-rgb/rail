@@ -1,0 +1,302 @@
+import { constants } from 'node:fs'
+import {
+  access, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink
+} from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import {
+  HOST_REGISTRY, isRegisteredHost, listRegisteredHosts, type OrchestratorHost
+} from '@rail/core/host-types'
+import {
+  buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, type HostPluginStatus
+} from '../shared/host-plugins'
+
+const plugin = 'harness-workstream'
+const skill = 'skills/workstream/SKILL.md'
+const server = 'mcp/server.mjs'
+const runtimeFiles = [
+  server, skill, 'runtime/dist/server/index.js', 'runtime/dist/ui/index.html',
+  'runtime/scripts/watch-worker.mjs', 'runtime/node_modules/@modelcontextprotocol/sdk/package.json',
+  'runtime/node_modules/@modelcontextprotocol/ext-apps/package.json',
+  'runtime/node_modules/zod/package.json', 'runtime/node_modules/smol-toml/package.json'
+]
+const codexFiles = [...runtimeFiles, 'mcp.json', 'hooks/hooks.json', 'hooks/adapter.mjs',
+  'runtime/hooks/pre-tool-use.mjs', 'runtime/hooks/stop-check.mjs', 'runtime/hooks/track-workspace.mjs']
+
+export interface HostPluginOptions {
+  hostsDir?: string
+  homeDir?: string
+  nodeBinaryPath?: string
+}
+
+type Reason = HostPluginStatus['detail']
+type Check = (status: HostPluginStatus, sync: boolean, version: string) => Promise<Reason>
+
+async function entry(path: string) {
+  try {
+    return await lstat(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function hasFiles(root: string, files: string[]) {
+  for (const file of files) {
+    const info = await entry(join(root, file))
+    if (!info?.isFile() || !info.size) return false
+  }
+  return true
+}
+
+async function manifestVersion(path: string): Promise<string | null> {
+  if (!(await entry(path))?.isFile()) return null
+  const { name, version } = JSON.parse(await readFile(path, 'utf8')) ?? {}
+  // Version also becomes a cache directory name.
+  return name === plugin && typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)
+    ? version : null
+}
+
+// Never traverse a link, including a dangling link or a loop.
+async function countLinks(root: string): Promise<number> {
+  const info = await entry(root)
+  if (info?.isSymbolicLink()) return 1
+  if (!info?.isDirectory()) return 0
+  let count = 0
+  for (const child of await readdir(root, { withFileTypes: true })) {
+    if (child.isSymbolicLink()) count++
+    else if (child.isDirectory()) count += await countLinks(join(root, child.name))
+    else if (!child.isFile()) throw new Error('Unsupported plugin entry')
+  }
+  return count
+}
+
+// Check each host-owned ancestor before creating anything below it.
+async function safeParent(home: string, ...parts: string[]) {
+  let path = home
+  for (const part of parts) {
+    path = join(path, part)
+    const info = await entry(path)
+    if (info && !info.isDirectory()) return false
+  }
+  return true
+}
+
+async function cachedVersion(root: string, version: string) {
+  if (!await entry(root) || await entry(join(root, version))) return version
+  const versions = (await readdir(root)).filter(name => /^\d+\.\d+\.\d+/.test(name))
+  return versions.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0] ?? version
+}
+
+async function checkCodexPackage(root: string, version: string): Promise<Reason> {
+  if (!await hasFiles(root, codexFiles)) return 'missing_files'
+  const runtime = await manifestVersion(join(root, 'runtime/package.json'))
+  if (!runtime) return 'invalid_manifest'
+  return runtime === version ? 'ready' : 'version_mismatch'
+}
+
+// Stage beside the target so promotion and rollback use same-volume renames.
+async function refreshCache(source: string, target: string, version: string): Promise<Reason> {
+  const parent = dirname(target)
+  await mkdir(parent, { recursive: true })
+  const temp = await mkdtemp(join(parent, '.refresh-'))
+  const staged = join(temp, 'new')
+  const backup = join(temp, 'old')
+  try {
+    await cp(source, staged, { recursive: true, verbatimSymlinks: true })
+    if (await countLinks(staged)) return 'unsafe_link'
+    if (await manifestVersion(join(staged, 'plugin.json')) !== version) return 'invalid_manifest'
+    const check = await checkCodexPackage(staged, version)
+    if (check !== 'ready') return check
+    const previous = await entry(target)
+    if (previous) {
+      if (!previous.isDirectory() || await countLinks(target)) return 'unsafe_link'
+      if (!await manifestVersion(join(target, 'plugin.json'))) return 'invalid_manifest'
+      await rename(target, backup)
+    }
+    try {
+      await rename(staged, target)
+    } catch (error) {
+      if (previous) await rename(backup, target)
+      throw error
+    }
+    if (previous) await rm(backup, { recursive: true })
+    return 'ready'
+  } finally {
+    // Leave the backup intact if rollback itself failed.
+    if (!await entry(backup)) await rm(temp, { recursive: true, force: true })
+  }
+}
+
+async function findNode() {
+  if (!process.versions.electron) return process.execPath
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (!isAbsolute(dir)) continue
+    const binary = join(dir, 'node')
+    try {
+      await access(binary, constants.X_OK)
+      return binary
+    } catch { /* Continue searching the desktop PATH. */ }
+  }
+}
+
+export class HostPluginManager {
+  private readonly home: string
+  private readonly hosts: string
+
+  constructor(private readonly options: HostPluginOptions = {}) {
+    this.home = resolve(options.homeDir ?? homedir())
+    this.hosts = resolve(options.hostsDir ?? join(__dirname, '../../../../packages/hosts'))
+  }
+
+  list(): Promise<HostPluginStatus[]> {
+    return Promise.all(listRegisteredHosts().map(({ id }) => this.probe(id)))
+  }
+
+  probe(id: OrchestratorHost): Promise<HostPluginStatus> {
+    return this.run(id, false)
+  }
+
+  sync(id: OrchestratorHost): Promise<HostPluginStatus> {
+    return this.run(id, true)
+  }
+
+  private async run(id: OrchestratorHost, sync: boolean): Promise<HostPluginStatus> {
+    if (!isRegisteredHost(id)) throw new Error('Unknown host')
+    const { displayName, brand, installEntry } = HOST_REGISTRY[id]
+    const manifest = join(this.hosts, installEntry)
+    const status: HostPluginStatus = {
+      id, displayName, brand, sourceVersion: null, installedVersion: null,
+      targetPath: dirname(manifest), symlinkCount: 0, installState: 'broken', detail: 'invalid_manifest'
+    }
+    try {
+      status.sourceVersion = await manifestVersion(manifest)
+      if (!status.sourceVersion) return status
+      status.detail = await this.checks[id](status, sync, status.sourceVersion)
+      if (status.detail === 'ready') status.installState = 'synced'
+      if (status.detail === 'missing') status.installState = 'not_installed'
+      if (status.detail === 'version_mismatch') status.installState = 'outdated'
+    } catch (error) {
+      status.detail = error instanceof SyntaxError ? 'invalid_manifest' : 'io_error'
+    }
+    return status
+  }
+
+  private readonly checks: Record<OrchestratorHost, Check> = {
+    antigravity: async (status, sync) => {
+      const parts = ['.gemini', 'config', 'plugins']
+      const target = join(this.home, ...parts, plugin)
+      status.targetPath = target
+      if (!await safeParent(this.home, ...parts)) return 'unsafe_link'
+      const current = await entry(target)
+      if (current && !current.isSymbolicLink()) return 'wrong_target'
+      status.symlinkCount = current ? 1 : 0
+      if (!current && !sync) return 'missing'
+      if (!await hasFiles(this.hosts, ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'])) {
+        return 'missing_files'
+      }
+      const source = await realpath(this.hosts)
+      if (sync && (!current || await realpath(target).catch(() => null) !== source)) {
+        await mkdir(dirname(target), { recursive: true })
+        if (!current) await symlink(source, target, 'dir')
+        else {
+          const temp = await mkdtemp(join(dirname(target), '.link-'))
+          try {
+            await symlink(source, join(temp, plugin), 'dir')
+            await rename(join(temp, plugin), target)
+          } finally {
+            await rm(temp, { recursive: true, force: true })
+          }
+        }
+        status.symlinkCount = 1
+      }
+      const actual = await realpath(target).catch(() => null)
+      if (!actual) return 'wrong_target'
+      status.installedVersion = await manifestVersion(join(actual, HOST_REGISTRY.antigravity.installEntry))
+      if (!status.installedVersion) return 'invalid_manifest'
+      if (status.installedVersion !== status.sourceVersion) return 'version_mismatch'
+      return actual === source ? 'ready' : 'wrong_target'
+    },
+
+    'claude-code': async (status, _sync, sourceVersion) => {
+      const root = join(this.home, '.claude/plugins')
+      const record = join(root, 'installed_plugins.json')
+      const cache = join(root, 'cache', plugin, plugin)
+      status.targetPath = cache
+      if (!await safeParent(this.home, '.claude', 'plugins')) return 'unsafe_link'
+      let recorded: string | undefined
+      const index = await entry(record)
+      if (index) {
+        if (!index.isFile()) return 'invalid_installation'
+        const plugins = JSON.parse(await readFile(record, 'utf8'))?.plugins
+        if (!plugins || typeof plugins !== 'object' || Array.isArray(plugins)) return 'invalid_installation'
+        const records = plugins[`${plugin}@${plugin}`]
+        if (records === undefined || (Array.isArray(records) && !records.length)) return 'missing'
+        if (!Array.isArray(records)) return 'invalid_installation'
+        const item = records.find(item => item?.scope === 'user') ?? records[0]
+        if (typeof item?.installPath !== 'string' || !isAbsolute(item.installPath)) return 'invalid_installation'
+        status.targetPath = item.installPath
+        recorded = item.version
+      } else {
+        if (!await safeParent(root, 'cache', plugin, plugin)) return 'unsafe_link'
+        const version = await cachedVersion(cache, sourceVersion)
+        status.targetPath = join(cache, version)
+        if (!await entry(status.targetPath)) return 'missing'
+        recorded = version
+      }
+      status.installedVersion = await manifestVersion(join(status.targetPath, HOST_REGISTRY['claude-code'].installEntry))
+      if (!status.installedVersion) return 'invalid_manifest'
+      if (recorded && recorded !== status.installedVersion) return 'invalid_installation'
+      return status.installedVersion === status.sourceVersion ? 'ready' : 'version_mismatch'
+    },
+
+    codex: async (status, sync, version) => {
+      const source = status.targetPath
+      const parts = ['.codex', 'plugins', 'cache', 'workstream-local', plugin]
+      const cache = join(this.home, ...parts)
+      status.targetPath = join(cache, version)
+      if (!await safeParent(this.home, ...parts)) return 'unsafe_link'
+      const selected = sync ? version : await cachedVersion(cache, version)
+      const target = join(cache, selected)
+      status.targetPath = target
+      status.symlinkCount = await countLinks(target)
+      if (status.symlinkCount) return 'unsafe_link'
+      if (sync) {
+        status.symlinkCount = await countLinks(source)
+        if (status.symlinkCount) return 'unsafe_link'
+        const result = await refreshCache(source, target, version)
+        if (result !== 'ready') return result
+      }
+      if (!await entry(target)) return 'missing'
+      status.installedVersion = await manifestVersion(join(target, 'plugin.json'))
+      if (!status.installedVersion) return 'invalid_manifest'
+      const result = await checkCodexPackage(target, status.installedVersion)
+      if (result !== 'ready') return result
+      return selected === version && status.installedVersion === version ? 'ready' : 'version_mismatch'
+    },
+
+    'grok-bot': async status => {
+      const root = status.targetPath
+      const runtime = join(root, 'runtime')
+      status.targetPath = runtime
+      if (!await entry(runtime)) return 'missing'
+      status.symlinkCount = await countLinks(root)
+      if (status.symlinkCount) return 'unsafe_link'
+      status.installedVersion = await manifestVersion(join(runtime, 'package.json'))
+      if (!status.installedVersion) return 'invalid_manifest'
+      if (!await hasFiles(root, runtimeFiles)) return 'missing_files'
+      if (status.installedVersion !== status.sourceVersion) return 'version_mismatch'
+      const nodeBinaryPath = this.options.nodeBinaryPath ?? await findNode()
+      if (!nodeBinaryPath || !isAbsolute(nodeBinaryPath)) return 'node_unavailable'
+      try {
+        await access(nodeBinaryPath, constants.X_OK)
+      } catch {
+        return 'node_unavailable'
+      }
+      const connectorJson = buildGrokBotConnectorConfig({ nodeBinaryPath, serverEntryPath: join(root, server) })
+      const skillPath = join(root, skill)
+      status.setup = { connectorJson, skillPath, setupPrompt: buildGrokBotSetupPrompt({ connectorJson, skillPath }) }
+      return 'ready'
+    }
+  }
+}

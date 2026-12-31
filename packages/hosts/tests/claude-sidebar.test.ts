@@ -1785,6 +1785,36 @@ describe('Claude Code sidebar: workers', () => {
     assert.ok(!('serviceTier' in host.of('app_send_worker_message').at(-1)!));
   });
 
+  it('会话读取失败时采用发送回执的默认档位，并保留发送期间的新选择', async () => {
+    const { host, sb, show } = await start();
+    const worker = host.snapshot.workers[0]!;
+    worker.serviceTier = 'fast';
+    sb.openSession(worker);
+    await settle();
+    const session = sb.sessions.get('w1')!;
+    const tier = () => show('terminal').get('tier:w1').props;
+    host.answers.app_get_worker_transcript = () => ({ isError: true });
+    host.answers.app_send_worker_message = ({ serviceTier }) => {
+      const confirmed = { ...worker };
+      if (serviceTier === null) delete confirmed.serviceTier;
+      else confirmed.serviceTier = serviceTier;
+      return { structuredContent: { worker: confirmed } };
+    };
+    tier().onSelect('inherit');
+    await sb.sendToWorker('w1', '重置');
+    assert.equal(host.of('app_send_worker_message').at(-1)?.serviceTier, null);
+    assert.equal(session.error, null);
+    assert.equal(session.tierDraft, undefined);
+    assert.equal(tier().value, 'inherit');
+
+    tier().onSelect('flex');
+    const pending = sb.sendToWorker('w1', '切换');
+    tier().onSelect('ultrafast');
+    await pending;
+    assert.equal(session.worker?.serviceTier, 'flex');
+    assert.equal(tier().value, 'ultrafast');
+  });
+
   it('messages a worker, and puts the draft back when that fails', async () => {
     const { host, sb, show } = await start();
     sb.openSession(host.snapshot.workers[0]!);

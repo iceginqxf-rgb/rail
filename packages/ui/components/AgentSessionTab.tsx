@@ -45,7 +45,7 @@ interface AgentSessionTabProps {
     model?: string,
     reasoningEffort?: ReasoningEffort,
     serviceTier?: CodexServiceTier | null
-  ) => Promise<void>;
+  ) => Promise<WorkerRunMeta | undefined>;
   onInterrupt: (workerId: string) => void;
   onNotifyOrchestrator: (worker: WorkerRunMeta) => void;
   onOpenFile: (absPath: string) => void;
@@ -733,6 +733,11 @@ function useSessionLayout(workerId: string, ready: boolean, hasRounds: boolean, 
   return { scrollRef, wrapRef, inputRef, pinned };
 }
 
+// Snapshot and transcript reads can arrive out of order. Worker timestamps are UTC ISO strings.
+function latestWorker(current: WorkerRunMeta | null, next: WorkerRunMeta) {
+  return current && (current.updatedAt ?? '') > (next.updatedAt ?? '') ? current : next;
+}
+
 export function AgentSessionTab({
   workerId,
   snapshot,
@@ -748,15 +753,15 @@ export function AgentSessionTab({
 }: AgentSessionTabProps) {
   const { t } = useI18n();
   const taskLabel = taskLabels(snapshot.tasks, snapshot.state.githubProject);
-  const initialWorker = snapshot.workers.find((w) => w.workerId === workerId) || null;
-  const [worker, setWorker] = useState<WorkerRunMeta | null>(initialWorker);
+  const snapshotWorker = snapshot.workers.find((w) => w.workerId === workerId) ?? null;
+  const [worker, setWorker] = useState(snapshotWorker);
   const [handoff, setHandoff] = useState<HandoffRecord | null>(snapshot.handoffs[workerId] || null);
   const [transcript, setTranscript] = useState<WorkerTranscript | null>(null);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [model, setModel] = useState(initialWorker?.model || '');
-  const [effort, setEffort] = useState<ReasoningEffort>(initialWorker?.reasoningEffort || 'high');
+  const [model, setModel] = useState(snapshotWorker?.model || '');
+  const [effort, setEffort] = useState<ReasoningEffort>(snapshotWorker?.reasoningEffort || 'high');
   // Until edited, follow the live worker. A null draft explicitly clears its override.
   const [tierDraft, setTierDraft] = useState<CodexServiceTier | null>();
   const [sendError, setSendError] = useState<string | null>(null);
@@ -765,10 +770,15 @@ export function AgentSessionTab({
     workerId, !loading && !!worker, !!transcript?.rounds.length, missingCli, draft
   );
 
+  // A completed tab has no transcript timer. The project snapshot can wake it on external resume.
+  useEffect(() => {
+    if (snapshotWorker) setWorker(current => latestWorker(current, snapshotWorker));
+  }, [snapshotWorker]);
+
   const refresh = useCallback(async () => {
     const res = await loadTranscript(workerId);
     if (res) {
-      setWorker(res.worker);
+      setWorker(current => latestWorker(current, res.worker));
       setHandoff(res.handoff);
       setTranscript(res.transcript);
       if (!model && res.worker.model) setModel(res.worker.model);
@@ -778,7 +788,7 @@ export function AgentSessionTab({
 
   useEffect(() => {
     void refresh();
-  }, [workerId]);
+  }, [workerId, snapshotWorker?.status]);
 
   useEffect(() => {
     if (worker?.status !== 'running') return;
@@ -818,9 +828,10 @@ export function AgentSessionTab({
     setSendError(null);
     setDraft('');
     try {
-      await onSendMessage(worker.workerId, text, model || undefined, effort, tierDraft);
-      await refresh();
+      const confirmed = await onSendMessage(worker.workerId, text, model || undefined, effort, tierDraft);
+      if (confirmed) setWorker(confirmed);
       setTierDraft(current => current === tierDraft ? undefined : current);
+      await refresh();
       pinned.current = true;
       if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     } catch (err) {

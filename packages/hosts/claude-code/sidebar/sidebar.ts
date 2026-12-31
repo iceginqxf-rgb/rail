@@ -592,9 +592,11 @@ export class Sidebar {
         ...(serviceTier !== undefined && { serviceTier }),
       });
       if (res.isError) throw new Error(resultText(res));
+      const confirmed = resultData<{ worker: WorkerRunMeta }>(res)?.worker;
+      if (confirmed) session.worker = confirmed;
+      if (session.tierDraft === serviceTier) delete session.tierDraft;
       await this.refresh();
       await this.loadSession(workerId);
-      if (session.tierDraft === serviceTier) delete session.tierDraft;
       this.host.scrollToEnd();
     } catch (err) {
       const raw = errorText(err);

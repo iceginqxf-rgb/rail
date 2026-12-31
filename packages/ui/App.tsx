@@ -500,7 +500,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
           name: 'app_get_worker_transcript',
           arguments: { workerId, ...wsArg() },
         });
-        if (res.structuredContent && typeof res.structuredContent === 'object') {
+        if (!res.isError && res.structuredContent?.worker && res.structuredContent.transcript) {
           return res.structuredContent as unknown as {
             worker: WorkerRunMeta;
             handoff: HandoffRecord | null;
@@ -530,7 +530,8 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
     if (res.isError) {
       throw new Error(res.text);
     }
-    await refreshSnapshot();
+    void refreshSnapshot();
+    return res.structuredContent?.worker as WorkerRunMeta | undefined;
   };
 
   const loadPrs = useCallback(

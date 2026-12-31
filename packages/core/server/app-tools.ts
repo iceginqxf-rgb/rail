@@ -510,17 +510,19 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
       inputSchema: toolObject({
         prNumber: IntegerSchema.positive(),
         expectedRepo: NonEmptyStringSchema,
+        expectedHeadOid: NonEmptyStringSchema,
         method: z.enum(['squash', 'merge', 'rebase']).optional(),
         deleteBranch: z.boolean().optional(),
         workspaceRoot: z.string().optional(),
       }),
       _meta: APP_ONLY_META,
     },
-    async ({ prNumber, expectedRepo, method, deleteBranch, workspaceRoot }) => {
+    async ({ prNumber, expectedRepo, expectedHeadOid, method, deleteBranch, workspaceRoot }) => {
       const runtime = await resolveRuntime(workspaceRoot);
       const result = await runtime.github.mergePullRequest({
         prNumber,
         expectedRepo,
+        expectedHeadOid,
         method: method ?? 'squash',
         deleteBranch: deleteBranch ?? true,
       });

@@ -74,7 +74,8 @@ async function sendOrThrow(bridge: UiHostBridge, text: string) {
   if (!await bridge.sendToOrchestrator(text)) throw new Error('Message refused');
 }
 
-export function App({ bridge: providedBridge, embeddedTab, onNavigate }: {
+export function App({ bridge: providedBridge, embeddedTab, onNavigate, confirmReviewedHead }: {
+  confirmReviewedHead?: (number: number, oid: string) => boolean;
   bridge?: UiHostBridge;
   embeddedTab?: BuiltinTabKey;
   onNavigate?: (tab: 'tasks') => void;
@@ -565,10 +566,10 @@ export function App({ bridge: providedBridge, embeddedTab, onNavigate }: {
   );
 
   const handleMergePr = useCallback(
-    async (prNumber: number, method: MergeMethodUi, deleteBranch: boolean, expectedRepo: string) => {
+    async (prNumber: number, method: MergeMethodUi, deleteBranch: boolean, expectedRepo: string, expectedHeadOid: string) => {
       const res = await bridge.callTool({
         name: 'app_merge_pr',
-        arguments: { prNumber, method, deleteBranch, expectedRepo, ...wsArg() },
+        arguments: { prNumber, method, deleteBranch, expectedRepo, expectedHeadOid, ...wsArg() },
       });
       if (res.isError || res.structuredContent?.merged !== true) {
         throw new Error(res.text || 'Merge not confirmed');
@@ -1298,6 +1299,7 @@ export function App({ bridge: providedBridge, embeddedTab, onNavigate }: {
             loadPrs={loadPrs}
             onOpenExternal={handleOpenExternal}
             onMergePr={handleMergePr}
+            confirmReviewedHead={confirmReviewedHead}
           />
         ) : activeTab.id === 'files' ? (
           <FilesTab snapshot={snapshot} onOpenFile={handleOpenFile} />

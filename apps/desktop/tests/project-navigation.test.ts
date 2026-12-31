@@ -27,15 +27,21 @@ describe('project navigation', () => {
     expect([...visible, ...overflow].sort()).toEqual([...views].sort())
   })
 
-  it('matches only registered default repository paths, including a deduplicated local registration', () => {
+  it('requires the same board even for two projects sharing a default checkout', () => {
+    const board = { id: 'PVT_A', number: 8, defaultRepoNameWithOwner: 'Org/Example' }
+    const paths = { 'org/example': 'work' }
     const local: WorkstreamProject = {
-      name: 'example', workspaceRoot: 'work', source: 'local', addedAt: '', lastOpenedAt: ''
+      name: 'example', workspaceRoot: 'work', source: 'local', addedAt: '', lastOpenedAt: '',
+      board: { id: 'PVT_A', number: 8, repo: 'org/example', path: 'work' }
     }
-    const binding: WorkstreamProject = { name: 'org/example', workspaceRoot: 'source', source: 'github' }
-    const board = { defaultRepoNameWithOwner: 'Org/Example' }
+    expect(workspaceForBoard(board, paths, [local])).toBe(local)
+    expect(workspaceForBoard({ ...board, id: 'PVT_B', number: 9 }, paths, [local])).toBeUndefined()
+    expect(workspaceForBoard({ ...board, id: 'PVT_B' }, paths, [local])).toBeUndefined()
+    expect(workspaceForBoard({ ...board, number: 9 }, paths, [local])).toBeUndefined()
     expect(workspaceForBoard(board, {}, [local])).toBeUndefined()
-    expect(workspaceForBoard(board, { 'org/example': 'work' }, [local])).toBe(local)
-    expect(workspaceForBoard(board, {}, [binding])).toBe(binding)
-    expect(workspaceForBoard({ defaultRepoNameWithOwner: null }, {}, [binding])).toBeUndefined()
+    expect(workspaceForBoard(board, { 'org/example': 'other' }, [local])).toBeUndefined()
+    expect(workspaceForBoard(board, paths, [{ ...local, board: undefined }])).toBeUndefined()
+    expect(workspaceForBoard(board, paths, [{ ...local, board: { ...local.board!, repo: 'other/example' } }])).toBeUndefined()
+    expect(workspaceForBoard({ ...board, defaultRepoNameWithOwner: null }, paths, [local])).toBeUndefined()
   })
 })

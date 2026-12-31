@@ -81,7 +81,7 @@ export function ConnectRepository({ project }: { project: RailProject }) {
   )
 }
 
-function BriefView({ root, activity }: { root: string; activity: boolean }) {
+function BriefView({ root, boardId, activity }: { root: string; boardId?: string; activity: boolean }) {
   const { t, resolvedLanguage } = useI18n()
   const select = useRailStore(s => s.setActiveTab)
   const revision = useRailStore(s => s.localRevision)
@@ -93,7 +93,7 @@ function BriefView({ root, activity }: { root: string; activity: boolean }) {
     const load = async () => {
       const id = ++request
       try {
-        const value = await api.getProjectBrief(root)
+        const value = await api.getProjectBrief(root, boardId)
         if (id !== request) return
         setBrief(value)
         setFailed(Boolean(value.workspaceBlockedReason))
@@ -114,7 +114,7 @@ function BriefView({ root, activity }: { root: string; activity: boolean }) {
       unsubscribe()
       void api.watchProject(null)
     }
-  }, [root, revision])
+  }, [root, boardId, revision])
 
   if (failed || !brief) return <p className="m-auto">{t(failed ? 'workspace.error' : 'workspace.loading')}</p>
   if (!brief.state.initialized) return (
@@ -171,16 +171,20 @@ function BriefView({ root, activity }: { root: string; activity: boolean }) {
   )
 }
 
-export function WorkstreamViews({ root, view }: { root: string; view: ProjectView }) {
+export function WorkstreamViews({ root, boardId, view }: { root: string; boardId?: string; view: ProjectView }) {
+  const { t } = useI18n()
   const theme = useRailStore(s => s.snapshot?.settings.resolvedTheme)
   const select = useRailStore(s => s.setActiveTab)
   const revision = useRailStore(s => s.localRevision)
-  const bridge = useMemo(() => new ElectronIpcBridge(root), [root])
-  if (view === 'overview' || view === 'activity') return <BriefView root={root} activity={view === 'activity'} />
+  const bridge = useMemo(() => new ElectronIpcBridge(root, boardId), [root, boardId])
+  if (view === 'overview' || view === 'activity') return <BriefView root={root} boardId={boardId} activity={view === 'activity'} />
   return (
     <div className="rail-workstream min-h-0 h-full" data-theme={theme}>
       <style>{scopedStyles}</style>
-      <WorkstreamApp key={revision} bridge={bridge} embeddedTab={view} onNavigate={select} />
+      <WorkstreamApp
+        key={revision} bridge={bridge} embeddedTab={view} onNavigate={select}
+        confirmReviewedHead={(number, oid) => window.confirm(t('drawer.confirmReviewedHead', { number, oid }))}
+      />
     </div>
   )
 }

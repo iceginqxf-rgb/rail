@@ -1616,9 +1616,14 @@ export class GitHubProjectSync {
   async mergePullRequest(input: {
     prNumber: number;
     expectedRepo: string;
+    expectedHeadOid?: string;
     method?: MergeMethod;
     deleteBranch?: boolean;
   }) {
+    const expectedHeadOid = input.expectedHeadOid?.toLowerCase();
+    if (expectedHeadOid !== undefined && !/^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedHeadOid)) {
+      throw new Error('Invalid reviewed commit.');
+    }
     const method: MergeMethod = input.method ?? 'squash';
     const target = await this.prRepo();
     if (!target) throw new Error('Could not infer GitHub owner/repo from git remote origin or project binding.');
@@ -1635,13 +1640,14 @@ export class GitHubProjectSync {
       '-R',
       fullRepo,
       '--' + method,
+      ...(expectedHeadOid ? ['--match-head-commit', expectedHeadOid] : []),
     ];
     // Avoid gh --delete-branch: it can act on a local checkout before confirmation.
     try {
       await this.runGh(args, owner);
     } catch (err) {
       if (!shouldFallbackToRestMerge(err)) throw err;
-      await this.mergePullRequestViaRest(fullRepo, input.prNumber, method, owner);
+      await this.mergePullRequestViaRest(fullRepo, input.prNumber, method, owner, expectedHeadOid);
     }
 
     this.invalidatePrCache();
@@ -1663,6 +1669,9 @@ export class GitHubProjectSync {
         owner
       ));
       if (view?.state !== 'MERGED') return unconfirmed(`Merge not confirmed (state: ${view?.state || 'unknown'}).`);
+      if (expectedHeadOid && view.headRefOid?.toLowerCase() !== expectedHeadOid) {
+        return unconfirmed('PR head changed. Refresh and review the new commit.');
+      }
       if (view.url && view.url.toLowerCase() !== prUrl.toLowerCase()) return unconfirmed('Unexpected PR URL.');
     } catch {
       return unconfirmed('Could not verify the PR merge state. Refresh and check GitHub.');
@@ -1744,7 +1753,8 @@ export class GitHubProjectSync {
     fullRepo: string,
     prNumber: number,
     method: MergeMethod,
-    owner: string
+    owner: string,
+    expectedHeadOid?: string
   ): Promise<void> {
     const pullPath = `repos/${fullRepo}/pulls/${prNumber}`;
 
@@ -1752,7 +1762,9 @@ export class GitHubProjectSync {
     // The failed `gh pr merge` may have merged server-side before the response was lost.
     if (alreadyMerged !== 'true') {
       try {
-        await this.runGh(['api', '-X', 'PUT', `${pullPath}/merge`, '-f', `merge_method=${method}`], owner);
+        const args = ['api', '-X', 'PUT', `${pullPath}/merge`, '-f', `merge_method=${method}`];
+        if (expectedHeadOid) args.push('-f', `sha=${expectedHeadOid}`);
+        await this.runGh(args, owner);
       } catch (err) {
         // Same for a retried PUT, which then answers 405 for the merged PR.
         const state = await this.runGh(['api', pullPath, '--jq', '.merged'], owner).catch(() => '');
@@ -1787,7 +1799,7 @@ export class GitHubProjectSync {
         '--limit',
         '40',
         '--json',
-        'number,title,state,url,headRefName,additions,deletions,updatedAt,isDraft,statusCheckRollup',
+        'number,title,state,url,headRefName,headRefOid,additions,deletions,updatedAt,isDraft,statusCheckRollup',
       ],
       owner
     );
@@ -1797,6 +1809,7 @@ export class GitHubProjectSync {
       state: 'OPEN' | 'MERGED' | 'CLOSED';
       url: string;
       headRefName: string;
+      headRefOid?: string;
       additions?: number;
       deletions?: number;
       updatedAt: string;
@@ -1824,6 +1837,7 @@ export class GitHubProjectSync {
         isDraft: Boolean(p.isDraft),
         url: p.url,
         headRefName: p.headRefName || '',
+        headRefOid: p.headRefOid,
         repo,
         additions: typeof p.additions === 'number' ? p.additions : 0,
         deletions: typeof p.deletions === 'number' ? p.deletions : 0,

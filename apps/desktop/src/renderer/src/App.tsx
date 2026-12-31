@@ -515,7 +515,12 @@ export function App(): React.ReactElement {
                   ) : activeNav === 'pull_requests' ? (
                     <PullRequestListView mode="global" compact={compact} />
                   ) : workspace ? (
-                    <WorkstreamViews key={workspace.workspaceRoot} root={workspace.workspaceRoot} view={activeTab} />
+                    <WorkstreamViews
+                      key={JSON.stringify([workspace.workspaceRoot, project?.id])}
+                      boardId={project?.id}
+                      root={workspace.workspaceRoot}
+                      view={activeTab}
+                    />
                   ) : !project ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6 text-center">
                       <p className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">

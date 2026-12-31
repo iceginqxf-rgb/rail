@@ -13,12 +13,12 @@ export function projectTabs(width: number): { visible: readonly ProjectView[]; o
 
 // Never guess a binding from the board title or an arbitrary issue in a multi-repo board.
 export function workspaceForBoard(
-  project: Pick<RailProject, 'defaultRepoNameWithOwner'>,
+  project: Pick<RailProject, 'id' | 'number' | 'defaultRepoNameWithOwner'>,
   paths: Record<string, string>,
   workspaces: WorkstreamProject[]
 ): WorkstreamProject | undefined {
   if (!project.defaultRepoNameWithOwner) return
   const repo = normalizeRepoKey(project.defaultRepoNameWithOwner)
-  return workspaces.find(w => w.workspaceRoot === paths[repo] ||
-    (w.source === 'github' && normalizeRepoKey(w.name) === repo))
+  return workspaces.find(w => w.board && w.board.path === paths[repo] &&
+    w.board.id === project.id && w.board.number === project.number && normalizeRepoKey(w.board.repo) === repo)
 }

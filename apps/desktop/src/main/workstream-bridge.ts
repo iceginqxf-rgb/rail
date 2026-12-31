@@ -3,9 +3,12 @@ import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { createProjectTools } from '@rail/core/app-tools'
 import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
 import { DATA_DIR } from '@rail/core/data-dir'
-import { INBOX_FILES, isDisallowedWorkspaceRoot, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
+import { INBOX_FILES, isDisallowedWorkspaceRoot, readLocalBoardBinding, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
 import type { UiToolResult } from '@rail/ui/bridge/types'
 import type { GlobalInbox, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
+import { normalizeRepoKey } from '../shared/agent-dispatch'
+import { workspaceForBoard } from '../shared/project-navigation'
+import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
 
 function projectRoot(path: string): string {
@@ -67,7 +70,7 @@ export class WorkstreamWatcher {
         if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false
         const data = watch(dir, { recursive: scope === 'project', persistent: false }, (_, file) => {
           if (watcher !== data) return
-          if (file && scope === 'global_inbox' && !INBOX_FILES.includes(file)) return
+          if (file && scope === 'global_inbox' && file !== 'state.json' && !INBOX_FILES.includes(file)) return
           if (file && /^(worktrees|locks)(\/|$)/.test(file)) return
           notify()
         })
@@ -138,6 +141,24 @@ export class WorkstreamBridge {
   }
 
   listLocalProjects(): WorkstreamProject[] {
+    const paths = this.db.listRepoLocalPaths()
+    return this.registeredProjects(paths).map(project => this.withBoard(project, paths))
+  }
+
+  private withBoard(project: WorkstreamProject, paths: Record<string, string>): WorkstreamProject {
+    try {
+      const board = readLocalBoardBinding(project.workspaceRoot)
+      if (!board) return project
+      // The registered path can be an alias of the canonical root (e.g. macOS temp directories).
+      const path = paths[normalizeRepoKey(board.repo)]
+      if (path && projectRoot(path) === project.workspaceRoot) return { ...project, board: { ...board, path } }
+    } catch {
+      // An unreadable state file must never replace the remote board.
+    }
+    return project
+  }
+
+  private registeredProjects(paths = this.db.listRepoLocalPaths()): WorkstreamProject[] {
     const projects = new Map<string, WorkstreamProject>()
     const add = (project: WorkstreamProject) => {
       try {
@@ -148,21 +169,29 @@ export class WorkstreamBridge {
       }
     }
     for (const project of this.db.listLocalWorkstreamProjects()) add({ ...project, source: 'local' })
-    for (const [name, workspaceRoot] of Object.entries(this.db.listRepoLocalPaths())) {
+    for (const [name, workspaceRoot] of Object.entries(paths)) {
       add({ workspaceRoot, name, source: 'github' })
     }
     return [...projects.values()]
   }
 
-  private registered(path: string): WorkstreamProject {
+  private registered(path: string, boardId?: string): WorkstreamProject {
     const root = projectRoot(path)
-    const project = this.listLocalProjects().find(p => p.workspaceRoot === root)
+    const paths = this.db.listRepoLocalPaths()
+    const project = this.registeredProjects(paths).find(p => p.workspaceRoot === root)
     if (!project) throw new Error('Unregistered workspace')
+    // Recheck on IPC as a checkout may have been rebound since the last renderer snapshot.
+    if (boardId !== undefined) {
+      const board = this.db.listProjects().find(p => p.id === boardId)
+      if (!board || !workspaceForBoard(board, paths, [this.withBoard(project, paths)])) {
+        throw new Error('Workspace board changed')
+      }
+    }
     return project
   }
 
   refreshProjects(): void {
-    const roots = this.listLocalProjects().map(p => p.workspaceRoot)
+    const roots = this.registeredProjects().map(p => p.workspaceRoot)
     if (this.active && !roots.includes(this.active)) this.watchProject(null)
     for (const root of this.tools.keys()) if (!roots.includes(root)) this.tools.delete(root)
     this.watcher.watchInbox(roots)
@@ -182,7 +211,7 @@ export class WorkstreamBridge {
 
   getGlobalInbox(): GlobalInbox {
     const items: GlobalInbox['items'] = []
-    for (const { workspaceRoot, name: projectName } of this.listLocalProjects()) {
+    for (const { workspaceRoot, name: projectName } of this.registeredProjects()) {
       try {
         const inbox = readLocalInbox(workspaceRoot)
         for (const q of inbox.pendingQuestions) items.push({ ...q, workspaceRoot, projectName, kind: 'question' })
@@ -199,10 +228,10 @@ export class WorkstreamBridge {
     return new WorkstreamStore({ workspaceRoot, createIfMissing: false, followProjectHost: true })
   }
 
-  getProjectBrief(path: string): WorkstreamBrief {
+  getProjectBrief(path: string, boardId?: string): WorkstreamBrief {
     let workspaceRoot: string
     try {
-      workspaceRoot = this.registered(path).workspaceRoot
+      workspaceRoot = this.registered(path, boardId).workspaceRoot
     } catch {
       return buildWorkstreamBrief(undefined, false, typeof path === 'string' ? path : '')
     }
@@ -214,9 +243,12 @@ export class WorkstreamBridge {
     return localFile(this.registered(path).workspaceRoot, file)
   }
 
-  async callTool(path: string, name: string, args: Record<string, unknown>): Promise<UiToolResult> {
+  async callTool(path: string, name: string, args: Record<string, unknown>, boardId?: string): Promise<UiToolResult> {
     try {
-      const root = this.registered(path).workspaceRoot
+      const root = this.registered(path, boardId).workspaceRoot
+      if (name === 'app_merge_pr' && !isPullRequestHeadOid(args.expectedHeadOid)) {
+        throw new Error('Missing or invalid reviewed commit')
+      }
       if (args.workspaceRoot !== undefined && args.workspaceRoot !== root) throw new Error('Workspace mismatch')
       if (name === 'app_read_file') {
         const input = args.path ?? args.relativePath

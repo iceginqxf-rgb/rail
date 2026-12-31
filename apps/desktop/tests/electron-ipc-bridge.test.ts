@@ -8,7 +8,7 @@ const data = createFallbackSnapshot()
 data.state.workspaceRoot = root
 const snapshot = { structuredContent: { ...data } }
 
-function setup() {
+function setup(boardId?: string) {
   const callTool = vi.fn<WorkstreamApi['callTool']>().mockResolvedValue(snapshot)
   const watchProject = vi.fn<WorkstreamApi['watchProject']>().mockResolvedValue(undefined)
   const listeners = new Set<(event: WorkstreamUpdate) => void>()
@@ -18,7 +18,7 @@ function setup() {
       listeners.add(listener)
       return () => listeners.delete(listener)
     }
-  })
+  }, boardId)
   const push = () => listeners.forEach(listener => listener({
     workspaceRoot: root, scope: 'project', changedAt: new Date().toISOString()
   }))
@@ -28,6 +28,18 @@ function setup() {
 }
 
 describe('Electron IPC snapshot connection', () => {
+  it('keeps the board identity on snapshot and mutation requests', async () => {
+    const { bridge, callTool, off } = setup('PVT_A')
+    try {
+      await bridge.connect()
+      expect(callTool).toHaveBeenLastCalledWith(root, 'app_get_snapshot', {}, 'PVT_A')
+      await bridge.callTool({ name: 'app_merge_pr', arguments: { expectedHeadOid: 'a'.repeat(40) } })
+      expect(callTool).toHaveBeenLastCalledWith(root, 'app_merge_pr', { expectedHeadOid: 'a'.repeat(40) }, 'PVT_A')
+    } finally {
+      off()
+    }
+  })
+
   it.each([
     { response: { isError: true, text: 'Cannot load project' }, message: 'Cannot load project' },
     { response: { ...snapshot, isError: true, text: 'Rejected' }, message: 'Rejected' },
@@ -42,7 +54,7 @@ describe('Electron IPC snapshot connection', () => {
       expect(watchProject.mock.calls).toEqual([[root], [null]])
 
       await bridge.connect()
-      expect(callTool).toHaveBeenLastCalledWith(root, 'app_get_snapshot', {})
+      expect(callTool).toHaveBeenLastCalledWith(root, 'app_get_snapshot', {}, undefined)
       expect(listeners.size).toBe(1)
       expect(receive).toHaveBeenCalledExactlyOnceWith(snapshot)
       push()

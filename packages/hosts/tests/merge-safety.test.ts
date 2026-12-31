@@ -66,6 +66,50 @@ describe('PR confirmation and repository isolation', () => {
     });
   }
 
+  for (const fallback of [false, true]) {
+    it('pins the reviewed commit and rejects a remote push via ' + (fallback ? 'REST' : 'gh'), async t => {
+      const f = fixture(t);
+      const calls: string[][] = [];
+      let remote = view.headRefOid;
+      f.mockGh(async args => {
+        calls.push(args);
+        if (args[1] === 'list') {
+          assert.match(args.join(' '), /headRefOid/);
+          return JSON.stringify([{ number: 7, state: 'OPEN', headRefOid: remote }]);
+        }
+        if (args[1] === 'merge') {
+          const expected = args[args.indexOf('--match-head-commit') + 1];
+          assert.equal(expected, view.headRefOid);
+          if (fallback) throw new Error('TLS timeout');
+          if (expected !== remote) throw new Error('Head changed');
+          return '';
+        }
+        if (args.includes('PUT')) {
+          assert.ok(args.includes('sha=' + view.headRefOid));
+          if (!args.includes('sha=' + remote)) throw new Error('Head changed (HTTP 409)');
+          return '';
+        }
+        if (args.includes('.merged')) return 'false';
+        throw new Error('Unexpected command ' + args.join(' '));
+      });
+      const { prs } = await f.github.listPullRequests();
+      assert.equal(prs[0].headRefOid, view.headRefOid);
+      remote = 'b'.repeat(40); // push after review
+      await assert.rejects(f.github.mergePullRequest({ ...input, expectedHeadOid: prs[0].headRefOid }), /Head changed/);
+      assert.equal(calls.filter(a => a.includes('PUT')).length, Number(fallback));
+      assert.equal(f.store.readTask(f.task.id)?.status, 'in_review');
+      assert.ok(!calls.some(args => args.includes('close') || args.includes('graphql')));
+    });
+  }
+
+  it('does not finalize a different head even when GitHub reports MERGED', async t => {
+    const f = fixture(t);
+    f.mockGh(async args => args[1] === 'view' ? JSON.stringify(view) : '');
+    const result = await f.github.mergePullRequest({ ...input, expectedHeadOid: 'b'.repeat(40) });
+    assert.equal(result.merged, false);
+    assert.equal(f.store.readTask(f.task.id)?.status, 'in_review');
+  });
+
   it('confirms the head, closes the issue and reports a successful conditional deletion', async t => {
     const f = fixture(t);
     const calls: string[] = [];
@@ -76,7 +120,7 @@ describe('PR confirmation and repository isolation', () => {
       if (args[1] === 'graphql') return JSON.stringify({ data: { updateRefs: { clientMutationId: null } } });
       return '';
     });
-    const result = await f.github.mergePullRequest(input);
+    const result = await f.github.mergePullRequest({ ...input, expectedHeadOid: view.headRefOid });
     assert.ok(result.merged);
     assert.equal(result.headRefName, view.headRefName);
     assert.equal(result.headSha, view.headRefOid);

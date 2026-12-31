@@ -698,9 +698,10 @@ export interface LocalWorkstreamProject {
   lastOpenedAt: string
 }
 
-export type WorkstreamProject =
+export type WorkstreamProject = (
   | (LocalWorkstreamProject & { source: 'local' })
   | { workspaceRoot: string; name: string; source: 'github' }
+) & { board?: { id: string; number: number; repo: string; path: string } }
 
 export type GlobalInboxItem = { workspaceRoot: string; projectName: string } & (
   | ({ kind: 'question' } & import('@rail/core/types').PendingQuestionSet)
@@ -719,8 +720,8 @@ export interface WorkstreamUpdate {
 }
 
 export interface WorkstreamApi {
-  callTool(root: string, name: string, args: Record<string, unknown>): Promise<import('@rail/ui/bridge/types').UiToolResult>
-  getProjectBrief(root: string): Promise<import('@rail/core/brief').WorkstreamBrief>
+  callTool(root: string, name: string, args: Record<string, unknown>, boardId?: string): Promise<import('@rail/ui/bridge/types').UiToolResult>
+  getProjectBrief(root: string, boardId?: string): Promise<import('@rail/core/brief').WorkstreamBrief>
   getGlobalInbox(): Promise<GlobalInbox>
   listLocalProjects(): Promise<WorkstreamProject[]>
   addLocalProject(root: string, name?: string): Promise<WorkstreamProject & { source: 'local' }>

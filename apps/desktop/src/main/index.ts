@@ -139,8 +139,8 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('rail:workstream-call-tool', (_e, root, name, args) => workstream.callTool(root, name, args))
-  ipcMain.handle('rail:workstream-brief', (_e, root) => workstream.getProjectBrief(root))
+  ipcMain.handle('rail:workstream-call-tool', (_e, root, name, args, boardId) => workstream.callTool(root, name, args, boardId))
+  ipcMain.handle('rail:workstream-brief', (_e, root, boardId) => workstream.getProjectBrief(root, boardId))
   ipcMain.handle('rail:workstream-inbox', () => workstream.getGlobalInbox())
   ipcMain.handle('rail:workstream-list', () => workstream.listLocalProjects())
   ipcMain.handle('rail:workstream-add', (_e, root, name) => workstream.addLocalProject(root, name))

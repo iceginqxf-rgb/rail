@@ -40,7 +40,11 @@ export class WorkstreamConnection {
   private connection?: Promise<void>
   private revision = 0
 
-  constructor(protected readonly workspaceRoot: string, private readonly api: SnapshotApi) {}
+  constructor(
+    protected readonly workspaceRoot: string,
+    private readonly api: SnapshotApi,
+    private readonly boardId?: string
+  ) {}
 
   onToolResult: UiHostBridge['onToolResult'] = (listener) => {
     this.listeners.add(listener)
@@ -96,7 +100,7 @@ export class WorkstreamConnection {
   }
 
   callTool: UiHostBridge['callTool'] = async ({ name, arguments: args }) => {
-    const result = await this.api.callTool(this.workspaceRoot, name, args)
+    const result = await this.api.callTool(this.workspaceRoot, name, args, this.boardId)
     // Explicit refreshes and initialization also return snapshots directly to the sidebar.
     if (!result.isError && (name === 'app_get_snapshot' || name === 'app_init_workstream') &&
         !usableSnapshot(result.structuredContent)) {

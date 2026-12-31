@@ -155,8 +155,8 @@ export interface RailApi {
 
 const api: RailApi = {
   workstream: {
-    callTool: (root, name, args) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args),
-    getProjectBrief: (root) => ipcRenderer.invoke('rail:workstream-brief', root),
+    callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),
+    getProjectBrief: (root, boardId) => ipcRenderer.invoke('rail:workstream-brief', root, boardId),
     getGlobalInbox: () => ipcRenderer.invoke('rail:workstream-inbox'),
     listLocalProjects: () => ipcRenderer.invoke('rail:workstream-list'),
     addLocalProject: (root, name) => ipcRenderer.invoke('rail:workstream-add', root, name),

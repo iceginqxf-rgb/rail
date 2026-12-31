@@ -278,7 +278,7 @@ const full = () => project({
 const PRS = {
   repo: 'o/r',
   prs: [
-    { number: 7, title: 'Seven', state: 'OPEN', isDraft: false, url: 'https://github.com/o/r/pull/7', headRefName: 'ws/a', repo: 'o/r', additions: 3, deletions: 1, updatedAt: AT, ciStatus: 'pass' },
+    { number: 7, headRefOid: 'a'.repeat(40), title: 'Seven', state: 'OPEN', isDraft: false, url: 'https://github.com/o/r/pull/7', headRefName: 'ws/a', repo: 'o/r', additions: 3, deletions: 1, updatedAt: AT, ciStatus: 'pass' },
     { number: 6, title: 'Six', state: 'MERGED', isDraft: false, url: 'https://github.com/o/r/pull/6', headRefName: 'ws/b', repo: 'o/r', additions: 0, deletions: 0, updatedAt: AT, ciStatus: 'none' },
   ],
 };
@@ -1858,7 +1858,7 @@ describe('Claude Code sidebar: PRs and settings', () => {
     await press('merge:7');
     assert.match(show().text, /Merge not confirmed/);
     assert.deepEqual(host.of('app_merge_pr'), [
-      { prNumber: 7, method: 'rebase', deleteBranch: true, expectedRepo: 'o/r', workspaceRoot: ROOT },
+      { prNumber: 7, method: 'rebase', deleteBranch: true, expectedRepo: 'o/r', expectedHeadOid: 'a'.repeat(40), workspaceRoot: ROOT },
     ]);
   });
 

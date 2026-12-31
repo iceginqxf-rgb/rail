@@ -13,8 +13,8 @@ export class ElectronIpcBridge extends WorkstreamConnection implements UiHostBri
   readonly pushesSnapshots = true
   readonly hostOwnsDocumentLanguage = true
 
-  constructor(workspaceRoot: string) {
-    super(workspaceRoot, window.rail.workstream)
+  constructor(workspaceRoot: string, boardId?: string) {
+    super(workspaceRoot, window.rail.workstream, boardId)
   }
 
   readonly theme = {

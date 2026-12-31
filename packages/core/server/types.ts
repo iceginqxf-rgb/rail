@@ -477,6 +477,7 @@ export interface PullRequestSummary {
   isDraft: boolean;
   url: string;
   headRefName: string;
+  headRefOid?: string;
   repo: string;
   additions: number;
   deletions: number;

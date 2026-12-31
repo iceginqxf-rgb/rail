@@ -36,6 +36,8 @@ import type {
   UpdateIssueContentInput,
   UpdateIssuePriorityInput,
   UpdateIssueStatusInput,
+  WorkstreamApi,
+  WorkstreamUpdate,
   WorktreeLockInput,
   WorktreePreflightResult,
   WorktreeRuntimeStatus
@@ -43,6 +45,7 @@ import type {
 import type { IssueReadTrigger } from '../shared/sync-policy'
 
 export interface RailApi {
+  workstream: WorkstreamApi
   getSnapshot: () => Promise<RailSnapshot>
   refreshCurrentView: () => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   syncAccount: (login: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
@@ -151,6 +154,21 @@ export interface RailApi {
 }
 
 const api: RailApi = {
+  workstream: {
+    callTool: (root, name, args) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args),
+    getProjectBrief: (root) => ipcRenderer.invoke('rail:workstream-brief', root),
+    getGlobalInbox: () => ipcRenderer.invoke('rail:workstream-inbox'),
+    listLocalProjects: () => ipcRenderer.invoke('rail:workstream-list'),
+    addLocalProject: (root, name) => ipcRenderer.invoke('rail:workstream-add', root, name),
+    removeLocalProject: (root) => ipcRenderer.invoke('rail:workstream-remove', root),
+    watchProject: (root) => ipcRenderer.invoke('rail:workstream-watch', root),
+    openLocalPath: (root, file) => ipcRenderer.invoke('rail:workstream-open', root, file),
+    onUpdated: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, update: WorkstreamUpdate) => callback(update)
+      ipcRenderer.on('rail:workstream-updated', listener)
+      return () => ipcRenderer.removeListener('rail:workstream-updated', listener)
+    }
+  },
   getSnapshot: () => ipcRenderer.invoke('rail:get-snapshot'),
   refreshCurrentView: () => ipcRenderer.invoke('rail:refresh-current'),
   syncAccount: (login) => ipcRenderer.invoke('rail:sync-account', login),

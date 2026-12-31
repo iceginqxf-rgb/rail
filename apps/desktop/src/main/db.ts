@@ -22,6 +22,7 @@ import type {
   GitHubAccount,
   IssueBlockerRef,
   IssueWorktreeRecord,
+  LocalWorkstreamProject,
   OutboxRecord,
   ProjectField,
   ProjectFieldOption,
@@ -223,6 +224,13 @@ export class RailDatabase {
 
   private createSchema(): void {
     this.db.run(`
+      CREATE TABLE IF NOT EXISTS local_workstream_projects (
+        workspace_root TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        added_at TEXT NOT NULL,
+        last_opened_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS accounts (
         login TEXT PRIMARY KEY,
         node_id TEXT NOT NULL DEFAULT '',
@@ -1614,6 +1622,34 @@ export class RailDatabase {
       isPrivate: r.is_private === 1,
       updatedAt: r.updated_at
     }))
+  }
+
+  listLocalWorkstreamProjects(): LocalWorkstreamProject[] {
+    return this.queryAll<LocalWorkstreamProject>(`
+      SELECT workspace_root AS workspaceRoot, name, added_at AS addedAt, last_opened_at AS lastOpenedAt
+      FROM local_workstream_projects ORDER BY last_opened_at DESC, workspace_root
+    `)
+  }
+
+  upsertLocalWorkstreamProject(workspaceRoot: string, name: string): LocalWorkstreamProject {
+    const now = new Date().toISOString()
+    this.db.run(
+      `INSERT INTO local_workstream_projects(workspace_root, name, added_at, last_opened_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(workspace_root) DO UPDATE SET
+         name = excluded.name, last_opened_at = excluded.last_opened_at`,
+      [workspaceRoot, name, now, now]
+    )
+    this.schedulePersist()
+    return this.queryOne<LocalWorkstreamProject>(
+      `SELECT workspace_root AS workspaceRoot, name, added_at AS addedAt, last_opened_at AS lastOpenedAt
+       FROM local_workstream_projects WHERE workspace_root = ?`, [workspaceRoot]
+    )!
+  }
+
+  removeLocalWorkstreamProject(workspaceRoot: string): void {
+    this.db.run('DELETE FROM local_workstream_projects WHERE workspace_root = ?', [workspaceRoot])
+    this.schedulePersist()
   }
 
   // ---- Repo Local Bindings & Issue Worktrees ----

@@ -34,6 +34,7 @@ jobs:
         run: |
           npm install --global pnpm@${{ matrix.pnpm }}
           pnpm install --frozen-lockfile
+      - run: pnpm build:core
       - run: pnpm typecheck
       - run: pnpm test
       # Builds, then assembles Rail.app, which needs the Electron download.

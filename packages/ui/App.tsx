@@ -396,6 +396,7 @@ export function App({ bridge: providedBridge }: { bridge?: UiHostBridge }) {
       .then(() => {
         if (disposed) return;
         applyTheme(bridge.theme.read());
+        if (bridge.pushesSnapshots) return;
         // Delay the first refresh so the open_workstream tool result
         // (delivered via onToolResult) can bind the workspace first; a
         // premature app_get_snapshot could otherwise clobber it.

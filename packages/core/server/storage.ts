@@ -13,6 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { getHostDescriptor } from './host-types.js';
 import { DATA_DIR, HOST_DESCRIPTOR, isDisallowedWorkspaceRoot, pluginDataDir } from './data-dir.js';
 import { defaultExternalProfile } from './workers/adapters.js';
 import type {
@@ -621,19 +622,45 @@ export interface UpdateTaskInput {
   preserveUpdatedAt?: boolean;
 }
 
+export const INBOX_FILES = ['pending-questions.json', 'attention-requests.json', 'attention.json'];
+
+function attentionFile(dir: string) {
+  const current = path.join(dir, 'attention-requests.json');
+  const legacy = path.join(dir, 'attention.json');
+  return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
+}
+
+/** Read only the two inbox queues. Opening a store can create layout or reconcile workers. */
+export function readLocalInbox(workspaceRoot: string) {
+  const dir = path.join(workspaceRoot, DATA_DIR);
+  function read<T>(file: string): T[] {
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return [];
+    const items = readJsonSafe<T[]>(file, []);
+    return Array.isArray(items) ? items : [];
+  }
+  return {
+    pendingQuestions: read<PendingQuestionSet>(path.join(dir, 'pending-questions.json')).filter(q => q?.status === 'pending'),
+    attentionItems: read<AttentionItem>(attentionFile(dir)).filter(a => a && !a.dismissed),
+  };
+}
+
 export class WorkstreamStore {
   readonly workspaceRoot: string;
   readonly workstreamDir: string;
   readonly pluginDataDir: string;
   readonly createIfMissing: boolean;
+  readonly followProjectHost: boolean;
 
   constructor(options: {
     workspaceRoot?: string;
     pluginDataDir?: string;
     createIfMissing?: boolean;
+    /** A standalone control panel follows the project owner without claiming it. */
+    followProjectHost?: boolean;
   }) {
     this.pluginDataDir = options.pluginDataDir || pluginDataDir();
     this.createIfMissing = options.createIfMissing !== false;
+    this.followProjectHost = options.followProjectHost === true;
 
     if (options.workspaceRoot) {
       this.workspaceRoot = path.resolve(options.workspaceRoot);
@@ -711,8 +738,12 @@ export class WorkstreamStore {
   get worktreesDir(): string { return path.join(this.workstreamDir, 'worktrees'); }
   get threadsPath(): string { return path.join(this.workstreamDir, 'threads.jsonl'); }
   get questionsPath(): string { return path.join(this.workstreamDir, 'pending-questions.json'); }
-  get attentionPath(): string { return path.join(this.workstreamDir, 'attention-requests.json'); }
-  get profilesPath(): string { return path.join(this.workstreamDir, HOST_DESCRIPTOR.profilesFile); }
+  get attentionPath(): string { return attentionFile(this.workstreamDir); }
+  get hostDescriptor() {
+    const owner = this.followProjectHost && this.getState().orchestratorHost;
+    return owner ? getHostDescriptor(owner) : HOST_DESCRIPTOR;
+  }
+  get profilesPath(): string { return path.join(this.workstreamDir, this.hostDescriptor.profilesFile); }
 
   getState(): WorkstreamState {
     const existing = readJsonSafe<WorkstreamState | null>(this.statePath, null);

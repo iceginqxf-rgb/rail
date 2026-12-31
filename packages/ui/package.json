@@ -9,6 +9,7 @@
   },
   "exports": {
     "./App": "./App.tsx",
+    "./bridge/types": "./bridge/types.ts",
     "./bridge": "./bridge/index.ts",
     "./components/positionMenu": "./components/positionMenu.ts",
     "./components/*": "./components/*.tsx",

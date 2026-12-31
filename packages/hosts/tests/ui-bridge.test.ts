@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { App, type McpUiStyles } from '@modelcontextprotocol/ext-apps';
 import { createMcpAppBridge } from '../../ui/bridge/mcp-app-bridge.js';
 import type { UiHostBridge, UiTheme, UiToolResult } from '../../ui/bridge/types.js';
 import { createFallbackSnapshot } from '../../ui/utils/fallback-snapshot.js';
+import { dumpDom, hasChrome } from './fixtures/chrome.js';
 
 it('registers SDK listeners before connecting and translates early events and host context', async t => {
   const bridge = createMcpAppBridge();
@@ -177,8 +176,7 @@ function mockPage(snapshot: Record<string, unknown>) {
   return { bridge, messages, writes, polls, copies, themes, results, acks, ackResults, deliveries };
 }
 
-const chrome = process.env.CHROME_BIN;
-if (chrome) it('drives the real sidebar through an injected page without loading the MCP App SDK', async t => {
+if (hasChrome) it('drives the real sidebar through an injected page without loading the MCP App SDK', async t => {
   const { build } = await import('vite');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-bridge-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
@@ -524,9 +522,6 @@ if (chrome) it('drives the real sidebar through an injected page without loading
   const page = path.join(tmp, 'probe.html');
   fs.writeFileSync(path.join(tmp, 'probe.js'), output[0].output[0].code);
   fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="probe.js"></script>');
-  const html = execFileSync(chrome, [
-    '--headless=new', '--no-first-run', '--disable-background-networking', '--virtual-time-budget=9000',
-    '--user-data-dir=' + path.join(tmp, 'chrome'), '--dump-dom', pathToFileURL(page).href,
-  ], { encoding: 'utf8', timeout: 30000, stdio: 'pipe' });
+  const html = dumpDom(page, 30000, '--virtual-time-budget=9000');
   assert.match(html.slice(0, 500), /<body>PASS<\/body>/);
 });

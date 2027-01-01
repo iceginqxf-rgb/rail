@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { listKnownProjects, WorkstreamStore } from '@rail/core/storage'
 import { STANDARD_STATUSES, STATUS_TO_GITHUB } from '@rail/core/task-status'
 import { WorkstreamBridge } from '../src/main/workstream-bridge'
@@ -314,6 +315,9 @@ describe('RailSyncEngine unified on-demand sync', () => {
     const inner = globalThis.fetch
     const queries: string[] = []
     const board = makeRemoteProject('PVT_NEW', 4, '2026-12-09T00:00:00Z')
+    const card = makeRemoteItem(board.id, 17, 'Existing issue', { repo: 'alice/new', statusName: 'Todo' })
+    card.status!.optionId = 'OPT_TODO_PVT_NEW'
+    if (existing) remoteItemsByProject[board.id] = [card]
     remoteProjects.push(board)
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       const { query, variables } = JSON.parse(String(init.body))
@@ -364,13 +368,58 @@ describe('RailSyncEngine unified on-demand sync', () => {
       const cached = db.listProjects().find(p => p.id === board.id)!
       expect(workspaceForBoard(cached, db.listRepoLocalPaths(), bridge.listLocalProjects())?.workspaceRoot).toBe(tmpDir)
       expect(bridge.getProjectBrief(tmpDir, board.id).state.taskSource).toBe('github_project')
-      expect((await bridge.callTool(tmpDir, 'app_get_snapshot', {}, board.id)).isError).toBeFalsy()
+      const assertVisible = async (titles: string[]) => {
+        const snapshot = await bridge.callTool(tmpDir, 'app_get_snapshot', {}, board.id)
+        expect(snapshot.isError).toBeFalsy()
+        const tasks = snapshot.structuredContent?.tasks as Array<{ title: string; taskSource: string }>
+        expect(tasks.map(t => t.title).sort()).toEqual([...titles].sort())
+        expect(tasks.every(t => t.taskSource === 'github_project')).toBe(true)
+        const brief = bridge.getProjectBrief(tmpDir, board.id)
+        expect(brief.board.totalTasks).toBe(titles.length)
+        expect(brief.activeTasks.map(t => t.title).sort()).toEqual([...titles].sort())
+        expect(db.listProjects().find(p => p.id === board.id)?.itemCount).toBe(titles.length)
+      }
+      await assertVisible(existing ? ['Existing issue'] : [])
+      engine.setActiveContext({ activeNav: 'project', projectId: board.id }, { triggerImmediateSync: false })
+      card.content.title = 'Updated issue'
+      card.content.updatedAt = '2026-12-10T00:00:00Z'
+      remoteItemsByProject[board.id] = [card, makeRemoteItem(board.id, 18, 'Another issue', { repo: 'alice/new' })]
+      nowMs += MANUAL_REFRESH_COOLDOWN_MS + 1
+      expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+      await assertVisible(['Updated issue', 'Another issue'])
+      expect(calls.filter(c => c.kind === 'items' && c.projectId === board.id)).toHaveLength(2)
+      expect((await bridge.callTool(tmpDir, 'app_get_snapshot', {})).structuredContent?.tasks).toEqual([])
     } finally { bridge.dispose() }
     expect(db.getRepoLocalPath('alice/new')).toBe(tmpDir)
     expect(db.listProjects().find(p => p.id === board.id)).toMatchObject({
       defaultRepoNameWithOwner: 'alice/new', statusFieldId: 'FLD_STATUS_PVT_NEW'
     })
     expect(db.listProjects()).toHaveLength(4)
+  })
+
+  it('opens cached cards from a matching fresh clone without another GitHub request', async () => {
+    const path = join(tmpDir, 'PVT_A')
+    const clone = join(tmpDir, 'clone')
+    const registry = join(tmpDir, 'registry')
+    const store = new WorkstreamStore({ workspaceRoot: path, pluginDataDir: registry })
+    store.initializeProject('Lost checkout')
+    const bridge = new WorkstreamBridge(db, () => {}, () => [registry])
+    try {
+      bridge.listLocalProjects()
+      expect((await engine.syncProject('PVT_A')).status).toBe('refreshed')
+      rmSync(path, { recursive: true })
+      execFileSync('git', ['init', '-q', '-b', 'main', clone])
+      execFileSync('git', ['-C', clone, 'remote', 'add', 'origin', 'git@github.com:alice/demo.git'])
+      calls = []
+      await bridge.repair(path, clone, 'alice/demo')
+      const board = db.listProjects().find(p => p.id === 'PVT_A')!
+      expect(workspaceForBoard(board, db.listRepoLocalPaths(), bridge.listLocalProjects())?.workspaceRoot).toBe(clone)
+      expect(bridge.getProjectBrief(clone, board.id).activeTasks.map(t => t.title)).toEqual(['Alpha task'])
+      expect((await bridge.callTool(clone, 'app_get_snapshot', {}, board.id)).structuredContent)
+        .toMatchObject({ tasks: [{ title: 'Alpha task', taskSource: 'github_project' }] })
+      expect(await bridge.recoveries()).toEqual([])
+      expect(calls).toEqual([])
+    } finally { bridge.dispose() }
   })
 
   it('creates a private GitHub repository for an unlinked directory and publishes the binding to hosts', async () => {

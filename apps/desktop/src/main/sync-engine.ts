@@ -1,4 +1,5 @@
-import { WorkstreamStore, defaultGitHubProjectConfig } from '@rail/core/storage'
+import { WorkstreamStore } from '@rail/core/storage'
+import { boardConfig, publishBoardTasks } from './workstream-board'
 import { hasLocalBinding, projectRoot } from './local-projects'
 import { extractAgentSessions, extractCommentAgentSessions } from '../shared/agent-sessions'
 import { isUncertainWriteError } from '../shared/error-messages'
@@ -1126,6 +1127,7 @@ export class RailSyncEngine {
       }
       await this.withToken(project.accountLogin, async (token) => {
         await this.syncBoardCards(token, project)
+        publishBoardTasks(this.db, project)
         const issues = this.db.listIssues().filter((i) => i.projectId === project.id)
         try {
           syncWorktreeLocksForIssues(this.db, issues)
@@ -1924,25 +1926,16 @@ export class RailSyncEngine {
         withApiUsage({ source: 'write' }, () =>
           this.withToken(login, token => fetchBoundProjects(token, [board.id]))), { fresh: true })
       if (!metadata || metadata.closed || metadata.number !== board.number) throw new Error('Board unavailable')
-      const status = metadata.fields.find(f => f.id === metadata.statusFieldId)
-      if (!status) throw new Error('Missing GitHub Status field')
-      const priority = metadata.fields.find(f => f.id === metadata.priorityFieldId)
-      const [owner, name] = options.repo.nameWithOwner.split('/')
-      const projectOwner = metadata.url.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//i)?.[1] ?? login
-      store.bindGitHubProject({
-        ...defaultGitHubProjectConfig(), enabled: true, owner, repo: name, projectOwner,
-        previousRepo: undefined, projectNumber: metadata.number, projectId: metadata.id,
-        projectTitle: metadata.title, statusFieldId: status.id,
-        statusColumns: status.options.map(({ id, name }) => ({ id, name })),
-        statusOptions: Object.fromEntries(status.options.map(o => [o.name, o.id])),
-        priorityFieldId: priority?.id, priorityOptions: Object.fromEntries((priority?.options ?? []).map(o =>
-          [({ P0: 'Urgent', P1: 'High', P2: 'Medium', P3: 'Low' } as Record<string, string>)[o.name] ?? o.name, o.id]))
-      }, title)
+      const config = boardConfig(metadata, metadata.fields, options.repo.nameWithOwner, login)
+      if (!config.statusFieldId) throw new Error('Missing GitHub Status field')
+      store.bindGitHubProject(config, title)
       this.db.replaceAccountProjects(login, [metadata], 'upsert')
       this.db.upsertRepo(options.repo)
       this.db.setProjectDefaultRepo(board.id, options.repo.id, options.repo.nameWithOwner)
       this.db.setRepoLocalPath(repo, root)
       this.catalogs.forget(login)
+      const firstRead = await this.syncProject(board.id, { force: true, bypassCooldown: true, skipFlush: true })
+      if (firstRead.status !== 'refreshed') result.setupFailed = true
       if (input.installSyncWorkflow) {
         try {
           this.assertNotPaused(login)

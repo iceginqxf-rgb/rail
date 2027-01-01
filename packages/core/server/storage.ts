@@ -336,6 +336,19 @@ export function registerKnownProject(
   }
 }
 
+/** Replace only an explicitly confirmed stale registration in its original host registry. */
+export function relocateKnownProject(pluginDataDir: string, oldRoot: string, workspaceRoot: string, title: string): void {
+  if (!fs.lstatSync(projectsRegistryPath(pluginDataDir), { throwIfNoEntry: false })?.isFile()) return;
+  const records = readProjectsRegistry(pluginDataDir);
+  const old = records.find(r => r?.workspaceRoot === oldRoot);
+  if (!old) return;
+  const next = records.filter(r => r?.workspaceRoot !== oldRoot);
+  if (!next.some(r => r?.workspaceRoot === workspaceRoot)) {
+    next.push({ ...old, workspaceRoot, title, lastOpenedAt: nowIso() });
+  }
+  writeProjectsRegistry(pluginDataDir, next);
+}
+
 export function listKnownProjects(pluginDataDir: string): KnownProjectSummary[] {
   const records = readProjectsRegistry(pluginDataDir);
   const out: KnownProjectSummary[] = [];
@@ -792,6 +805,7 @@ export class WorkstreamStore {
 
   /** Both desktop and host bindings must reset item IDs when switching boards. */
   bindGitHubProject(config: GitHubProjectConfig, title?: string): void {
+    if (this.sourceView) throw new Error('Binding requires the workspace store');
     const initialize = !this.isInitialized();
     if (initialize) this.ensureLayout();
     let previousProjectId: string | undefined;
@@ -805,7 +819,8 @@ export class WorkstreamStore {
     });
     if (initialize) this.excludeWorkstreamDirFromGit();
     if (!previousProjectId || previousProjectId === config.projectId) return;
-    for (const task of this.listTasks().tasks) {
+    for (const task of this.listAllTasks().tasks) {
+      if (task.taskSource !== 'github_project') continue;
       const githubIssue = task.githubIssue ? {
         ...task.githubIssue, projectItemId: undefined, lastSyncedAt: undefined,
       } : null;

@@ -591,14 +591,25 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   refreshCurrentView: async () => {
-    const { activeNav } = get()
+    const { activeNav, localRoot, localBoardId, selectedProjectId } = get()
     if (activeNav === 'local' || activeNav === 'inbox') {
+      if (activeNav === 'local' && localRoot && localBoardId) {
+        const sync = await window.rail.workstream.callTool(localRoot, 'app_refresh_github_tasks', {}, localBoardId)
+        if (sync.isError) {
+          get().showToast(translate(resolveLanguage(get().language), 'workspace.error'), 'waiting')
+          return { status: 'error' }
+        }
+      }
       await get().refreshLocal()
       set(s => ({ localRevision: s.localRevision + 1 }))
       return { status: 'refreshed' }
     }
     const res = await window.rail.refreshCurrentView()
     get().setSnapshot(res.snapshot)
+    if (activeNav === 'project' && selectedProjectId === get().selectedProjectId && res.result.status === 'refreshed') {
+      await get().refreshLocal()
+      set(s => ({ localRevision: s.localRevision + 1 }))
+    }
     notifyRefreshGuard(res.result, get().language, get().showToast)
     return res.result
   },

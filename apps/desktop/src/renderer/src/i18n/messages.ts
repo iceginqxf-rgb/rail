@@ -446,6 +446,10 @@ export const MESSAGES = {
   'workspace.noPrivate': { zh: '暂无私有项目', en: 'No private projects' },
   'workspace.missing': { zh: '{name} 路径失效', en: 'Missing path for {name}' },
   'workspace.confirm': { zh: '确认使用 {path}', en: 'Use {path}' },
+  'workspace.rebindRequired': {
+    zh: '无法确认原项目绑定。请通过「新建」选择此目录并重新关联看板。',
+    en: 'Cannot confirm the previous binding. Use New to select this folder and link the board again.'
+  },
   'workspace.repairError': { zh: '目录不可用或仓库不匹配，请重新选择。', en: 'Folder unavailable or repository mismatch. Choose again.' },
   'createProject.title': { zh: '新建项目', en: 'New project' },
   'createProject.github': { zh: 'GitHub', en: 'GitHub' },

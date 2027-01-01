@@ -88,7 +88,9 @@ export function Sidebar({
       if (!replacement) return
       setSnapshot(await window.rail.workstream.repair(entry.path, replacement, entry.repo))
       await refreshLocal()
-    } catch { showToast(t('workspace.repairError'), 'waiting') }
+    } catch (error) {
+      showToast(t(String(error).includes('Rebind required') ? 'workspace.rebindRequired' : 'workspace.repairError'), 'waiting')
+    }
   }
   const workspaceRow = (w: WorkstreamProject, boardId?: string) => {
     const active = activeNav === 'local' && localRoot === w.workspaceRoot && boardId === localBoardId

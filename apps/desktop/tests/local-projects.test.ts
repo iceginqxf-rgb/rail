@@ -1,6 +1,7 @@
+import { GitHubProjectSync } from '@rail/core/github/github-sync'
 import { WorkstreamStore } from '@rail/core/storage'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -250,6 +251,93 @@ describe('local project discovery and recovery', () => {
     await expect(bridge.repair(root, moved)).rejects.toThrow()
   })
 
+  it('binds through the private entry using the actual workspace and imports the linked board once', async () => {
+    const root = checkout('switch', 'org/demo')
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: registries[0] })
+    store.initializeProject('Both')
+    const local = store.createTask({ title: 'Private' })
+    const before = readFileSync(store.taskJsonPath(local.id), 'utf8')
+    store.bindGitHubProject({ enabled: true, owner: 'org', repo: 'demo', projectId: 'old', projectNumber: 1,
+      autoSyncOnTaskUpdate: false })
+    const old = store.createTask({ title: 'Old', importedIssue: { owner: 'org', repo: 'demo', number: 7,
+      projectItemId: 'OLD_ITEM', url: 'https://github.com/org/demo/issues/7' } })
+    await bridge.createPrivate(root, 'Both')
+    const commands: string[] = []
+    const gh = GitHubProjectSync.prototype as unknown as { runGh(args: string[]): Promise<string> }
+    vi.spyOn(gh, 'runGh').mockImplementation(async args => {
+      const query = args.join(' ')
+      commands.push(query)
+      if (query.includes('repository(owner:')) {
+        return JSON.stringify({ data: { repository: { projectsV2: { nodes: [{ number: 2, title: 'New' }] } } } })
+      }
+      if (query.includes('items(first:') && commands.length > 1) {
+        expect(store.readTask(old.id)?.githubIssue?.projectItemId).toBeUndefined()
+      }
+      const projectV2 = {
+        id: 'new', title: 'New', statusField: { id: 'S', options: [{ id: 'T', name: 'Todo' }] },
+        items: { pageInfo: { hasNextPage: false }, nodes: [7, 8].map(number => ({
+          id: 'NEW_' + number, statusValue: { optionId: 'T', name: 'Todo' },
+          content: { __typename: 'Issue', id: 'I_' + number, number, title: 'Issue ' + number,
+            url: 'https://github.com/org/demo/issues/' + number, repository: { nameWithOwner: 'org/demo' } }
+        })) }
+      }
+      return JSON.stringify({ data: { user: { projectV2 } } })
+    })
+    expect((await bridge.callTool(root, 'app_list_github_projects', {})).structuredContent)
+      .toMatchObject({ owner: 'org', repo: 'demo', projects: [{ number: 2 }] })
+    expect(commands).toHaveLength(1)
+    expect(commands[0]).toMatch(/^api graphql .*repository\(owner: .*owner=org .*name=demo/)
+    const result = await bridge.callTool(root, 'app_bind_github_project', { projectNumber: 2 })
+    expect(result.structuredContent).toMatchObject({ sync: { pulledCreated: 1, errors: [] } })
+    expect(commands.filter(c => c.includes('items(first:'))).toHaveLength(1)
+    expect(commands.some(c => c.startsWith('project list'))).toBe(false)
+    expect(readFileSync(store.taskJsonPath(local.id), 'utf8')).toBe(before)
+    expect(store.listTasks().tasks.map(t => t.githubIssue?.projectItemId).sort()).toEqual(['NEW_7', 'NEW_8'])
+    expect(bridge.getProjectBrief(root).activeTasks.map(t => t.title)).toEqual(['Private'])
+    const key = hostEntry(bridge.listLocalProjects()[0].hostBoard!)
+    expect(bridge.getProjectBrief(root, key).board.totalTasks).toBe(2)
+    commands.length = 0
+    const refresh = () => bridge.callTool(root, 'app_refresh_github_tasks', {}, key)
+    expect((await Promise.all([refresh(), refresh()])).every(r => !r.isError)).toBe(true)
+    expect(commands).toHaveLength(1)
+    expect(commands[0]).toContain('items(first:')
+    expect(readFileSync(store.taskJsonPath(local.id), 'utf8')).toBe(before)
+  })
+
+  it('restores a fresh clone, carries forward the exact board and moves all old registrations', async () => {
+    const path = checkout('lost', 'org/demo')
+    const store = new WorkstreamStore({ workspaceRoot: path, pluginDataDir: registries[0] })
+    store.initializeProject('Original name')
+    store.bindGitHubProject({ enabled: true, owner: 'org', repo: 'demo', projectId: 'current',
+      projectNumber: 2, autoSyncOnTaskUpdate: true })
+    db.replaceAccountProjects('org', ['stale', 'current'].map((id, i) => ({
+      id, number: i + 1, title: id, url: '', shortDescription: '', closed: false, updatedAt: '',
+      fields: [], statusFieldId: null, priorityFieldId: null
+    })))
+    for (const id of ['stale', 'current']) db.setProjectDefaultRepo(id, 'R', 'org/demo')
+    db.setRepoLocalPath('org/demo', path)
+    bridge.listLocalProjects()
+    rmSync(path, { recursive: true })
+    const moved = checkout('clone', 'org/demo')
+    const recoveries = await bridge.recoveries()
+    expect(recoveries).toHaveLength(1)
+    expect(recoveries[0].candidates).toContain(moved)
+    await bridge.repair(path, moved, 'org/demo')
+    const groups = sidebarProjects(bridge.listLocalProjects(), db.listProjects(), db.listRepoLocalPaths(), ['org'])
+    expect(groups.boards.map(p => p.id)).toEqual(['current'])
+    expect(groups.local.map(p => p.workspaceRoot)).toEqual([moved])
+    expect(bridge.getProjectBrief(moved, 'current').state).toMatchObject({
+      title: 'Original name', taskSource: 'github_project', githubProject: { projectNumber: 2 }
+    })
+    expect(new WorkstreamStore({ workspaceRoot: moved, createIfMissing: false }).getState()).toMatchObject({
+      workspaceRoot: moved, initialized: true, githubProject: { enabled: true, projectId: 'current' }
+    })
+    expect((await bridge.callTool(moved, 'app_get_snapshot', {}, 'current')).isError).toBeFalsy()
+    expect(JSON.parse(readFileSync(join(registries[0], 'projects.json'), 'utf8')))
+      .toEqual([expect.objectContaining({ workspaceRoot: moved })])
+    expect(await bridge.recoveries()).toEqual([])
+  })
+
   it('validates main and rechecks origin when accepting a GitHub replacement', async () => {
     const root = join(dir, 'gone')
     const moved = checkout('renamed', 'Org/Demo')
@@ -261,7 +349,15 @@ describe('local project discovery and recovery', () => {
     execFileSync('git', ['-C', moved, 'symbolic-ref', 'HEAD', 'refs/heads/topic'])
     await expect(inspectDirectory(moved)).rejects.toThrow()
     execFileSync('git', ['-C', moved, 'symbolic-ref', 'HEAD', 'refs/heads/main'])
+    await expect(bridge.repair(root, moved, 'org/demo')).rejects.toThrow('Rebind required')
+    expect(db.getRepoLocalPath('org/demo')).toBe(root)
+    expect(existsSync(join(moved, '.workstream/state.json'))).toBe(false)
+    db.replaceAccountProjects('org', [{ id: 'P', number: 1, title: 'Original board', url: '', closed: false,
+      shortDescription: '', updatedAt: '', fields: [], statusFieldId: null, priorityFieldId: null }])
+    db.setProjectDefaultRepo('P', 'R', 'org/demo')
     await bridge.repair(root, moved, 'org/demo')
+    expect(bridge.getProjectBrief(moved, 'P').state.taskSource).toBe('github_project')
+    expect(await bridge.recoveries()).toEqual([])
     expect(db.getRepoLocalPath('org/demo')).toBe(moved)
   })
 })

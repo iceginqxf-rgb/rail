@@ -1,13 +1,17 @@
 import { lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
+import { GitHubProjectSync } from '@rail/core/github/github-sync'
 import { createProjectTools } from '@rail/core/app-tools'
 import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
 import { DATA_DIR } from '@rail/core/data-dir'
-import { inferRecordTaskSource, inferStateTaskSource, INBOX_FILES, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
+import { inferRecordTaskSource, inferStateTaskSource, INBOX_FILES, readLocalInbox, relocateKnownProject, WorkstreamStore } from '@rail/core/storage'
 import type { UiToolResult } from '@rail/ui/bridge/types'
-import type { GlobalInbox, PathRecovery, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
+import { ReadGate } from './read-gate'
+import { MANUAL_REFRESH_COOLDOWN_MS } from '../shared/sync-policy'
+import { boardConfig, publishBoardTasks } from './workstream-board'
+import type { GlobalInbox, LocalBoard, PathRecovery, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
 import { normalizeRepoKey } from '../shared/agent-dispatch'
-import { hostEntry, workspaceForBoard } from '../shared/project-navigation'
+import { hostEntry, matchesBoard, workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
 import { inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryCandidates, registryDirs } from './local-projects'
@@ -145,7 +149,15 @@ export class WorkstreamWatcher {
   }
 }
 
+interface RecoveryIdentity {
+  name: string
+  native: boolean
+  board?: LocalBoard
+  active: boolean
+}
+
 export class WorkstreamBridge {
+  private readonly hostReads = new ReadGate<void>()
   private readonly tools = new Map<string, Map<string, ReturnType<typeof createProjectTools>>>()
   private readonly watcher: WorkstreamWatcher
   private active: string | null = null
@@ -171,6 +183,13 @@ export class WorkstreamBridge {
       const fallback = Object.keys(paths).find(repo => paths[repo] === project.workspaceRoot)
       const { state, native, hostBoard, active } = localSources(project.workspaceRoot, fallback)
       const name = project.source === 'github' && typeof state?.title === 'string' ? state.title : project.name
+      // Keep the last confirmed identity even when the checkout later disappears.
+      if (state) {
+        const key = 'workspaceIdentity:' + project.workspaceRoot
+        const identity: RecoveryIdentity = { name, native, board: hostBoard, active: !!active }
+        const value = JSON.stringify(identity)
+        if (this.db.getSetting(key, '') !== value) this.db.setSetting(key, value)
+      }
       project = { ...project, name, hostBoard,
         native: !this.hidden(project.workspaceRoot) && (native || (project.source === 'local' && !project.known)) }
       if (!active) return project
@@ -238,6 +257,12 @@ export class WorkstreamBridge {
     return this.db.getSetting('hiddenLocal:' + path, '') === '1'
   }
 
+  private identity(path: string): RecoveryIdentity | undefined {
+    const saved = this.db.getSetting('workspaceIdentity:' + path, '')
+    if (!saved) return
+    try { return JSON.parse(saved) } catch { return undefined }
+  }
+
   private missing(): Omit<PathRecovery, 'candidates'>[] {
     const missing: Omit<PathRecovery, 'candidates'>[] = []
     const roots = new Map(this.known)
@@ -254,7 +279,14 @@ export class WorkstreamBridge {
         const root = projectRoot(path)
         if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }) &&
             localSources(root).hostBoard?.repo.toLowerCase() !== repo) throw new Error('Missing checkout')
-      } catch { missing.push({ path, name: repo, repo }) }
+      } catch {
+        const previous = missing.find(p => p.path === path && !p.repo)
+        if (previous) previous.repo = repo
+        else missing.push({ path, name: this.identity(path)?.name ?? repo, repo })
+      }
+    }
+    for (const entry of missing) {
+      entry.repo ??= this.identity(entry.path)?.board?.repo.toLowerCase() || undefined
     }
     return missing
   }
@@ -270,21 +302,61 @@ export class WorkstreamBridge {
 
   async repair(path: string, replacement: string, repo?: string): Promise<void> {
     const directory = await inspectDirectory(replacement)
-    const old = this.missing().find(p => p.path === path && p.repo === repo)
+    const entries = this.missing().filter(p => p.path === path)
+    const old = !repo && entries.length === 1 ? entries[0] : entries.find(p => p.repo === repo)
+    repo = old?.repo
     if (!old || directory.root === path || (repo && (directory.binding?.repo.toLowerCase() ?? directory.repo) !== repo)) throw new Error('Stale or mismatched path')
-    const state = localState(directory.root)
-    if (!repo && !state) throw new Error('Missing Workstream state')
-    const boundRepo = directory.binding?.repo.toLowerCase()
-    if (repo) this.db.setRepoLocalPath(repo, directory.root)
-    if (boundRepo && this.db.getRepoLocalPath(boundRepo) === path) this.db.setRepoLocalPath(boundRepo, directory.root)
-    if (state) {
-      // A moved checkout can be registered both as a private root and as the GitHub path.
-      this.openStore(directory.root).saveState({})
-      const local = this.db.listLocalWorkstreamProjects().find(p => p.workspaceRoot === path)
-      if (local || !boundRepo) this.addLocalProject(directory.root, local?.name ?? state.title ?? old.name)
-      this.removeLocalProject(path)
-      this.known = knownRoots(this.registries())
+    const root = directory.root
+    const local = this.db.listLocalWorkstreamProjects().find(p => p.workspaceRoot === path)
+    const previous = this.identity(path)
+    const title = previous?.name ?? local?.name ?? old.name
+    const existing = localState(root)
+    const store = this.openStore(root)
+    if (!existing) {
+      // Never replace unreadable state or guess between unrelated cached boards.
+      if (store.isInitialized()) throw new Error('Rebind required')
+      if (repo) {
+        const candidates = this.db.listProjects().filter(p => !p.closed &&
+          p.defaultRepoNameWithOwner?.toLowerCase() === repo &&
+          (!previous?.board || matchesBoard(p, previous.board)))
+        const board = candidates.length === 1 ? candidates[0] : undefined
+        const saved = previous?.board
+        const config = board
+          ? boardConfig(board, this.db.listProjectFields(), repo, board.accountLogin)
+          : saved?.number && saved.repo.toLowerCase() === repo
+            ? { enabled: true, owner: repo.split('/')[0], repo: repo.split('/')[1], projectOwner: saved.owner,
+                projectId: saved.id || undefined, projectNumber: saved.number, autoSyncOnTaskUpdate: true }
+            : undefined
+        if (!config) throw new Error('Rebind required')
+        store.bindGitHubProject(config, title === repo && board ? board.title : title)
+        if (previous?.native) {
+          store.saveState({ hasNativeSource: true, taskSource: previous.active ? 'github_project' : 'native',
+            githubProject: { ...config, enabled: previous.active } })
+        }
+      } else if (previous?.native || local) {
+        store.initializeProject(title)
+      } else throw new Error('Rebind required')
+    } else {
+      if (repo && !directory.binding) throw new Error('Rebind required')
+      store.saveState({})
     }
+
+    const restored = store.getState()
+    const boundRepo = repo ?? directory.binding?.repo.toLowerCase()
+    const registeredPath = boundRepo && this.db.getRepoLocalPath(boundRepo)
+    for (const registry of this.registries()) {
+      relocateKnownProject(registry, path, root, restored.title || title)
+    }
+    if (boundRepo && (!registeredPath || registeredPath === path || registeredPath === root)) {
+      this.db.setRepoLocalPath(boundRepo, root)
+      const active = localSources(root).active
+      const board = active && this.db.listProjects().find(p => matchesBoard(p, active))
+      if (board) publishBoardTasks(this.db, board)
+    }
+    if (local || !boundRepo) this.addLocalProject(root, local?.name ?? restored.title ?? title)
+    this.removeLocalProject(path)
+    this.db.setSetting('workspaceIdentity:' + path, '')
+    this.known = knownRoots(this.registries())
     this.refreshProjects()
   }
 
@@ -362,6 +434,21 @@ export class WorkstreamBridge {
         throw new Error('Missing or invalid reviewed commit')
       }
       if (args.workspaceRoot !== undefined && args.workspaceRoot !== root) throw new Error('Workspace mismatch')
+      if (name === 'app_refresh_github_tasks') {
+        // Host-only entries have no desktop catalog. A refresh is a pull, never a push.
+        const active = localSources(root).active
+        if (!active || hostEntry(active) !== boardId) return { structuredContent: {} }
+        const key = JSON.stringify([root, boardId])
+        if (!this.hostReads.isFresh(key, MANUAL_REFRESH_COOLDOWN_MS)) {
+          await this.hostReads.read(key, async () => {
+            const sync = new GitHubProjectSync(this.openStore(root))
+            const items = await sync.pullFromProject()
+            const { errors } = sync.applyRemoteItems(items)
+            if (errors.length) throw new Error(errors[0].error)
+          })
+        }
+        return { structuredContent: {} }
+      }
       if (name === 'app_read_file') {
         const input = args.path ?? args.relativePath
         if (typeof input !== 'string') throw new Error('Expected a shared file path')
@@ -371,11 +458,13 @@ export class WorkstreamBridge {
         const content = readFileSync(file, 'utf8')
         return { text: content, structuredContent: { path: file, content } }
       }
-      const key = boardId ?? ''
+      // Binding changes and their first sync follow the real state, never the initiating tab.
+      const binding = name === 'app_bind_github_project' || name === 'app_unbind_github_project'
+      const key = binding ? 'binding' : boardId ?? ''
       const sources = this.tools.get(root) ?? new Map<string, ReturnType<typeof createProjectTools>>()
       let tools = sources.get(key)
       if (!tools) {
-        tools = createProjectTools(this.openStore(root, boardId ? 'github_project' : 'native'))
+        tools = createProjectTools(this.openStore(root, binding ? undefined : boardId ? 'github_project' : 'native'))
         sources.set(key, tools)
         this.tools.set(root, sources)
       }

@@ -305,6 +305,8 @@ describe('Desktop Workstream', () => {
       watcher.watchProject(dir)
       watcher.watchInbox([a.workspaceRoot, b.workspaceRoot])
       watcher.watchProject(a.workspaceRoot)
+      // As for the second checkout below, allow macOS to attach both recursive watches.
+      await delay(150)
       for (let i = 0; i < 4; i++) a.queueQuestions({ questions: [question] })
       await vi.waitFor(() => expect(events.map(e => e.scope).sort()).toEqual(['global_inbox', 'project']), { timeout: 3000 })
       expect(events.map(event => event.workspaceRoot)).toEqual([a.workspaceRoot, a.workspaceRoot])

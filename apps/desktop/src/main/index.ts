@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, shell } from 'electron'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { homedir, userInfo } from 'node:os'
+import { basename, join } from 'node:path'
 import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
 import type {
   ActiveSyncContext,
@@ -14,6 +15,7 @@ import type {
   DockState,
   FontSizePreference,
   InstallAgentCliInput,
+  LocalCandidateScanInput,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
   RemoveWorktreeInput,
@@ -28,7 +30,8 @@ import type {
 import type { IssueReadTrigger } from '../shared/sync-policy'
 import { resolveHostsDir, settingsHandlers, workerTools } from './settings-ipc'
 import { HostPluginManager } from './host-plugins'
-import { inspectDirectory } from './local-projects'
+import { inspectDirectory, recoveryCandidates } from './local-projects'
+import { isProjectIconId, parseProjectIcons } from '../shared/project-views'
 import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
@@ -606,6 +609,64 @@ function registerIpc(): void {
       return true
     }
   )
+
+  // M5.4 Views
+  ipcMain.handle('rail:get-os-username', () => {
+    try {
+      return userInfo().username
+    } catch {
+      return ''
+    }
+  })
+
+  ipcMain.handle('rail:get-project-icons', () =>
+    parseProjectIcons(db.getSetting('projectIcons', ''))
+  )
+
+  ipcMain.handle('rail:set-project-icon', (_e, projectKey: string, iconId: string) => {
+    if (typeof projectKey !== 'string' || !projectKey.trim() || projectKey.length > 1024) {
+      throw new Error('Invalid project key')
+    }
+    if (!isProjectIconId(iconId)) throw new Error('Invalid project icon')
+    const next = { ...parseProjectIcons(db.getSetting('projectIcons', '')), [projectKey]: iconId }
+    db.setSetting('projectIcons', JSON.stringify(next))
+    return next
+  })
+
+  ipcMain.handle('rail:scan-local-candidates', async (_e, raw: LocalCandidateScanInput) => {
+    const input = raw && typeof raw === 'object' ? raw : {}
+    const repo = typeof input.repo === 'string' ? input.repo.trim().toLowerCase() : ''
+    const currentPath = typeof input.currentPath === 'string' ? input.currentPath.trim() : ''
+    const name = typeof input.name === 'string' && input.name.trim()
+      ? input.name.trim()
+      : basename(currentPath || repo.split('/')[1] || 'project')
+    const fallbackPath = currentPath || join(homedir(), basename(repo || name))
+    const known = Array.from(new Set([
+      ...Object.values(db.listRepoLocalPaths()),
+      ...db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)
+    ]))
+    try {
+      const candidates = await recoveryCandidates(
+        { path: fallbackPath, name, ...(repo ? { repo } : {}) },
+        known,
+        homedir()
+      )
+      return candidates.filter(path => path !== currentPath).slice(0, 8)
+    } catch {
+      return []
+    }
+  })
+
+  ipcMain.handle('rail:open-local-directory', async (_e, targetPath: string) => {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) return false
+    try {
+      if (!statSync(targetPath).isDirectory()) return false
+    } catch {
+      return false
+    }
+    const error = await shell.openPath(targetPath)
+    return error === ''
+  })
 }
 
 void app.whenReady().then(async () => {

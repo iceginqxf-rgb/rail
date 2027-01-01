@@ -1,5 +1,6 @@
 import { currentHostEntry, retainedWorkspace } from '../../../shared/project-navigation'
 import { isPullRequestHeadOid } from '../../../shared/helpers'
+import { statusJumpState } from '../../../shared/project-views'
 import type { WorkflowSyncErrorContext } from '../../../shared/error-messages'
 import { create } from 'zustand'
 import { makeWorktreeKey } from '../../../shared/agent-dispatch'
@@ -449,6 +450,14 @@ interface RailState {
     action: 'finder' | 'terminal',
     terminalApp?: DispatchTerminalId
   ) => Promise<boolean>
+
+  // M5.4 Views
+  projectIcons: Record<string, string>
+  osUsername: string
+  loadProjectIcons: () => Promise<void>
+  loadOsIdentity: () => Promise<void>
+  setProjectIcon: (projectKey: string, iconId: string) => Promise<void>
+  jumpToStatusFilter: (statusName: string) => void
 }
 
 let localRequest = 0
@@ -494,6 +503,9 @@ export const useRailStore = create<RailState>((set, get) => ({
   workspaces: [],
   globalInbox: { totalPending: 0, items: [] },
   localRevision: 0,
+  // M5.4 Views
+  projectIcons: {},
+  osUsername: '',
   refreshLocal: async () => {
     const request = ++localRequest
     try {
@@ -1342,5 +1354,45 @@ export const useRailStore = create<RailState>((set, get) => ({
 
   openWorktreePath: async (worktreePath, action, terminalApp) => {
     return await window.rail.openWorktreePath(worktreePath, action, terminalApp)
+  },
+
+  // M5.4 Views
+  loadProjectIcons: async () => {
+    try {
+      const projectIcons = await window.rail.getProjectIcons()
+      set({ projectIcons })
+    } catch {
+      // Keep existing icons if the IPC read fails.
+    }
+  },
+
+  loadOsIdentity: async () => {
+    try {
+      const osUsername = await window.rail.getOsUsername()
+      set({ osUsername })
+    } catch {
+      set({ osUsername: '' })
+    }
+  },
+
+  setProjectIcon: async (projectKey, iconId) => {
+    const previous = get().projectIcons
+    set({ projectIcons: { ...previous, [projectKey]: iconId } })
+    try {
+      const next = await window.rail.setProjectIcon(projectKey, iconId)
+      set({ projectIcons: next })
+    } catch {
+      set({ projectIcons: previous })
+    }
+  },
+
+  jumpToStatusFilter: (statusName) => {
+    const next = statusJumpState(statusName)
+    set({
+      activeTab: next.activeTab,
+      filters: next.filters,
+      filterMenuOpen: next.filterMenuOpen,
+      selectedIssueItemId: next.selectedIssueItemId
+    })
   }
 }))

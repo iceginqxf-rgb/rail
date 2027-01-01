@@ -21,6 +21,7 @@ import type {
   InstallAgentCliInput,
   InstallAgentCliResult,
   IssueActivityPayload,
+  LocalCandidateScanInput,
   LocalRepoValidation,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
@@ -161,6 +162,12 @@ export interface RailApi {
     action: 'finder' | 'terminal',
     terminalApp?: DispatchTerminalId
   ) => Promise<boolean>
+  // M5.4 Views
+  getOsUsername: () => Promise<string>
+  getProjectIcons: () => Promise<Record<string, string>>
+  setProjectIcon: (projectKey: string, iconId: string) => Promise<Record<string, string>>
+  scanLocalCandidates: (input: LocalCandidateScanInput) => Promise<string[]>
+  openLocalDirectory: (path: string) => Promise<boolean>
 }
 
 const api: RailApi = {
@@ -282,7 +289,14 @@ const api: RailApi = {
     }
   },
   openWorktreePath: (worktreePath, action, terminalApp) =>
-    ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp)
+    ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp),
+  // M5.4 Views
+  getOsUsername: () => ipcRenderer.invoke('rail:get-os-username'),
+  getProjectIcons: () => ipcRenderer.invoke('rail:get-project-icons'),
+  setProjectIcon: (projectKey, iconId) =>
+    ipcRenderer.invoke('rail:set-project-icon', projectKey, iconId),
+  scanLocalCandidates: (input) => ipcRenderer.invoke('rail:scan-local-candidates', input),
+  openLocalDirectory: (path) => ipcRenderer.invoke('rail:open-local-directory', path)
 }
 
 contextBridge.exposeInMainWorld('rail', api)

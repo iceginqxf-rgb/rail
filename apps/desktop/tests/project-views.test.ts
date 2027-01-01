@@ -1,0 +1,447 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import {
+  buildActivityProgress,
+  buildOverviewConfigModel,
+  buildProjectPropertiesModel,
+  buildRelocationCandidates,
+  DEFAULT_PROJECT_ICON,
+  formatWorkerProfileSummary,
+  isProjectIconId,
+  localWorkspaceProject,
+  normalizeProjectIconId,
+  orchestratorHostLabel,
+  parseProjectIcons,
+  PROJECT_ICON_IDS,
+  projectIconFor,
+  projectModeLabelKey,
+  recoveryCandidatesFor,
+  resolveAutoSyncState,
+  resolveViewerIdentity,
+  statusDisplayLabel,
+  statusEntriesFromBrief,
+  statusEntriesFromIssues,
+  statusFilterCondition,
+  statusJumpState,
+  withProjectIcon,
+  type BriefBoardLike
+} from '../src/shared/project-views'
+import { applyIssueFilters } from '../src/shared/issue-filters'
+import type {
+  ProjectFieldOption,
+  RailIssue,
+  RailProject,
+  WorkstreamProject
+} from '../src/shared/types'
+
+function project(overrides: Partial<RailProject> = {}): RailProject {
+  return {
+    id: 'PVT_project_1',
+    accountLogin: 'octocat',
+    number: 8,
+    title: 'Rail',
+    shortDescription: '',
+    url: 'https://github.com/orgs/acme/projects/8',
+    closed: false,
+    defaultRepoId: 'R_1',
+    defaultRepoNameWithOwner: 'acme/rail',
+    statusFieldId: 'status',
+    priorityFieldId: 'priority',
+    updatedAt: '2026-01-02T00:00:00Z',
+    itemCount: 4,
+    syncedAt: null,
+    ...overrides
+  }
+}
+
+function issue(statusName: string, state: 'OPEN' | 'CLOSED' = 'OPEN', n = 1): RailIssue {
+  return {
+    projectItemId: `PVTI_${n}`,
+    issueId: `I_${n}`,
+    projectId: 'PVT_project_1',
+    accountLogin: 'octocat',
+    repoId: 'R_1',
+    repoNameWithOwner: 'acme/rail',
+    number: n,
+    title: `Issue ${n}`,
+    body: '',
+    url: `https://github.com/acme/rail/issues/${n}`,
+    state,
+    stateReason: null,
+    statusOptionId: null,
+    statusName,
+    priorityOptionId: null,
+    priorityName: null,
+    parentIssueId: null,
+    subIssuesTotal: 0,
+    subIssuesCompleted: 0,
+    commentsCount: 0,
+    labelsJson: '[]',
+    assigneesJson: '[]',
+    updatedAt: `2026-01-0${n}T00:00:00Z`,
+    pendingSync: false
+  }
+}
+
+function localWorkspace(overrides: Partial<WorkstreamProject> = {}): WorkstreamProject {
+  return {
+    workspaceRoot: '/tmp/private-project',
+    name: 'Private Project',
+    source: 'local',
+    addedAt: '2026-01-01T00:00:00Z',
+    lastOpenedAt: '2026-01-02T00:00:00Z',
+    ...overrides
+  } as WorkstreamProject
+}
+
+function readSource(relative: string): string {
+  return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8')
+}
+
+describe('M5.4 project icon catalog and persistence', () => {
+  it('exposes 12 unique selectable icons and validates ids', () => {
+    expect(PROJECT_ICON_IDS).toHaveLength(12)
+    expect(new Set(PROJECT_ICON_IDS).size).toBe(12)
+    expect(isProjectIconId('rocket')).toBe(true)
+    expect(isProjectIconId('unknown')).toBe(false)
+    expect(normalizeProjectIconId('terminal')).toBe('terminal')
+    expect(normalizeProjectIconId('bogus')).toBe(DEFAULT_PROJECT_ICON)
+  })
+
+  it('parses, persists and reads project icon maps safely', () => {
+    const stored = parseProjectIcons(
+      JSON.stringify({
+        PVT_project_1: 'rocket',
+        '/tmp/private-project': 'bolt',
+        broken: 'not-an-icon',
+        '': 'star'
+      })
+    )
+    expect(stored).toEqual({
+      PVT_project_1: 'rocket',
+      '/tmp/private-project': 'bolt'
+    })
+    expect(parseProjectIcons('not json')).toEqual({})
+    expect(parseProjectIcons(null)).toEqual({})
+    expect(parseProjectIcons('[]')).toEqual({})
+
+    const updated = withProjectIcon(stored, 'PVT_project_1', 'shield')
+    expect(updated.PVT_project_1).toBe('shield')
+    expect(stored.PVT_project_1).toBe('rocket')
+    expect(projectIconFor(updated, 'PVT_project_1')).toBe('shield')
+    expect(projectIconFor(updated, '/tmp/private-project')).toBe('bolt')
+    expect(projectIconFor(updated, 'missing')).toBe(DEFAULT_PROJECT_ICON)
+    expect(projectIconFor(undefined, 'missing')).toBe(DEFAULT_PROJECT_ICON)
+  })
+})
+
+describe('M5.4 overview configuration pills', () => {
+  it('maps a GitHub project snapshot to task source, host and Worker pills', () => {
+    const model = buildOverviewConfigModel({
+      project: project(),
+      taskSource: 'github_project',
+      orchestratorHost: 'claude-code',
+      profile: { provider: 'claude', model: 'claude-sonnet-4-5', reasoningEffort: 'high' }
+    })
+    expect(model.mode).toBe('github')
+    expect(model.modeLabelKey).toBe('overview.modeGitHub')
+    expect(model.orchestratorHost).toBe('Claude Code')
+    expect(model.worker?.cli).toBe('Claude Code')
+    expect(model.worker?.model).toBe('claude-sonnet-4-5')
+    expect(model.worker?.text).toBe('Claude Code · claude-sonnet-4-5')
+    expect(model.showGithub).toBe(true)
+    expect(model.repoNameWithOwner).toBe('acme/rail')
+    expect(model.projectUrl).toBe('https://github.com/orgs/acme/projects/8')
+  })
+
+  it('maps private workspaces without GitHub repo or board links', () => {
+    const model = buildOverviewConfigModel({
+      project: localWorkspaceProject(localWorkspace()),
+      workspace: localWorkspace(),
+      taskSource: 'native',
+      orchestratorHost: null,
+      profile: null
+    })
+    expect(model.mode).toBe('private')
+    expect(model.modeLabelKey).toBe('overview.modePrivate')
+    expect(model.orchestratorHost).toBeNull()
+    expect(model.worker).toBeNull()
+    expect(model.showGithub).toBe(false)
+    expect(model.repoNameWithOwner).toBeNull()
+    expect(model.projectUrl).toBeNull()
+    expect(projectModeLabelKey('private')).toBe('overview.modePrivate')
+  })
+
+  it('formats orchestrator hosts and Worker profile inheritance', () => {
+    expect(orchestratorHostLabel('antigravity')).toBe('Antigravity')
+    expect(orchestratorHostLabel('claude-code')).toBe('Claude Code')
+    expect(orchestratorHostLabel('codex')).toBe('Codex')
+    expect(orchestratorHostLabel('grok-bot')).toBe('Grok Bot')
+    expect(orchestratorHostLabel(null)).toBeNull()
+    expect(formatWorkerProfileSummary({ provider: 'codex', model: 'inherit' })).toEqual({
+      cli: 'Codex',
+      model: '',
+      text: 'Codex'
+    })
+    expect(formatWorkerProfileSummary({ provider: 'droid', model: 'gpt-5' })?.text).toBe(
+      'Factory Droid · gpt-5'
+    )
+    expect(formatWorkerProfileSummary(null)).toBeNull()
+  })
+
+  it('resolves auto-sync state independently from icon or profile data', () => {
+    expect(resolveAutoSyncState({ repo: null })).toBe('off')
+    expect(resolveAutoSyncState({ repo: 'acme/rail', busy: 'checking' })).toBe('checking')
+    expect(
+      resolveAutoSyncState({ repo: 'acme/rail', busy: 'checking', status: { ready: true } })
+    ).toBe('active')
+    expect(resolveAutoSyncState({ repo: 'acme/rail', busy: 'setting_up' })).toBe('enabling')
+    expect(
+      resolveAutoSyncState({
+        repo: 'acme/rail',
+        status: { hasWorkflow: true, projectNumberMatches: false }
+      })
+    ).toBe('update')
+    expect(resolveAutoSyncState({ repo: 'acme/rail', status: {} })).toBe('enable')
+  })
+})
+
+describe('M5.4 activity progress and status-filter jump', () => {
+  const options: Pick<ProjectFieldOption, 'name'>[] = [
+    { name: 'Todo' },
+    { name: 'In Progress' },
+    { name: 'In Review' },
+    { name: 'Done' }
+  ]
+
+  it('renders segments from actual status proportions and omits zero-count statuses', () => {
+    const entries = statusEntriesFromIssues(
+      [
+        issue('Todo', 'OPEN', 1),
+        issue('Todo', 'OPEN', 2),
+        issue('In Progress', 'OPEN', 3),
+        issue('Done', 'CLOSED', 4)
+      ],
+      options
+    )
+    const progress = buildActivityProgress(entries)
+    expect(progress.total).toBe(4)
+    expect(progress.completed).toBe(1)
+    expect(progress.completedPercent).toBe(25)
+    expect(progress.segments.map((segment) => segment.label)).toEqual(['Todo', 'In Progress', 'Done'])
+    expect(progress.segments.map((segment) => segment.count)).toEqual([2, 1, 1])
+    expect(progress.segments.reduce((sum, segment) => sum + segment.share, 0)).toBeCloseTo(1)
+    expect(progress.segments.map((segment) => segment.percent)).toEqual([50, 25, 25])
+    expect(progress.segments.find((segment) => segment.label === 'In Review')).toBeUndefined()
+    expect(progress.segments.find((segment) => segment.label === 'Done')?.completed).toBe(true)
+  })
+
+  it('uses Workstream board columns and returns an empty bar for zero tasks', () => {
+    const board: BriefBoardLike = {
+      columns: [
+        { key: 'in_progress', label: 'In Progress' },
+        { key: 'in_review', label: 'In Review' },
+        { key: 'done', label: 'Done' }
+      ],
+      countsByStatus: { in_progress: 2, done: 1, todo: 1 }
+    }
+    const progress = buildActivityProgress(statusEntriesFromBrief(board))
+    expect(progress.total).toBe(4)
+    expect(progress.segments.map((segment) => segment.key)).toEqual(['todo', 'in_progress', 'done'])
+    expect(progress.segments[1].color).toBe('var(--status-progress)')
+    expect(buildActivityProgress(statusEntriesFromBrief(null))).toEqual({
+      total: 0,
+      completed: 0,
+      completedPercent: 0,
+      segments: []
+    })
+    expect(statusDisplayLabel('In Review')).toBe('In Review')
+  })
+
+  it('builds a single status filter and matches tasks after clicking a metric', () => {
+    const filter = statusFilterCondition('In Progress')
+    expect(filter.field).toBe('status')
+    expect(filter.operator).toBe('is')
+    expect(filter.value).toBe('In Progress')
+    expect(filter.label).toBe('In Progress')
+
+    const jump = statusJumpState('In Progress')
+    expect(jump.activeTab).toBe('tasks')
+    expect(jump.filterMenuOpen).toBe(false)
+    expect(jump.selectedIssueItemId).toBeNull()
+    expect(jump.filters).toHaveLength(1)
+
+    const issues = [
+      issue('Todo', 'OPEN', 1),
+      issue('In Progress', 'OPEN', 2),
+      issue('Done', 'CLOSED', 3)
+    ]
+    const result = applyIssueFilters(issues, jump.filters, 'all', true)
+    expect(result.matched.map((item) => item.statusName)).toEqual(['In Progress'])
+  })
+})
+
+describe('M5.4 identity, local-first properties and relocation candidates', () => {
+  it('uses GitHub avatar/login in GitHub mode and OS username in private mode', () => {
+    const github = resolveViewerIdentity({
+      mode: 'github',
+      login: 'octocat',
+      avatarUrl: 'https://avatars.example/octocat',
+      localUsername: 'host-user'
+    })
+    expect(github.kind).toBe('github')
+    expect(github.display).toBe('@octocat')
+    expect(github.isLocal).toBe(false)
+
+    const local = resolveViewerIdentity({
+      mode: 'private',
+      localUsername: 'host-user',
+      platform: 'darwin'
+    })
+    expect(local.kind).toBe('local')
+    expect(local.isLocal).toBe(true)
+    expect(local.username).toBe('host-user')
+    expect(local.display).toBe('host-user')
+    expect(local.display).not.toBe('local-admin')
+    expect(local.platform).toBe('darwin')
+    expect(resolveViewerIdentity({ mode: 'private', localUsername: '  ' }).display).toBe('')
+  })
+
+  it('models local-first properties for GitHub and private workspaces', () => {
+    const patchedProject = project({
+      accountLogin: 'octocat',
+      defaultRepoNameWithOwner: 'acme/rail',
+      url: 'https://github.com/orgs/acme/projects/8'
+    })
+    const github = buildProjectPropertiesModel({
+      project: patchedProject,
+      taskSource: 'github_project',
+      login: 'octocat',
+      avatarUrl: 'https://avatars.example/octocat',
+      localPath: '/Users/dev/rail'
+    })
+    expect(github.mode).toBe('github')
+    expect(github.taskSourceKey).toBe('overview.modeGitHub')
+    expect(github.lead.kind).toBe('github')
+    expect(github.showRepo).toBe(true)
+    expect(github.repoNameWithOwner).toBe('acme/rail')
+    expect(github.githubUrl).toBe('https://github.com/orgs/acme/projects/8')
+    expect(github.localPath).toBe('/Users/dev/rail')
+    expect(github.canOpenDir).toBe(true)
+    expect(github.canRelocate).toBe(true)
+
+    const workspace = localWorkspace()
+    const privateModel = buildProjectPropertiesModel({
+      project: localWorkspaceProject(workspace),
+      workspace,
+      taskSource: 'native',
+      localUsername: 'host-user',
+      platform: 'darwin'
+    })
+    expect(privateModel.mode).toBe('private')
+    expect(privateModel.taskSourceKey).toBe('overview.modePrivate')
+    expect(privateModel.lead.kind).toBe('local')
+    expect(privateModel.lead.username).toBe('host-user')
+    expect(privateModel.showRepo).toBe(false)
+    expect(privateModel.repoNameWithOwner).toBeNull()
+    expect(privateModel.githubUrl).toBeNull()
+    expect(privateModel.localPath).toBe('/tmp/private-project')
+    expect(privateModel.canOpenDir).toBe(true)
+    expect(privateModel.canRelocate).toBe(true)
+  })
+
+  it('prioritizes scanned candidates and excludes the current directory', () => {
+    const candidates = buildRelocationCandidates({
+      currentPath: '/Users/dev/rail',
+      candidates: ['/Users/dev/rail-old', '/Users/dev/rail', '/Users/dev/rail-old'],
+      scanned: ['/Users/dev/rail-new', '/Users/dev/rail-old', 'relative/path']
+    })
+    expect(candidates).toEqual(['/Users/dev/rail-old', '/Users/dev/rail-new'])
+    expect(buildRelocationCandidates({ currentPath: '/a', candidates: [], scanned: [] })).toEqual([])
+
+    const recoveries = [
+      { path: '/old/rail', repo: 'Acme/Rail', name: 'rail', candidates: ['/scan/rail-1'] },
+      { path: '/old/other', repo: 'acme/other', name: 'other', candidates: ['/scan/other-1'] }
+    ]
+    expect(recoveryCandidatesFor(recoveries, { repo: 'acme/rail' })).toEqual(['/scan/rail-1'])
+    expect(recoveryCandidatesFor(recoveries, { path: '/old/rail' })).toEqual(['/scan/rail-1'])
+    expect(recoveryCandidatesFor(recoveries, { title: 'other' })).toEqual(['/scan/other-1'])
+  })
+})
+
+describe('M5.4 view source invariants', () => {
+  it('exposes OS username from the main process without hardcoding local-admin', () => {
+    const main = readSource('../src/main/index.ts')
+    expect(main).toContain('userInfo().username')
+    expect(main).toContain("rail:get-os-username")
+    expect(main).toContain("rail:get-project-icons")
+    expect(main).toContain("rail:set-project-icon")
+    expect(main).toContain("rail:scan-local-candidates")
+    expect(main).toContain("rail:open-local-directory")
+    expect(main).not.toContain('local-admin')
+    const preload = readSource('../src/preload/index.ts')
+    expect(preload).toContain('getOsUsername')
+    expect(preload).toContain('getProjectIcons')
+    expect(preload).toContain('setProjectIcon')
+    expect(preload).toContain('scanLocalCandidates')
+    expect(preload).toContain('openLocalDirectory')
+  })
+
+  it('keeps the sticky task group header opaque and above rows', () => {
+    const source = readSource('../src/renderer/src/components/IssueListView.tsx')
+    expect(source).toContain('sticky top-0 z-20')
+    expect(source).toContain('bg-[var(--bg-group)] border-b')
+    expect(source).not.toContain('bg-[var(--bg-group)]/95')
+    expect(source).not.toContain('backdrop-blur-xs')
+  })
+
+  it('removes obsolete overview pills and activity composer controls', () => {
+    const overview = readSource('../src/renderer/src/components/ProjectOverview.tsx')
+    expect(overview).toContain('ProjectIconPicker')
+    expect(overview).toContain('buildOverviewConfigModel')
+    expect(overview).toContain('t(config.modeLabelKey)')
+    expect(overview).toContain('overview.workerLabel')
+    expect(overview).not.toContain('overview.writeUpdate')
+    expect(overview).not.toContain('common.noPriority')
+    expect(overview).not.toContain('PriorityBadge')
+
+    const activity = readSource('../src/renderer/src/components/ProjectActivity.tsx')
+    expect(activity).toContain('activity.workDistribution')
+    expect(activity).toContain('jumpToStatusFilter')
+    expect(activity).toContain('AccountAvatar')
+    expect(activity).toContain('PlatformIcon')
+    expect(activity).not.toContain('activity.postUpdate')
+    expect(activity).not.toContain('activity.onTrack')
+    expect(activity).not.toContain('activity.atRisk')
+    expect(activity).not.toContain('activity.offTrack')
+    expect(activity).not.toContain('addProjectUpdate')
+  })
+
+  it('renders local-first property controls and relocation entry', () => {
+    const properties = readSource('../src/renderer/src/components/ProjectPropertiesPanel.tsx')
+    expect(properties).toContain('properties.taskSource')
+    expect(properties).toContain('properties.openDir')
+    expect(properties).toContain('properties.relocateDir')
+    expect(properties).toContain('scanLocalCandidates')
+    expect(properties).toContain('pickManualDirectory')
+    expect(properties).toContain('AccountAvatar')
+    expect(properties).toContain('PlatformIcon')
+    expect(properties).not.toContain('common.noPriority')
+    expect(properties).not.toContain('properties.priority')
+    expect(properties).not.toContain('PriorityBadge')
+
+    const sidebar = readSource('../src/renderer/src/components/Sidebar.tsx')
+    const header = readSource('../src/renderer/src/components/ProjectHeader.tsx')
+    expect(sidebar).toContain('ProjectIcon')
+    expect(header).toContain('ProjectIcon')
+  })
+
+  it('upgrades the global type baseline without thin weights', () => {
+    const css = readSource('../src/renderer/src/index.css')
+    expect(css).toMatch(/html,\s*body,\s*#root[\s\S]*?font-weight:\s*500/)
+    expect(css).toContain('font-weight: 500')
+    expect(css).not.toMatch(/font-weight:\s*(300|400)\b/)
+    expect(css).toContain('::placeholder')
+  })
+})

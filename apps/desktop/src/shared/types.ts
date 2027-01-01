@@ -785,3 +785,17 @@ export interface WorkstreamApi {
   openLocalPath(root: string, path: string, boardId?: string): Promise<boolean>
   onUpdated(callback: (event: WorkstreamUpdate) => void): () => void
 }
+
+// M5.4 Views
+export type ProjectViewMode = 'github' | 'private'
+
+export interface LocalIdentity {
+  username: string
+  platform: string
+}
+
+export interface LocalCandidateScanInput {
+  name?: string
+  repo?: string | null
+  currentPath?: string | null
+}

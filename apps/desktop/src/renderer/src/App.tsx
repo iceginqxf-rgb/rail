@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { Check, PanelLeft, RefreshCw } from 'lucide-react'
 import { AccountAvatar } from './components/AccountAvatar'
 import { workspaceForBoard } from '../../shared/project-navigation'
+import { localWorkspaceProject } from '../../shared/project-views'
 import { ConnectRepository, GlobalInboxView, WorkstreamViews } from './components/WorkstreamViews'
 import { applyIssueFilters } from '../../shared/issue-filters'
 import type { FontSizePreference, ProjectField, RepoSummary } from '../../shared/types'
@@ -10,6 +11,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { CreateIssueModal } from './components/CreateIssueModal'
 import { CreateProjectModal } from './components/CreateProjectModal'
 import { DispatchAgentModal } from './components/DispatchAgentModal'
+import { FilterBar } from './components/FilterBar'
 import { DockPopover } from './components/DockPopover'
 import { IssueBoardView } from './components/IssueBoardView'
 import { IssueDetailDrawer } from './components/IssueDetailDrawer'
@@ -66,7 +68,9 @@ export function App(): React.ReactElement {
     refreshWorktreeStatuses,
     showToast,
     toastMessage,
-    toastTone
+    toastTone,
+    loadProjectIcons,
+    loadOsIdentity
   } = useRailStore(
     useShallow((s) => ({
       snapshot: s.snapshot,
@@ -102,7 +106,9 @@ export function App(): React.ReactElement {
       refreshWorktreeStatuses: s.refreshWorktreeStatuses,
       showToast: s.showToast,
       toastMessage: s.toastMessage,
-      toastTone: s.toastTone
+      toastTone: s.toastTone,
+      loadProjectIcons: s.loadProjectIcons,
+      loadOsIdentity: s.loadOsIdentity
     }))
   )
 
@@ -117,6 +123,8 @@ export function App(): React.ReactElement {
     window.addEventListener('focus', refreshLocal)
     void init()
     void initDock()
+    void loadProjectIcons()
+    void loadOsIdentity()
     const unsubscribeSync = window.rail.onSyncUpdated((nextSnap) => {
       setSnapshot(nextSnap)
     })
@@ -129,7 +137,7 @@ export function App(): React.ReactElement {
       unsubscribeSync()
       unsubscribeDock()
     }
-  }, [init, initDock, setSnapshot, setDockState, refreshLocal])
+  }, [init, initDock, setSnapshot, setDockState, refreshLocal, loadProjectIcons, loadOsIdentity])
 
   // Rail only looks for changes while its window can be seen
   useEffect(() => {
@@ -217,6 +225,10 @@ export function App(): React.ReactElement {
   const workspace = activeNav === 'local'
     ? workspaces.find(w => w.workspaceRoot === localRoot)
     : project && snapshot ? workspaceForBoard(project, snapshot.repoLocalPaths, workspaces) : undefined
+  const activeProject = useMemo(
+    () => project ?? (workspace ? localWorkspaceProject(workspace) : null),
+    [project, workspace]
+  )
   const boardKeys = activeNav === 'project' && !workspace
 
   // Linear-style global keyboard shortcuts
@@ -379,8 +391,8 @@ export function App(): React.ReactElement {
   )
 
   const showPropertiesInspector =
-    activeNav === 'project' &&
-    Boolean(project) &&
+    (activeNav === 'project' || activeNav === 'local') &&
+    Boolean(activeProject) &&
     showRightPanel &&
     !selectedIssue &&
     windowWidth >= 1020
@@ -496,6 +508,7 @@ export function App(): React.ReactElement {
                 project={project}
                 activeNav={activeNav}
                 workspaceName={workspace?.name}
+                workspaceRoot={workspace?.workspaceRoot}
                 shared={Boolean(workspace)}
                 width={windowWidth - (sidebarCollapsed || compact ? 0 : 250)}
                 compact={compact}
@@ -511,13 +524,66 @@ export function App(): React.ReactElement {
                     <GlobalInboxView />
                   ) : activeNav === 'pull_requests' ? (
                     <PullRequestListView mode="global" compact={compact} />
-                  ) : workspace ? (
-                    <WorkstreamViews
-                      key={JSON.stringify([workspace.workspaceRoot, project?.id ?? localBoardId])}
+                  ) : activeProject && activeTab === 'overview' ? (
+                    <ProjectOverview
+                      project={activeProject}
+                      workspace={workspace ?? null}
+                      issues={baseIssues}
+                      compact={compact}
                       boardId={project?.id ?? localBoardId}
-                      root={workspace.workspaceRoot}
-                      view={activeTab}
+                      githubProjectId={project?.id ?? null}
                     />
+                  ) : activeProject && activeTab === 'activity' ? (
+                    <ProjectActivity
+                      project={activeProject}
+                      workspace={workspace ?? null}
+                      issues={baseIssues}
+                      statusOptions={statusOptions}
+                      compact={compact}
+                      boardId={project?.id ?? localBoardId}
+                    />
+                  ) : workspace ? (
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      {activeTab === 'tasks' && filters.length > 0 && project && baseIssues.length > 0 ? (
+                        <>
+                          <div className="shrink-0 px-3 pt-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                            <FilterBar
+                              issues={baseIssues}
+                              statusOptions={statusOptions}
+                              priorityOptions={priorityOptions}
+                            />
+                          </div>
+                          <IssueListView
+                            project={project}
+                            issues={filteredIssues}
+                            fields={snapshot?.fields ?? EMPTY_FIELDS}
+                            statusOptions={statusOptions}
+                            priorityOptions={priorityOptions}
+                            hiddenByFiltersCount={hiddenByFiltersCount}
+                          />
+                        </>
+                      ) : (
+                        <>
+                          {activeTab === 'tasks' && filters.length > 0 && (
+                            <div className="shrink-0 px-3 pt-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                              <FilterBar
+                                issues={baseIssues}
+                                statusOptions={statusOptions}
+                                priorityOptions={priorityOptions}
+                              />
+                            </div>
+                          )}
+                          <div className="flex-1 min-h-0 overflow-hidden">
+                            <WorkstreamViews
+                              key={JSON.stringify([workspace.workspaceRoot, project?.id ?? localBoardId])}
+                              boardId={project?.id ?? localBoardId}
+                              root={workspace.workspaceRoot}
+                              view={activeTab}
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
                   ) : !project ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2 p-6 text-center">
                       <p className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)]">
@@ -527,10 +593,6 @@ export function App(): React.ReactElement {
                         {t('app.emptyProjectsHint')}
                       </p>
                     </div>
-                  ) : activeTab === 'overview' ? (
-                    <ProjectOverview project={project} issues={baseIssues} compact={compact} />
-                  ) : activeTab === 'activity' ? (
-                    <ProjectActivity project={project} issues={baseIssues} compact={compact} />
                   ) : activeTab === 'prs' ? (
                     <PullRequestListView mode="project" project={project} compact={compact} />
                   ) : activeTab !== 'tasks' ? (
@@ -557,9 +619,12 @@ export function App(): React.ReactElement {
                   )}
                 </div>
 
-                {showPropertiesInspector && project && (
+                {showPropertiesInspector && activeProject && (
                   <ProjectPropertiesPanel
-                    project={project}
+                    project={activeProject}
+                    workspace={workspace ?? null}
+                    boardId={project?.id ?? localBoardId}
+                    githubProjectId={project?.id ?? null}
                     issues={baseIssues}
                     statusOptions={statusOptions}
                     repos={snapshot?.repos ?? EMPTY_REPOS}

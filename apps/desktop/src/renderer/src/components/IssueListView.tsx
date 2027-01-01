@@ -1115,10 +1115,11 @@ export const IssueListView = memo(function IssueListView({
 
         return (
           <section key={group.key}>
-            {/* Soft rounded inset Linear group header bar */}
+            {/* Solid sticky group header: rows must disappear fully beneath it. */}
+            <div className="sticky top-0 z-20 bg-[var(--bg-canvas)]">
             <div
               onClick={() => toggleGroup(group.key)}
-              className="group/hdr sticky top-0 z-10 mx-3 px-4 h-[38px] rounded-[7px] flex items-center justify-between bg-[var(--bg-group)]/95 backdrop-blur-xs cursor-pointer select-none"
+              className="group/hdr sticky top-0 z-20 mx-3 px-4 h-[38px] rounded-[7px] flex items-center justify-between bg-[var(--bg-group)] border-b border-[var(--border-subtle)] cursor-pointer select-none"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <ChevronDown
@@ -1153,10 +1154,10 @@ export const IssueListView = memo(function IssueListView({
                   <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                 )}
 
-                <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
+                <span className="text-[length:var(--fs-ui)] font-semibold text-[var(--text-primary)] truncate">
                   {group.label}
                 </span>
-                <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
+                <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] font-semibold tabular-nums">
                   {group.matchingCount}
                 </span>
               </div>
@@ -1173,6 +1174,7 @@ export const IssueListView = memo(function IssueListView({
                   <Plus className="w-3.5 h-3.5" />
                 </button>
               )}
+            </div>
             </div>
 
             {!isCollapsed && (

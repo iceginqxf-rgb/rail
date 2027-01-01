@@ -18,6 +18,73 @@ import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
 import { boardIdentity, inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryBindingMatches, recoveryCandidates, recoveryDirectories, registryDirs } from './local-projects'
 
+function gitExcludePath(root: string): string | null {
+  try {
+    const dotGit = join(root, '.git')
+    const stat = lstatSync(dotGit, { throwIfNoEntry: false })
+    if (!stat) return null
+    let gitDir = dotGit
+    if (stat.isFile()) {
+      const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'))
+      if (!match) return null
+      gitDir = resolve(root, match[1].trim())
+    } else if (!stat.isDirectory()) {
+      return null
+    }
+    const commonDir = join(gitDir, 'commondir')
+    try {
+      if (lstatSync(commonDir).isFile()) {
+        const common = readFileSync(commonDir, 'utf8').trim()
+        if (common) gitDir = resolve(gitDir, common)
+      }
+    } catch { /* A regular repository has no commondir file */ }
+    const infoDir = join(gitDir, 'info')
+    if (!lstatSync(infoDir, { throwIfNoEntry: false })?.isDirectory()) return null
+    return join(infoDir, 'exclude')
+  } catch {
+    return null
+  }
+}
+
+function snapshotGitExclude(root: string): { path: string; content: Buffer | null } | null {
+  const path = gitExcludePath(root)
+  if (!path) return null
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (!stat) return { path, content: null }
+    if (!stat.isFile()) return null
+    return { path, content: readFileSync(path) }
+  } catch {
+    return null
+  }
+}
+
+function ensureWorkstreamGitExclude(root: string): void {
+  const path = gitExcludePath(root)
+  if (!path) return
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat && !stat.isFile()) return
+    const existing = stat ? readFileSync(path, 'utf8') : ''
+    const gitignorePath = join(root, '.gitignore')
+    let gitignore = ''
+    try {
+      gitignore = lstatSync(gitignorePath, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(gitignorePath, 'utf8')
+        : ''
+    } catch { /* Treat unreadable ignore files as absent */ }
+    const covered = `${existing}\n${gitignore}`.split('\n').some(
+      (line) => line.trim().replace(/\/$/, '') === DATA_DIR
+    )
+    if (covered) return
+    const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : ''
+    const suffix = existing.length > 0 && !existing.endsWith('\n\n') ? '\n' : ''
+    writeFileSync(path, `${existing}${prefix}${suffix}${DATA_DIR}/\n`, 'utf8')
+  } catch {
+    // Non-fatal git exclude update
+  }
+}
+
 function localFile(root: string, path: string): string {
   const file = realpathSync.native(resolve(root, path))
   if (!file.startsWith(root + sep) || !statSync(file).isFile()) throw new Error('Invalid project file')
@@ -737,12 +804,13 @@ export class WorkstreamBridge {
         } catch { /* Ignore stale registry paths for other workspaces */ }
       }
       const boardProvesSource =
-        hasBoardIdentity(expectedBoard) &&
-        recoveryBindingMatches(sourceDirectory, expectedBoard)
+        hasBoardIdentity(inputBoard) &&
+        recoveryBindingMatches(sourceDirectory, inputBoard)
       const cachedTitleProvesSource =
-        hasBoardIdentity(sourceBoard) &&
+        boardProvesSource &&
+        Boolean(inputBoard) &&
         this.db.listProjects().some(
-          (project) => project.title.trim() === requestedTitle && matchesBoard(project, sourceBoard)
+          (project) => project.title.trim() === requestedTitle && matchesBoard(project, inputBoard!)
         )
       if (!aliases.has(requestedTitle) && !boardProvesSource && !cachedTitleProvesSource) {
         throw new Error('Source belongs to another project')
@@ -890,11 +958,13 @@ export class WorkstreamBridge {
       settingsBefore.set(key, value === ABSENT_SETTING ? null : value)
     }
     const knownBefore = new Map(this.known)
+    const gitExcludeBefore = snapshotGitExclude(root)
 
     try {
       if (targetEmptyDataDir) rmSync(targetDataPath, { recursive: true, force: true })
       if (copiedSource) {
         cpSync(join(path, DATA_DIR), targetDataPath, { recursive: true })
+        ensureWorkstreamGitExclude(root)
         if (!localState(root)) throw new Error('Unreadable Workstream state')
       }
       if (!targetHasData && !copiedSource) {
@@ -971,6 +1041,12 @@ export class WorkstreamBridge {
           if (targetEmptyDataDir) mkdirSync(targetDataPath, { recursive: true })
         }
       } catch { /* Preserve the original failure when rollback cannot restore target data */ }
+      if (gitExcludeBefore) {
+        try {
+          if (gitExcludeBefore.content === null) rmSync(gitExcludeBefore.path, { force: true })
+          else writeFileSync(gitExcludeBefore.path, gitExcludeBefore.content)
+        } catch { /* Preserve the original failure when rollback cannot restore git exclude */ }
+      }
       for (const [file, content] of registryBefore) {
         try {
           if (content) writeFileSync(file, content)

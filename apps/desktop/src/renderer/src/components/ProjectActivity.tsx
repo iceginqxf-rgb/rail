@@ -92,12 +92,16 @@ export function ProjectActivity({
   const hostBoard = workspace?.hostBoard ?? workspace?.board
   const githubLogin =
     project.accountLogin ||
-    (hostBoard ? boardAccountLogin(hostBoard, snapshot?.projects ?? []) : undefined) ||
+    (hostBoard
+      ? boardAccountLogin(hostBoard, snapshot?.projects ?? [], snapshot?.accounts ?? [])
+      : undefined) ||
     workspace?.hostBoard?.accountLogin ||
     workspace?.board?.accountLogin ||
     ''
   const avatarUrl =
-    snapshot?.accounts.find((account) => account.login === githubLogin)?.avatarUrl ?? null
+    snapshot?.accounts.find(
+      (account) => account.login.toLowerCase() === githubLogin.toLowerCase()
+    )?.avatarUrl ?? null
   const identity = resolveViewerIdentity({
     mode,
     login: githubLogin,
@@ -189,7 +193,9 @@ export function ProjectActivity({
                   <button
                     key={segment.key}
                     type="button"
-                    onClick={() => jumpToStatusFilter(segment.label, segment.key)}
+                    onClick={() =>
+                      jumpToStatusFilter(segment.label, segment.key, segment.hasClosed === true)
+                    }
                     aria-label={t('activity.openTasksForStatus', { status: segment.label })}
                     title={`${segment.label} · ${segment.count} (${segment.percent}%)`}
                     className="h-full min-w-0 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:opacity-80"
@@ -203,7 +209,9 @@ export function ProjectActivity({
                   <button
                     key={segment.key}
                     type="button"
-                    onClick={() => jumpToStatusFilter(segment.label, segment.key)}
+                    onClick={() =>
+                      jumpToStatusFilter(segment.label, segment.key, segment.hasClosed === true)
+                    }
                     title={t('activity.openTasksForStatus', { status: segment.label })}
                     className="flex items-center gap-2 min-w-0 px-2.5 h-[34px] rounded-[8px] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left transition-colors"
                   >

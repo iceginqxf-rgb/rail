@@ -1,5 +1,5 @@
 import { isCompletedStatus, normalizeStatusKey } from './helpers'
-import { boardAccountLogin } from './project-navigation'
+import { boardAccountLogin, type KnownAccountRef } from './project-navigation'
 import type {
   CompletedIssuesWindow,
   FilterOperator,
@@ -65,6 +65,18 @@ export function withProjectIcon(
   iconId: ProjectIconId
 ): Record<string, ProjectIconId> {
   return { ...icons, [projectId]: iconId }
+}
+
+export function migrateProjectIconKey<T extends string>(
+  icons: Record<string, T>,
+  fromKey: string,
+  toKey: string
+): Record<string, T> {
+  if (!fromKey || !toKey || fromKey === toKey || !(fromKey in icons)) return icons
+  const next = { ...icons }
+  if (!(toKey in next)) next[toKey] = next[fromKey]
+  delete next[fromKey]
+  return next
 }
 
 export function projectIconFor(
@@ -135,7 +147,8 @@ function cachedWorkspaceProjectUrl(
 
 export function workspaceBoardUrl(
   workspace: WorkspaceBoardRef | null | undefined,
-  projects: readonly CachedProjectRef[] = []
+  projects: readonly CachedProjectRef[] = [],
+  knownAccounts: readonly (KnownAccountRef | null | undefined)[] = []
 ): string | null {
   const board = workspaceBoard(workspace)
   if (!board) return null
@@ -144,17 +157,18 @@ export function workspaceBoardUrl(
   const boardNumber = Number.isFinite(board.number) ? board.number : 0
   const boardOwner = board.owner?.trim() || board.repo?.trim().split('/')[0]?.trim() || ''
   if (!boardOwner || boardNumber <= 0) return null
-  const account = board.accountLogin?.trim().toLowerCase() ?? ''
+  const account = (boardAccountLogin(board, projects, knownAccounts) ?? '').trim().toLowerCase()
   const ownerKind = account && account === boardOwner.toLowerCase() ? 'users' : 'orgs'
   return `https://github.com/${ownerKind}/${encodeURIComponent(boardOwner)}/projects/${boardNumber}`
 }
 
 export function localWorkspaceProject(
   workspace: WorkstreamProject,
-  projects: readonly CachedProjectRef[] = []
+  projects: readonly CachedProjectRef[] = [],
+  knownAccounts: readonly (KnownAccountRef | null | undefined)[] = []
 ): RailProject {
   const local = workspace as { lastOpenedAt?: string; addedAt?: string }
-  const url = workspaceBoardUrl(workspace, projects) ?? ''
+  const url = workspaceBoardUrl(workspace, projects, knownAccounts) ?? ''
   const cached = findCachedWorkspaceProject(workspace, projects)
   const board = workspaceBoard(workspace)
   const boardNumber =
@@ -167,7 +181,7 @@ export function localWorkspaceProject(
       : 0
   const number = boardNumber || cachedNumber || 0
   const accountLogin =
-    (board ? boardAccountLogin(board, projects)?.trim() : undefined) ||
+    (board ? boardAccountLogin(board, projects, knownAccounts)?.trim() : undefined) ||
     cached?.accountLogin?.trim() ||
     ''
   return {
@@ -186,6 +200,24 @@ export function localWorkspaceProject(
     itemCount: 0,
     syncedAt: null
   }
+}
+
+function resolvedWorkspaceProjectUrl(
+  workspace: WorkspaceBoardRef | null | undefined,
+  projects: readonly CachedProjectRef[],
+  knownAccounts: readonly (KnownAccountRef | null | undefined)[],
+  projectUrl: string | undefined
+): string | null {
+  const cached = cachedWorkspaceProjectUrl(workspace, projects)
+  if (cached) return cached
+  const board = workspaceBoard(workspace)
+  const derived = workspaceBoardUrl(workspace, projects, knownAccounts)
+  if (board && derived) {
+    const owner = board.owner?.trim() || board.repo?.trim().split('/')[0]?.trim() || ''
+    const account = (boardAccountLogin(board, projects, knownAccounts) ?? '').trim()
+    if (owner && account && account.toLowerCase() === owner.toLowerCase()) return derived
+  }
+  return projectUrl?.trim() || derived
 }
 
 export function resolveProjectViewMode(input: {
@@ -313,6 +345,7 @@ export function buildOverviewConfigModel(input: {
     Partial<Pick<RailProject, 'id'>>
   workspace?: Pick<WorkstreamProject, 'source' | 'hostBoard' | 'board'> | null
   projects?: readonly CachedProjectRef[] | null
+  knownAccounts?: readonly (KnownAccountRef | null | undefined)[] | null
   mode?: ProjectViewMode | null
   taskSource?: string | null
   orchestratorHost?: string | null
@@ -330,10 +363,12 @@ export function buildOverviewConfigModel(input: {
     input.workspace?.hostBoard?.repo ??
     null
   const showGithub = mode === 'github'
-  const projectUrl =
-    cachedWorkspaceProjectUrl(input.workspace, input.projects ?? []) ||
-    input.project.url?.trim() ||
-    workspaceBoardUrl(input.workspace)
+  const projectUrl = resolvedWorkspaceProjectUrl(
+    input.workspace,
+    input.projects ?? [],
+    input.knownAccounts ?? [],
+    input.project.url
+  )
   return {
     mode,
     modeLabelKey: projectModeLabelKey(mode),
@@ -449,6 +484,7 @@ export interface ActivityStatusEntry {
   key: string
   label: string
   count: number
+  hasClosed?: boolean
 }
 
 export interface ActivityStatusSegment extends ActivityStatusEntry {
@@ -517,10 +553,17 @@ export function statusEntriesFromIssues(
           return named.length === 1 ? named[0] : normalized
         })()
     const existing = map.get(key)
+    const closed = issue.state === 'CLOSED'
     if (existing) {
       existing.count += 1
+      if (closed) existing.hasClosed = true
     } else {
-      map.set(key, { key, label: statusDisplayLabel(raw), count: 1 })
+      map.set(key, {
+        key,
+        label: statusDisplayLabel(raw),
+        count: 1,
+        ...(closed ? { hasClosed: true } : {})
+      })
       order.push(key)
     }
   }
@@ -556,9 +599,11 @@ export function statusEntriesFromBrief(board: BriefBoardLike | null | undefined)
 }
 
 export function buildActivityProgress(entries: ActivityStatusEntry[]): ActivityProgress {
+  const isCompletedEntry = (entry: ActivityStatusEntry): boolean =>
+    isCompletedStatus(entry.label) || isCompletedStatus(entry.key) || entry.hasClosed === true
   const total = entries.reduce((sum, entry) => sum + Math.max(0, entry.count), 0)
   const completed = entries
-    .filter((entry) => isCompletedStatus(entry.label) || isCompletedStatus(entry.key))
+    .filter(isCompletedEntry)
     .reduce((sum, entry) => sum + Math.max(0, entry.count), 0)
   const seen = new Set<string>()
   const unique = entries.filter((entry) => {
@@ -584,7 +629,7 @@ export function buildActivityProgress(entries: ActivityStatusEntry[]): ActivityP
         share,
         percent: Math.round(share * 100),
         color: statusColorFor(entry.key, entry.label),
-        completed: isCompletedStatus(entry.label) || isCompletedStatus(entry.key)
+        completed: isCompletedEntry(entry)
       }
     })
   return {
@@ -633,9 +678,11 @@ export interface StatusJumpState {
 export function statusJumpState(
   statusName: string,
   statusKey?: string,
-  completedWindow?: CompletedIssuesWindow
+  completedWindow?: CompletedIssuesWindow,
+  containsClosed = false
 ): StatusJumpState {
-  const completed = isCompletedStatus(statusName) || isCompletedStatus(statusKey ?? '')
+  const completed =
+    containsClosed || isCompletedStatus(statusName) || isCompletedStatus(statusKey ?? '')
   const nextCompletedWindow =
     completed && completedWindow && completedWindow !== 'all' ? 'all' : completedWindow
   return {
@@ -724,6 +771,7 @@ export function buildProjectPropertiesModel(input: {
     Partial<Pick<RailProject, 'id'>>
   workspace?: Pick<WorkstreamProject, 'source' | 'hostBoard' | 'board' | 'workspaceRoot'> | null
   projects?: readonly CachedProjectRef[] | null
+  knownAccounts?: readonly (KnownAccountRef | null | undefined)[] | null
   mode?: ProjectViewMode | null
   taskSource?: string | null
   login?: string | null
@@ -743,9 +791,13 @@ export function buildProjectPropertiesModel(input: {
     input.workspace?.board?.repo ??
     input.workspace?.hostBoard?.repo ??
     null
+  const board = workspaceBoard(input.workspace)
+  const workspaceAccount = board
+    ? boardAccountLogin(board, input.projects ?? [], input.knownAccounts ?? [])
+    : undefined
   const lead = resolveViewerIdentity({
     mode,
-    login: input.login ?? input.project.accountLogin,
+    login: input.login?.trim() || input.project.accountLogin?.trim() || workspaceAccount,
     avatarUrl: input.avatarUrl,
     localUsername: input.localUsername,
     platform: input.platform
@@ -764,9 +816,12 @@ export function buildProjectPropertiesModel(input: {
     showRepo,
     repoNameWithOwner: showRepo ? repoName || null : null,
     githubUrl: showRepo
-      ? cachedWorkspaceProjectUrl(input.workspace, input.projects ?? []) ||
-        input.project.url?.trim() ||
-        workspaceBoardUrl(input.workspace)
+      ? resolvedWorkspaceProjectUrl(
+          input.workspace,
+          input.projects ?? [],
+          input.knownAccounts ?? [],
+          input.project.url
+        )
       : null,
     localPath,
     canOpenDir: Boolean(localPath),

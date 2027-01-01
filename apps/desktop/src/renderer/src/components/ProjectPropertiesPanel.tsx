@@ -158,12 +158,18 @@ export function ProjectPropertiesPanel({
     }
   }
 
-  const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
-  const accRepos = repos.filter((r) => r.accountLogin === project.accountLogin)
   const hostBoard = workspace?.hostBoard ?? workspace?.board
   const resolvedHostLogin = hostBoard
-    ? boardAccountLogin(hostBoard, snapshot?.projects ?? []) ?? workspace?.hostBoard?.accountLogin ?? workspace?.board?.accountLogin ?? null
+    ? boardAccountLogin(hostBoard, snapshot?.projects ?? [], snapshot?.accounts ?? []) ??
+      workspace?.hostBoard?.accountLogin ??
+      workspace?.board?.accountLogin ??
+      null
     : null
+  const resolvedLogin = project.accountLogin || resolvedHostLogin || ''
+  const account = snapshot?.accounts.find(
+    (a) => a.login.toLowerCase() === resolvedLogin.toLowerCase()
+  )
+  const accRepos = repos.filter((r) => r.accountLogin === resolvedLogin)
   const boundLocalPath = project.defaultRepoNameWithOwner
     ? snapshot?.repoLocalPaths?.[normalizeRepoKey(project.defaultRepoNameWithOwner)] ?? null
     : null
@@ -173,6 +179,7 @@ export function ProjectPropertiesPanel({
         project,
         workspace,
         projects: snapshot?.projects ?? [],
+        knownAccounts: snapshot?.accounts ?? [],
         taskSource: brief?.state?.taskSource,
         login: account?.login ?? resolvedHostLogin,
         avatarUrl: account?.avatarUrl ?? null,
@@ -184,6 +191,7 @@ export function ProjectPropertiesPanel({
       project,
       workspace,
       snapshot?.projects,
+      snapshot?.accounts,
       brief?.state?.taskSource,
       account?.login,
       account?.avatarUrl,

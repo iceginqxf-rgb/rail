@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GH_EXEC_ENV } from '../src/main/gh-auth'
 import { RailDatabase } from '../src/main/db'
 import { hasLocalBinding, inspectDirectory, recoveryCandidates, registryDirs } from '../src/main/local-projects'
+import { migrateStoredProjectIcon } from '../src/main/project-icons'
 import { WorkstreamBridge, WorkstreamWatcher } from '../src/main/workstream-bridge'
 import { currentHostEntry, hostEntry, initialBoardChoice, retainedWorkspace, sidebarProjects } from '../src/shared/project-navigation'
 
@@ -1020,6 +1021,38 @@ esac
       .toBe('Keep private task')
   })
 
+  it('git-excludes copied .workstream data in the relocated checkout', async () => {
+    const old = checkout('git-private-source', 'org/private')
+    await bridge.createPrivate(old, 'Git Private')
+    new WorkstreamStore({ workspaceRoot: old }).createTask({ title: 'Private task' })
+    const target = checkout('git-private-target', 'org/private')
+    await bridge.relocate({ currentPath: old, replacement: target, title: 'Git Private' })
+    expect(readFileSync(join(target, '.git/info/exclude'), 'utf8'))
+      .toMatch(/^\.workstream\/$/m)
+    expect(execFileSync('git', ['-C', target, 'status', '--porcelain'], { encoding: 'utf8' }))
+      .toBe('')
+    expect(existsSync(join(target, '.workstream/state.json'))).toBe(true)
+  })
+
+  it('migrates stored project icon keys across database reopen', async () => {
+    const dbPath = join(dir, 'project-icons.db')
+    const oldPath = join(dir, 'icon-old')
+    const newPath = join(dir, 'icon-new')
+    const first = new RailDatabase(dbPath)
+    await first.init()
+    first.setSetting('projectIcons', JSON.stringify({ [oldPath]: 'rocket', PVT_keep: 'star' }))
+    migrateStoredProjectIcon(first, oldPath, newPath)
+    first.close()
+
+    const reopened = new RailDatabase(dbPath)
+    await reopened.init()
+    expect(JSON.parse(reopened.getSetting('projectIcons', '{}'))).toEqual({
+      [newPath]: 'rocket',
+      PVT_keep: 'star'
+    })
+    reopened.close()
+  })
+
   it('scopes automatic relocation candidates to the repository and board identity', async () => {
     const good = checkout('good-board', 'org/demo')
     state(good, { taskSource: 'github_project', githubProject: {
@@ -1352,6 +1385,36 @@ esac
     ])
   })
 
+  it('rejects a dual-source relocation using another project title without an explicit board', async () => {
+    const old = checkout('dual-source', 'org/demo')
+    state(old, {
+      title: 'Dual Source',
+      taskSource: 'github_project',
+      githubProject: {
+        enabled: true,
+        owner: 'org',
+        repo: 'demo',
+        projectId: 'P1',
+        projectNumber: 1,
+        projectOwner: 'org'
+      }
+    })
+    db.upsertLocalWorkstreamProject(old, 'Dual Source')
+    const target = join(dir, 'dual-source-target')
+    mkdirSync(target)
+
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: target,
+      title: 'Other project'
+    })).rejects.toThrow('Source belongs to another project')
+    expect(existsSync(join(target, '.workstream'))).toBe(false)
+
+    await bridge.relocate({ currentPath: old, replacement: target, title: 'Dual Source' })
+    expect(JSON.parse(readFileSync(join(target, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: target, title: 'Dual Source' })
+  })
+
   it('rejects target task source and plan conflicts before writing', async () => {
     const old = join(dir, 'conflict-source')
     mkdirSync(old)
@@ -1469,6 +1532,8 @@ esac
     }))
 
     const target = checkout('rollback-target', 'org/demo')
+    const targetExclude = join(target, '.git/info/exclude')
+    const beforeTargetExclude = readFileSync(targetExclude, 'utf8')
     const registry = join(registries[0], 'projects.json')
     const secondRegistry = join(registries[1], 'projects.json')
     writeFileSync(registry, JSON.stringify([{ workspaceRoot: old, title: 'Demo' }]))
@@ -1516,6 +1581,7 @@ esac
     expect(readFileSync(sourceStore.taskJsonPath(task.id), 'utf8')).toBe(sourceTask)
     expect(readFileSync(sourceStore.taskPlanPath(task.id), 'utf8')).toBe(sourcePlan)
     expect(existsSync(join(target, '.workstream'))).toBe(false)
+    expect(readFileSync(targetExclude, 'utf8')).toBe(beforeTargetExclude)
     expect(db.getRepoLocalPath('org/demo')).toBe(old)
     expect(db.listRepoLocalPaths()).toEqual(beforeBindings)
     expect(db.listLocalWorkstreamProjects()).toEqual(beforeLocal)

@@ -44,15 +44,26 @@ export function matchesBoard(project: BoardRef, board: LocalBoard): boolean {
     (!board.owner || (owner ? board.owner.toLowerCase() === owner.toLowerCase() : !!board.id))
 }
 
+export type KnownAccountRef = string | { login?: string | null }
+
 // An organization can own a board that Rail reads through a personal account.
 export function boardAccountLogin(
   board: LocalBoard,
-  projects: readonly Partial<Pick<RailProject, 'id' | 'number' | 'accountLogin' | 'url'>>[]
+  projects: readonly Partial<Pick<RailProject, 'id' | 'number' | 'accountLogin' | 'url'>>[],
+  knownAccounts: readonly (KnownAccountRef | null | undefined)[] = []
 ): string | undefined {
   const cached = projects.find(p => board.id ? p.id === board.id :
     board.number > 0 && board.number === p.number && !!board.owner &&
     boardOwner(p)?.toLowerCase() === board.owner.toLowerCase())
-  return cached?.accountLogin || board.accountLogin
+  const direct = cached?.accountLogin?.trim() || board.accountLogin?.trim()
+  if (direct) return direct
+  const owner = board.owner?.trim() || board.repo?.trim().split('/')[0]?.trim()
+  if (!owner) return undefined
+  for (const account of knownAccounts) {
+    const login = (typeof account === 'string' ? account : account?.login)?.trim()
+    if (login && login.toLowerCase() === owner.toLowerCase()) return login
+  }
+  return undefined
 }
 
 export function hostEntry(board: LocalBoard): string {

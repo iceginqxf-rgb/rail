@@ -33,6 +33,7 @@ import type { IssueReadTrigger } from '../shared/sync-policy'
 import { resolveHostsDir, settingsHandlers, workerTools } from './settings-ipc'
 import { HostPluginManager } from './host-plugins'
 import { inspectDirectory, recoveryCandidates } from './local-projects'
+import { migrateStoredProjectIcon } from './project-icons'
 import { isProjectIconId, parseProjectIcons } from '../shared/project-views'
 import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
@@ -179,6 +180,8 @@ function registerIpc(): void {
   ipcMain.handle('rail:relocate-workspace', async (_e, raw: LocalRelocationInput) => {
     const input = raw && typeof raw === 'object' ? raw : { replacement: '' }
     const root = await workstream.relocate(input)
+    const oldPath = typeof input.currentPath === 'string' ? input.currentPath.trim() : ''
+    if (oldPath && oldPath !== root) migrateStoredProjectIcon(db, oldPath, root)
     syncEngine.notifyAppearanceChanged()
     return { root, snapshot: syncEngine.getSnapshot() }
   })

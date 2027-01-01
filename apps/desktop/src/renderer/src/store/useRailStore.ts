@@ -1,6 +1,7 @@
 import { currentHostEntry, retainedWorkspace } from '../../../shared/project-navigation'
 import { isPullRequestHeadOid } from '../../../shared/helpers'
 import {
+  migrateProjectIconKey,
   statusJumpState,
   withWorkstreamStatusFilters,
   type WorkstreamStatusSelection
@@ -463,7 +464,7 @@ interface RailState {
   loadProjectIcons: () => Promise<void>
   loadOsIdentity: () => Promise<void>
   setProjectIcon: (projectKey: string, iconId: string) => Promise<void>
-  jumpToStatusFilter: (statusName: string, statusKey?: string) => void
+  jumpToStatusFilter: (statusName: string, statusKey?: string, containsClosed?: boolean) => void
   setWorkstreamStatusFilters: (selection: WorkstreamStatusSelection[]) => void
   relocateWorkspace: (input: LocalRelocationInput) => Promise<LocalRelocationResult>
 }
@@ -1413,9 +1414,9 @@ export const useRailStore = create<RailState>((set, get) => ({
     }
   },
 
-  jumpToStatusFilter: (statusName, statusKey) => {
+  jumpToStatusFilter: (statusName, statusKey, containsClosed) => {
     set((s) => {
-      const next = statusJumpState(statusName, statusKey, s.completedWindow)
+      const next = statusJumpState(statusName, statusKey, s.completedWindow, containsClosed === true)
       const completedWindow = next.completedWindow ?? s.completedWindow
       if (completedWindow !== s.completedWindow) {
         saveDisplayPrefs({ ...s, completedWindow })
@@ -1437,11 +1438,17 @@ export const useRailStore = create<RailState>((set, get) => ({
   relocateWorkspace: async (input) => {
     const res = await window.rail.workstream.relocate(input)
     const oldPath = input.currentPath?.trim()
+    if (oldPath && oldPath !== res.root) {
+      const icons = get().projectIcons
+      const migrated = migrateProjectIconKey(icons, oldPath, res.root)
+      if (migrated !== icons) set({ projectIcons: migrated })
+    }
     if (oldPath && get().activeNav === 'local' && get().localRoot === oldPath) {
       set({ localRoot: res.root })
     }
     get().setSnapshot(res.snapshot)
     await get().refreshLocal()
+    await get().loadProjectIcons()
     return res
   }
 }))

@@ -11,6 +11,7 @@ import {
   formatWorkerProfileSummary,
   isProjectIconId,
   localWorkspaceProject,
+  migrateProjectIconKey,
   normalizeProjectIconId,
   orchestratorHostLabel,
   parseProjectIcons,
@@ -139,6 +140,26 @@ describe('M5.4 project icon catalog and persistence', () => {
     expect(projectIconFor(updated, '/tmp/private-project')).toBe('bolt')
     expect(projectIconFor(updated, 'missing')).toBe(DEFAULT_PROJECT_ICON)
     expect(projectIconFor(undefined, 'missing')).toBe(DEFAULT_PROJECT_ICON)
+  })
+
+  it('migrates a local project icon key when the workspace path changes', () => {
+    const stored: Record<string, string> = {
+      '/tmp/old': 'rocket',
+      PVT_project_1: 'star'
+    }
+    expect(migrateProjectIconKey(stored, '/tmp/old', '/tmp/new')).toEqual({
+      '/tmp/new': 'rocket',
+      PVT_project_1: 'star'
+    })
+    expect(stored['/tmp/old']).toBe('rocket')
+    expect(
+      migrateProjectIconKey(
+        { '/tmp/old': 'rocket', '/tmp/new': 'bolt' },
+        '/tmp/old',
+        '/tmp/new'
+      )
+    ).toEqual({ '/tmp/new': 'bolt' })
+    expect(migrateProjectIconKey(stored, '/tmp/missing', '/tmp/new')).toBe(stored)
   })
 })
 
@@ -371,6 +392,25 @@ describe('M5.4 activity progress and status-filter jump', () => {
     expect(statusJumpState('Todo', 'todo', 'hide').completedWindow).toBe('hide')
     expect(statusJumpState('Todo', 'todo', 'all').completedWindow).toBe('all')
     expect(statusJumpState('Done', 'done').completedWindow).toBeUndefined()
+  })
+
+  it('reveals a custom status segment that actually contains CLOSED tasks', () => {
+    const closed = { ...issue('已完成', 'CLOSED', 7), projectId: 'P1', statusOptionId: 'OPT_DONE' }
+    const progress = buildActivityProgress(
+      statusEntriesFromIssues([closed], [{ id: 'OPT_DONE', name: '已完成' }])
+    )
+    const segment = progress.segments[0]
+    expect(progress).toMatchObject({ total: 1, completed: 1, completedPercent: 100 })
+    expect(segment).toMatchObject({
+      label: '已完成',
+      key: 'gh:P1:OPT_DONE',
+      hasClosed: true,
+      completed: true
+    })
+    const jump = statusJumpState(segment.label, segment.key, 'hide', segment.hasClosed)
+    expect(jump.completedWindow).toBe('all')
+    expect(applyIssueFilters([closed], jump.filters, 'hide', true).matched).toHaveLength(0)
+    expect(applyIssueFilters([closed], jump.filters, 'all', true).matched).toHaveLength(1)
   })
 
   it.each([
@@ -645,6 +685,47 @@ describe('M5.4 identity, local-first properties and relocation candidates', () =
     expect(localWorkspaceProject(userWorkspace).number).toBe(9)
   })
 
+  it('resolves a known personal host account without a cached board mapping', () => {
+    const workspace = localWorkspace({
+      workspaceRoot: '/tmp/personal-host',
+      name: 'Personal Host',
+      hostBoard: { id: '', number: 8, repo: 'alice/demo', owner: 'alice' }
+    })
+    const knownAccounts = [{ login: 'alice', enabled: true }]
+    const local = localWorkspaceProject(workspace, [], knownAccounts)
+    expect(local.accountLogin).toBe('alice')
+    expect(local.url).toBe('https://github.com/users/alice/projects/8')
+
+    const staleProject = {
+      ...local,
+      accountLogin: '',
+      url: 'https://github.com/orgs/alice/projects/8'
+    }
+    expect(
+      buildOverviewConfigModel({
+        project: staleProject,
+        workspace,
+        projects: [],
+        knownAccounts,
+        taskSource: 'github_project'
+      }).projectUrl
+    ).toBe('https://github.com/users/alice/projects/8')
+    const properties = buildProjectPropertiesModel({
+      project: staleProject,
+      workspace,
+      projects: [],
+      knownAccounts,
+      taskSource: 'github_project',
+      localUsername: 'host-user'
+    })
+    expect(properties.lead).toMatchObject({
+      kind: 'github',
+      login: 'alice',
+      display: '@alice'
+    })
+    expect(properties.githubUrl).toBe('https://github.com/users/alice/projects/8')
+  })
+
   it('uses the selected workspace root ahead of a shared repository binding', () => {
     const workspace = localWorkspace({
       workspaceRoot: '/tmp/workspace-b',
@@ -740,6 +821,7 @@ describe('M5.4 view source invariants', () => {
     expect(main).toContain("rail:scan-local-candidates")
     expect(main).toContain("rail:open-local-directory")
     expect(main).toContain("rail:relocate-workspace")
+    expect(main).toContain('migrateStoredProjectIcon(db, oldPath, root)')
     expect(main).toContain('validation.remoteMatches === false')
     expect(main).not.toContain('local-admin')
     const preload = readSource('../src/preload/index.ts')
@@ -749,6 +831,9 @@ describe('M5.4 view source invariants', () => {
     expect(preload).toContain('scanLocalCandidates')
     expect(preload).toContain('openLocalDirectory')
     expect(preload).toContain("rail:relocate-workspace")
+    const store = readSource('../src/renderer/src/store/useRailStore.ts')
+    expect(store).toContain('migrateProjectIconKey(icons, oldPath, res.root)')
+    expect(store).toContain('await get().loadProjectIcons()')
   })
 
   it('passes external status filtering into embedded TasksTab with bidirectional updates', () => {
@@ -795,6 +880,7 @@ describe('M5.4 view source invariants', () => {
     const activity = readSource('../src/renderer/src/components/ProjectActivity.tsx')
     expect(activity).toContain('activity.workDistribution')
     expect(activity).toContain('jumpToStatusFilter')
+    expect(activity).toContain('segment.hasClosed === true')
     expect(activity).toContain('subscribeProjectData')
     expect(activity).toContain('loadProjectActivityData')
     expect(activity).toContain('localRevision')

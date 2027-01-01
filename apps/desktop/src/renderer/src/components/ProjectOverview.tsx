@@ -117,6 +117,7 @@ export function ProjectOverview({
         project,
         workspace,
         projects: snapshot?.projects ?? [],
+        knownAccounts: snapshot?.accounts ?? [],
         taskSource: brief?.state?.taskSource,
         orchestratorHost: brief?.state?.orchestratorHost ?? null,
         profile: effectiveProfile
@@ -125,6 +126,7 @@ export function ProjectOverview({
       project,
       workspace,
       snapshot?.projects,
+      snapshot?.accounts,
       brief?.state?.taskSource,
       brief?.state?.orchestratorHost,
       effectiveProfile

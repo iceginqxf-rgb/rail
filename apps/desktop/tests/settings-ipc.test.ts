@@ -168,7 +168,9 @@ describe('settings IPC', () => {
     expect(workerCliState({ available: true, installState: 'installed' })).toBe('latest')
     expect(workerCliState({ available: true, installState: 'idle', updateAvailable: true })).toBe('updatable')
     expect(workerCliState({ available: true, installState: 'error' })).toBe('repair')
-    expect(workerCliState({ available: true, installState: 'installing' })).toBe('updatable')
+    expect(workerCliState({ available: true, installState: 'installing' })).toBe('latest')
+    expect(workerCliState({ available: false, installState: 'installing' })).toBe('installable')
+    expect(workerCliState({ available: false, installState: 'installing' })).not.toBe('updatable')
     const call = vi.fn().mockResolvedValue({
       structuredContent: {
         clis: [{
@@ -187,5 +189,57 @@ describe('settings IPC', () => {
     expect(rows[0]).not.toHaveProperty('authDetail')
     expect(rows[0]).not.toHaveProperty('installMessage')
     expect(rows[0]).not.toHaveProperty('binary')
+  })
+
+  it('wires real update availability through IPC without turning installing into updatable', async () => {
+    const lookup = vi.fn(async (provider: string, version: string | null | undefined) =>
+      provider === 'codex' && version === '1.0.0'
+    )
+    const call = vi.fn().mockResolvedValue({
+      structuredContent: {
+        clis: [
+          {
+            provider: 'codex', native: false, label: 'Codex', available: true, version: '1.0.0',
+            installCommand: 'npm install -g @openai/codex'
+          },
+          {
+            provider: 'pi', native: false, label: 'Pi', available: true, version: '2.0.0',
+            installCommand: 'npm install -g @mariozechner/pi-coding-agent'
+          },
+          {
+            provider: 'claude', native: false, label: 'Claude', available: false,
+            installState: 'installing', installCommand: 'npm install -g @anthropic-ai/claude-code'
+          }
+        ]
+      }
+    })
+    const handlers = settingsHandlers(() => {
+      throw new Error('manager not needed')
+    }, call, lookup)
+    const rows = await handlers[channels.workers]()
+    expect(lookup.mock.calls).toEqual([['codex', '1.0.0'], ['pi', '2.0.0']])
+    const codex = rows.find(row => row.provider === 'codex')!
+    const pi = rows.find(row => row.provider === 'pi')!
+    const claude = rows.find(row => row.provider === 'claude')!
+    expect(codex.updateAvailable).toBe(true)
+    expect(workerCliState(codex)).toBe('updatable')
+    expect(pi.updateAvailable).toBe(false)
+    expect(workerCliState(pi)).toBe('latest')
+    expect(claude.updateAvailable).toBe(false)
+    expect(workerCliState(claude)).toBe('installable')
+    expect(workerCliState(claude)).not.toBe('updatable')
+
+    call.mockResolvedValueOnce({
+      structuredContent: {
+        clis: [{
+          provider: 'codex', native: false, label: 'Codex', available: true, version: '1.0.0',
+          installState: 'idle', updateAvailable: true
+        }]
+      }
+    })
+    const [explicit] = await handlers[channels.workers]()
+    expect(explicit.updateAvailable).toBe(true)
+    expect(workerCliState(explicit)).toBe('updatable')
+    expect(lookup).toHaveBeenCalledTimes(2)
   })
 })

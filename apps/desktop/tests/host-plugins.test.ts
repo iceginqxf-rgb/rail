@@ -197,6 +197,24 @@ describe('M5.3 settings state mapping and prompts', () => {
     expect(statuses.every(status => typeof status.installed === 'boolean')).toBe(true)
   })
 
+  it('never treats shared .gemini plugin data as Antigravity installation evidence', () => {
+    const localHome = join(root, 'gemini-data-home')
+    write(
+      join(localHome, '.gemini/config/plugin-data/harness-workstream/profiles.json'),
+      JSON.stringify({ defaultProfile: { provider: 'codex', model: 'inherit', reasoningEffort: 'high' } })
+    )
+    expect(isHostInstalled('antigravity', { homeDir: localHome, appDirs: [] })).toBe(false)
+    expect(detectInstalledHosts({ homeDir: localHome, appDirs: [] })).toEqual([])
+
+    mkdirSync(join(localHome, '.gemini/antigravity'), { recursive: true })
+    expect(isHostInstalled('antigravity', { homeDir: localHome, appDirs: [] })).toBe(true)
+    expect(detectInstalledHosts({ homeDir: localHome, appDirs: [] })).toEqual(['antigravity'])
+
+    const pluginHome = join(root, 'gemini-plugin-home')
+    write(join(pluginHome, '.gemini/config/plugins/harness-workstream/plugin.json'), '{}')
+    expect(isHostInstalled('antigravity', { homeDir: pluginHome, appDirs: [] })).toBe(true)
+  })
+
   it('maps host plugin outcomes to the unified four states', async () => {
     expect(hostPluginState('synced')).toBe('latest')
     expect(hostPluginState('outdated')).toBe('updatable')
@@ -244,12 +262,28 @@ describe('M5.3 settings state mapping and prompts', () => {
     const codex = buildHostSetupPrompt('codex')
     const grokStatus = await manager.sync('grok-bot')
     const grokPrompt = buildHostSetupPrompt('grok-bot', grokStatus.setup)
+    const grokFallback = buildHostSetupPrompt('grok-bot')
+    for (const prompt of [claude, antigravity, codex, grokPrompt, grokFallback]) {
+      expect(prompt).toMatch(/\d\./)
+      expect(prompt).toMatch(/MCP/i)
+      expect(prompt).not.toMatch(/secret-|GH_TOKEN|ANTHROPIC_API_KEY|password|bearer|ghp_/i)
+    }
     expect(claude).toContain('/plugin')
+    expect(claude).toContain('/mcp')
+    expect(claude).toContain('claude plugin install harness-workstream@harness-workstream --scope user')
     expect(antigravity).toContain('Settings')
+    expect(antigravity).toContain('https://antigravity.google')
+    expect(antigravity).toContain('mcp_config.json')
     expect(codex).toContain('Plugins')
+    expect(codex).toContain('npm install -g @openai/codex')
+    expect(codex).toContain('mcp.json')
     expect(grokPrompt).toContain('Connect apps')
+    expect(grokPrompt).toContain('https://grok.com')
+    expect(grokPrompt).toContain('mcpServers')
     expect(grokPrompt).toContain(join(grok, 'skills/workstream/SKILL.md'))
     expect(grokPrompt).toContain(grokStatus.setup!.connectorJson!)
+    expect(grokFallback).toContain('Connect apps')
+    expect(grokFallback).toContain('connector JSON')
     expect(JSON.parse(grokStatus.setup!.connectorJson!).mcpServers.workstream.args)
       .toEqual([join(grok, 'mcp/server.mjs')])
   })

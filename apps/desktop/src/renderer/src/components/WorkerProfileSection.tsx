@@ -30,9 +30,12 @@ export function WorkerProfileSection() {
   const { t } = useI18n()
   const {
     workerClis, workerProfiles, workerProfileBusy,
+    workerProfilesLoaded, workerProfilesError,
     saveWorkerProfiles, showToast
   } = useRailStore()
 
+  const profileReady =
+    workerProfiles !== null && workerProfilesLoaded !== false && !workerProfilesError
   const clis = workerClis ?? fallbackClis()
   const [provider, setProvider] = useState<WorkerCliId>('codex')
   const [model, setModel] = useState('inherit')
@@ -142,6 +145,7 @@ export function WorkerProfileSection() {
   }
 
   const save = async () => {
+    if (!profileReady) return
     try {
       await saveWorkerProfiles(buildGlobalWorkerProfilePatch(
         { provider, model, reasoningEffort: effort, serviceTier: normalizeServiceTier(provider, serviceTier) },
@@ -159,11 +163,17 @@ export function WorkerProfileSection() {
         <h3 className="font-medium text-[length:var(--fs-base)] text-[var(--text-primary)]">
           {t('settings.workerDefaultsTitle')}
         </h3>
-        <button type="button" className={primaryButton} disabled={workerProfileBusy}
+        <button type="button" className={primaryButton} disabled={workerProfileBusy || !profileReady}
           onClick={() => void save()}>
           {workerProfileBusy ? t('settings.workerProfileSaving') : t('settings.workerProfileSave')}
         </button>
       </div>
+
+      {workerProfilesError && (
+        <p role="alert" className="text-[length:var(--fs-xs)] text-red-500">
+          {t('settings.workerProfileLoadFailed')}
+        </p>
+      )}
 
       <div className="grid grid-cols-1 gap-2">
         <label className="grid grid-cols-[92px_minmax(0,1fr)] items-center gap-2 text-[length:var(--fs-xs)] text-[var(--text-secondary)]">

@@ -33,7 +33,14 @@ const codexFiles = [...runtimeFiles, 'mcp.json', 'hooks/hooks.json', 'hooks/adap
   'runtime/hooks/pre-tool-use.mjs', 'runtime/hooks/stop-check.mjs', 'runtime/hooks/track-workspace.mjs']
 
 const HOST_HOME_MARKERS: Record<OrchestratorHost, string[]> = {
-  antigravity: ['.gemini'],
+  // `.gemini` also holds shared plugin data written by Rail itself, so only
+  // Antigravity-specific subdirectories or its installed plugin count.
+  antigravity: [
+    '.antigravity',
+    '.gemini/antigravity',
+    '.gemini/antigravity-ide',
+    '.gemini/config/plugins/harness-workstream'
+  ],
   'claude-code': ['.claude', '.claude.json'],
   codex: ['.codex'],
   'grok-bot': ['.grok', '.config/harness-workstream/grok-bot', '.config/grok']

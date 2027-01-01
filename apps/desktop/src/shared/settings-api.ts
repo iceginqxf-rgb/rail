@@ -24,8 +24,8 @@ export function workerCliState(
   cli: Pick<WorkerCli, 'available' | 'installState' | 'updateAvailable'>
 ): WorkerCliState {
   if (cli.installState === 'error') return 'repair'
-  if (cli.installState === 'installing' || cli.updateAvailable) return 'updatable'
-  return cli.available ? 'latest' : 'installable'
+  if (!cli.available) return 'installable'
+  return cli.updateAvailable ? 'updatable' : 'latest'
 }
 
 export function isWorkerCli(id: unknown): id is WorkerCliId {
@@ -60,6 +60,20 @@ export interface WorkerClisApi {
 export interface WorkerProfilesApi {
   get(): Promise<WorkerProfilesConfig>
   update(patch: GlobalWorkerProfilePatch): Promise<WorkerProfilesConfig>
+}
+
+export type GhWebLoginOutcome = 'pending' | 'succeeded' | 'failed' | 'cancelled'
+
+export interface GhWebLoginStartResult {
+  started: boolean
+  sessionId?: string
+  error?: string
+}
+
+export interface GhWebLoginStatus {
+  status: GhWebLoginOutcome
+  exitCode?: number
+  error?: string
 }
 
 export const channels = {

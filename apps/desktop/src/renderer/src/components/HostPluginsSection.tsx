@@ -29,10 +29,27 @@ function HostRow({ host }: { host: HostPluginStatus }) {
       : t('settings.hostActionRepair')
 
   const copyPrompt = async () => {
-    let prompt = buildHostSetupPrompt(host.id, host.setup)
+    let prompt: string
     if (host.id === 'grok-bot') {
-      const fresh = await syncHostPlugin('grok-bot')
-      if (fresh) prompt = buildHostSetupPrompt(host.id, fresh.setup)
+      let fresh: HostPluginStatus | undefined
+      try {
+        fresh = await syncHostPlugin('grok-bot')
+      } catch {
+        fresh = undefined
+      }
+      if (!fresh || fresh.installState !== 'synced' ||
+        !fresh.setup?.connectorJson || !fresh.setup.skillPath) {
+        showToast(t('settings.hostGrokCopyUnavailable'), 'waiting')
+        return
+      }
+      try {
+        prompt = buildHostSetupPrompt(host.id, fresh.setup)
+      } catch {
+        showToast(t('settings.hostGrokCopyUnavailable'), 'waiting')
+        return
+      }
+    } else {
+      prompt = buildHostSetupPrompt(host.id, host.setup)
     }
     try {
       await navigator.clipboard.writeText(prompt)

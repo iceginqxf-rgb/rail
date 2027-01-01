@@ -15,6 +15,7 @@ import {
   CODEX_SERVICE_TIER_VALUES, WORKER_REASONING_EFFORTS
 } from '../shared/worker-profile'
 import type { HostPluginManager } from './host-plugins'
+import { lookupWorkerUpdate, type WorkerUpdateLookup } from './worker-updates'
 
 export function resolveMonorepoRoot(appPath: string): string | null {
   for (let dir = resolve(appPath); ; dir = dirname(dir)) {
@@ -44,7 +45,11 @@ type CallTool = (name: string, args: Record<string, unknown>) => Promise<{
   isError?: boolean
 }>
 
-async function workers(call: CallTool, provider?: WorkerCliId): Promise<WorkerCli[]> {
+async function workers(
+  call: CallTool,
+  provider?: WorkerCliId,
+  lookupUpdate: WorkerUpdateLookup = lookupWorkerUpdate
+): Promise<WorkerCli[]> {
   const install = provider !== undefined
   const result = await call(install ? 'app_install_cli' : 'app_detect_clis', install ? { provider } : {})
   const data = result.structuredContent as { clis?: DetectedCliInfo[]; started?: boolean } | undefined
@@ -52,20 +57,35 @@ async function workers(call: CallTool, provider?: WorkerCliId): Promise<WorkerCl
     throw new Error('Worker CLI action failed')
   }
   const clis = data.clis
-  return workerProviders.flatMap(provider => {
+  const rows = await Promise.all(workerProviders.map(async (provider): Promise<WorkerCli | null> => {
     const cli = clis.find(item => item.provider === provider && !item.native)
-    if (!cli) return []
+    if (!cli) return null
     // No authentication details or installer logs in settings; model choices are needed
     // to edit the global Worker template with the same options as the host sidebar.
     const {
       label, available, version, installCommand, docsUrl, installState, suggestedModels, modelOptions
     } = cli
-    return [{
+    const explicitUpdate = (cli as { updateAvailable?: unknown }).updateAvailable
+    let updateAvailable = false
+    if (available && installState !== 'installing') {
+      if (typeof explicitUpdate === 'boolean') {
+        updateAvailable = explicitUpdate
+      } else if (version) {
+        try {
+          updateAvailable = await lookupUpdate(provider, version)
+        } catch {
+          updateAvailable = false
+        }
+      }
+    }
+    return {
       provider, label, available, version, installCommand, docsUrl, installState,
       suggestedModels: suggestedModels ?? [],
-      ...(modelOptions ? { modelOptions } : {})
-    }]
-  })
+      ...(modelOptions ? { modelOptions } : {}),
+      updateAvailable
+    } satisfies WorkerCli
+  }))
+  return rows.filter((row): row is WorkerCli => row !== null)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -133,7 +153,11 @@ export function updateWorkerProfiles(raw: unknown): WorkerProfilesConfig {
   return updateGlobalProfiles(pluginDataDir(), sanitizeWorkerProfilePatch(raw))
 }
 
-export function settingsHandlers(manager: () => Pick<HostPluginManager, 'list' | 'probe' | 'sync'>, call: CallTool) {
+export function settingsHandlers(
+  manager: () => Pick<HostPluginManager, 'list' | 'probe' | 'sync'>,
+  call: CallTool,
+  lookupUpdate: WorkerUpdateLookup = lookupWorkerUpdate
+) {
   let syncing = false
   return {
     [channels.list]: () => manager().list(),
@@ -148,10 +172,10 @@ export function settingsHandlers(manager: () => Pick<HostPluginManager, 'list' |
         syncing = false
       }
     },
-    [channels.workers]: () => workers(call),
+    [channels.workers]: () => workers(call, undefined, lookupUpdate),
     [channels.install]: async (id: unknown) => {
       if (!isWorkerCli(id)) throw new Error('Invalid worker CLI')
-      return workers(call, id)
+      return workers(call, id, lookupUpdate)
     },
     [channels.profiles]: () => readWorkerProfiles(),
     [channels.updateProfiles]: (patch: unknown) => updateWorkerProfiles(patch)

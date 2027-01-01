@@ -44,7 +44,8 @@ import type {
   WorktreeRuntimeStatus
 } from '../shared/types'
 import {
-  settingsApi, type HostPluginsApi, type WorkerClisApi, type WorkerProfilesApi
+  settingsApi, type GhWebLoginStartResult, type GhWebLoginStatus,
+  type HostPluginsApi, type WorkerClisApi, type WorkerProfilesApi
 } from '../shared/settings-api'
 import type { IssueReadTrigger } from '../shared/sync-policy'
 
@@ -157,7 +158,9 @@ export interface RailApi {
     terminalApp?: DispatchTerminalId
   ) => Promise<boolean>
   // M5.3 Settings
-  startGhWebLogin: () => Promise<{ started: boolean; error?: string }>
+  startGhWebLogin: () => Promise<GhWebLoginStartResult>
+  getGhWebLoginStatus: (sessionId: string) => Promise<GhWebLoginStatus>
+  cancelGhWebLogin: () => Promise<void>
 }
 
 const api: RailApi = {
@@ -275,7 +278,9 @@ const api: RailApi = {
   openWorktreePath: (worktreePath, action, terminalApp) =>
     ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp),
   // M5.3 Settings
-  startGhWebLogin: () => ipcRenderer.invoke('rail:gh-web-login')
+  startGhWebLogin: () => ipcRenderer.invoke('rail:gh-web-login'),
+  getGhWebLoginStatus: (sessionId) => ipcRenderer.invoke('rail:gh-web-login-status', sessionId),
+  cancelGhWebLogin: () => ipcRenderer.invoke('rail:gh-web-login-cancel')
 }
 
 contextBridge.exposeInMainWorld('rail', api)

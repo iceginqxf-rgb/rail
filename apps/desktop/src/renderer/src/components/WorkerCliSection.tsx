@@ -56,22 +56,28 @@ export function WorkerCliSection() {
                   v{cli.version}
                 </span>
               )}
-              <span className={`ml-auto ${badgeClass}`}>
-                {t(unifiedStateLabelKeys[state])}
-              </span>
               {installing ? (
-                <span className={badgeClass}>{t('settings.workerInstalling')}</span>
-              ) : canAct ? (
-                <button
-                  type="button"
-                  className={primaryButton}
-                  disabled={workerBusy}
-                  aria-expanded={selected === cli.provider}
-                  onClick={() => setSelected(selected === cli.provider ? null : cli.provider)}
-                >
-                  {actionLabel}
-                </button>
-              ) : null}
+                <span className={`ml-auto ${badgeClass}`} aria-busy="true">
+                  {t('settings.workerInstalling')}
+                </span>
+              ) : (
+                <>
+                  <span className={`ml-auto ${badgeClass}`}>
+                    {t(unifiedStateLabelKeys[state])}
+                  </span>
+                  {canAct ? (
+                    <button
+                      type="button"
+                      className={primaryButton}
+                      disabled={workerBusy}
+                      aria-expanded={selected === cli.provider}
+                      onClick={() => setSelected(selected === cli.provider ? null : cli.provider)}
+                    >
+                      {actionLabel}
+                    </button>
+                  ) : null}
+                </>
+              )}
             </div>
             {canAct && selected === cli.provider && (
               <div className="mt-2 p-2 rounded-md bg-[var(--bg-surface)] space-y-2">

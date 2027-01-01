@@ -1137,6 +1137,10 @@ export const MESSAGES = {
   'settings.hostActionRepair': { zh: '修复', en: 'Repair' },
   'settings.hostCopyPrompt': { zh: '复制配置提示词', en: 'Copy setup prompt' },
   'settings.hostCopied': { zh: '已复制配置提示词', en: 'Setup prompt copied' },
+  'settings.hostGrokCopyUnavailable': {
+    zh: 'Grok Bot 连接器尚未验证通过，请先安装或修复后再复制配置提示词',
+    en: 'Grok Bot connector is not verified. Install or repair it before copying the setup prompt.'
+  },
   'settings.hostsEmpty': { zh: '未检测到已安装的宿主', en: 'No installed hosts detected' },
   'settings.hostsLoading': { zh: '正在检测宿主…', en: 'Detecting hosts…' },
   'settings.workerLocalTitle': { zh: '本机 CLI', en: 'Local CLIs' },
@@ -1161,13 +1165,22 @@ export const MESSAGES = {
   'settings.workerProfileSaving': { zh: '保存中…', en: 'Saving…' },
   'settings.workerProfileSaved': { zh: '全局默认 Worker 模板已保存', en: 'Global Worker template saved' },
   'settings.workerProfileFailed': { zh: '保存全局默认 Worker 模板失败', en: 'Failed to save global Worker template' },
+  'settings.workerProfileLoadFailed': {
+    zh: '加载全局默认 Worker 模板失败，已保留现有配置',
+    en: 'Failed to load the global Worker template. Existing settings were kept.'
+  },
   'settings.ghBrowserLogin': { zh: '通过浏览器登录 GitHub', en: 'Sign in to GitHub in browser' },
   'settings.ghBrowserWaiting': { zh: '等待在终端完成授权…', en: 'Waiting for terminal authorization…' },
-  'settings.ghLoginFailed': { zh: '无法启动 GitHub 浏览器登录', en: 'Could not start GitHub browser sign-in' },
-  'settings.ghLoginSuccess': { zh: '已添加 GitHub 账号', en: 'GitHub account added' },
+  'settings.ghBrowserCancel': { zh: '取消等待', en: 'Cancel waiting' },
+  'settings.ghLoginFailed': { zh: '无法完成 GitHub 浏览器登录', en: 'Could not complete GitHub browser sign-in' },
+  'settings.ghLoginSuccess': {
+    zh: 'GitHub 授权已完成，账号列表已刷新',
+    en: 'GitHub authorization complete; accounts refreshed'
+  },
+  'settings.ghLoginCanceled': { zh: '已取消 GitHub 浏览器登录', en: 'GitHub browser sign-in cancelled' },
   'settings.ghLoginTimeout': {
-    zh: '未检测到新的 GitHub 账号，请重试',
-    en: 'No new GitHub account detected. Try again.'
+    zh: '等待 GitHub 浏览器授权超时，请重试',
+    en: 'Timed out waiting for GitHub browser authorization. Try again.'
   },
   'settings.accountEnabled': { zh: '启用账号', en: 'Enable account' }
 } as const

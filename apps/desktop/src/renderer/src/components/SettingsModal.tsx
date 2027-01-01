@@ -47,15 +47,10 @@ export function SettingsModal({
   useEffect(() => {
     if (!settingsOpen) return
     let cancelled = false
-    void (async () => {
-      await refreshWorkers()
-      if (cancelled) return
-      try {
-        await loadWorkerProfiles()
-      } catch {
-        if (!cancelled) showToast(t('settings.workerProfileFailed'), 'waiting')
-      }
-    })()
+    void refreshWorkers()
+    void loadWorkerProfiles().catch(() => {
+      if (!cancelled) showToast(t('settings.workerProfileLoadFailed'), 'waiting')
+    })
     return () => {
       cancelled = true
     }
@@ -91,24 +86,37 @@ export function SettingsModal({
         return
       }
       setGhLoginWaiting(true)
-      const known = new Set(snapshot.accounts.map(account => account.login))
-      const deadline = Date.now() + 5 * 60_000
-      while (Date.now() < deadline) {
-        await new Promise(resolve => window.setTimeout(resolve, 2500))
+      setGhLoginBusy(false)
+      if (!res.sessionId) {
         const next = await window.rail.projectAccounts()
         setSnapshot(next)
-        if (next.accounts.some(account => account.source === 'gh' && !known.has(account.login))) {
-          setGhLoginWaiting(false)
-          showToast(t('settings.ghLoginSuccess'))
-          return
-        }
+        showToast(t('settings.ghLoginSuccess'))
+        return
       }
-      setGhLoginWaiting(false)
-      showToast(t('settings.ghLoginTimeout'), 'waiting')
+      const sessionId = res.sessionId
+      const deadline = Date.now() + 5 * 60_000
+      let outcome: 'pending' | 'succeeded' | 'failed' | 'cancelled' = 'pending'
+      while (Date.now() < deadline) {
+        await new Promise(resolve => window.setTimeout(resolve, 1500))
+        const status = await window.rail.getGhWebLoginStatus(sessionId)
+        outcome = status.status
+        if (outcome !== 'pending') break
+      }
+      if (outcome === 'succeeded') {
+        const next = await window.rail.projectAccounts()
+        setSnapshot(next)
+        showToast(t('settings.ghLoginSuccess'))
+      } else if (outcome === 'cancelled') {
+        showToast(t('settings.ghLoginCanceled'), 'waiting')
+      } else if (outcome === 'failed') {
+        showToast(t('settings.ghLoginFailed'), 'waiting')
+      } else {
+        showToast(t('settings.ghLoginTimeout'), 'waiting')
+      }
     } catch (err) {
-      setGhLoginWaiting(false)
       setPatError(err instanceof Error ? err.message : t('settings.ghLoginFailed'))
     } finally {
+      setGhLoginWaiting(false)
       setGhLoginBusy(false)
     }
   }
@@ -324,17 +332,28 @@ export function SettingsModal({
                 </div>
 
                 <div className="pt-4 mt-2 border-t border-[var(--border-subtle)] space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleGhBrowserLogin()}
-                    disabled={ghLoginBusy || addingPat}
-                    className={primaryButton}
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    <span>
-                      {ghLoginWaiting ? t('settings.ghBrowserWaiting') : t('settings.ghBrowserLogin')}
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleGhBrowserLogin()}
+                      disabled={ghLoginBusy || ghLoginWaiting || addingPat}
+                      className={primaryButton}
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>
+                        {ghLoginWaiting ? t('settings.ghBrowserWaiting') : t('settings.ghBrowserLogin')}
+                      </span>
+                    </button>
+                    {ghLoginWaiting && (
+                      <button
+                        type="button"
+                        onClick={() => void window.rail.cancelGhWebLogin()}
+                        className={subtleButton}
+                      >
+                        {t('settings.ghBrowserCancel')}
+                      </button>
+                    )}
+                  </div>
                   <form onSubmit={(e) => void handleAddPat(e)} className="flex items-center gap-2">
                     <input
                       type="password"
@@ -345,7 +364,7 @@ export function SettingsModal({
                     />
                     <button
                       type="submit"
-                      disabled={addingPat || ghLoginBusy || !patInput.trim()}
+                      disabled={addingPat || !patInput.trim()}
                       className={subtleButton}
                     >
                       <Plus className="w-3.5 h-3.5" />

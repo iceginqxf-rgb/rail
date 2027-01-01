@@ -1,5 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, shell } from 'electron'
-import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
 import type {
@@ -32,7 +34,7 @@ import { inspectDirectory } from './local-projects'
 import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
-import { buildGhWebLoginCommand } from './gh-auth'
+import { buildGhWebLoginTerminalCommand, readGhWebLoginStatus } from './gh-auth'
 import { mergePullRequestAndCleanup, RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
 import { applyWindowBackgroundColor, getLiveWindow } from './window-lifecycle'
@@ -55,6 +57,30 @@ let db: RailDatabase
 let workstream: WorkstreamBridge
 let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
+
+const ghWebLoginSessions = new Map<string, {
+  dir: string
+  statusFile: string
+  createdAt: number
+}>()
+
+function cleanupGhWebLoginSession(sessionId: string): void {
+  const session = ghWebLoginSessions.get(sessionId)
+  if (!session) return
+  ghWebLoginSessions.delete(sessionId)
+  try {
+    rmSync(session.dir, { recursive: true, force: true })
+  } catch {
+    // Best effort cleanup only.
+  }
+}
+
+function pruneGhWebLoginSessions(): void {
+  const cutoff = Date.now() - 15 * 60_000
+  for (const [sessionId, session] of ghWebLoginSessions) {
+    if (session.createdAt < cutoff) cleanupGhWebLoginSession(sessionId)
+  }
+}
 
 // Rail is often docked beside another app, so being visible counts, not having focus.
 let pageVisible = true
@@ -405,21 +431,51 @@ function registerIpc(): void {
   ipcMain.handle('rail:gh-web-login', () => {
     const ghPath = resolveAgentBinary('gh')
     if (!ghPath) return { started: false, error: 'gh CLI not found' }
+    let dir: string | null = null
     try {
       const env = detectDispatchEnvironment()
       const targetTerminal: DispatchTerminalId =
         env.terminals.find((tm) => tm.id === 'terminal' && tm.installed)?.id ??
         env.terminals.find((tm) => tm.installed)?.id ??
         'terminal'
+      pruneGhWebLoginSessions()
+      dir = mkdtempSync(join(tmpdir(), 'rail-gh-login-'))
+      const statusFile = join(dir, 'status')
+      const sessionId = randomUUID()
       launchTerminalTab({
         terminalApp: targetTerminal,
         worktreePath: app.getPath('home'),
-        command: buildGhWebLoginCommand(ghPath),
+        command: buildGhWebLoginTerminalCommand(ghPath, statusFile),
         tabTitle: 'Rail GitHub Login'
       })
-      return { started: true }
+      ghWebLoginSessions.set(sessionId, { dir, statusFile, createdAt: Date.now() })
+      return { started: true, sessionId }
     } catch (err) {
+      if (dir) rmSync(dir, { recursive: true, force: true })
       return { started: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('rail:gh-web-login-status', async (_e, sessionId: unknown) => {
+    if (typeof sessionId !== 'string') return { status: 'failed', error: 'Invalid login session' }
+    const session = ghWebLoginSessions.get(sessionId)
+    if (!session) return { status: 'failed', error: 'Login session not found' }
+    if (Date.now() - session.createdAt > 15 * 60_000) {
+      cleanupGhWebLoginSession(sessionId)
+      return { status: 'failed', error: 'Login session timed out' }
+    }
+    const status = await readGhWebLoginStatus(session.statusFile)
+    if (status.status !== 'pending') cleanupGhWebLoginSession(sessionId)
+    return status
+  })
+
+  ipcMain.handle('rail:gh-web-login-cancel', () => {
+    for (const session of ghWebLoginSessions.values()) {
+      try {
+        writeFileSync(session.statusFile, 'cancelled')
+      } catch {
+        // Session cleanup will retry on the next status poll.
+      }
     }
   })
 

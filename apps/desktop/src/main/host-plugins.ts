@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { constants, existsSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import {
   access, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink
 } from 'node:fs/promises'
@@ -32,6 +32,12 @@ const runtimeFiles = [
 const codexFiles = [...runtimeFiles, 'mcp.json', 'hooks/hooks.json', 'hooks/adapter.mjs',
   'runtime/hooks/pre-tool-use.mjs', 'runtime/hooks/stop-check.mjs', 'runtime/hooks/track-workspace.mjs']
 
+const CLAUDE_CONFIG_MARKERS = [
+  'settings.json',
+  'plugins/installed_plugins.json',
+  'plugins/known_marketplaces.json'
+]
+
 const HOST_HOME_MARKERS: Record<OrchestratorHost, string[]> = {
   // `.gemini` also holds shared plugin data written by Rail itself, so only
   // Antigravity-specific subdirectories or its installed plugin count.
@@ -41,15 +47,17 @@ const HOST_HOME_MARKERS: Record<OrchestratorHost, string[]> = {
     '.gemini/antigravity-ide',
     '.gemini/config/plugins/harness-workstream'
   ],
+  // Claude Code is checked against its resolved CLAUDE_CONFIG_DIR and CLI below.
+  'claude-code': [],
   // `.claude` and `.config/harness-workstream/grok-bot` also hold Rail's synced
   // global template, so use files/directories only a real host install creates.
-  'claude-code': [
-    '.claude.json',
-    '.claude/settings.json',
-    '.claude/plugins/installed_plugins.json',
-    '.claude/plugins/known_marketplaces.json'
+  // An empty `.codex` directory is not evidence of a Codex Desktop install.
+  codex: [
+    '.codex/config.toml',
+    '.codex/auth.json',
+    '.codex/plugins/installed_plugins.json',
+    '.codex/plugins/cache'
   ],
-  codex: ['.codex'],
   'grok-bot': ['.grok', '.config/grok']
 }
 
@@ -65,6 +73,8 @@ export interface HostPluginOptions {
   homeDir?: string
   nodeBinaryPath?: string
   claudeBinaryPath?: string
+  /** Explicit Claude config root; defaults to an absolute CLAUDE_CONFIG_DIR or ~/.claude. */
+  claudeConfigDir?: string
   /** Application folders used to detect installed host apps. Tests can pass an empty list. */
   appDirs?: string[]
 }
@@ -72,10 +82,33 @@ export interface HostPluginOptions {
 export interface HostInstallationOptions {
   homeDir?: string
   appDirs?: string[]
+  claudeBinaryPath?: string
+  claudeConfigDir?: string
 }
 
 export function defaultHostAppDirs(homeDir = homedir()): string[] {
   return [join(homeDir, 'Applications'), '/Applications']
+}
+
+/** One config root shared by host detection and Claude plugin read/write probes. */
+export function resolveClaudeConfigDir(
+  homeDir = homedir(),
+  configured: string | undefined = process.env.CLAUDE_CONFIG_DIR
+): string {
+  return configured && isAbsolute(configured)
+    ? resolve(configured)
+    : join(resolve(homeDir ?? homedir()), '.claude')
+}
+
+function isExecutableFile(path: string | undefined): path is string {
+  if (!path || !isAbsolute(path)) return false
+  try {
+    if (!statSync(path).isFile()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function isHostInstalled(
@@ -86,6 +119,12 @@ export function isHostInstalled(
   const home = resolve(options.homeDir ?? homedir())
   const appDirs = options.appDirs ?? defaultHostAppDirs(home)
   if (HOST_HOME_MARKERS[id].some(marker => existsSync(join(home, marker)))) return true
+  if (id === 'claude-code') {
+    if (isExecutableFile(options.claudeBinaryPath)) return true
+    const config = resolveClaudeConfigDir(home, options.claudeConfigDir)
+    if (existsSync(join(home, '.claude.json')) || existsSync(join(config, '.claude.json'))) return true
+    if (CLAUDE_CONFIG_MARKERS.some(marker => existsSync(join(config, marker)))) return true
+  }
   return appDirs.some(dir => HOST_APP_MARKERS[id].some(app => existsSync(join(dir, app))))
 }
 
@@ -96,7 +135,7 @@ export function detectInstalledHosts(
   const appDirs = options.appDirs ?? defaultHostAppDirs(home)
   return listRegisteredHosts()
     .map(host => host.id)
-    .filter(id => isHostInstalled(id, { homeDir: home, appDirs }))
+    .filter(id => isHostInstalled(id, { ...options, homeDir: home, appDirs }))
 }
 
 type Reason = HostPluginStatus['detail']
@@ -149,6 +188,12 @@ async function safeParent(home: string, ...parts: string[]) {
     if (info && !info.isDirectory()) return false
   }
   return true
+}
+
+async function safeConfigParent(configDir: string, ...parts: string[]) {
+  const root = await entry(configDir)
+  if (root && !root.isDirectory()) return false
+  return safeParent(configDir, ...parts)
 }
 
 async function cachedVersion(root: string, version: string) {
@@ -216,11 +261,13 @@ export class HostPluginManager {
   private readonly home: string
   private readonly hosts: string
   private readonly appDirs: string[]
+  private readonly claudeConfigDir: string
 
   constructor(private readonly options: HostPluginOptions = {}) {
     this.home = resolve(options.homeDir ?? homedir())
     this.hosts = resolve(options.hostsDir ?? join(__dirname, '../../../../packages/hosts'))
     this.appDirs = options.appDirs ?? defaultHostAppDirs(this.home)
+    this.claudeConfigDir = resolveClaudeConfigDir(this.home, options.claudeConfigDir)
   }
 
   list(): Promise<HostPluginStatus[]> {
@@ -241,7 +288,12 @@ export class HostPluginManager {
     const manifest = join(this.hosts, installEntry)
     const status: HostPluginStatus = {
       id, displayName, brand,
-      installed: isHostInstalled(id, { homeDir: this.home, appDirs: this.appDirs }),
+      installed: isHostInstalled(id, {
+        homeDir: this.home,
+        appDirs: this.appDirs,
+        claudeBinaryPath: this.options.claudeBinaryPath,
+        claudeConfigDir: this.claudeConfigDir
+      }),
       sourceVersion: null, installedVersion: null,
       targetPath: dirname(manifest), symlinkCount: 0, installState: 'broken', detail: 'invalid_manifest',
       state: 'repair', updateMode: 'managed'
@@ -271,11 +323,11 @@ export class HostPluginManager {
   }
 
   private async checkClaude(status: HostPluginStatus, sourceVersion: string): Promise<Reason> {
-    const root = join(this.home, '.claude/plugins')
+    const root = join(this.claudeConfigDir, 'plugins')
     const record = join(root, 'installed_plugins.json')
     const cache = join(root, 'cache', plugin, plugin)
     status.targetPath = cache
-    if (!await safeParent(this.home, '.claude', 'plugins')) return 'unsafe_link'
+    if (!await safeConfigParent(this.claudeConfigDir, 'plugins')) return 'unsafe_link'
     let recorded: string | undefined
     const index = await entry(record)
     if (index) {
@@ -290,7 +342,9 @@ export class HostPluginManager {
       status.targetPath = item.installPath
       recorded = item.version
     } else {
-      if (!await safeParent(root, 'cache', plugin, plugin)) return 'unsafe_link'
+      if (!await safeConfigParent(this.claudeConfigDir, 'plugins', 'cache', plugin, plugin)) {
+        return 'unsafe_link'
+      }
       const version = await cachedVersion(cache, sourceVersion)
       status.targetPath = join(cache, version)
       if (!await entry(status.targetPath)) return 'missing'
@@ -315,8 +369,8 @@ export class HostPluginManager {
 
   private async syncClaude(status: HostPluginStatus, version: string, update: boolean): Promise<Reason> {
     const binary = this.options.claudeBinaryPath
-    if (!binary || !isAbsolute(binary)) return 'claude_unavailable'
-    const root = join(this.home, '.claude/plugins')
+    if (!isExecutableFile(binary)) return 'claude_unavailable'
+    const root = join(this.claudeConfigDir, 'plugins')
     const marketplace = '.claude-plugin/marketplace.json'
     const missing = await firstMissingFile(this.hosts, [
       ...claudeFiles, marketplace, 'claude-code/hooks.json', 'claude-code/hook.mjs'
@@ -342,8 +396,8 @@ export class HostPluginManager {
       existing.source.path !== this.hosts || (existing.installLocation && existing.installLocation !== this.hosts))) {
       return 'marketplace_conflict'
     }
-    if (!await safeParent(root, 'cache', plugin, plugin) ||
-      !await safeParent(root, 'marketplaces', plugin)) return 'unsafe_link'
+    if (!await safeConfigParent(this.claudeConfigDir, 'plugins', 'cache', plugin, plugin) ||
+      !await safeConfigParent(this.claudeConfigDir, 'plugins', 'marketplaces', plugin)) return 'unsafe_link'
     const record = join(root, 'installed_plugins.json')
     const index = await entry(record)
     if (index && !index.isFile()) return 'invalid_installation'
@@ -363,7 +417,7 @@ export class HostPluginManager {
     const run = promisify(execFile)
     const options = {
       cwd: this.hosts, timeout: 60_000,
-      env: { ...process.env, HOME: this.home, CLAUDE_CONFIG_DIR: join(this.home, '.claude') }
+      env: { ...process.env, HOME: this.home, CLAUDE_CONFIG_DIR: this.claudeConfigDir }
     }
     try {
       if (!existing) await run(binary, ['plugin', 'marketplace', 'add', this.hosts], options)
@@ -372,7 +426,8 @@ export class HostPluginManager {
       return 'install_failed'
     }
     // A zero exit alone does not prove an installation was recorded or is usable.
-    if (!await safeParent(this.home, '.claude', 'plugins') || !(await entry(record))?.isFile()) {
+    if (!await safeConfigParent(this.claudeConfigDir, 'plugins') ||
+      !(await entry(record))?.isFile()) {
       return 'install_failed'
     }
     const written = JSON.parse(await readFile(record, 'utf8'))?.plugins?.[key]

@@ -1,14 +1,14 @@
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync
 } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkstreamStore } from '@rail/core/storage'
 import { HostPluginManager, detectInstalledHosts } from '../src/main/host-plugins'
 import {
-  hostDefaultProfileDataDirs, readWorkerProfiles, resolveHostsDir, resolveMonorepoRoot,
-  settingsHandlers, updateWorkerProfiles
+  hostDefaultProfileDataDirs, profileDataDirs, readWorkerProfiles, resolveHostsDir,
+  resolveMonorepoRoot, settingsHandlers, updateWorkerProfiles
 } from '../src/main/settings-ipc'
 import { availableWorkerCount, channels, settingsApi, workerCliState } from '../src/shared/settings-api'
 import {
@@ -27,15 +27,36 @@ vi.mock('node:fs', async (importOriginal) => {
 
 let root: string
 let isolatedHome: string
+let savedClaudePluginData: string | undefined
+let ambientClaudePluginData: { file: string; text: string | null } | null
+
 beforeEach(() => {
+  savedClaudePluginData = process.env.CLAUDE_PLUGIN_DATA
+  ambientClaudePluginData = savedClaudePluginData && isAbsolute(savedClaudePluginData)
+    ? (() => {
+        const file = join(savedClaudePluginData, 'profiles.json')
+        return { file, text: existsSync(file) ? readFileSync(file, 'utf8') : null }
+      })()
+    : null
   root = mkdtempSync(join(tmpdir(), 'rail-settings-'))
   isolatedHome = join(root, 'home')
   mkdirSync(isolatedHome, { recursive: true })
   vi.stubEnv('HOME', isolatedHome)
   vi.stubEnv('CLAUDE_CONFIG_DIR', '')
+  vi.stubEnv('CLAUDE_PLUGIN_DATA', '')
 })
 afterEach(() => {
+  if (ambientClaudePluginData) {
+    expect(existsSync(ambientClaudePluginData.file))
+      .toBe(ambientClaudePluginData.text !== null)
+    if (ambientClaudePluginData.text !== null) {
+      expect(readFileSync(ambientClaudePluginData.file, 'utf8'))
+        .toBe(ambientClaudePluginData.text)
+    }
+  }
   vi.unstubAllEnvs()
+  if (savedClaudePluginData === undefined) delete process.env.CLAUDE_PLUGIN_DATA
+  else process.env.CLAUDE_PLUGIN_DATA = savedClaudePluginData
   rmSync(root, { force: true, recursive: true })
 })
 
@@ -265,6 +286,19 @@ describe('settings IPC', () => {
     for (const dir of [claudeDir, extraClaudeDir, grokDir, sharedDir]) {
       expect(JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8')).roleOverrides.review)
         .toBeUndefined()
+    }
+  })
+
+  it('keeps an ambient CLAUDE_PLUGIN_DATA directory outside isolated template writes', () => {
+    const primary = join(root, 'isolated-plugin-data')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
+    const profile = { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    expect(process.env.CLAUDE_PLUGIN_DATA).toBe('')
+    updateWorkerProfiles({ defaultProfile: profile })
+    expect(profileDataDirs().every(dir => dir.startsWith(root))).toBe(true)
+    if (ambientClaudePluginData && ambientClaudePluginData.text !== null) {
+      expect(readFileSync(ambientClaudePluginData.file, 'utf8'))
+        .toBe(ambientClaudePluginData.text)
     }
   })
 

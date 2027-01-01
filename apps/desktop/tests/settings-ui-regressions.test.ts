@@ -277,6 +277,63 @@ describe('Worker template model resolution', () => {
     }
   )
 
+  it.each(['flash', 'pro'])(
+    'resets Antigravity %s to the available desktop CLI for default and all four roles in both load orders',
+    async model => {
+      const clis = [
+        { provider: 'codex', label: 'Codex', available: false, suggestedModels: ['gpt-5-codex'] },
+        { provider: 'droid', label: 'Droid', available: true, suggestedModels: ['droid-model'] }
+      ]
+      const roles = ['research', 'implementation', 'review', 'verification']
+      const roleOverrides = Object.fromEntries(roles.map(role => [
+        role, { provider: 'antigravity', model, reasoningEffort: 'medium' }
+      ]))
+      const template = {
+        defaultProfile: { provider: 'antigravity', model, reasoningEffort: 'high' },
+        roleOverrides
+      }
+      const patches: unknown[] = []
+      for (const loadedAtMount of [true, false]) {
+        const renderer = renderStatefulWorkerProfileSection({
+          ...baseState,
+          workerProfiles: template,
+          workerClis: loadedAtMount ? clis : null
+        })
+        renderer.render()
+        if (!loadedAtMount) renderer.state.workerClis = clis
+        const patch = await renderer.save() as {
+          defaultProfile: { provider: string; model: string }
+          roleOverrides: Record<string, { provider: string; model: string }>
+        }
+        expect(patch).toBeDefined()
+        expect(patch.defaultProfile).toMatchObject({ provider: 'droid', model: 'droid-model' })
+        expect(patch.defaultProfile.model).not.toBe(model)
+        for (const role of roles) {
+          expect(patch.roleOverrides[role]).toMatchObject({ provider: 'droid', model: 'droid-model' })
+        }
+        patches.push(patch)
+      }
+      expect(patches[0]).toEqual(patches[1])
+    }
+  )
+
+  it('disables saving an unresolved native template before CLI detection completes', async () => {
+    const renderer = renderStatefulWorkerProfileSection({
+      ...baseState,
+      workerProfiles: {
+        defaultProfile: { provider: 'antigravity', model: 'flash', reasoningEffort: 'high' },
+        roleOverrides: {
+          review: { provider: 'antigravity', model: 'pro', reasoningEffort: 'medium' }
+        }
+      },
+      workerClis: null
+    })
+    renderer.render()
+    expect(renderer.saveButton()?.props?.disabled).toBe(true)
+    const patch = await renderer.save()
+    expect(patch).toBeUndefined()
+  })
+
   it('refuses to persist an unresolved inherit model when the CLI list never arrives', async () => {
     const renderer = renderStatefulWorkerProfileSection({
       ...baseState,

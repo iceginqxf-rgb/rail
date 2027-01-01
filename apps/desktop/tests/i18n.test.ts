@@ -38,6 +38,14 @@ describe('i18n messages & resolution', () => {
     ).toBe('Merge PR #42 using Squash')
   })
 
+  it('does not promise deprecated rail-kanban skill sync in dispatch copy', () => {
+    for (const lang of ['zh-CN', 'en-US'] as const) {
+      expect(translate(lang, 'dispatch.installConfirmDesc', { terminal: 'Terminal' }))
+        .not.toContain('rail-kanban')
+      expect(translate(lang, 'dispatch.promptLabel')).not.toContain('rail-kanban')
+    }
+  })
+
   it('never shows a recovery time earlier than the real one', () => {
     const at = new Date(2026, 0, 5, 14, 31, 2).getTime()
     expect(formatRecoveryTime(at, 'zh-CN')).toBe('14:32')

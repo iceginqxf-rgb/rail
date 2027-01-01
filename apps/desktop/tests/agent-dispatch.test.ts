@@ -60,10 +60,12 @@ describe('agent-dispatch helpers', () => {
     const en = formatDispatchPrompt(issue, 'en-US')
     expect(en).toContain('gh issue view 16 -R acme/rail')
     expect(en).toContain('`rail/issue-16`')
+    expect(en).not.toContain('rail-kanban')
 
     const zh = formatDispatchPrompt(issue, 'zh-CN', { branchName: 'rail/issue-16' })
     expect(zh).toContain('gh issue view 16 -R acme/rail')
     expect(zh).toContain('`rail/issue-16`')
+    expect(zh).not.toContain('rail-kanban')
   })
 
   it('shell-quotes special characters safely', () => {

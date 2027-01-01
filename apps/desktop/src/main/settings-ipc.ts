@@ -17,7 +17,7 @@ import {
 import {
   CODEX_SERVICE_TIER_VALUES, WORKER_REASONING_EFFORTS
 } from '../shared/worker-profile'
-import type { HostPluginManager } from './host-plugins'
+import { resolveClaudeConfigDir, type HostPluginManager } from './host-plugins'
 import { lookupWorkerUpdate, type WorkerUpdateLookup } from './worker-updates'
 
 export function resolveMonorepoRoot(appPath: string): string | null {
@@ -168,9 +168,7 @@ export function hostDefaultProfileDataDirs(
   home = desktopHome(),
   env: NodeJS.ProcessEnv = process.env
 ): string[] {
-  const claudeConfig = env.CLAUDE_CONFIG_DIR && isAbsolute(env.CLAUDE_CONFIG_DIR)
-    ? env.CLAUDE_CONFIG_DIR
-    : join(home, '.claude')
+  const claudeConfig = resolveClaudeConfigDir(home, env.CLAUDE_CONFIG_DIR)
   const claudeDataRoot = join(claudeConfig, 'plugins', 'data')
   const claudeDirs = [join(claudeDataRoot, claudePluginDataDirName(claudeMarketplacePluginId))]
   if (env.CLAUDE_PLUGIN_DATA && isAbsolute(env.CLAUDE_PLUGIN_DATA)) {

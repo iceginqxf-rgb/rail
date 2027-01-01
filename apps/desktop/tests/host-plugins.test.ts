@@ -65,6 +65,7 @@ function installClaude(release = version) {
 }
 
 beforeEach(() => {
+  vi.stubEnv('CLAUDE_CONFIG_DIR', '')
   root = realpathSync(mkdtempSync(join(tmpdir(), 'rail hosts-')))
   home = join(root, 'home')
   hosts = join(root, 'packages/hosts')
@@ -209,6 +210,40 @@ describe('M5.3 settings state mapping and prompts', () => {
     const statuses = await isolated.list()
     expect(filterInstalledHosts(statuses).map(status => status.id)).toEqual(['claude-code', 'codex'])
     expect(statuses.every(status => typeof status.installed === 'boolean')).toBe(true)
+  })
+
+  it('detects Claude Code from an executable CLI or a custom CLAUDE_CONFIG_DIR', () => {
+    const detectionHome = join(root, 'claude-detection-home')
+    mkdirSync(detectionHome, { recursive: true })
+    const binary = join(root, 'detect-claude-bin')
+    write(binary)
+    chmodSync(binary, 0o755)
+    expect(detectInstalledHosts({
+      homeDir: detectionHome, appDirs: [], claudeBinaryPath: binary
+    })).toEqual(['claude-code'])
+    chmodSync(binary, 0o644)
+    expect(detectInstalledHosts({
+      homeDir: detectionHome, appDirs: [], claudeBinaryPath: binary
+    })).toEqual([])
+
+    const customConfig = join(detectionHome, 'custom-claude-config')
+    write(
+      join(customConfig, 'plugins/installed_plugins.json'),
+      JSON.stringify({ version: 2, plugins: {} })
+    )
+    vi.stubEnv('CLAUDE_CONFIG_DIR', customConfig)
+    expect(detectInstalledHosts({ homeDir: detectionHome, appDirs: [] }))
+      .toEqual(['claude-code'])
+    expect(isHostInstalled('claude-code', { homeDir: detectionHome, appDirs: [] })).toBe(true)
+  })
+
+  it('does not treat an empty .codex directory as a Codex Desktop install', () => {
+    const codexHome = join(root, 'codex-detection-home')
+    mkdirSync(join(codexHome, '.codex'), { recursive: true })
+    expect(isHostInstalled('codex', { homeDir: codexHome, appDirs: [] })).toBe(false)
+    expect(detectInstalledHosts({ homeDir: codexHome, appDirs: [] })).toEqual([])
+    write(join(codexHome, '.codex/config.toml'), 'model = "gpt-5"\n')
+    expect(isHostInstalled('codex', { homeDir: codexHome, appDirs: [] })).toBe(true)
   })
 
   it('never treats shared .gemini plugin data as Antigravity installation evidence', () => {
@@ -585,6 +620,25 @@ if (args[1] === 'marketplace') {
     expect(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toEqual([
       ['plugin', 'marketplace', 'add', hosts], ['plugin', 'install', key, '--scope', 'user']
     ])
+  })
+
+  it('uses a custom CLAUDE_CONFIG_DIR for Claude plugin checks, writes and detection', async () => {
+    const customHome = join(root, 'custom-claude-home')
+    const customConfig = join(customHome, 'claude-custom')
+    mkdirSync(customHome, { recursive: true })
+    vi.stubEnv('CLAUDE_CONFIG_DIR', customConfig)
+    const customManager = new HostPluginManager({
+      hostsDir: hosts, homeDir: customHome, appDirs: [], claudeBinaryPath: binary
+    })
+    const result = await customManager.sync('claude-code')
+    expect(result).toMatchObject({
+      installed: true, installState: 'synced', installedVersion: version, detail: 'ready'
+    })
+    expect(existsSync(join(customConfig, 'plugins/installed_plugins.json'))).toBe(true)
+    expect(existsSync(record)).toBe(false)
+    expect(detectInstalledHosts({
+      homeDir: customHome, appDirs: [], claudeBinaryPath: binary
+    })).toEqual(['claude-code'])
   })
 
   it('updates a verified local user installation after an in-place upgrade', async () => {

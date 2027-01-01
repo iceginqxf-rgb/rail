@@ -848,8 +848,8 @@ export const MESSAGES = {
   },
   'dispatch.installConfirmTitle': { zh: '安装 {agent}', en: 'Install {agent}' },
   'dispatch.installConfirmDesc': {
-    zh: '将在 {terminal} 中打开独立终端执行官方安装命令，并自动同步内置 rail-kanban 技能。此操作仅安装 CLI，不会创建 Worktree 或派发当前任务。',
-    en: 'Opens a separate tab in {terminal} to run the official installer and automatically syncs the built-in rail-kanban skill. This will not create a worktree or dispatch this issue.'
+    zh: '将在 {terminal} 中打开独立终端执行官方安装命令。此操作仅安装 CLI，不会创建 Worktree 或派发当前任务。',
+    en: 'Opens a separate tab in {terminal} to run the official installer. This will not create a worktree or dispatch this issue.'
   },
   'dispatch.installCommandLabel': { zh: '官方安装命令', en: 'Official install command' },
   'dispatch.installCopyCmd': { zh: '复制命令', en: 'Copy' },
@@ -858,7 +858,7 @@ export const MESSAGES = {
   'dispatch.installConfirmBtn': { zh: '在 {terminal} 中安装', en: 'Install in {terminal}' },
   'dispatch.terminalLabel': { zh: '目标终端', en: 'Target terminal' },
   'dispatch.notInstalled': { zh: '未安装', en: 'Not found' },
-  'dispatch.promptLabel': { zh: 'rail-kanban 初始提示词', en: 'rail-kanban Prompt' },
+  'dispatch.promptLabel': { zh: '初始派发提示词', en: 'Dispatch Prompt' },
   'dispatch.resetPrompt': { zh: '重置默认', en: 'Reset' },
   'dispatch.pasteInTuiHint': {
     zh: '提示词已自动复制，进 TUI 选好模型后 ⌘V 粘贴 · ⌘↵ 派发',

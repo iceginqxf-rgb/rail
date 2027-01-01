@@ -312,6 +312,20 @@ describe('GitHub sync and task source', () => {
     assert.deepEqual(calls.filter((c) => c.includes('item-add') || c.includes('create')), []);
   });
 
+  it('preserves disabled auto-sync on reconnect unless explicitly overridden or switching boards', async () => {
+    const store = newStore();
+    let id = 'P1';
+    const { sync } = fakeGitHub(store, () => id);
+    await sync.bindProject({ projectNumber: 1, autoSyncOnTaskUpdate: false });
+    await sync.unbindProject();
+    assert.equal((await sync.bindProject({ projectNumber: 1 })).autoSyncOnTaskUpdate, false);
+    assert.equal(store.getState().githubProject.autoSyncOnTaskUpdate, false);
+    assert.equal((await sync.bindProject({ projectNumber: 1, autoSyncOnTaskUpdate: true })).autoSyncOnTaskUpdate, true);
+    await sync.bindProject({ projectNumber: 1, autoSyncOnTaskUpdate: false });
+    id = 'P2';
+    assert.equal((await sync.bindProject({ projectNumber: 2 })).autoSyncOnTaskUpdate, true);
+  });
+
   it('adds existing issues to a different board on rebind', async () => {
     let projectId = 'PVT_1';
     const store = newStore();

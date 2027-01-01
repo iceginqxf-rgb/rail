@@ -716,7 +716,18 @@ export function selectTasksNeedingPush(
   return needing;
 }
 
-export type GitHubAuthentication = (queryOwner?: string) => { login: string; token?: string | null };
+export type GitHubAuthentication = (queryOwner?: string) => { login: string; token?: string | null; path?: string };
+
+// A preference follows the board, including legacy bindings that only stored its owner and number.
+export function projectAutoSync(
+  previous: GitHubProjectConfig | undefined, id: string, owner: string | undefined, number: number
+): boolean {
+  if (!previous) return true;
+  const priorOwner = previous.projectOwner || (previous.enabled || !previous.repo ? previous.owner : undefined);
+  const same = previous.projectId ? previous.projectId === id :
+    previous.projectNumber === number && owner && priorOwner?.toLowerCase() === owner.toLowerCase();
+  return same ? previous.autoSyncOnTaskUpdate ?? true : true;
+}
 
 export class GitHubProjectSync {
   private syncInFlight: Promise<{
@@ -756,15 +767,10 @@ export class GitHubProjectSync {
     this.store.saveState({ githubProject: { ...current, ...status } });
   }
 
-  private async resolveScopedToken(owner?: string): Promise<string | null> {
+  private async resolveScopedToken(env: NodeJS.ProcessEnv, owner?: string, login?: string): Promise<string | null> {
     // A desktop account is explicit. A failed lookup must never fall through to another gh login.
-    const account = this.authenticate?.(owner);
-    if (account?.token) return account.token;
-    const argsList = account ? [['auth', 'token', '-u', account.login]]
+    const argsList = login !== undefined ? [['auth', 'token', '-u', login]]
       : owner ? [['auth', 'token', '-u', owner], ['auth', 'token']] : [['auth', 'token']];
-    const env: NodeJS.ProcessEnv = { ...process.env, RAIL_GH_SHIM_BYPASS: '1' };
-    delete env.GH_TOKEN;
-    delete env.GITHUB_TOKEN;
     for (const args of argsList) {
       try {
         const { stdout } = await execFileAsync('gh', args, { env, timeout: 10000 });
@@ -778,10 +784,14 @@ export class GitHubProjectSync {
   }
 
   private async runGhOnce(args: string[], owner?: string): Promise<string> {
-    const token = await this.resolveScopedToken(owner);
-    if (!token) throw new Error('GitHub authentication failed. Run gh auth login and retry.');
-    const env: NodeJS.ProcessEnv = { ...process.env, GH_TOKEN: token, RAIL_GH_SHIM_BYPASS: '1' };
+    const account = this.authenticate?.(owner);
+    const env: NodeJS.ProcessEnv = { ...process.env, RAIL_GH_SHIM_BYPASS: '1' };
+    if (account?.path) env.PATH = account.path;
+    delete env.GH_TOKEN;
     delete env.GITHUB_TOKEN;
+    const token = account?.token || await this.resolveScopedToken(env, owner, account?.login);
+    if (!token) throw new Error('GitHub authentication failed. Run gh auth login and retry.');
+    env.GH_TOKEN = token;
     const { stdout } = await execFileAsync('gh', args, {
       env,
       cwd: this.store.workspaceRoot,
@@ -1069,7 +1079,8 @@ export class GitHubProjectSync {
       ...catalog,
       priorityFieldId,
       priorityOptions,
-      autoSyncOnTaskUpdate: input.autoSyncOnTaskUpdate ?? true,
+      autoSyncOnTaskUpdate: input.autoSyncOnTaskUpdate ??
+        projectAutoSync(binding, project.id, projectOwner, input.projectNumber),
       lastSyncedAt: new Date().toISOString(),
       lastError: null,
       lastErrorCode: null,

@@ -1,6 +1,7 @@
 import { WorkstreamStore } from '@rail/core/storage'
+import { projectAutoSync } from '@rail/core/github/github-sync'
 import { boardConfig, publishBoardTasks } from './workstream-board'
-import { boardIdentity, readWorkspaceState, hasLocalBinding, projectRoot } from './local-projects'
+import { readWorkspaceState, hasLocalBinding, projectRoot } from './local-projects'
 import { extractAgentSessions, extractCommentAgentSessions } from '../shared/agent-sessions'
 import { isUncertainWriteError } from '../shared/error-messages'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
@@ -1947,12 +1948,7 @@ export class RailSyncEngine {
       const config = boardConfig(metadata, metadata.fields, options.repo.nameWithOwner, login)
       if (!config.statusFieldId) throw new Error('Missing GitHub Status field')
       const state = readWorkspaceState(root)
-      const previous = state && boardIdentity(state)
-      const sameBoard = previous?.id ? previous.id === board.id :
-        previous?.number === board.number && previous.owner?.toLowerCase() === config.projectOwner?.toLowerCase()
-      if (sameBoard) {
-        config.autoSyncOnTaskUpdate = (state?.githubProject ?? state?.rail)?.autoSyncOnTaskUpdate ?? config.autoSyncOnTaskUpdate
-      }
+      config.autoSyncOnTaskUpdate = projectAutoSync(state?.githubProject ?? state?.rail, board.id, config.projectOwner, board.number)
       store.bindGitHubProject(config, title)
       this.db.replaceAccountProjects(login, [metadata], 'upsert')
       this.db.upsertRepo(options.repo)

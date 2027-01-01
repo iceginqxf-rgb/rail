@@ -5,12 +5,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { GH_EXEC_ENV } from '../src/main/gh-auth'
 import { RailDatabase } from '../src/main/db'
 import { hasLocalBinding, inspectDirectory, recoveryCandidates, registryDirs } from '../src/main/local-projects'
 import { WorkstreamBridge, WorkstreamWatcher } from '../src/main/workstream-bridge'
 import { currentHostEntry, hostEntry, initialBoardChoice, retainedWorkspace, sidebarProjects } from '../src/shared/project-navigation'
 
 describe('local project discovery and recovery', () => {
+  const desktopPath = GH_EXEC_ENV.PATH
   let dir: string
   let db: RailDatabase
   let bridge: WorkstreamBridge
@@ -34,6 +36,7 @@ describe('local project discovery and recovery', () => {
   afterEach(() => {
     bridge.dispose()
     db.close()
+    GH_EXEC_ENV.PATH = desktopPath
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
     rmSync(dir, { recursive: true, force: true })
@@ -327,6 +330,24 @@ describe('local project discovery and recovery', () => {
     await expect(bridge.repair(root, moved)).rejects.toThrow()
   })
 
+  it('keeps auto-sync off across an embedded settings disconnect and reconnect', async () => {
+    const root = checkout('reconnect', 'org/demo')
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: registries[0] })
+    store.bindGitHubProject({ enabled: true, owner: 'org', repo: 'demo',
+      projectId: 'P', projectNumber: 7, autoSyncOnTaskUpdate: false })
+    db.upsertAccount({ login: 'alice', source: 'gh' })
+    vi.spyOn(GitHubProjectSync.prototype as unknown as { runGh(): Promise<string> }, 'runGh')
+      .mockResolvedValue(JSON.stringify({ data: { user: { projectV2: {
+        id: 'P', title: 'Demo', statusField: { id: 'S', options: [] },
+        items: { nodes: [], pageInfo: { hasNextPage: false } }
+      } } } }))
+    const key = hostEntry(bridge.listLocalProjects()[0].hostBoard!)
+    expect((await bridge.callTool(root, 'app_unbind_github_project', {}, key)).isError).toBeFalsy()
+    const result = await bridge.callTool(root, 'app_bind_github_project', { projectNumber: 7 })
+    expect(result.structuredContent).toMatchObject({ githubProject: { projectId: 'P', autoSyncOnTaskUpdate: false } })
+    expect(store.getState().githubProject).toMatchObject({ enabled: true, autoSyncOnTaskUpdate: false })
+  })
+
   it('binds through the private entry using the actual workspace and imports the linked board once', async () => {
     db.upsertAccount({ login: 'alice', source: 'gh' })
     const root = checkout('switch', 'org/demo')
@@ -567,13 +588,15 @@ describe('local project discovery and recovery', () => {
     }
   })
 
-  it.each([true, false])('queries the organization with the enabled login, never the disabled default (cached: %s)', async cached => {
+  it.each([
+    { cached: true, source: 'gh' }, { cached: false, source: 'gh' }, { cached: false, source: 'pat' }
+  ] as const)('queries the organization with minimal PATH and no default login (cached: $cached, $source)', async ({ cached, source }) => {
     const root = join(dir, 'organization')
     state(root, { taskSource: 'github_project', githubProject: {
       enabled: true, owner: 'team', repo: 'demo', projectOwner: 'team', projectNumber: 7
     } })
     writeFileSync(join(registries[0], 'projects.json'), JSON.stringify([{ workspaceRoot: root }]))
-    db.upsertAccount({ login: 'alice', source: 'gh' })
+    db.upsertAccount({ login: 'alice', source, patToken: source === 'pat' ? 'fixture' : undefined })
     db.upsertAccount({ login: 'bob', source: 'gh', enabled: false })
     db.upsertAccount({ login: 'paused', source: 'gh' })
     db.setAccountPausedUntil('paused', Date.now() + 60_000)
@@ -585,7 +608,8 @@ describe('local project discovery and recovery', () => {
     }
     const log = join(dir, 'calls')
     vi.stubEnv('RAIL_TEST_CALLS', log)
-    vi.stubEnv('PATH', dir + ':' + process.env.PATH)
+    vi.stubEnv('PATH', join(dir, 'empty'))
+    GH_EXEC_ENV.PATH = dir
     // This fake CLI only records login selection and query ownership, never credential values.
     writeFileSync(join(dir, 'gh'), `#!/bin/sh
 if [ "$1" = auth ]; then
@@ -595,6 +619,7 @@ if [ "$1" = auth ]; then
   esac
   exit 0
 fi
+[ "$GH_TOKEN" = fixture ] && [ "$RAIL_GH_SHIM_BYPASS" = 1 ] || exit 1
 case "$*" in *owner=team*) echo team-query >> "$RAIL_TEST_CALLS" ;; *) exit 1 ;; esac
 case "$*" in
   *"repository(owner:"*) echo '{"data":{"repository":{"projectsV2":{"nodes":[]}}}}' ;;
@@ -604,10 +629,13 @@ esac
 `, { mode: 0o755 })
     const key = hostEntry(bridge.listLocalProjects()[0].hostBoard!)
     const refresh = () => bridge.callTool(root, 'app_refresh_github_tasks', {}, key)
-    expect((await refresh()).isError).toBe(true)
     const calls = () => readFileSync(log, 'utf8').trim().split('\n')
-    expect(calls()).toEqual(['alice', 'alice'])
-    writeFileSync(log + '.ready', '')
+    if (source === 'gh') {
+      expect((await refresh()).isError).toBe(true)
+      expect(calls()).toEqual(['alice', 'alice'])
+      writeFileSync(log + '.ready', '')
+      writeFileSync(log, '')
+    }
     if (!cached) expect(db.listProjects()).toEqual([])
     expect(await refresh()).toEqual({ structuredContent: {} })
     db.setAccountPausedUntil('paused', null)
@@ -616,7 +644,7 @@ esac
       expect(db.listProjects()).toEqual([])
     }
     expect((await bridge.callTool(root, 'app_list_github_projects', {}, key)).isError).toBeFalsy()
-    expect(calls().slice(2)).toEqual(Array(5).fill(['alice', 'team-query']).flat())
+    expect(calls()).toEqual(Array(5).fill(source === 'gh' ? ['alice', 'team-query'] : ['team-query']).flat())
     db.setAccountEnabled('alice', false)
     const before = calls()
     expect((await bridge.callTool(root, 'app_trigger_github_sync', {}, key)).isError).toBe(true)
@@ -709,12 +737,33 @@ esac
     expect(new WorkstreamStore({ workspaceRoot: root }).getState().githubProject.projectId).toBeUndefined()
   })
 
+  it.each(['ssh://git@ssh.github.com:443/Org/Demo.git', 'git@work-account:ORG/Demo.git'])(
+    'recognizes the SSH origin %s for selection and recovery without a cached board', async origin => {
+      vi.stubEnv('HOME', dir)
+      mkdirSync(join(dir, '.ssh'))
+      writeFileSync(join(dir, '.ssh/config'), 'Host personal\n  HostName github.com\nHost work-account\n  HostName ssh.github.com\n')
+      const lost = checkout('lost-ssh', 'org/demo')
+      state(lost, { taskSource: 'github_project', githubProject: {
+        enabled: true, owner: 'Org', repo: 'Demo', projectNumber: 7, autoSyncOnTaskUpdate: false
+      } })
+      db.setRepoLocalPath('Org/Demo', lost)
+      bridge.listLocalProjects()
+      rmSync(lost, { recursive: true })
+      const moved = checkout(join('dev', 'new-ssh'), 'org/demo')
+      execFileSync('git', ['-C', moved, 'remote', 'set-url', 'origin', origin])
+      expect((await inspectDirectory(moved)).repo).toBe('org/demo')
+      expect((await bridge.recoveries())[0].candidates).toContain(moved)
+      await bridge.repair(lost, moved, 'ORG/Demo')
+      expect(new WorkstreamStore({ workspaceRoot: moved }).getState().githubProject)
+        .toMatchObject({ projectNumber: 7, autoSyncOnTaskUpdate: false })
+    })
+
   it('restores a fresh clone, carries forward the exact board and moves all old registrations', async () => {
     const path = checkout('lost', 'org/demo')
     const store = new WorkstreamStore({ workspaceRoot: path, pluginDataDir: registries[0] })
     store.initializeProject('Original name')
     store.bindGitHubProject({ enabled: true, owner: 'org', repo: 'demo', projectId: 'current',
-      projectNumber: 2, autoSyncOnTaskUpdate: true })
+      projectNumber: 2, autoSyncOnTaskUpdate: false })
     db.replaceAccountProjects('org', ['stale', 'current'].map((id, i) => ({
       id, number: i + 1, title: id, url: '', shortDescription: '', closed: false, updatedAt: '',
       fields: [], statusFieldId: null, priorityFieldId: null
@@ -735,7 +784,7 @@ esac
       title: 'Original name', taskSource: 'github_project', githubProject: { projectNumber: 2 }
     })
     expect(new WorkstreamStore({ workspaceRoot: moved, createIfMissing: false }).getState()).toMatchObject({
-      workspaceRoot: moved, initialized: true, githubProject: { enabled: true, projectId: 'current' }
+      workspaceRoot: moved, initialized: true, githubProject: { enabled: true, projectId: 'current', autoSyncOnTaskUpdate: false }
     })
     expect((await bridge.callTool(moved, 'app_get_snapshot', {}, 'current')).isError).toBeFalsy()
     expect(JSON.parse(readFileSync(join(registries[0], 'projects.json'), 'utf8')))

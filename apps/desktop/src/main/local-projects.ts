@@ -6,8 +6,8 @@ import { promisify } from 'node:util'
 import { inferRecordTaskSource, inferStateTaskSource } from '@rail/core/storage'
 import type { GitHubProjectConfig, TaskSource } from '@rail/core/types'
 import { DATA_DIR, isDisallowedWorkspaceRoot } from '@rail/core/data-dir'
+import { parseGitHubRemote } from '@rail/core/github/github-sync'
 import { matchesBoard } from '../shared/project-navigation'
-import { parseGitHubRepoFromRemoteUrl } from '../shared/agent-dispatch'
 import type { LocalBoard, PathRecovery, ProjectDirectory, RailProject } from '../shared/types'
 
 const run = promisify(execFile)
@@ -184,9 +184,8 @@ export async function inspectDirectory(path: string): Promise<ProjectDirectory> 
       throw new Error('Expected main checkout')
     }
     const origin = await git(root, 'remote', 'get-url', 'origin').catch(() => '')
-    if (/^(?:git@github\.com:|(?:https|ssh):\/\/(?:git@)?github\.com\/)/i.test(origin)) {
-      repo = parseGitHubRepoFromRemoteUrl(origin)
-    }
+    const remote = parseGitHubRemote(origin)
+    if (remote) repo = `${remote.owner}/${remote.repo}`.toLowerCase()
   } else if (await git(root, 'rev-parse', '--show-toplevel').catch(() => '')) {
     throw new Error('Expected repository root')
   }
@@ -240,7 +239,7 @@ export async function recoveryCandidates(
       const root = projectRoot(path)
       const directory = await inspectDirectory(root)
       if (missing.repo) {
-        if ((directory.binding?.repo.toLowerCase() ?? directory.repo) !== missing.repo) continue
+        if ((directory.binding?.repo.toLowerCase() ?? directory.repo) !== missing.repo.toLowerCase()) continue
       } else {
         const state = localState(root)
         if (!state || (state.workspaceRoot !== missing.path && state.title !== missing.name &&

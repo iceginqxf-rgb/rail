@@ -6,6 +6,7 @@ import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
 import { DATA_DIR } from '@rail/core/data-dir'
 import { inferRecordTaskSource, inferStateTaskSource, INBOX_FILES, readLocalInbox, relocateKnownProject, WorkstreamStore } from '@rail/core/storage'
 import type { UiToolResult } from '@rail/ui/bridge/types'
+import { GH_EXEC_ENV } from './gh-auth'
 import { ReadGate } from './read-gate'
 import { MANUAL_REFRESH_COOLDOWN_MS } from '../shared/sync-policy'
 import { boardConfig, publishBoardTasks } from './workstream-board'
@@ -153,6 +154,7 @@ interface RecoveryIdentity {
   name: string
   native: boolean
   board?: LocalBoard
+  autoSyncOnTaskUpdate?: boolean
   active: boolean
 }
 
@@ -187,7 +189,8 @@ export class WorkstreamBridge {
       // Keep the last confirmed identity even when the checkout later disappears.
       if (state) {
         const key = 'workspaceIdentity:' + project.workspaceRoot
-        const identity: RecoveryIdentity = { name, native, board: hostBoard, active: !!active }
+        const identity: RecoveryIdentity = { name, native, board: hostBoard, active: !!active,
+          autoSyncOnTaskUpdate: (state.githubProject ?? state.rail)?.autoSyncOnTaskUpdate }
         const value = JSON.stringify(identity)
         if (this.db.getSetting(key, '') !== value) this.db.setSetting(key, value)
       }
@@ -333,7 +336,7 @@ export class WorkstreamBridge {
   async repair(path: string, replacement: string, repo?: string): Promise<void> {
     const directory = await inspectDirectory(replacement)
     const entries = this.missing().filter(p => p.path === path)
-    const old = !repo && entries.length === 1 ? entries[0] : entries.find(p => p.repo === repo)
+    const old = !repo && entries.length === 1 ? entries[0] : entries.find(p => p.repo === repo?.toLowerCase())
     repo = old?.repo
     if (!old || directory.root === path) throw new Error('Stale or mismatched path')
     const root = directory.root
@@ -356,6 +359,7 @@ export class WorkstreamBridge {
                 projectId: saved.id || undefined, projectNumber: saved.number, autoSyncOnTaskUpdate: true }
             : undefined
         if (!config) throw new Error('Rebind required')
+        config.autoSyncOnTaskUpdate = previous?.autoSyncOnTaskUpdate ?? config.autoSyncOnTaskUpdate
         store.bindGitHubProject(config, title === repo && board ? board.title : title)
         if (previous?.native) {
           store.saveState({ hasNativeSource: true, taskSource: previous.active ? 'github_project' : 'native',
@@ -482,7 +486,7 @@ export class WorkstreamBridge {
       const state = localState(root)
       const board = state && boardIdentity(state)
       const login = this.boardLogin(board ?? { id: '', number: 0, repo: '', owner })
-      return { login, token: this.db.getPatToken(login) }
+      return { login, token: this.db.getPatToken(login), path: GH_EXEC_ENV.PATH }
     }
   }
 

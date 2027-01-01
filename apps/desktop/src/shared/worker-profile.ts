@@ -73,6 +73,44 @@ export function firstModel(cli: WorkerCli | undefined): string | undefined {
   return cli?.modelOptions?.[0]?.id ?? cli?.suggestedModels?.[0]
 }
 
+export function workerModelIds(cli: WorkerCli | undefined): string[] {
+  const ids = [
+    ...(cli?.modelOptions ?? []).map(option => option.id),
+    ...(cli?.suggestedModels ?? [])
+  ]
+  return [...new Set(ids.filter(id => typeof id === 'string' && id.trim().length > 0))]
+}
+
+/**
+ * Desktop providers treat the model as a literal argument. `inherit` is only valid
+ * when the detected CLI explicitly advertises it, never as a placeholder before
+ * CLI detection finishes.
+ */
+export function resolveWorkerModel(
+  cli: WorkerCli | undefined,
+  model: string
+): { model: string; resolved: boolean } {
+  const trimmed = typeof model === 'string' ? model.trim() : ''
+  if (trimmed && trimmed !== 'inherit') return { model: trimmed, resolved: true }
+  if (trimmed === 'inherit' && workerModelIds(cli).includes('inherit')) {
+    return { model: 'inherit', resolved: true }
+  }
+  const fallback = firstModel(cli)
+  if (fallback) return { model: fallback, resolved: true }
+  return { model: trimmed || 'inherit', resolved: false }
+}
+
+export function resolveWorkerEffort(
+  cli: WorkerCli | undefined,
+  model: string,
+  effort: ReasoningEffort
+): ReasoningEffort {
+  const choices = resolveEffortChoices(cli, model)
+  return choices.options.some(option => option.value === effort)
+    ? effort
+    : choices.defaultEffort
+}
+
 export function buildWorkerModelOptions(
   cli: WorkerCli | undefined,
   model: string
@@ -120,13 +158,18 @@ function cleanSelection(selection: WorkerProfileSelection): WorkerProfileSelecti
 
 export function buildGlobalWorkerProfilePatch(
   profile: WorkerProfileSelection,
-  roleOverrides: Partial<Record<WorkerRoleKey, WorkerProfileSelection>>
+  roleOverrides: Partial<Record<WorkerRoleKey, WorkerProfileSelection | null>>
 ): GlobalWorkerProfilePatch {
   const roles: GlobalWorkerProfilePatch['roleOverrides'] = {}
   for (const role of ['research', 'implementation', 'review', 'verification'] as WorkerRoleKey[]) {
-    roles[role] = roleOverrides[role] ? cleanSelection(roleOverrides[role]!) : null
+    if (!(role in roleOverrides)) continue
+    const selection = roleOverrides[role]
+    roles[role] = selection ? cleanSelection(selection) : null
   }
-  return { defaultProfile: cleanSelection(profile), roleOverrides: roles }
+  return {
+    defaultProfile: cleanSelection(profile),
+    ...(Object.keys(roles).length > 0 ? { roleOverrides: roles } : {})
+  }
 }
 
 export function profileFromConfig(config: WorkerProfilesConfig): WorkerProfileSelection {

@@ -1,6 +1,9 @@
-import { existsSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { isRegisteredHost } from '@rail/core/host-types'
+import {
+  existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { isRegisteredHost, listRegisteredHosts } from '@rail/core/host-types'
 import { createProjectTools } from '@rail/core/app-tools'
 import { pluginDataDir } from '@rail/core/data-dir'
 import { readGlobalProfiles, updateGlobalProfiles, WorkstreamStore } from '@rail/core/storage'
@@ -145,12 +148,92 @@ function sanitizeWorkerProfilePatch(raw: unknown): GlobalWorkerProfilePatch {
   return patch
 }
 
+type RawProfileObject = Record<string, unknown>
+
+function desktopHome(): string {
+  return process.env.HOME || homedir()
+}
+
+/** Real pluginDataDir defaults each registered host reads when no env override is present. */
+export function hostDefaultProfileDataDirs(
+  home = desktopHome(),
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  const claudeConfig = env.CLAUDE_CONFIG_DIR && isAbsolute(env.CLAUDE_CONFIG_DIR)
+    ? env.CLAUDE_CONFIG_DIR
+    : join(home, '.claude')
+  const dirs = listRegisteredHosts().map(host => {
+    if (host.workspaceMode === 'picker') return join(home, '.config', 'harness-workstream', host.id)
+    if (host.id === 'claude-code') return join(claudeConfig, 'plugins', 'data', 'harness-workstream')
+    return join(home, '.gemini', 'config', 'plugin-data', 'harness-workstream')
+  })
+  return [...new Set(dirs.map(dir => resolve(dir)))]
+}
+
+export function profileDataDirs(): string[] {
+  return [...new Set([resolve(pluginDataDir()), ...hostDefaultProfileDataDirs()])]
+}
+
+function readStrictProfileObject(file: string): RawProfileObject | null {
+  if (!existsSync(file)) return null
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw new Error('Failed to read global Worker profiles')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error('Invalid global Worker profiles')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid global Worker profiles')
+  }
+  return parsed as RawProfileObject
+}
+
+function writeProfileObject(file: string, data: RawProfileObject): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+  writeFileSync(temp, JSON.stringify(data, null, 2) + '\n', 'utf8')
+  try {
+    renameSync(temp, file)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
 export function readWorkerProfiles(): WorkerProfilesConfig {
-  return readGlobalProfiles(pluginDataDir())
+  const primary = resolve(pluginDataDir())
+  // Read once strictly so a corrupt/unreadable file rejects instead of looking empty.
+  readStrictProfileObject(join(primary, 'profiles.json'))
+  return readGlobalProfiles(primary)
 }
 
 export function updateWorkerProfiles(raw: unknown): WorkerProfilesConfig {
-  return updateGlobalProfiles(pluginDataDir(), sanitizeWorkerProfilePatch(raw))
+  const patch = sanitizeWorkerProfilePatch(raw)
+  const primary = resolve(pluginDataDir())
+  const dirs = profileDataDirs()
+  const existing = new Map<string, RawProfileObject | null>()
+  for (const dir of dirs) {
+    existing.set(dir, readStrictProfileObject(join(dir, 'profiles.json')))
+  }
+  const saved = updateGlobalProfiles(primary, patch)
+  for (const dir of dirs) {
+    if (dir === primary) continue
+    const previous = existing.get(dir)
+    writeProfileObject(join(dir, 'profiles.json'), {
+      ...(previous ?? {}),
+      defaultProfile: saved.defaultProfile,
+      roleOverrides: saved.roleOverrides,
+      updatedAt: saved.updatedAt
+    })
+  }
+  return saved
 }
 
 export function settingsHandlers(

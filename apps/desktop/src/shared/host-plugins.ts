@@ -14,6 +14,8 @@ export type GrokBotSetup = HostSetup & { connectorJson: string; skillPath: strin
 
 export type HostPluginState = 'installable' | 'updatable' | 'latest' | 'repair'
 
+export type HostUpdateMode = 'managed' | 'manual'
+
 export interface HostPluginStatus {
   id: OrchestratorHost
   displayName: string
@@ -23,6 +25,8 @@ export interface HostPluginStatus {
   installState: 'synced' | 'outdated' | 'not_installed' | 'broken'
   /** Unified four-state label shared with Worker CLI settings. */
   state: HostPluginState
+  /** Whether Rail can safely rewrite the installation, or only report manual guidance. */
+  updateMode?: HostUpdateMode
   sourceVersion: string | null
   installedVersion: string | null
   targetPath: string
@@ -62,6 +66,11 @@ export function filterInstalledHosts(statuses: HostPluginStatus[]): HostPluginSt
 // Grok Bot requires manual connector setup.
 export function canSyncHostPlugin(id: OrchestratorHost): boolean {
   return id === 'antigravity' || id === 'claude-code' || id === 'codex'
+}
+
+export function canRunHostSync(status: HostPluginStatus): boolean {
+  const state = status.state ?? hostPluginState(status)
+  return canSyncHostPlugin(status.id) && status.updateMode !== 'manual' && state !== 'latest'
 }
 
 // This module also runs in the renderer. Accept literal absolute paths only.
@@ -114,8 +123,9 @@ const HOST_SETUP_GUIDANCE: Record<OrchestratorHost, string[]> = {
   antigravity: [
     '请按以下步骤在 Antigravity 中安装并启用 Workstream 插件与 MCP 连接器：',
     '1. 安装并打开 Antigravity 桌面版（如未安装，从 https://antigravity.google 下载安装）。\n' +
-      '2. 在 Rail 的 设置 → 宿主插件 中点击 Antigravity 右侧的 安装/修复，' +
-      '或在终端把 Workstream 插件目录链接到 ~/.gemini/config/plugins/harness-workstream。',
+      '2. 在 Rail 的 设置 → 宿主插件 中查看 Antigravity 状态；Rail 只会安装或更新指向 Workstream 的符号链接。' +
+      '如果 ~/.gemini/config/plugins/harness-workstream 已是独立目录，Rail 不会原地覆盖，' +
+      '请按提示手动更新该目录中的 Workstream 插件文件。',
     '3. 确认插件目录包含 plugin.json、mcp_config.json 与 mcp-server.mjs，' +
       '并在 Antigravity 的 Settings → Plugins / MCP 面板中确认 Workstream 插件已启用且 MCP 服务已连接。',
     '4. 新建 Antigravity 会话后输入 Workstream，选择要处理的 Git 仓库与项目，即可查看进度。'
@@ -134,7 +144,8 @@ const HOST_SETUP_GUIDANCE: Record<OrchestratorHost, string[]> = {
     '请按以下步骤在 Codex Desktop 中安装并启用 Workstream 插件与 MCP 服务：',
     '1. 安装并登录 Codex Desktop（如未安装，从 https://openai.com/codex 下载安装，' +
       '或执行 npm install -g @openai/codex 安装 Codex CLI）。\n' +
-      '2. 在 Rail 的 设置 → 宿主插件 中点击 Codex 右侧的 安装/修复，将 Workstream 插件写入 Codex 插件缓存，' +
+      '2. 在 Rail 的 设置 → 宿主插件 中查看 Codex 状态；常规安装会把 Workstream 插件写入 Codex 插件缓存。' +
+      '若缓存根目录是指向本地源码的符号链接，Rail 不会原地改写，请手动更新该目录，' +
       '并确认缓存目录包含 plugin.json、mcp.json、hooks.json 与 runtime/。',
     '3. 在 Codex Desktop 的 Plugins 面板中启用 Workstream，' +
       '并确认 MCP 面板显示 workstream 服务已通过 mcp.json 中的 stdio 入口连接。',

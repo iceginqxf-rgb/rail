@@ -51,14 +51,16 @@ export function buildGhWebLoginTerminalCommand(ghPath: string, statusFile: strin
     throw new Error('Invalid login status path')
   }
   const invocation = buildGhWebLoginCommand(ghPath)
-  return [
+  // Isolate the interrupt trap in a subshell so Ctrl+C handling never leaks into
+  // the terminal shell after the login command returns.
+  return `(${[
     `__rail_login_status=${shellSingleQuote(statusFile)}`,
     `trap 'printf "%s" "cancelled" > "$__rail_login_status"; exit 130' INT TERM HUP`,
     invocation,
     '__rail_login_rc=$?',
     'if [ "$__rail_login_rc" -eq 0 ]; then printf "%s" "succeeded" > "$__rail_login_status"; ' +
       'else printf "failed:%s" "$__rail_login_rc" > "$__rail_login_status"; fi'
-  ].join('; ')
+  ].join('; ')})`
 }
 
 export function parseGhWebLoginStatus(content: string): GhWebLoginStatus {

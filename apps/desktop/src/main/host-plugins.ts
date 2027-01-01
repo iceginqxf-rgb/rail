@@ -237,7 +237,7 @@ export class HostPluginManager {
       installed: isHostInstalled(id, { homeDir: this.home, appDirs: this.appDirs }),
       sourceVersion: null, installedVersion: null,
       targetPath: dirname(manifest), symlinkCount: 0, installState: 'broken', detail: 'invalid_manifest',
-      state: 'repair'
+      state: 'repair', updateMode: 'managed'
     }
     if (id !== 'grok-bot') status.setup = { setupPrompt: buildHostSetupPrompt(id) }
     try {
@@ -246,7 +246,15 @@ export class HostPluginManager {
       status.detail = await this.checks[id](status, sync, status.sourceVersion)
       if (status.detail === 'ready') status.installState = 'synced'
       if (status.detail === 'missing') status.installState = 'not_installed'
-      if (status.detail === 'version_mismatch') status.installState = 'outdated'
+      if (status.detail === 'version_mismatch' ||
+        (status.detail === 'wrong_target' && status.installedVersion && status.sourceVersion &&
+          status.installedVersion !== status.sourceVersion)) {
+        status.installState = 'outdated'
+      }
+      if (id === 'antigravity') {
+        const target = await entry(status.targetPath).catch(() => null)
+        if (target && !target.isSymbolicLink()) status.updateMode = 'manual'
+      }
     } catch (error) {
       status.detail = error instanceof SyntaxError ? 'invalid_manifest' : 'io_error'
     } finally {
@@ -374,26 +382,28 @@ export class HostPluginManager {
       status.targetPath = target
       if (!await safeParent(this.home, ...parts)) return 'unsafe_link'
       const current = await entry(target)
-      // A real directory is a standard installation too; never overwrite it during sync.
+      // A real directory is a standard installation too; inspect it read-only and
+      // never overwrite it during sync. Only missing targets and symlinks are managed.
       if (current && !current.isSymbolicLink() && !current.isDirectory()) return 'wrong_target'
-      if (sync && current && !current.isSymbolicLink()) return 'wrong_target'
       status.symlinkCount = current?.isSymbolicLink() ? 1 : 0
       if (!current && !sync) return 'missing'
       if (await firstMissingFile(this.hosts, ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'])) {
         return 'missing_files'
       }
       const source = await realpath(this.hosts)
-      if (sync && (!current || await realpath(target).catch(() => null) !== source)) {
+      if (sync && !current) {
         await mkdir(dirname(target), { recursive: true })
-        if (!current) await symlink(source, target, 'dir')
-        else {
-          const temp = await mkdtemp(join(dirname(target), '.link-'))
-          try {
-            await symlink(source, join(temp, plugin), 'dir')
-            await rename(join(temp, plugin), target)
-          } finally {
-            await rm(temp, { recursive: true, force: true })
-          }
+        await symlink(source, target, 'dir')
+        status.symlinkCount = 1
+      } else if (sync && current?.isSymbolicLink() &&
+        await realpath(target).catch(() => null) !== source) {
+        await mkdir(dirname(target), { recursive: true })
+        const temp = await mkdtemp(join(dirname(target), '.link-'))
+        try {
+          await symlink(source, join(temp, plugin), 'dir')
+          await rename(join(temp, plugin), target)
+        } finally {
+          await rm(temp, { recursive: true, force: true })
         }
         status.symlinkCount = 1
       }
@@ -422,25 +432,57 @@ export class HostPluginManager {
 
     codex: async (status, sync, version) => {
       const source = status.targetPath
-      const parts = ['.codex', 'plugins', 'cache', 'workstream-local', plugin]
-      const cache = join(this.home, ...parts)
+      const parts = ['.codex', 'plugins', 'cache', 'workstream-local']
+      const cacheParent = join(this.home, ...parts)
+      const cache = join(cacheParent, plugin)
       status.targetPath = join(cache, version)
       if (!await safeParent(this.home, ...parts)) return 'unsafe_link'
-      const selected = sync ? version : await cachedVersion(cache, version)
-      const target = join(cache, selected)
-      status.targetPath = target
-      status.symlinkCount = await countLinks(target)
-      if (status.symlinkCount) return 'unsafe_link'
+      const cacheInfo = await entry(cache)
+      if (cacheInfo && !cacheInfo.isDirectory() && !cacheInfo.isSymbolicLink()) return 'wrong_target'
+      let probeCache = cache
+      if (cacheInfo?.isSymbolicLink()) {
+        // A cache root symlink can be a valid local checkout for read-only status,
+        // but Rail must never replace a linked cache root during sync.
+        if (sync) {
+          status.symlinkCount = 1
+          return 'unsafe_link'
+        }
+        const actualCache = await realpath(cache).catch(() => null)
+        if (!actualCache) return 'unsafe_link'
+        status.updateMode = 'manual'
+        probeCache = actualCache
+      }
+      const selected = sync ? version : await cachedVersion(probeCache, version)
+      const target = join(probeCache, selected)
+      status.targetPath = join(cache, selected)
+      const targetInfo = await entry(target)
+      let probePath = target
+      if (targetInfo?.isSymbolicLink()) {
+        // The version root itself can also be a symlink to a complete package.
+        if (sync) {
+          status.symlinkCount = 1
+          return 'unsafe_link'
+        }
+        const actual = await realpath(target).catch(() => null)
+        if (!actual) return 'unsafe_link'
+        status.updateMode = 'manual'
+        probePath = actual
+      }
+      const nestedLinks = await countLinks(probePath)
+      if (nestedLinks) {
+        status.symlinkCount = nestedLinks
+        return 'unsafe_link'
+      }
       if (sync) {
         status.symlinkCount = await countLinks(source)
         if (status.symlinkCount) return 'unsafe_link'
         const result = await refreshCache(source, target, version)
         if (result !== 'ready') return result
       }
-      if (!await entry(target)) return 'missing'
-      status.installedVersion = await manifestVersion(join(target, 'plugin.json'))
+      if (!await entry(probePath)) return 'missing'
+      status.installedVersion = await manifestVersion(join(probePath, 'plugin.json'))
       if (!status.installedVersion) return 'invalid_manifest'
-      const result = await checkCodexPackage(target, status.installedVersion)
+      const result = await checkCodexPackage(probePath, status.installedVersion)
       if (result !== 'ready') return result
       return selected === version && status.installedVersion === version ? 'ready' : 'version_mismatch'
     },

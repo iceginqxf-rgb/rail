@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import vm from 'node:vm'
 import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
+import * as hostPluginsShared from '../src/shared/host-plugins'
 import {
   buildGrokBotConnectorConfig, buildHostSetupPrompt
 } from '../src/shared/host-plugins'
@@ -62,6 +63,97 @@ function renderWorkerProfileSection(state: Record<string, unknown>) {
   return button
 }
 
+interface RenderNode {
+  type?: unknown
+  props?: { children?: unknown; [key: string]: unknown }
+}
+
+function findNodes(node: unknown, predicate: (node: RenderNode) => boolean, out: RenderNode[] = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) findNodes(child, predicate, out)
+    return out
+  }
+  if (!node || typeof node !== 'object') return out
+  const current = node as RenderNode
+  if (predicate(current)) out.push(current)
+  if (current.props && 'children' in current.props) {
+    findNodes(current.props.children, predicate, out)
+  }
+  return out
+}
+
+function renderStatefulWorkerProfileSection(initialState: Record<string, unknown>) {
+  const hooks: unknown[] = []
+  let cursor = 0
+  let effects: Array<() => void> = []
+  let patch: unknown
+  const showToast = vi.fn()
+  const state: Record<string, unknown> = {
+    ...initialState,
+    saveWorkerProfiles: async (args: unknown) => {
+      patch = args
+      return args
+    },
+    showToast
+  }
+  const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  const modules: Record<string, unknown> = {
+    react: {
+      useState: (value: unknown) => {
+        const i = cursor++
+        if (!(i in hooks)) hooks[i] = value
+        return [hooks[i], (next: unknown) => {
+          hooks[i] = typeof next === 'function'
+            ? (next as (previous: unknown) => unknown)(hooks[i])
+            : next
+        }]
+      },
+      useMemo: (factory: () => unknown) => factory(),
+      useEffect: (effect: () => void, deps: unknown[]) => {
+        const i = cursor++
+        const previous = hooks[i] as unknown[] | undefined
+        if (!previous || deps.some((dep, index) => dep !== previous[index])) effects.push(effect)
+        hooks[i] = deps
+      }
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '../../../shared/settings-api': settingsApi,
+    '../../../shared/worker-profile': workerProfile,
+    '../i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    '../store/useRailStore': { useRailStore: () => state }
+  }
+  const sandbox: Record<string, unknown> = {
+    exports: {},
+    require: (name: string) => modules[name]
+  }
+  vm.runInNewContext(transpile(componentSource('WorkerProfileSection.tsx')), sandbox)
+  const component = (sandbox.exports as { WorkerProfileSection: () => RenderNode }).WorkerProfileSection
+  const render = () => {
+    let tree: RenderNode = {}
+    for (let pass = 0; pass < 20; pass++) {
+      cursor = 0
+      effects = []
+      tree = component()
+      if (effects.length === 0) break
+      for (const effect of effects) effect()
+    }
+    return tree
+  }
+  return {
+    state,
+    render,
+    showToast,
+    saveButton: () => findNodes(render(), node => node.type === 'button')[0] as RenderNode | undefined,
+    async save() {
+      const save = findNodes(render(), node => node.type === 'button')[0] as RenderNode | undefined
+      if (save && !save.props?.disabled) (save.props?.onClick as (() => void) | undefined)?.()
+      await Promise.resolve()
+      await Promise.resolve()
+      return patch
+    }
+  }
+}
+
 describe('Worker template save-before-load protection', () => {
   it('disables saving and ignores clicks until the global template has loaded', () => {
     const save = vi.fn(async () => ({}))
@@ -115,6 +207,156 @@ describe('Worker template save-before-load protection', () => {
       showToast: vi.fn()
     })
     expect(button.props.disabled).toBe(false)
+  })
+})
+
+describe('Worker template model resolution', () => {
+  const codex = {
+    provider: 'codex', available: true, label: 'Codex',
+    suggestedModels: ['gpt-5-codex', 'gpt-5', 'o3', 'o4-mini']
+  }
+  const template = {
+    defaultProfile: { provider: 'antigravity', model: 'inherit', reasoningEffort: 'high' },
+    roleOverrides: {
+      review: { provider: 'codex', model: 'inherit', reasoningEffort: 'high' }
+    }
+  }
+  const baseState = {
+    workerProfilesLoaded: true,
+    workerProfilesError: false,
+    workerProfileBusy: false,
+    workerBusy: false
+  }
+
+  it.each([true, false])(
+    'saves a real default and role model regardless of CLI load order (loadedAtMount=%s)', async loadedAtMount => {
+      const renderer = renderStatefulWorkerProfileSection({
+        ...baseState,
+        workerProfiles: template,
+        workerClis: loadedAtMount ? [codex] : null
+      })
+      renderer.render()
+      renderer.state.workerClis = [codex]
+      const patch = await renderer.save() as {
+        defaultProfile: { provider: string; model: string }
+        roleOverrides: Record<string, { provider: string; model: string } | null>
+      }
+      expect(patch).toBeDefined()
+      expect(patch.defaultProfile).toMatchObject({ provider: 'codex', model: 'gpt-5-codex' })
+      expect(patch.defaultProfile.model).not.toBe('inherit')
+      expect(patch.roleOverrides.review).toMatchObject({ provider: 'codex', model: 'gpt-5-codex' })
+      expect(patch.roleOverrides.research).toBeUndefined()
+    }
+  )
+
+  it('refuses to persist an unresolved inherit model when the CLI list never arrives', async () => {
+    const renderer = renderStatefulWorkerProfileSection({
+      ...baseState,
+      workerProfiles: {
+        defaultProfile: { provider: 'codex', model: 'inherit', reasoningEffort: 'high' },
+        roleOverrides: {}
+      },
+      workerClis: null
+    })
+    const patch = await renderer.save()
+    expect(patch).toBeUndefined()
+    expect(renderer.showToast).toHaveBeenCalledWith('settings.workerProfileModelUnavailable', 'waiting')
+  })
+
+  it('writes null only for a role the user explicitly cleared', async () => {
+    const review = { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    const research = { provider: 'codex', model: 'o3', reasoningEffort: 'medium' }
+    const renderer = renderStatefulWorkerProfileSection({
+      ...baseState,
+      workerProfiles: {
+        defaultProfile: { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' },
+        roleOverrides: { review, research }
+      },
+      workerClis: [codex]
+    })
+    const tree = renderer.render()
+    const roleCard = findNodes(tree, node => node.type === 'div' &&
+      findNodes(node.props?.children,
+        child => child.props?.children === 'settings.workerRole.review').length > 0 &&
+      findNodes(node.props?.children, child => child.type === 'select').length > 0).pop()
+    const roleProviderSelect = findNodes(roleCard?.props?.children, node => node.type === 'select')
+      .find(select => findNodes(select.props?.children,
+        option => option.type === 'option' && option.props?.value === 'inherit').length > 0)
+    expect(roleProviderSelect).toBeDefined()
+    ;(roleProviderSelect!.props!.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'inherit' }
+    })
+    const patch = await renderer.save() as {
+      roleOverrides: Record<string, { model: string } | null>
+    }
+    expect(patch.roleOverrides).toEqual({
+      research: expect.objectContaining({ model: 'o3' }),
+      review: null
+    })
+    expect(Object.keys(patch.roleOverrides).sort()).toEqual(['research', 'review'])
+  })
+})
+
+function renderHostPluginsSection(host: Record<string, unknown>) {
+  const jsx = (type: unknown, props: Record<string, unknown>): unknown =>
+    typeof type === 'function'
+      ? (type as (props: Record<string, unknown>) => unknown)(props)
+      : { type, props }
+  const state = {
+    hostPlugins: [host],
+    hostPluginBusy: null,
+    hostPluginFailed: false,
+    loadHostPlugins: async () => {},
+    syncHostPlugin: async () => host,
+    showToast: vi.fn()
+  }
+  const modules: Record<string, unknown> = {
+    react: { useEffect: (effect: () => void) => effect() },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    'lucide-react': { Copy: () => null, RefreshCw: () => null },
+    '@lobehub/icons-static-svg/icons/grokbot.svg': { default: 'grok.svg' },
+    '../../../shared/host-plugins': hostPluginsShared,
+    '../i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    '../store/useRailStore': { useRailStore: () => state },
+    './AgentBadge': { AgentProviderIcon: () => null }
+  }
+  const sandbox: Record<string, unknown> = {
+    exports: {},
+    require: (name: string) => modules[name]
+  }
+  vm.runInNewContext(transpile(componentSource('HostPluginsSection.tsx')), sandbox)
+  return (sandbox.exports as { HostPluginsSection: () => unknown }).HostPluginsSection() as RenderNode
+}
+
+function renderText(node: unknown): string {
+  if (typeof node === 'string') return node
+  if (Array.isArray(node)) return node.map(renderText).join(' ')
+  if (!node || typeof node !== 'object') return ''
+  return renderText((node as RenderNode).props?.children)
+}
+
+describe('Host plugin manual update guidance', () => {
+  const baseHost = {
+    id: 'antigravity', displayName: 'Antigravity', brand: 'antigravity', installed: true,
+    sourceVersion: '0.1.0', installedVersion: '0.0.9', targetPath: '/tmp/plugin',
+    symlinkCount: 0, installState: 'outdated', detail: 'version_mismatch', state: 'updatable',
+    setup: { setupPrompt: 'fixture prompt' }
+  }
+
+  it('shows truthful manual guidance instead of a failing automatic update action', () => {
+    const tree = renderHostPluginsSection({ ...baseHost, updateMode: 'manual' })
+    const text = renderText(tree)
+    expect(text).toContain('settings.hostManualUpdate')
+    expect(text).not.toContain('settings.hostActionUpdate')
+    const buttons = findNodes(tree, node => node.type === 'button')
+    expect(buttons.some(button => renderText(button).includes('settings.hostCopyPrompt'))).toBe(true)
+  })
+
+  it('keeps the managed update action for writable symlink installations', () => {
+    const tree = renderHostPluginsSection({ ...baseHost, updateMode: 'managed' })
+    const text = renderText(tree)
+    expect(text).toContain('settings.hostActionUpdate')
+    expect(text).not.toContain('settings.hostManualUpdate')
   })
 })
 

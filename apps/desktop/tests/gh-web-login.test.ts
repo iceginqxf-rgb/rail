@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,6 +54,27 @@ describe('GitHub browser login entry', () => {
     'rejects an unsafe status path %j', path => {
       expect(() => buildGhWebLoginTerminalCommand('gh', path)).toThrow('Invalid login status path')
     })
+
+  it('keeps the interrupt trap inside a subshell and writes the final status', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rail-gh-trap-test-'))
+    try {
+      for (const [exe, expected] of [
+        ['/usr/bin/true', { status: 'succeeded' }],
+        ['/usr/bin/false', { status: 'failed', exitCode: 1 }]
+      ] as const) {
+        const statusFile = join(dir, `${expected.status}.txt`)
+        const command = buildGhWebLoginTerminalCommand(exe, statusFile)
+        expect(command.startsWith('(')).toBe(true)
+        expect(command.endsWith(')')).toBe(true)
+        const result = spawnSync('/bin/sh', ['-c', `${command}; trap`], { encoding: 'utf8' })
+        expect(result.status).toBe(0)
+        expect(result.stdout).not.toMatch(/exit 130|cancelled/)
+        expect(await readGhWebLoginStatus(statusFile)).toEqual(expected)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('GitHub browser login completion signal', () => {

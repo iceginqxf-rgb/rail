@@ -7,7 +7,7 @@ import {
 import {
   CODEX_SERVICE_TIER_VALUES, buildGlobalWorkerProfilePatch, buildWorkerModelOptions,
   firstModel, normalizeDesktopProvider, normalizeServiceTier, resolveEffortChoices,
-  supportsServiceTier
+  resolveWorkerEffort, resolveWorkerModel, supportsServiceTier
 } from '../../../shared/worker-profile'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -42,48 +42,89 @@ export function WorkerProfileSection() {
   const [effort, setEffort] = useState<ReasoningEffort>('high')
   const [serviceTier, setServiceTier] = useState<CodexServiceTier | undefined>(undefined)
   const [roleDrafts, setRoleDrafts] = useState<Partial<Record<WorkerRoleKey, WorkerProfileSelection>>>({})
+  const [syncedProfile, setSyncedProfile] = useState<typeof workerProfiles>(null)
+  const [syncedClis, setSyncedClis] = useState<typeof workerClis>(null)
 
   useEffect(() => {
     if (!workerProfiles) return
     const loadedClis = workerClis ?? fallbackClis()
-    const defaultProfile = workerProfiles.defaultProfile
-    const nextProvider = normalizeDesktopProvider(defaultProfile.provider, loadedClis)
-    const cli = loadedClis.find(item => item.provider === nextProvider)
-    const nextModel = defaultProfile.provider === nextProvider
-      ? defaultProfile.model
-      : (firstModel(cli) ?? 'inherit')
-    const choices = resolveEffortChoices(cli, nextModel)
+    if (workerProfiles !== syncedProfile) {
+      const defaultProfile = workerProfiles.defaultProfile
+      const nextProvider = normalizeDesktopProvider(defaultProfile.provider, loadedClis)
+      const cli = loadedClis.find(item => item.provider === nextProvider)
+      const candidateModel = defaultProfile.provider === nextProvider
+        ? defaultProfile.model
+        : (firstModel(cli) ?? 'inherit')
+      const nextModel = resolveWorkerModel(cli, candidateModel).model
+      const choices = resolveEffortChoices(cli, nextModel)
+      setProvider(nextProvider)
+      setModel(nextModel)
+      setEffort(
+        choices.options.some(option => option.value === defaultProfile.reasoningEffort)
+          ? defaultProfile.reasoningEffort
+          : choices.defaultEffort
+      )
+      setServiceTier(normalizeServiceTier(nextProvider, defaultProfile.serviceTier))
+      const roles: Partial<Record<WorkerRoleKey, WorkerProfileSelection>> = {}
+      for (const role of workerRoleKeys) {
+        const item = workerProfiles.roleOverrides?.[role]
+        if (!item) continue
+        const itemProvider = normalizeDesktopProvider(item.provider, loadedClis)
+        const itemCli = loadedClis.find(cli => cli.provider === itemProvider)
+        const itemCandidate = item.provider === itemProvider
+          ? item.model
+          : (firstModel(itemCli) ?? 'inherit')
+        const itemModel = resolveWorkerModel(itemCli, itemCandidate).model
+        const itemChoices = resolveEffortChoices(itemCli, itemModel)
+        roles[role] = {
+          provider: itemProvider,
+          model: itemModel,
+          reasoningEffort: itemChoices.options.some(option => option.value === item.reasoningEffort)
+            ? item.reasoningEffort
+            : itemChoices.defaultEffort,
+          ...(normalizeServiceTier(itemProvider, item.serviceTier)
+            ? { serviceTier: normalizeServiceTier(itemProvider, item.serviceTier) }
+            : {})
+        }
+      }
+      setRoleDrafts(roles)
+      setSyncedProfile(workerProfiles)
+      setSyncedClis(workerClis)
+      return
+    }
+    if (workerClis === syncedClis) return
+    setSyncedClis(workerClis)
+    if (!workerClis) return
+
+    const nextProvider = normalizeDesktopProvider(provider, workerClis)
+    const nextCli = workerClis.find(item => item.provider === nextProvider)
+    const nextModel = resolveWorkerModel(nextCli, model).model
     setProvider(nextProvider)
     setModel(nextModel)
-    setEffort(
-      choices.options.some(option => option.value === defaultProfile.reasoningEffort)
-        ? defaultProfile.reasoningEffort
-        : choices.defaultEffort
-    )
-    setServiceTier(normalizeServiceTier(nextProvider, defaultProfile.serviceTier))
-    const roles: Partial<Record<WorkerRoleKey, WorkerProfileSelection>> = {}
-    for (const role of workerRoleKeys) {
-      const item = workerProfiles.roleOverrides?.[role]
-      if (!item) continue
-      const itemProvider = normalizeDesktopProvider(item.provider, loadedClis)
-      const itemCli = loadedClis.find(cli => cli.provider === itemProvider)
-      const itemModel = item.provider === itemProvider ? item.model : (firstModel(itemCli) ?? 'inherit')
-      const itemChoices = resolveEffortChoices(itemCli, itemModel)
-      roles[role] = {
-        provider: itemProvider,
-        model: itemModel,
-        reasoningEffort: itemChoices.options.some(option => option.value === item.reasoningEffort)
-          ? item.reasoningEffort
-          : itemChoices.defaultEffort,
-        ...(normalizeServiceTier(itemProvider, item.serviceTier)
-          ? { serviceTier: normalizeServiceTier(itemProvider, item.serviceTier) }
-          : {})
+    setEffort(resolveWorkerEffort(nextCli, nextModel, effort))
+    setServiceTier(normalizeServiceTier(nextProvider, serviceTier))
+    setRoleDrafts(prev => {
+      const next: Partial<Record<WorkerRoleKey, WorkerProfileSelection>> = {}
+      for (const role of workerRoleKeys) {
+        const draft = prev[role]
+        if (!draft) continue
+        const itemProvider = normalizeDesktopProvider(draft.provider, workerClis)
+        const itemCli = workerClis.find(cli => cli.provider === itemProvider)
+        const itemModel = resolveWorkerModel(itemCli, draft.model).model
+        next[role] = {
+          provider: itemProvider,
+          model: itemModel,
+          reasoningEffort: resolveWorkerEffort(itemCli, itemModel, draft.reasoningEffort),
+          ...(normalizeServiceTier(itemProvider, draft.serviceTier)
+            ? { serviceTier: normalizeServiceTier(itemProvider, draft.serviceTier) }
+            : {})
+        }
       }
-    }
-    setRoleDrafts(roles)
-    // Reset only when the saved global template changes.
+      return next
+    })
+    // Reconcile unresolved models only when the CLI list changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workerProfiles])
+  }, [workerProfiles, workerClis, syncedProfile, syncedClis])
 
   const cliFor = (id: WorkerCliId): WorkerCli | undefined =>
     clis.find(item => item.provider === id)
@@ -146,10 +187,44 @@ export function WorkerProfileSection() {
 
   const save = async () => {
     if (!profileReady) return
+    const loadedClis = workerClis ?? fallbackClis()
+    const defaultCli = loadedClis.find(item => item.provider === provider)
+    const defaultModel = resolveWorkerModel(defaultCli, model)
+    if (!defaultModel.resolved) {
+      showToast(t('settings.workerProfileModelUnavailable'), 'waiting')
+      return
+    }
+    const roleChanges: Partial<Record<WorkerRoleKey, WorkerProfileSelection | null>> = {}
+    for (const role of workerRoleKeys) {
+      const draft = roleDrafts[role]
+      if (!draft) {
+        if (workerProfiles?.roleOverrides?.[role]) roleChanges[role] = null
+        continue
+      }
+      const roleProvider = normalizeDesktopProvider(draft.provider, loadedClis)
+      const roleCli = loadedClis.find(item => item.provider === roleProvider)
+      const roleModel = resolveWorkerModel(roleCli, draft.model)
+      if (!roleModel.resolved) {
+        showToast(t('settings.workerProfileModelUnavailable'), 'waiting')
+        return
+      }
+      const normalizedTier = normalizeServiceTier(roleProvider, draft.serviceTier)
+      roleChanges[role] = {
+        provider: roleProvider,
+        model: roleModel.model,
+        reasoningEffort: resolveWorkerEffort(roleCli, roleModel.model, draft.reasoningEffort),
+        ...(normalizedTier ? { serviceTier: normalizedTier } : {})
+      }
+    }
     try {
       await saveWorkerProfiles(buildGlobalWorkerProfilePatch(
-        { provider, model, reasoningEffort: effort, serviceTier: normalizeServiceTier(provider, serviceTier) },
-        roleDrafts
+        {
+          provider,
+          model: defaultModel.model,
+          reasoningEffort: resolveWorkerEffort(defaultCli, defaultModel.model, effort),
+          serviceTier: normalizeServiceTier(provider, serviceTier)
+        },
+        roleChanges
       ))
       showToast(t('settings.workerProfileSaved'))
     } catch {

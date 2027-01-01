@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WorkstreamStore } from '@rail/core/storage'
 import { HostPluginManager } from '../src/main/host-plugins'
 import {
-  resolveHostsDir, resolveMonorepoRoot, settingsHandlers, updateWorkerProfiles
+  hostDefaultProfileDataDirs, readWorkerProfiles, resolveHostsDir, resolveMonorepoRoot,
+  settingsHandlers, updateWorkerProfiles
 } from '../src/main/settings-ipc'
 import { availableWorkerCount, channels, settingsApi, workerCliState } from '../src/shared/settings-api'
 import {
@@ -12,8 +14,18 @@ import {
 } from '../src/shared/worker-profile'
 
 let root: string
-beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'rail-settings-')) })
-afterEach(() => rmSync(root, { force: true, recursive: true }))
+let isolatedHome: string
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'rail-settings-'))
+  isolatedHome = join(root, 'home')
+  mkdirSync(isolatedHome, { recursive: true })
+  vi.stubEnv('HOME', isolatedHome)
+  vi.stubEnv('CLAUDE_CONFIG_DIR', '')
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  rmSync(root, { force: true, recursive: true })
+})
 
 describe('settings IPC', () => {
   it('resolves development roots, prefers staged files and never falls back outside a packaged app', async () => {
@@ -145,6 +157,105 @@ describe('settings IPC', () => {
     })
     expect(cleared.roleOverrides.research).toBeUndefined()
     expect(cleared.roleOverrides.review).toEqual(saved.roleOverrides.review)
+  })
+
+  it('initializes missing global profiles but rejects corrupt or unreadable files without writing', () => {
+    const missing = join(root, 'missing-profiles')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', missing)
+    expect(readWorkerProfiles()).toMatchObject({
+      defaultProfile: expect.objectContaining({ provider: expect.any(String) }),
+      roleOverrides: {}
+    })
+    expect(existsSync(join(missing, 'profiles.json'))).toBe(false)
+
+    const valid = { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    for (const [dirName, setup] of [
+      ['corrupt', (dir: string) => {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'profiles.json'), '{ broken')
+      }],
+      ['array', (dir: string) => {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'profiles.json'), '[]')
+      }],
+      ['unreadable', (dir: string) => {
+        mkdirSync(join(dir, 'profiles.json'), { recursive: true })
+      }]
+    ] as const) {
+      const dir = join(root, dirName)
+      setup(dir)
+      vi.stubEnv('WORKSTREAM_DATA_DIR', dir)
+      const before = dirName === 'unreadable' ? null : readFileSync(join(dir, 'profiles.json'), 'utf8')
+      expect(() => readWorkerProfiles()).toThrow()
+      expect(() => updateWorkerProfiles({
+        defaultProfile: valid,
+        roleOverrides: { review: valid }
+      })).toThrow()
+      if (before !== null) expect(readFileSync(join(dir, 'profiles.json'), 'utf8')).toBe(before)
+    }
+  })
+
+  it('syncs the global template to all four host defaults and preserves host-owned fields', () => {
+    const primary = join(root, 'desktop-profiles')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
+    const claudeDir = join(isolatedHome, '.claude/plugins/data/harness-workstream')
+    const grokDir = join(isolatedHome, '.config/harness-workstream/grok-bot')
+    const sharedDir = join(isolatedHome, '.gemini/config/plugin-data/harness-workstream')
+    expect(new Set(hostDefaultProfileDataDirs())).toEqual(new Set([claudeDir, grokDir, sharedDir]))
+    mkdirSync(claudeDir, { recursive: true })
+    writeFileSync(join(claudeDir, 'profiles.json'), JSON.stringify({
+      uiLanguage: 'zh-CN', delegationMode: 'balanced'
+    }))
+    mkdirSync(grokDir, { recursive: true })
+    writeFileSync(join(grokDir, 'profiles.json'), JSON.stringify({ uiLanguage: 'en' }))
+
+    const expected = {
+      provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high', serviceTier: 'fast'
+    }
+    updateWorkerProfiles({ defaultProfile: expected, roleOverrides: { review: expected } })
+
+    for (const host of ['claude-code', 'grok-bot', 'codex', 'antigravity'] as const) {
+      const dir = host === 'claude-code' ? claudeDir : host === 'grok-bot' ? grokDir : sharedDir
+      const store = new WorkstreamStore({
+        workspaceRoot: join(root, 'projects', host), pluginDataDir: dir, createIfMissing: false
+      })
+      const profiles = store.getProfiles()
+      expect(profiles.defaultProfile).toEqual(expected)
+      expect(profiles.roleOverrides.review).toEqual(expected)
+      if (host === 'claude-code') expect(profiles.uiLanguage).toBe('zh-CN')
+      if (host === 'grok-bot') expect(profiles.uiLanguage).toBe('en')
+    }
+    expect(JSON.parse(readFileSync(join(claudeDir, 'profiles.json'), 'utf8'))).toMatchObject({
+      uiLanguage: 'zh-CN', delegationMode: 'balanced'
+    })
+
+    updateWorkerProfiles({ roleOverrides: { review: null } })
+    for (const dir of [claudeDir, grokDir, sharedDir]) {
+      expect(JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8')).roleOverrides.review)
+        .toBeUndefined()
+    }
+  })
+
+  it('does not overwrite the desktop template when a host profile file is corrupt', () => {
+    const primary = join(root, 'desktop-corrupt-target')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
+    const grokDir = join(isolatedHome, '.config/harness-workstream/grok-bot')
+    mkdirSync(grokDir, { recursive: true })
+    writeFileSync(join(grokDir, 'profiles.json'), '{ bad host template')
+    expect(() => updateWorkerProfiles({
+      defaultProfile: { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    })).toThrow()
+    expect(existsSync(join(primary, 'profiles.json'))).toBe(false)
+    expect(readFileSync(join(grokDir, 'profiles.json'), 'utf8')).toBe('{ bad host template')
+  })
+
+  it('omits untouched roles from patches and only writes null for explicit clears', () => {
+    const patch = buildGlobalWorkerProfilePatch(
+      { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' },
+      { review: null }
+    )
+    expect(patch.roleOverrides).toEqual({ review: null })
+    expect(Object.keys(patch.roleOverrides!)).toEqual(['review'])
   })
 
   it('rejects malformed global Worker template updates before writing', () => {

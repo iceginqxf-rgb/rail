@@ -1,6 +1,6 @@
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
-  renameSync, rmSync, symlinkSync, writeFileSync
+  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
+  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -11,8 +11,8 @@ import { channels } from '../src/shared/settings-api'
 import { HostPluginManager, detectInstalledHosts, isHostInstalled } from '../src/main/host-plugins'
 import {
   HOST_PLUGIN_STATE_KEYS, SUPPORTED_HOST_IDS, buildGrokBotConnectorConfig,
-  buildGrokBotSetupPrompt, buildHostSetupPrompt, canSyncHostPlugin, filterInstalledHosts,
-  hostPluginState, type HostPluginStatus
+  buildGrokBotSetupPrompt, buildHostSetupPrompt, canRunHostSync, canSyncHostPlugin,
+  filterInstalledHosts, hostPluginState, type HostPluginStatus
 } from '../src/shared/host-plugins'
 
 const name = 'harness-workstream'
@@ -154,7 +154,9 @@ describe('Antigravity', () => {
 
   it('preserves real directories and refuses an unbuilt checkout', async () => {
     write(join(link, 'keep'))
-    expect((await manager.sync('antigravity')).detail).toBe('wrong_target')
+    expect(await manager.sync('antigravity')).toMatchObject({
+      detail: 'invalid_manifest', updateMode: 'manual'
+    })
     expect(existsSync(join(link, 'keep'))).toBe(true)
     rmSync(link, { recursive: true })
     rmSync(join(hosts, '../core/dist/index.js'))
@@ -162,19 +164,29 @@ describe('Antigravity', () => {
     expect(existsSync(link)).toBe(false)
   })
 
-  it('accepts a valid standard install directory regardless of the packaged app path', async () => {
+  it('classifies standard install directories by version and never rewrites them', async () => {
     manifest(join(link, 'plugin.json'))
     for (const file of ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']) {
       write(join(link, file))
     }
     expect(await manager.probe('antigravity')).toMatchObject({
-      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: version
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: version,
+      updateMode: 'manual'
     })
+    expect(canRunHostSync(await manager.probe('antigravity'))).toBe(false)
     manifest(join(link, 'plugin.json'), old)
-    expect(await manager.probe('antigravity')).toMatchObject({
-      installState: 'outdated', state: 'updatable', installedVersion: old
+    const outdated = await manager.probe('antigravity')
+    expect(outdated).toMatchObject({
+      installState: 'outdated', state: 'updatable', detail: 'version_mismatch',
+      installedVersion: old, updateMode: 'manual'
     })
-    expect((await manager.sync('antigravity')).detail).toBe('wrong_target')
+    expect(canRunHostSync(outdated)).toBe(false)
+    // A direct sync reports the truthful outdated state instead of a repair failure.
+    expect(await manager.sync('antigravity')).toMatchObject({
+      installState: 'outdated', state: 'updatable', detail: 'version_mismatch',
+      installedVersion: old, updateMode: 'manual'
+    })
+    expect(JSON.parse(readFileSync(join(link, 'plugin.json'), 'utf8')).version).toBe(old)
   })
 })
 
@@ -375,6 +387,46 @@ describe('Codex', () => {
     symlinkSync(codex, cache)
     expect((await manager.sync('codex')).detail).toBe('unsafe_link')
     expect(readlinkSync(cache)).toBe(codex)
+  })
+
+  it('classifies a complete root symlink by version without overwriting it', async () => {
+    mkdirSync(dirname(cache), { recursive: true })
+    symlinkSync(codex, cache)
+    expect(await manager.probe('codex')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready',
+      installedVersion: version, symlinkCount: 0, updateMode: 'manual'
+    })
+    expect((await manager.sync('codex')).detail).toBe('unsafe_link')
+    expect(readlinkSync(cache)).toBe(codex)
+
+    const previous = join(root, 'codex-old-package')
+    cpSync(codex, previous, { recursive: true })
+    manifest(join(previous, 'plugin.json'), old)
+    manifest(join(previous, 'runtime/package.json'), old)
+    rmSync(cache)
+    symlinkSync(previous, cache)
+    const outdated = await manager.probe('codex')
+    expect(outdated).toMatchObject({
+      installState: 'outdated', state: 'updatable', detail: 'version_mismatch',
+      installedVersion: old, updateMode: 'manual'
+    })
+    expect(canRunHostSync(outdated)).toBe(false)
+    expect((await manager.sync('codex')).detail).toBe('unsafe_link')
+    expect(readlinkSync(cache)).toBe(previous)
+  })
+
+  it('classifies a complete cache-root symlink by version without overwriting it', async () => {
+    const pluginRoot = dirname(cache)
+    const external = join(root, 'external-codex-cache')
+    cpSync(codex, join(external, version), { recursive: true })
+    mkdirSync(dirname(pluginRoot), { recursive: true })
+    symlinkSync(external, pluginRoot, 'dir')
+    expect(await manager.probe('codex')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready',
+      installedVersion: version, symlinkCount: 0, updateMode: 'manual'
+    })
+    expect((await manager.sync('codex')).detail).toBe('unsafe_link')
+    expect(readlinkSync(pluginRoot)).toBe(external)
   })
 
   it('preserves unknown directories at the cache destination', async () => {

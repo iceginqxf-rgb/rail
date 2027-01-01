@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { Copy, RefreshCw } from 'lucide-react'
 import grokIcon from '@lobehub/icons-static-svg/icons/grokbot.svg'
 import {
-  HOST_PLUGIN_STATE_KEYS, buildHostSetupPrompt, canSyncHostPlugin, filterInstalledHosts,
+  HOST_PLUGIN_STATE_KEYS, buildHostSetupPrompt, canRunHostSync, filterInstalledHosts,
   hostPluginState, type HostPluginStatus
 } from '../../../shared/host-plugins'
 import { useI18n } from '../i18n'
@@ -20,7 +20,8 @@ function HostRow({ host }: { host: HostPluginStatus }) {
   const { t } = useI18n()
   const { hostPluginBusy, hostPluginFailed, syncHostPlugin, showToast } = useRailStore()
   const state = host.state ?? hostPluginState(host)
-  const writable = canSyncHostPlugin(host.id)
+  const writable = canRunHostSync(host)
+  const manual = host.updateMode === 'manual' && state !== 'latest'
   const busy = hostPluginBusy === host.id
   const actionLabel = state === 'installable'
     ? t('settings.hostActionInstall')
@@ -85,6 +86,11 @@ function HostRow({ host }: { host: HostPluginStatus }) {
           </button>
         )}
       </span>
+      {manual && (
+        <p className="basis-full text-[length:var(--fs-xs)] text-[var(--text-secondary)]">
+          {t('settings.hostManualUpdate')}
+        </p>
+      )}
     </li>
   )
 }

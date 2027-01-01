@@ -1137,6 +1137,10 @@ export const MESSAGES = {
   'settings.hostActionRepair': { zh: '修复', en: 'Repair' },
   'settings.hostCopyPrompt': { zh: '复制配置提示词', en: 'Copy setup prompt' },
   'settings.hostCopied': { zh: '已复制配置提示词', en: 'Setup prompt copied' },
+  'settings.hostManualUpdate': {
+    zh: '该标准安装目录受写保护，Rail 不会原地覆盖；请手动更新，或复制提示词按指引处理。',
+    en: 'This standard installation is write-protected, so Rail will not overwrite it. Update it manually or copy the prompt for guidance.'
+  },
   'settings.hostGrokCopyUnavailable': {
     zh: 'Grok Bot 连接器尚未验证通过，请先安装或修复后再复制配置提示词',
     en: 'Grok Bot connector is not verified. Install or repair it before copying the setup prompt.'
@@ -1168,6 +1172,10 @@ export const MESSAGES = {
   'settings.workerProfileLoadFailed': {
     zh: '加载全局默认 Worker 模板失败，已保留现有配置',
     en: 'Failed to load the global Worker template. Existing settings were kept.'
+  },
+  'settings.workerProfileModelUnavailable': {
+    zh: '所选 CLI 的模型列表尚未就绪，请刷新 CLI 检测后再保存',
+    en: 'The selected CLI model list is not ready. Refresh CLI detection before saving.'
   },
   'settings.ghBrowserLogin': { zh: '通过浏览器登录 GitHub', en: 'Sign in to GitHub in browser' },
   'settings.ghBrowserWaiting': { zh: '等待在终端完成授权…', en: 'Waiting for terminal authorization…' },

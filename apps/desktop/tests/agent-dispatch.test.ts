@@ -60,10 +60,12 @@ describe('agent-dispatch helpers', () => {
     const en = formatDispatchPrompt(issue, 'en-US')
     expect(en).toContain('gh issue view 16 -R acme/rail')
     expect(en).toContain('`rail/issue-16`')
+    expect(en).not.toContain('rail-kanban')
 
     const zh = formatDispatchPrompt(issue, 'zh-CN', { branchName: 'rail/issue-16' })
     expect(zh).toContain('gh issue view 16 -R acme/rail')
     expect(zh).toContain('`rail/issue-16`')
+    expect(zh).not.toContain('rail-kanban')
   })
 
   it('shell-quotes special characters safely', () => {
@@ -87,7 +89,8 @@ describe('agent-dispatch helpers', () => {
       })
 
       expect(script).toContain('#!/bin/bash')
-      expect(script).toContain('PATH="$HOME/.rail/bin:')
+      expect(script).not.toContain('$HOME/.rail/bin')
+      expect(script).toContain('export PATH="$HOME/.local/bin:')
       expect(script).toContain('pbcopy < "$PROMPT_FILE"')
       expect(script).toContain('Cmd+V')
       expect(script).toContain('\n"$AGENT_BIN"\n')
@@ -107,6 +110,7 @@ describe('agent-dispatch helpers', () => {
       expect(installScript).toContain('#!/bin/bash')
       expect(installScript).toContain(spec.installCommand)
       expect(installScript).toContain('cd "$HOME"')
+      expect(installScript).not.toContain('$HOME/.rail/bin')
       expect(installScript).not.toContain('PROMPT_FILE')
       expect(installScript).not.toContain('worktrees')
       expect(installScript).not.toMatch(/\$\{[^}]+,,\}/)

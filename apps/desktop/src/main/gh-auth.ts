@@ -3,13 +3,83 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { shellSingleQuote } from '../shared/agent-dispatch'
+import type { GhWebLoginStatus } from '../shared/settings-api'
 
 const execFileAsync = promisify(execFile)
 
 export const GH_EXEC_ENV = {
   ...process.env,
-  RAIL_GH_SHIM_BYPASS: '1',
   PATH: `${join(homedir(), '.local/bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`
+}
+
+export const GH_WEB_LOGIN_SCOPES = ['repo', 'project'] as const
+
+// Browser login is the only supported gh auth mutation. Never run `gh auth switch`.
+// Do not pass --git-protocol: each account keeps the protocol already configured for the host.
+export const GH_WEB_LOGIN_ARGS = [
+  'auth', 'login', '--web', '--hostname', 'github.com',
+  '--scopes', GH_WEB_LOGIN_SCOPES.join(',')
+] as const
+
+function shellToken(value: string): string {
+  return /^[A-Za-z0-9_./:=+,-]+$/.test(value) ? value : shellSingleQuote(value)
+}
+
+export function buildGhWebLoginInvocation(ghPath = 'gh'): {
+  file: string
+  args: string[]
+  command: string
+} {
+  if (typeof ghPath !== 'string' || !ghPath || /[\0\r\n]/.test(ghPath)) {
+    throw new Error('Invalid gh CLI path')
+  }
+  const args = [...GH_WEB_LOGIN_ARGS]
+  return {
+    file: ghPath,
+    args,
+    command: [ghPath, ...args].map(shellToken).join(' ')
+  }
+}
+
+export function buildGhWebLoginCommand(ghPath = 'gh'): string {
+  return buildGhWebLoginInvocation(ghPath).command
+}
+
+export function buildGhWebLoginTerminalCommand(ghPath: string, statusFile: string): string {
+  if (typeof statusFile !== 'string' || !statusFile || /[\0\r\n]/.test(statusFile)) {
+    throw new Error('Invalid login status path')
+  }
+  const invocation = buildGhWebLoginCommand(ghPath)
+  // Isolate the interrupt trap in a subshell so Ctrl+C handling never leaks into
+  // the terminal shell after the login command returns.
+  return `(${[
+    `__rail_login_status=${shellSingleQuote(statusFile)}`,
+    `trap 'printf "%s" "cancelled" > "$__rail_login_status"; exit 130' INT TERM HUP`,
+    invocation,
+    '__rail_login_rc=$?',
+    'if [ "$__rail_login_rc" -eq 0 ]; then printf "%s" "succeeded" > "$__rail_login_status"; ' +
+      'else printf "failed:%s" "$__rail_login_rc" > "$__rail_login_status"; fi'
+  ].join('; ')})`
+}
+
+export function parseGhWebLoginStatus(content: string): GhWebLoginStatus {
+  const value = content.trim()
+  if (!value) return { status: 'pending' }
+  if (value === 'succeeded') return { status: 'succeeded' }
+  if (value === 'cancelled') return { status: 'cancelled' }
+  const failed = value.match(/^failed:(\d+)$/)
+  if (failed) return { status: 'failed', exitCode: Number(failed[1]) }
+  return { status: 'failed' }
+}
+
+export async function readGhWebLoginStatus(statusFile: string): Promise<GhWebLoginStatus> {
+  try {
+    return parseGhWebLoginStatus(await readFile(statusFile, 'utf8'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'pending' }
+    return { status: 'failed' }
+  }
 }
 
 export interface DiscoveredGhAccount {

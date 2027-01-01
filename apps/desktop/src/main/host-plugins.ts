@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { constants, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import {
   access, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink
 } from 'node:fs/promises'
@@ -10,11 +10,44 @@ import {
   HOST_REGISTRY, isRegisteredHost, listRegisteredHosts, type OrchestratorHost
 } from '@rail/core/host-types'
 import {
-  buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, type HostPluginStatus
+  buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, buildHostSetupPrompt,
+  hostPluginState, type HostPluginStatus
 } from '../shared/host-plugins'
 
 const plugin = 'harness-workstream'
 const versionPattern = /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/
+
+/** Compare numeric semantic versions, ignoring build metadata and honoring prereleases. */
+export function compareVersions(left: string, right: string): number {
+  const parse = (value: string) => {
+    const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value)
+    return match
+      ? { core: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] }
+      : null
+  }
+  const a = parse(left)
+  const b = parse(right)
+  if (!a || !b) return left.localeCompare(right, 'en', { numeric: true })
+  for (let index = 0; index < 3; index++) {
+    if (a.core[index] !== b.core[index]) return a.core[index] < b.core[index] ? -1 : 1
+  }
+  if (!a.pre || !b.pre) return a.pre ? -1 : b.pre ? 1 : 0
+  const leftParts = a.pre.split('.')
+  const rightParts = b.pre.split('.')
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index++) {
+    const x = leftParts[index]
+    const y = rightParts[index]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const xNumeric = /^\d+$/.test(x)
+    const yNumeric = /^\d+$/.test(y)
+    if (xNumeric && yNumeric) return Number(x) < Number(y) ? -1 : 1
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
 const skill = 'skills/workstream/SKILL.md'
 const server = 'mcp/server.mjs'
 const claudeFiles = [
@@ -31,11 +64,107 @@ const runtimeFiles = [
 const codexFiles = [...runtimeFiles, 'mcp.json', 'hooks/hooks.json', 'hooks/adapter.mjs',
   'runtime/hooks/pre-tool-use.mjs', 'runtime/hooks/stop-check.mjs', 'runtime/hooks/track-workspace.mjs']
 
+const CLAUDE_CONFIG_MARKERS = [
+  'settings.json',
+  'plugins/installed_plugins.json',
+  'plugins/known_marketplaces.json'
+]
+
+const HOST_HOME_MARKERS: Record<OrchestratorHost, string[]> = {
+  // `.gemini` also holds shared plugin data written by Rail itself, so only
+  // Antigravity-specific subdirectories or its installed plugin count.
+  antigravity: [
+    '.antigravity',
+    '.gemini/antigravity',
+    '.gemini/antigravity-ide',
+    '.gemini/config/plugins/harness-workstream'
+  ],
+  // Claude Code is checked against its resolved CLAUDE_CONFIG_DIR and CLI below.
+  'claude-code': [],
+  // `.codex/config.toml` and `auth.json` are shared with the Codex CLI Worker.
+  // Only Codex Desktop app bundles or its plugin directories prove a desktop host.
+  codex: [
+    '.codex/plugins/installed_plugins.json',
+    '.codex/plugins/cache'
+  ],
+  'grok-bot': ['.grok', '.config/grok']
+}
+
+const HOST_APP_MARKERS: Record<OrchestratorHost, string[]> = {
+  antigravity: ['Antigravity.app'],
+  'claude-code': ['Claude.app', 'Claude Code.app'],
+  codex: ['Codex.app', 'Codex Desktop.app'],
+  'grok-bot': ['Grok Bot.app', 'Grok.app']
+}
+
 export interface HostPluginOptions {
   hostsDir?: string
   homeDir?: string
   nodeBinaryPath?: string
   claudeBinaryPath?: string
+  /** Explicit Claude config root; defaults to an absolute CLAUDE_CONFIG_DIR or ~/.claude. */
+  claudeConfigDir?: string
+  /** Application folders used to detect installed host apps. Tests can pass an empty list. */
+  appDirs?: string[]
+}
+
+export interface HostInstallationOptions {
+  homeDir?: string
+  appDirs?: string[]
+  claudeBinaryPath?: string
+  claudeConfigDir?: string
+}
+
+export function defaultHostAppDirs(homeDir = homedir()): string[] {
+  return [join(homeDir, 'Applications'), '/Applications']
+}
+
+/** One config root shared by host detection and Claude plugin read/write probes. */
+export function resolveClaudeConfigDir(
+  homeDir = homedir(),
+  configured: string | undefined = process.env.CLAUDE_CONFIG_DIR
+): string {
+  return configured && isAbsolute(configured)
+    ? resolve(configured)
+    : join(resolve(homeDir ?? homedir()), '.claude')
+}
+
+function isExecutableFile(path: string | undefined): path is string {
+  if (!path || !isAbsolute(path)) return false
+  try {
+    if (!statSync(path).isFile()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function isHostInstalled(
+  id: OrchestratorHost,
+  options: HostInstallationOptions = {}
+): boolean {
+  if (!isRegisteredHost(id)) return false
+  const home = resolve(options.homeDir ?? homedir())
+  const appDirs = options.appDirs ?? defaultHostAppDirs(home)
+  if (HOST_HOME_MARKERS[id].some(marker => existsSync(join(home, marker)))) return true
+  if (id === 'claude-code') {
+    if (isExecutableFile(options.claudeBinaryPath)) return true
+    const config = resolveClaudeConfigDir(home, options.claudeConfigDir)
+    if (existsSync(join(home, '.claude.json')) || existsSync(join(config, '.claude.json'))) return true
+    if (CLAUDE_CONFIG_MARKERS.some(marker => existsSync(join(config, marker)))) return true
+  }
+  return appDirs.some(dir => HOST_APP_MARKERS[id].some(app => existsSync(join(dir, app))))
+}
+
+export function detectInstalledHosts(
+  options: HostInstallationOptions = {}
+): OrchestratorHost[] {
+  const home = resolve(options.homeDir ?? homedir())
+  const appDirs = options.appDirs ?? defaultHostAppDirs(home)
+  return listRegisteredHosts()
+    .map(host => host.id)
+    .filter(id => isHostInstalled(id, { ...options, homeDir: home, appDirs }))
 }
 
 type Reason = HostPluginStatus['detail']
@@ -90,10 +219,16 @@ async function safeParent(home: string, ...parts: string[]) {
   return true
 }
 
+async function safeConfigParent(configDir: string, ...parts: string[]) {
+  const root = await entry(configDir)
+  if (root && !root.isDirectory()) return false
+  return safeParent(configDir, ...parts)
+}
+
 async function cachedVersion(root: string, version: string) {
-  if (!await entry(root) || await entry(join(root, version))) return version
+  if (!await entry(root)) return version
   const versions = (await readdir(root)).filter(name => /^\d+\.\d+\.\d+/.test(name))
-  return versions.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0] ?? version
+  return versions.sort((a, b) => compareVersions(b, a))[0] ?? version
 }
 
 async function checkCodexPackage(root: string, version: string): Promise<Reason> {
@@ -154,10 +289,14 @@ async function findNode(explicitPath?: string) {
 export class HostPluginManager {
   private readonly home: string
   private readonly hosts: string
+  private readonly appDirs: string[]
+  private readonly claudeConfigDir: string
 
   constructor(private readonly options: HostPluginOptions = {}) {
     this.home = resolve(options.homeDir ?? homedir())
     this.hosts = resolve(options.hostsDir ?? join(__dirname, '../../../../packages/hosts'))
+    this.appDirs = options.appDirs ?? defaultHostAppDirs(this.home)
+    this.claudeConfigDir = resolveClaudeConfigDir(this.home, options.claudeConfigDir)
   }
 
   list(): Promise<HostPluginStatus[]> {
@@ -177,28 +316,47 @@ export class HostPluginManager {
     const { displayName, brand, installEntry } = HOST_REGISTRY[id]
     const manifest = join(this.hosts, installEntry)
     const status: HostPluginStatus = {
-      id, displayName, brand, sourceVersion: null, installedVersion: null,
-      targetPath: dirname(manifest), symlinkCount: 0, installState: 'broken', detail: 'invalid_manifest'
+      id, displayName, brand,
+      installed: isHostInstalled(id, {
+        homeDir: this.home,
+        appDirs: this.appDirs,
+        claudeBinaryPath: this.options.claudeBinaryPath,
+        claudeConfigDir: this.claudeConfigDir
+      }),
+      sourceVersion: null, installedVersion: null,
+      targetPath: dirname(manifest), symlinkCount: 0, installState: 'broken', detail: 'invalid_manifest',
+      state: 'repair', updateMode: 'managed'
     }
+    if (id !== 'grok-bot') status.setup = { setupPrompt: buildHostSetupPrompt(id) }
     try {
       status.sourceVersion = await manifestVersion(manifest)
       if (!status.sourceVersion) return status
       status.detail = await this.checks[id](status, sync, status.sourceVersion)
       if (status.detail === 'ready') status.installState = 'synced'
       if (status.detail === 'missing') status.installState = 'not_installed'
-      if (status.detail === 'version_mismatch') status.installState = 'outdated'
+      const installedBehind = !!status.installedVersion && !!status.sourceVersion &&
+        compareVersions(status.installedVersion, status.sourceVersion) < 0
+      if (status.detail === 'version_mismatch' || (status.detail === 'wrong_target' && installedBehind)) {
+        status.installState = 'outdated'
+      }
+      if (id === 'antigravity') {
+        const target = await entry(status.targetPath).catch(() => null)
+        if (target && !target.isSymbolicLink()) status.updateMode = 'manual'
+      }
     } catch (error) {
       status.detail = error instanceof SyntaxError ? 'invalid_manifest' : 'io_error'
+    } finally {
+      status.state = hostPluginState(status)
     }
     return status
   }
 
   private async checkClaude(status: HostPluginStatus, sourceVersion: string): Promise<Reason> {
-    const root = join(this.home, '.claude/plugins')
+    const root = join(this.claudeConfigDir, 'plugins')
     const record = join(root, 'installed_plugins.json')
     const cache = join(root, 'cache', plugin, plugin)
     status.targetPath = cache
-    if (!await safeParent(this.home, '.claude', 'plugins')) return 'unsafe_link'
+    if (!await safeConfigParent(this.claudeConfigDir, 'plugins')) return 'unsafe_link'
     let recorded: string | undefined
     const index = await entry(record)
     if (index) {
@@ -213,7 +371,9 @@ export class HostPluginManager {
       status.targetPath = item.installPath
       recorded = item.version
     } else {
-      if (!await safeParent(root, 'cache', plugin, plugin)) return 'unsafe_link'
+      if (!await safeConfigParent(this.claudeConfigDir, 'plugins', 'cache', plugin, plugin)) {
+        return 'unsafe_link'
+      }
       const version = await cachedVersion(cache, sourceVersion)
       status.targetPath = join(cache, version)
       if (!await entry(status.targetPath)) return 'missing'
@@ -233,13 +393,13 @@ export class HostPluginManager {
       status.missingFile = missing
       return 'missing_files'
     }
-    return status.installedVersion === status.sourceVersion ? 'ready' : 'version_mismatch'
+    return compareVersions(status.installedVersion, sourceVersion) >= 0 ? 'ready' : 'version_mismatch'
   }
 
   private async syncClaude(status: HostPluginStatus, version: string, update: boolean): Promise<Reason> {
     const binary = this.options.claudeBinaryPath
-    if (!binary || !isAbsolute(binary)) return 'claude_unavailable'
-    const root = join(this.home, '.claude/plugins')
+    if (!isExecutableFile(binary)) return 'claude_unavailable'
+    const root = join(this.claudeConfigDir, 'plugins')
     const marketplace = '.claude-plugin/marketplace.json'
     const missing = await firstMissingFile(this.hosts, [
       ...claudeFiles, marketplace, 'claude-code/hooks.json', 'claude-code/hook.mjs'
@@ -265,8 +425,8 @@ export class HostPluginManager {
       existing.source.path !== this.hosts || (existing.installLocation && existing.installLocation !== this.hosts))) {
       return 'marketplace_conflict'
     }
-    if (!await safeParent(root, 'cache', plugin, plugin) ||
-      !await safeParent(root, 'marketplaces', plugin)) return 'unsafe_link'
+    if (!await safeConfigParent(this.claudeConfigDir, 'plugins', 'cache', plugin, plugin) ||
+      !await safeConfigParent(this.claudeConfigDir, 'plugins', 'marketplaces', plugin)) return 'unsafe_link'
     const record = join(root, 'installed_plugins.json')
     const index = await entry(record)
     if (index && !index.isFile()) return 'invalid_installation'
@@ -286,7 +446,7 @@ export class HostPluginManager {
     const run = promisify(execFile)
     const options = {
       cwd: this.hosts, timeout: 60_000,
-      env: { ...process.env, HOME: this.home, CLAUDE_CONFIG_DIR: join(this.home, '.claude') }
+      env: { ...process.env, HOME: this.home, CLAUDE_CONFIG_DIR: this.claudeConfigDir }
     }
     try {
       if (!existing) await run(binary, ['plugin', 'marketplace', 'add', this.hosts], options)
@@ -295,7 +455,8 @@ export class HostPluginManager {
       return 'install_failed'
     }
     // A zero exit alone does not prove an installation was recorded or is usable.
-    if (!await safeParent(this.home, '.claude', 'plugins') || !(await entry(record))?.isFile()) {
+    if (!await safeConfigParent(this.claudeConfigDir, 'plugins') ||
+      !(await entry(record))?.isFile()) {
       return 'install_failed'
     }
     const written = JSON.parse(await readFile(record, 'utf8'))?.plugins?.[key]
@@ -306,30 +467,49 @@ export class HostPluginManager {
   }
 
   private readonly checks: Record<OrchestratorHost, Check> = {
-    antigravity: async (status, sync) => {
+    antigravity: async (status, sync, version) => {
       const parts = ['.gemini', 'config', 'plugins']
       const target = join(this.home, ...parts, plugin)
       status.targetPath = target
       if (!await safeParent(this.home, ...parts)) return 'unsafe_link'
       const current = await entry(target)
-      if (current && !current.isSymbolicLink()) return 'wrong_target'
-      status.symlinkCount = current ? 1 : 0
+      // A real directory is a standard installation too; inspect it read-only and
+      // never overwrite it during sync. Only missing targets and symlinks are managed.
+      if (current && !current.isSymbolicLink() && !current.isDirectory()) return 'wrong_target'
+      status.symlinkCount = current?.isSymbolicLink() ? 1 : 0
       if (!current && !sync) return 'missing'
-      if (await firstMissingFile(this.hosts, ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'])) {
-        return 'missing_files'
+      const required = ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']
+      const existingActual = current ? await realpath(target).catch(() => null) : null
+      const existingVersion = existingActual
+        ? await manifestVersion(join(existingActual, HOST_REGISTRY.antigravity.installEntry))
+        : null
+      // Never replace a complete installation that is at least as new as the bundle.
+      if (existingActual && existingVersion && status.sourceVersion &&
+        compareVersions(existingVersion, status.sourceVersion) > 0) {
+        status.installedVersion = existingVersion
+        const missing = await firstMissingFile(existingActual, required)
+        if (missing) {
+          status.missingFile = missing
+          return 'missing_files'
+        }
+        return 'ready'
       }
+      if (await firstMissingFile(this.hosts, required)) return 'missing_files'
       const source = await realpath(this.hosts)
-      if (sync && (!current || await realpath(target).catch(() => null) !== source)) {
+      if (sync && !current) {
         await mkdir(dirname(target), { recursive: true })
-        if (!current) await symlink(source, target, 'dir')
-        else {
-          const temp = await mkdtemp(join(dirname(target), '.link-'))
-          try {
-            await symlink(source, join(temp, plugin), 'dir')
-            await rename(join(temp, plugin), target)
-          } finally {
-            await rm(temp, { recursive: true, force: true })
-          }
+        await symlink(source, target, 'dir')
+        status.symlinkCount = 1
+      } else if (sync && current?.isSymbolicLink() &&
+        existingActual !== source && !(existingVersion && status.sourceVersion &&
+          compareVersions(existingVersion, status.sourceVersion) === 0)) {
+        await mkdir(dirname(target), { recursive: true })
+        const temp = await mkdtemp(join(dirname(target), '.link-'))
+        try {
+          await symlink(source, join(temp, plugin), 'dir')
+          await rename(join(temp, plugin), target)
+        } finally {
+          await rm(temp, { recursive: true, force: true })
         }
         status.symlinkCount = 1
       }
@@ -337,8 +517,15 @@ export class HostPluginManager {
       if (!actual) return 'wrong_target'
       status.installedVersion = await manifestVersion(join(actual, HOST_REGISTRY.antigravity.installEntry))
       if (!status.installedVersion) return 'invalid_manifest'
-      if (status.installedVersion !== status.sourceVersion) return 'version_mismatch'
-      return actual === source ? 'ready' : 'wrong_target'
+      if (compareVersions(status.installedVersion, version) < 0) return 'version_mismatch'
+      // A valid dev checkout symlink or a different standard install directory is
+      // complete by version and content, not by matching the packaged app path.
+      const missing = await firstMissingFile(actual, required)
+      if (missing) {
+        status.missingFile = missing
+        return 'missing_files'
+      }
+      return 'ready'
     },
 
     'claude-code': async (status, sync, version) => {
@@ -349,30 +536,64 @@ export class HostPluginManager {
 
     codex: async (status, sync, version) => {
       const source = status.targetPath
-      const parts = ['.codex', 'plugins', 'cache', 'workstream-local', plugin]
-      const cache = join(this.home, ...parts)
+      const parts = ['.codex', 'plugins', 'cache', 'workstream-local']
+      const cacheParent = join(this.home, ...parts)
+      const cache = join(cacheParent, plugin)
       status.targetPath = join(cache, version)
       if (!await safeParent(this.home, ...parts)) return 'unsafe_link'
-      const selected = sync ? version : await cachedVersion(cache, version)
-      const target = join(cache, selected)
-      status.targetPath = target
-      status.symlinkCount = await countLinks(target)
-      if (status.symlinkCount) return 'unsafe_link'
-      if (sync) {
+      const cacheInfo = await entry(cache)
+      if (cacheInfo && !cacheInfo.isDirectory() && !cacheInfo.isSymbolicLink()) return 'wrong_target'
+      let probeCache = cache
+      if (cacheInfo?.isSymbolicLink()) {
+        // A cache root symlink can be a valid local checkout for read-only status,
+        // but Rail must never replace a linked cache root during sync.
+        if (sync) {
+          status.symlinkCount = 1
+          return 'unsafe_link'
+        }
+        const actualCache = await realpath(cache).catch(() => null)
+        if (!actualCache) return 'unsafe_link'
+        status.updateMode = 'manual'
+        probeCache = actualCache
+      }
+      const existing = await cachedVersion(probeCache, version)
+      const keepNewer = !!existing && compareVersions(existing, version) > 0
+      const selected = sync && !keepNewer ? version : existing
+      const target = join(probeCache, selected)
+      status.targetPath = join(cache, selected)
+      const targetInfo = await entry(target)
+      let probePath = target
+      if (targetInfo?.isSymbolicLink()) {
+        // The version root itself can also be a symlink to a complete package.
+        if (sync) {
+          status.symlinkCount = 1
+          return 'unsafe_link'
+        }
+        const actual = await realpath(target).catch(() => null)
+        if (!actual) return 'unsafe_link'
+        status.updateMode = 'manual'
+        probePath = actual
+      }
+      const nestedLinks = await countLinks(probePath)
+      if (nestedLinks) {
+        status.symlinkCount = nestedLinks
+        return 'unsafe_link'
+      }
+      if (sync && !keepNewer) {
         status.symlinkCount = await countLinks(source)
         if (status.symlinkCount) return 'unsafe_link'
         const result = await refreshCache(source, target, version)
         if (result !== 'ready') return result
       }
-      if (!await entry(target)) return 'missing'
-      status.installedVersion = await manifestVersion(join(target, 'plugin.json'))
+      if (!await entry(probePath)) return 'missing'
+      status.installedVersion = await manifestVersion(join(probePath, 'plugin.json'))
       if (!status.installedVersion) return 'invalid_manifest'
-      const result = await checkCodexPackage(target, status.installedVersion)
+      const result = await checkCodexPackage(probePath, status.installedVersion)
       if (result !== 'ready') return result
-      return selected === version && status.installedVersion === version ? 'ready' : 'version_mismatch'
+      return compareVersions(status.installedVersion, version) >= 0 ? 'ready' : 'version_mismatch'
     },
 
-    'grok-bot': async status => {
+    'grok-bot': async (status, _sync, version) => {
       const root = status.targetPath
       const runtime = join(root, 'runtime')
       status.targetPath = runtime
@@ -382,7 +603,7 @@ export class HostPluginManager {
       status.installedVersion = await manifestVersion(join(runtime, 'package.json'))
       if (!status.installedVersion) return 'invalid_manifest'
       if (await firstMissingFile(root, runtimeFiles)) return 'missing_files'
-      if (status.installedVersion !== status.sourceVersion) return 'version_mismatch'
+      if (compareVersions(status.installedVersion, version) < 0) return 'version_mismatch'
       const nodeBinaryPath = await findNode(this.options.nodeBinaryPath)
       if (!nodeBinaryPath) return 'node_unavailable'
       const connectorJson = buildGrokBotConnectorConfig({ nodeBinaryPath, serverEntryPath: join(root, server) })

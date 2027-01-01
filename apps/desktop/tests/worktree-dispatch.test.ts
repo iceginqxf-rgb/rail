@@ -32,7 +32,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, RAIL_GH_SHIM_BYPASS: '1' }
+    env: { ...process.env }
   }).trim()
 }
 
@@ -405,7 +405,7 @@ describe('worktree-dispatch integration', () => {
     const bareRemote = join(tmpRoot, 'origin.git')
     execFileSync('git', ['init', '--bare', '-b', 'main', bareRemote], {
       encoding: 'utf8',
-      env: { ...process.env, RAIL_GH_SHIM_BYPASS: '1' }
+      env: { ...process.env }
     })
     git(repoDir, ['remote', 'set-url', 'origin', bareRemote])
     git(repoDir, ['push', '-u', 'origin', 'main'])

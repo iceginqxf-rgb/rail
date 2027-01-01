@@ -240,17 +240,16 @@ describe('Rail merge IPC service', () => {
     expectCardAndWorktreeRetained()
   })
 
-  it.each([true, false])('advances a confirmed closure with auto cleanup set to %s', async (enabled) => {
-    db.setSetting('autoCleanupWorktrees', String(enabled))
-    expect((await run()).cleanedNumbers).toEqual(enabled ? [1] : [])
+  it('always advances a confirmed closure with safe auto cleanup even with legacy disabled setting', async () => {
+    db.setSetting('autoCleanupWorktrees', 'false')
+    expect((await run()).cleanedNumbers).toEqual([1])
     expect(db.listIssues()[0]).toMatchObject({ statusName: 'Done', state: 'CLOSED' })
-    expect(existsSync(worktreePath)).toBe(!enabled)
+    expect(existsSync(worktreePath)).toBe(false)
     expect(git(repo, 'branch', '--list', 'rail/issue-1')).toContain('rail/issue-1')
     expect(calls.some(({ query }) => query.includes('closeIssue(input:'))).toBe(false)
   })
 
   it('auto-cleans a squash-merged worktree when confirmed expectedHeadOid matches local HEAD', async () => {
-    db.setSetting('autoCleanupWorktrees', 'true')
     const localHead = git(worktreePath, 'rev-parse', 'HEAD')
     remoteHead = localHead
 

@@ -14,36 +14,14 @@ import type {
   RailProject,
   WorkstreamProject
 } from '../../../shared/types'
+import {
+  loadProjectActivityData,
+  type NativeTaskRow
+} from '../../../shared/project-workspace'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { AccountAvatar, PlatformIcon } from './AccountAvatar'
 import { formatShortDate, StatusIcon } from './StatusIcons'
-
-interface NativeTaskRow {
-  id: string
-  title: string
-  status: string
-  updatedAt: string
-}
-
-function readNativeTasks(structured: unknown): NativeTaskRow[] {
-  if (!structured || typeof structured !== 'object') return []
-  const tasks = (structured as { tasks?: unknown }).tasks
-  if (!Array.isArray(tasks)) return []
-  const rows: NativeTaskRow[] = []
-  for (const item of tasks) {
-    if (!item || typeof item !== 'object') continue
-    const value = item as Record<string, unknown>
-    if (typeof value.id !== 'string' || typeof value.title !== 'string') continue
-    rows.push({
-      id: value.id,
-      title: value.title,
-      status: typeof value.status === 'string' ? value.status : 'todo',
-      updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : ''
-    })
-  }
-  return rows
-}
 
 export function ProjectActivity({
   project,
@@ -63,6 +41,7 @@ export function ProjectActivity({
   const { t, resolvedLanguage: lang } = useI18n()
   const {
     snapshot,
+    localRevision,
     selectIssue,
     jumpToStatusFilter,
     setActiveTab,
@@ -79,27 +58,47 @@ export function ProjectActivity({
       setNativeTasks([])
       return
     }
-    let alive = true
-    void window.rail.workstream
-      .getProjectBrief(root, boardId)
-      .then((value) => {
-        if (alive) setBrief(value)
+    const api = window.rail.workstream
+    let request = 0
+    const load = async (): Promise<void> => {
+      const id = ++request
+      try {
+        const data = await loadProjectActivityData(api, root, boardId)
+        if (id !== request) return
+        setBrief(data.brief)
+        setNativeTasks(data.tasks)
+      } catch {
+        if (id === request) {
+          setBrief(null)
+          setNativeTasks([])
+        }
+      }
+    }
+    const unsubscribe = api.onUpdated((event) => {
+      if (event.scope === 'project' && event.workspaceRoot === root && event.boardId === boardId) {
+        void load()
+      }
+    })
+    let disposed = false
+    void api
+      .watchProject(root, boardId)
+      .then(() => {
+        if (!disposed) void load()
       })
       .catch(() => {
-        if (alive) setBrief(null)
-      })
-    void window.rail.workstream
-      .callTool(root, 'app_get_snapshot', {}, boardId)
-      .then((res) => {
-        if (alive) setNativeTasks(res.isError ? [] : readNativeTasks(res.structuredContent))
-      })
-      .catch(() => {
-        if (alive) setNativeTasks([])
+        if (!disposed) {
+          setBrief(null)
+          setNativeTasks([])
+          void load()
+        }
       })
     return () => {
-      alive = false
+      disposed = true
+      request++
+      unsubscribe()
+      void api.watchProject(null)
     }
-  }, [root, boardId])
+  }, [root, boardId, localRevision])
 
   const mode = resolveProjectViewMode({
     taskSource: brief?.state?.taskSource,
@@ -272,7 +271,7 @@ export function ProjectActivity({
                 </button>
               ))}
             </div>
-          ) : !isGithubView && recentNativeTasks.length > 0 ? (
+          ) : recentNativeTasks.length > 0 ? (
             <div className="space-y-0.5">
               {recentNativeTasks.map((task) => (
                 <button

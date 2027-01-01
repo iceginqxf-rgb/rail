@@ -168,6 +168,7 @@ export function ProjectPropertiesPanel({
       buildProjectPropertiesModel({
         project,
         workspace,
+        projects: snapshot?.projects ?? [],
         taskSource: brief?.state?.taskSource,
         login: account?.login ?? workspace?.hostBoard?.accountLogin ?? null,
         avatarUrl: account?.avatarUrl ?? null,
@@ -175,7 +176,16 @@ export function ProjectPropertiesPanel({
         platform: typeof window !== 'undefined' ? window.rail?.platform : '',
         localPath: boundLocalPath ?? workspace?.workspaceRoot ?? null
       }),
-    [project, workspace, brief?.state?.taskSource, account?.login, account?.avatarUrl, osUsername, boundLocalPath]
+    [
+      project,
+      workspace,
+      snapshot?.projects,
+      brief?.state?.taskSource,
+      account?.login,
+      account?.avatarUrl,
+      osUsername,
+      boundLocalPath
+    ]
   )
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { cpSync, lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { GitHubProjectSync } from '@rail/core/github/github-sync'
 import { createProjectTools } from '@rail/core/app-tools'
@@ -239,6 +239,25 @@ export class WorkstreamBridge {
     return project
   }
 
+  private registeredRoots(): Set<string> {
+    const roots = new Set<string>()
+    const add = (path: string | undefined) => {
+      if (!path) return
+      roots.add(path)
+      try { roots.add(projectRoot(path)) } catch { /* a missing or invalid root still owns its registered path */ }
+    }
+    for (const path of this.known.keys()) add(path)
+    for (const path of knownRoots(this.registries()).keys()) add(path)
+    for (const project of this.db.listLocalWorkstreamProjects()) add(project.workspaceRoot)
+    for (const path of Object.values(this.db.listRepoLocalPaths())) add(path)
+    return roots
+  }
+
+  registeredWorkspaceRoots(): string[] {
+    this.known = knownRoots(this.registries())
+    return [...this.registeredRoots()]
+  }
+
   private registeredProjects(paths = this.db.listRepoLocalPaths()): WorkstreamProject[] {
     const projects = new Map<string, WorkstreamProject>()
     const add = (project: WorkstreamProject) => {
@@ -374,10 +393,12 @@ export class WorkstreamBridge {
 
   async recoveries(): Promise<PathRecovery[]> {
     const paths = this.db.listRepoLocalPaths()
-    const known = this.registeredProjects(paths).map(project => {
+    const knownSet = new Set(this.registeredWorkspaceRoots())
+    for (const project of this.registeredProjects(paths)) {
       if (!this.identity(project.workspaceRoot)) this.withBoard(project, paths)
-      return project.workspaceRoot
-    })
+      knownSet.add(project.workspaceRoot)
+    }
+    const known = [...knownSet]
     const result: PathRecovery[] = []
     for (const entry of this.missing()) {
       const { board, unresolved } = this.recoveryTarget(entry)
@@ -495,6 +516,22 @@ export class WorkstreamBridge {
     }
     if (path && path === root) throw new Error('Target is already the current directory')
 
+    const registeredRoots = new Set(this.registeredWorkspaceRoots())
+    if (root !== path && registeredRoots.has(root)) {
+      throw new Error('Target belongs to another project')
+    }
+    const targetDataPath = join(root, DATA_DIR)
+    let targetEmptyDataDir = false
+    let targetHasData = false
+    if (lstatSync(targetDataPath, { throwIfNoEntry: false })) {
+      if (localState(root)) {
+        targetHasData = true
+      } else {
+        if (readdirSync(targetDataPath).length > 0) throw new Error('Unreadable Workstream state')
+        targetEmptyDataDir = true
+      }
+    }
+
     const requestedRepo = typeof input.repo === 'string' ? normalizeRepoKey(input.repo.trim()) : ''
     const boardRepo = typeof input.board?.repo === 'string' ? normalizeRepoKey(input.board.repo.trim()) : ''
     const explicitRepo = requestedRepo || boardRepo
@@ -549,14 +586,14 @@ export class WorkstreamBridge {
           (directory.binding?.repo && directory.binding.repo.toLowerCase() !== explicitRepo)) {
         throw new Error('Repository mismatch')
       }
-      if (directory.initialized) {
+      if (targetHasData) {
         if (hasBoardIdentity(expectedBoard)) {
           if (!recoveryBindingMatches(directory, expectedBoard)) throw new Error('Board mismatch')
         } else if (!directory.binding || directory.binding.repo.toLowerCase() !== explicitRepo) {
           throw new Error('Board mismatch')
         }
       }
-    } else if (directory.initialized) {
+    } else if (targetHasData) {
       const targetState = localState(directory.root)
       if (!targetState) throw new Error('Unreadable Workstream state')
       const targetRepo = directory.repo?.toLowerCase() || directory.binding?.repo?.toLowerCase() || ''
@@ -575,8 +612,8 @@ export class WorkstreamBridge {
       if (targetTitle && title && targetTitle !== title) {
         throw new Error('Target belongs to another project')
       }
-      const targetRoot = typeof targetState.workspaceRoot === 'string' ? targetState.workspaceRoot : ''
-      if (targetRoot && targetRoot !== path && targetRoot !== root) {
+      const targetRoot = typeof targetState.workspaceRoot === 'string' ? targetState.workspaceRoot.trim() : ''
+      if (targetRoot && targetRoot !== path) {
         throw new Error('Target belongs to another project')
       }
       if (root !== path && this.db.listLocalWorkstreamProjects().some((project) => project.workspaceRoot === root)) {
@@ -609,49 +646,79 @@ export class WorkstreamBridge {
     const autoSync = sourceState?.githubProject?.autoSyncOnTaskUpdate ??
       previous?.autoSyncOnTaskUpdate
 
-    const hadData = Boolean(lstatSync(join(root, DATA_DIR), { throwIfNoEntry: false }))
-    const copiedSource = !hadData && Boolean(path && sourceDirectory?.initialized)
-    if (copiedSource) {
-      cpSync(join(path, DATA_DIR), join(root, DATA_DIR), { recursive: true })
-    }
-
+    const copiedSource = !targetHasData && Boolean(path && sourceDirectory?.initialized)
     const store = this.openStore(root)
-    if (!hadData && !copiedSource) {
-      if (store.isInitialized()) throw new Error('Unreadable Workstream state')
-      if (explicitRepo) {
-        let config: GitHubProjectConfig | undefined
-        if (cachedBoard) {
-          config = boardConfig(cachedBoard, this.db.listProjectFields(), explicitRepo, cachedBoard.accountLogin)
-        } else if (expectedBoard && (expectedBoard.id || expectedBoard.number)) {
-          const [owner, repoName] = explicitRepo.split('/')
-          config = {
-            ...defaultGitHubProjectConfig(),
-            enabled: true,
-            owner,
-            repo: repoName,
-            projectOwner: expectedBoard.owner || owner,
-            ...(expectedBoard.id ? { projectId: expectedBoard.id } : {}),
-            ...(expectedBoard.number ? { projectNumber: expectedBoard.number } : {}),
-            autoSyncOnTaskUpdate: false
+    try {
+      if (targetEmptyDataDir) rmSync(targetDataPath, { recursive: true, force: true })
+      if (copiedSource) {
+        cpSync(join(path, DATA_DIR), targetDataPath, { recursive: true })
+        if (!localState(root)) throw new Error('Unreadable Workstream state')
+      }
+      if (!targetHasData && !copiedSource) {
+        if (store.isInitialized()) throw new Error('Unreadable Workstream state')
+        if (explicitRepo) {
+          let config: GitHubProjectConfig | undefined
+          if (cachedBoard) {
+            config = boardConfig(cachedBoard, this.db.listProjectFields(), explicitRepo, cachedBoard.accountLogin)
+          } else if (expectedBoard && (expectedBoard.id || expectedBoard.number)) {
+            const [owner, repoName] = explicitRepo.split('/')
+            config = {
+              ...defaultGitHubProjectConfig(),
+              enabled: true,
+              owner,
+              repo: repoName,
+              projectOwner: expectedBoard.owner || owner,
+              ...(expectedBoard.id ? { projectId: expectedBoard.id } : {}),
+              ...(expectedBoard.number ? { projectNumber: expectedBoard.number } : {}),
+              autoSyncOnTaskUpdate: false
+            }
           }
-        }
-        if (!config) throw new Error('Rebind required')
-        config.autoSyncOnTaskUpdate = autoSync ?? config.autoSyncOnTaskUpdate
-        const bindTitle = title === explicitRepo && cachedBoard ? cachedBoard.title : title
-        store.bindGitHubProject(config, bindTitle)
-        if (previous?.native) {
-          store.saveState({
-            hasNativeSource: true,
-            taskSource: previous.active ? 'github_project' : 'native',
-            githubProject: { ...config, enabled: previous.active }
-          })
+          if (!config) throw new Error('Rebind required')
+          config.autoSyncOnTaskUpdate = autoSync ?? config.autoSyncOnTaskUpdate
+          const bindTitle = title === explicitRepo && cachedBoard ? cachedBoard.title : title
+          store.bindGitHubProject(config, bindTitle)
+          if (previous?.native) {
+            store.saveState({
+              hasNativeSource: true,
+              taskSource: previous.active ? 'github_project' : 'native',
+              githubProject: { ...config, enabled: previous.active }
+            })
+          }
+        } else {
+          store.initializeProject(title)
         }
       } else {
-        store.initializeProject(title)
+        if (targetHasData && explicitRepo && !directory.binding) throw new Error('Rebind required')
+        store.saveState({})
       }
-    } else {
-      if (directory.initialized && explicitRepo && !directory.binding) throw new Error('Rebind required')
-      store.saveState({})
+
+      if (!store.isInitialized() || !localState(root)) throw new Error('Unreadable Workstream state')
+      const nextState = store.getState()
+      if (!nextState || nextState.initialized === false || nextState.workspaceRoot !== root) {
+        throw new Error('Workstream migration failed')
+      }
+      if (path && sourceDirectory?.initialized) {
+        const sourceBinding = sourceState
+          ? boardIdentity(sourceState, explicitRepo || sourceDirectory.repo || undefined)
+          : undefined
+        const targetBinding = boardIdentity(nextState, explicitRepo || sourceDirectory.repo || undefined)
+        if (sourceBinding && hasBoardIdentity(sourceBinding) && !targetBinding) {
+          throw new Error('Workstream migration failed')
+        }
+        const restoredIds = new Set(store.listAllTasks().tasks.map(task => task.id))
+        const sourceTasks = this.openStore(path).listAllTasks().tasks
+        if (sourceTasks.some(task => !restoredIds.has(task.id))) {
+          throw new Error('Workstream migration failed')
+        }
+      }
+    } catch (error) {
+      if (!targetHasData) {
+        try {
+          rmSync(targetDataPath, { recursive: true, force: true })
+          if (targetEmptyDataDir) mkdirSync(targetDataPath, { recursive: true })
+        } catch { /* Preserve the original failure when rollback cannot remove target data */ }
+      }
+      throw error
     }
 
     const restored = store.getState()
@@ -663,7 +730,7 @@ export class WorkstreamBridge {
     const registered = boundRepo ? this.db.getRepoLocalPath(boundRepo) : null
     if (boundRepo && (!registered || registered === path || registered === root)) {
       this.db.setRepoLocalPath(boundRepo, root)
-      if (!hadData && !copiedSource && cachedBoard) publishBoardTasks(this.db, cachedBoard)
+      if (!targetHasData && !copiedSource && cachedBoard) publishBoardTasks(this.db, cachedBoard)
     }
     if (local || !boundRepo) {
       this.addLocalProject(root, local?.name ?? restored.title ?? title)

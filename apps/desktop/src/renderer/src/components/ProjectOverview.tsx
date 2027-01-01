@@ -16,25 +16,12 @@ import {
   resolveAutoSyncState,
   type WorkerProfileLike
 } from '../../../shared/project-views'
+import { loadProjectOverviewData } from '../../../shared/project-workspace'
 import type { RailIssue, RailProject, WorkstreamProject } from '../../../shared/types'
 import { isRetryableUserError, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { ProjectIcon, ProjectIconPicker } from './ProjectIcon'
 import { ProgressRingPill, StatusIcon } from './StatusIcons'
-
-function readDefaultProfile(structured: unknown): WorkerProfileLike | null {
-  if (!structured || typeof structured !== 'object') return null
-  const profiles = (structured as { profiles?: unknown }).profiles
-  if (!profiles || typeof profiles !== 'object') return null
-  const profile = (profiles as { defaultProfile?: unknown }).defaultProfile
-  if (!profile || typeof profile !== 'object') return null
-  const value = profile as Record<string, unknown>
-  return {
-    provider: typeof value.provider === 'string' ? value.provider : null,
-    model: typeof value.model === 'string' ? value.model : null,
-    reasoningEffort: typeof value.reasoningEffort === 'string' ? value.reasoningEffort : null
-  }
-}
 
 export function ProjectOverview({
   project,
@@ -54,6 +41,7 @@ export function ProjectOverview({
   const { t } = useI18n()
   const {
     snapshot,
+    localRevision,
     projectNotes,
     setProjectNote,
     selectIssue,
@@ -78,27 +66,47 @@ export function ProjectOverview({
       setProfile(null)
       return
     }
-    let alive = true
-    void window.rail.workstream
-      .getProjectBrief(root, boardId)
-      .then((value) => {
-        if (alive) setBrief(value)
+    const api = window.rail.workstream
+    let request = 0
+    const load = async (): Promise<void> => {
+      const id = ++request
+      try {
+        const data = await loadProjectOverviewData(api, root, boardId)
+        if (id !== request) return
+        setBrief(data.brief)
+        setProfile(data.profile)
+      } catch {
+        if (id === request) {
+          setBrief(null)
+          setProfile(null)
+        }
+      }
+    }
+    const unsubscribe = api.onUpdated((event) => {
+      if (event.scope === 'project' && event.workspaceRoot === root && event.boardId === boardId) {
+        void load()
+      }
+    })
+    let disposed = false
+    void api
+      .watchProject(root, boardId)
+      .then(() => {
+        if (!disposed) void load()
       })
       .catch(() => {
-        if (alive) setBrief(null)
-      })
-    void window.rail.workstream
-      .callTool(root, 'app_get_snapshot', {}, boardId)
-      .then((res) => {
-        if (alive) setProfile(res.isError ? null : readDefaultProfile(res.structuredContent))
-      })
-      .catch(() => {
-        if (alive) setProfile(null)
+        if (!disposed) {
+          setBrief(null)
+          setProfile(null)
+          void load()
+        }
       })
     return () => {
-      alive = false
+      disposed = true
+      request++
+      unsubscribe()
+      void api.watchProject(null)
     }
-  }, [root, boardId])
+  }, [root, boardId, localRevision])
 
   const wfStatus = githubProjectId ? workflowSyncByProjectId[githubProjectId] ?? null : null
   const wfBusy = githubProjectId ? workflowSyncBusyByProjectId[githubProjectId] : undefined
@@ -126,11 +134,19 @@ export function ProjectOverview({
       buildOverviewConfigModel({
         project,
         workspace,
+        projects: snapshot?.projects ?? [],
         taskSource: brief?.state?.taskSource,
         orchestratorHost: brief?.state?.orchestratorHost ?? null,
         profile: effectiveProfile
       }),
-    [project, workspace, brief?.state?.taskSource, brief?.state?.orchestratorHost, effectiveProfile]
+    [
+      project,
+      workspace,
+      snapshot?.projects,
+      brief?.state?.taskSource,
+      brief?.state?.orchestratorHost,
+      effectiveProfile
+    ]
   )
 
   const autoSyncState = useMemo(() => {

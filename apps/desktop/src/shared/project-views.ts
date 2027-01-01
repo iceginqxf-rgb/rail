@@ -79,15 +79,84 @@ export function projectAccentColor(id: string): string {
   return PROJECT_ACCENT_COLORS[Math.abs(hash) % PROJECT_ACCENT_COLORS.length]
 }
 
-export function localWorkspaceProject(workspace: WorkstreamProject): RailProject {
+type CachedProjectRef = Pick<RailProject, 'url' | 'accountLogin' | 'defaultRepoNameWithOwner'> &
+  Partial<Pick<RailProject, 'id' | 'number'>>
+
+type WorkspaceBoardRef = Pick<WorkstreamProject, 'hostBoard' | 'board'>
+
+function boardOwnerFromUrl(url: string | undefined): string | null {
+  const match = (url ?? '').trim().match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\/\d+/i)
+  return match?.[1] ?? null
+}
+
+function workspaceBoard(workspace: WorkspaceBoardRef | null | undefined): LocalBoard | null {
+  if (!workspace) return null
+  return (workspace.hostBoard ?? workspace.board ?? null) as LocalBoard | null
+}
+
+function findCachedWorkspaceProject(
+  workspace: WorkspaceBoardRef | null | undefined,
+  projects: readonly CachedProjectRef[] = []
+): CachedProjectRef | undefined {
+  const board = workspaceBoard(workspace)
+  if (!board) return undefined
+  const boardId = board.id?.trim() ?? ''
+  const boardNumber = Number.isFinite(board.number) ? board.number : 0
+  const boardRepo = board.repo?.trim().toLowerCase() ?? ''
+  const boardOwner = board.owner?.trim() || board.repo?.trim().split('/')[0]?.trim() || ''
+  return projects.find((project) => {
+    const projectUrl = project.url?.trim() ?? ''
+    if (boardId && project.id?.trim() === boardId) return true
+    if (!projectUrl) return false
+    if (boardNumber > 0 && project.number !== boardNumber) return false
+    if (boardRepo) {
+      const repo = project.defaultRepoNameWithOwner?.trim().toLowerCase() ?? ''
+      if (repo && repo !== boardRepo) return false
+    }
+    if (boardOwner) {
+      const owner = (boardOwnerFromUrl(projectUrl) ?? project.accountLogin ?? '').trim().toLowerCase()
+      if (owner && owner !== boardOwner.toLowerCase()) return false
+    }
+    return true
+  })
+}
+
+function cachedWorkspaceProjectUrl(
+  workspace: WorkspaceBoardRef | null | undefined,
+  projects: readonly CachedProjectRef[] = []
+): string | null {
+  return findCachedWorkspaceProject(workspace, projects)?.url?.trim() || null
+}
+
+export function workspaceBoardUrl(
+  workspace: WorkspaceBoardRef | null | undefined,
+  projects: readonly CachedProjectRef[] = []
+): string | null {
+  const board = workspaceBoard(workspace)
+  if (!board) return null
+  const cachedUrl = cachedWorkspaceProjectUrl(workspace, projects)
+  if (cachedUrl) return cachedUrl
+  const boardNumber = Number.isFinite(board.number) ? board.number : 0
+  const boardOwner = board.owner?.trim() || board.repo?.trim().split('/')[0]?.trim() || ''
+  if (!boardOwner || boardNumber <= 0) return null
+  const account = board.accountLogin?.trim().toLowerCase() ?? ''
+  const ownerKind = account && account === boardOwner.toLowerCase() ? 'users' : 'orgs'
+  return `https://github.com/${ownerKind}/${encodeURIComponent(boardOwner)}/projects/${boardNumber}`
+}
+
+export function localWorkspaceProject(
+  workspace: WorkstreamProject,
+  projects: readonly CachedProjectRef[] = []
+): RailProject {
   const local = workspace as { lastOpenedAt?: string; addedAt?: string }
+  const url = workspaceBoardUrl(workspace, projects) ?? ''
   return {
     id: workspace.workspaceRoot,
     accountLogin: '',
     number: 0,
     title: workspace.name,
     shortDescription: '',
-    url: '',
+    url,
     closed: false,
     defaultRepoId: null,
     defaultRepoNameWithOwner: workspace.board?.repo ?? workspace.hostBoard?.repo ?? null,
@@ -212,6 +281,7 @@ export function buildOverviewConfigModel(input: {
   project: Pick<RailProject, 'url' | 'accountLogin' | 'defaultRepoNameWithOwner'> &
     Partial<Pick<RailProject, 'id'>>
   workspace?: Pick<WorkstreamProject, 'source' | 'hostBoard' | 'board'> | null
+  projects?: readonly CachedProjectRef[] | null
   mode?: ProjectViewMode | null
   taskSource?: string | null
   orchestratorHost?: string | null
@@ -229,6 +299,10 @@ export function buildOverviewConfigModel(input: {
     input.workspace?.hostBoard?.repo ??
     null
   const showGithub = mode === 'github'
+  const projectUrl =
+    cachedWorkspaceProjectUrl(input.workspace, input.projects ?? []) ||
+    input.project.url?.trim() ||
+    workspaceBoardUrl(input.workspace)
   return {
     mode,
     modeLabelKey: projectModeLabelKey(mode),
@@ -236,7 +310,7 @@ export function buildOverviewConfigModel(input: {
     worker: formatWorkerProfileSummary(input.profile),
     showGithub,
     repoNameWithOwner: showGithub ? repoName || null : null,
-    projectUrl: showGithub && input.project.url ? input.project.url : null
+    projectUrl: showGithub && projectUrl ? projectUrl : null
   }
 }
 
@@ -458,16 +532,29 @@ export function buildActivityProgress(entries: ActivityStatusEntry[]): ActivityP
   }
 }
 
+function statusConditionId(stableKey: string): string {
+  const encoded = encodeURIComponent(stableKey).replace(/%/g, '_').replace(/[^A-Za-z0-9_.-]/g, '_')
+  return `flt_status_${encoded || 'status'}`
+}
+
+function stableStatusKey(filter: Pick<IssueFilterCondition, 'value' | 'statusKey'>): string {
+  const explicit = filter.statusKey?.trim()
+  if (explicit) return explicit
+  const value = filter.value.trim()
+  if (!value) return ''
+  return value.toLowerCase().startsWith('gh:') ? value : normalizeStatusKey(value)
+}
+
 export function statusFilterCondition(statusName: string, statusKey?: string): IssueFilterCondition {
-  const trimmed = statusName.trim()
-  const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '_')
+  const label = statusName.trim()
   const key = statusKey?.trim()
+  const value = key || (label ? (label.toLowerCase().startsWith('gh:') ? label : normalizeStatusKey(label)) : '')
   return {
-    id: `flt_status_${slug || 'status'}`,
+    id: statusConditionId(value),
     field: 'status',
     operator: 'is',
-    value: trimmed,
-    label: trimmed,
+    value: value || label,
+    label: label || value,
     ...(key ? { statusKey: key } : {})
   }
 }
@@ -503,7 +590,7 @@ export function workstreamStatusSelections(
   for (const filter of filters) {
     if (filter.field !== 'status' || filter.operator !== 'is') continue
     const label = (filter.label ?? filter.value).trim()
-    const key = filter.statusKey?.trim() || normalizeStatusKey(filter.value)
+    const key = stableStatusKey(filter)
     if (!key || seen.has(key)) continue
     seen.add(key)
     out.push({ key, label: label || key })
@@ -520,14 +607,12 @@ export function withWorkstreamStatusFilters(
   const usedIds = new Set<string>()
   const status = selection.map(({ key, label }, index) => {
     const normalizedLabel = label.trim() || key
-    const existing = previous.find(
-      (filter) => (filter.statusKey?.trim() || normalizeStatusKey(filter.value)) === key
-    )
+    const existing = previous.find((filter) => stableStatusKey(filter) === key)
     let condition: IssueFilterCondition = existing
       ? {
           ...existing,
           operator: 'is',
-          value: normalizedLabel,
+          value: key,
           label: normalizedLabel,
           statusKey: key
         }
@@ -557,6 +642,7 @@ export function buildProjectPropertiesModel(input: {
   project: Pick<RailProject, 'url' | 'accountLogin' | 'defaultRepoNameWithOwner'> &
     Partial<Pick<RailProject, 'id'>>
   workspace?: Pick<WorkstreamProject, 'source' | 'hostBoard' | 'board' | 'workspaceRoot'> | null
+  projects?: readonly CachedProjectRef[] | null
   mode?: ProjectViewMode | null
   taskSource?: string | null
   login?: string | null
@@ -594,7 +680,11 @@ export function buildProjectPropertiesModel(input: {
     lead,
     showRepo,
     repoNameWithOwner: showRepo ? repoName || null : null,
-    githubUrl: showRepo && input.project.url ? input.project.url : null,
+    githubUrl: showRepo
+      ? cachedWorkspaceProjectUrl(input.workspace, input.projects ?? []) ||
+        input.project.url?.trim() ||
+        workspaceBoardUrl(input.workspace)
+      : null,
     localPath,
     canOpenDir: Boolean(localPath),
     canRelocate: Boolean(localPath || repoName)

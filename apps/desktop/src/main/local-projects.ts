@@ -243,9 +243,17 @@ export async function recoveryCandidates(
   missing: Omit<PathRecovery, 'candidates'>, known: string[], home = homedir(),
   saved?: RecoveryBoard, onConflict?: () => void
 ): Promise<string[]> {
+  const registered = new Set<string>()
+  for (const path of known) {
+    if (!path) continue
+    registered.add(path)
+    try { registered.add(projectRoot(path)) } catch { /* unavailable roots still reserve their registered path */ }
+  }
   const matches = new Set<string>()
   for await (const directory of recoveryDirectories(known, home, missing)) {
     const root = directory.root
+    if (root !== missing.path && registered.has(root) &&
+        localState(root)?.workspaceRoot !== missing.path) continue
     if (missing.repo) {
       if (root === missing.path && directory.initialized) continue
       if ((directory.binding?.repo.toLowerCase() ?? directory.repo) !== missing.repo.toLowerCase()) continue

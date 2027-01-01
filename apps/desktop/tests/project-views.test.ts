@@ -31,6 +31,8 @@ import {
   type BriefBoardLike
 } from '../src/shared/project-views'
 import { applyIssueFilters } from '../src/shared/issue-filters'
+import { translate } from '../../../packages/ui/i18n/translate'
+import { labelledColumns } from '../../../packages/ui/utils/task-columns'
 import type {
   ProjectFieldOption,
   RailIssue,
@@ -266,9 +268,10 @@ describe('M5.4 activity progress and status-filter jump', () => {
     const filter = statusFilterCondition('In Progress', 'in_progress')
     expect(filter.field).toBe('status')
     expect(filter.operator).toBe('is')
-    expect(filter.value).toBe('In Progress')
+    expect(filter.value).toBe('in_progress')
     expect(filter.label).toBe('In Progress')
     expect(filter.statusKey).toBe('in_progress')
+    expect(filter.id).toBe('flt_status_in_progress')
 
     const jump = statusJumpState('Done', 'done')
     expect(jump.activeTab).toBe('tasks')
@@ -305,8 +308,8 @@ describe('M5.4 activity progress and status-filter jump', () => {
       { key: 'gh:P:Q', label: 'QA' }
     ])
     expect(selected.filter((filter) => filter.field === 'status')).toMatchObject([
-      { field: 'status', operator: 'is', value: 'Done', label: 'Done', statusKey: 'done' },
-      { field: 'status', operator: 'is', value: 'QA', label: 'QA', statusKey: 'gh:P:Q' }
+      { field: 'status', operator: 'is', value: 'done', label: 'Done', statusKey: 'done' },
+      { field: 'status', operator: 'is', value: 'gh:P:Q', label: 'QA', statusKey: 'gh:P:Q' }
     ])
     expect(selected).toContainEqual(priority)
     expect(workstreamStatusSelections(selected)).toEqual([
@@ -321,6 +324,86 @@ describe('M5.4 activity progress and status-filter jump', () => {
     ])
     expect(workstreamStatusSelections(remainingStatus)).toEqual([{ key: 'gh:P:Q', label: 'QA' }])
     expect(withWorkstreamStatusFilters(remainingStatus, [])).toEqual([priority])
+  })
+
+  it.each([
+    { locale: 'en' as const, doneLabel: 'Done' },
+    { locale: 'zh-CN' as const, doneLabel: '已完成' }
+  ])(
+    'matches labelled TasksTab status clicks, switches and clears in $locale',
+    ({ locale, doneLabel }) => {
+      const snapshot = {
+        state: { taskSource: 'native', githubProject: { enabled: false } },
+        tasks: []
+      } as unknown as Parameters<typeof labelledColumns>[0]
+      const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) =>
+        translate(locale, key, vars)
+      const columns = labelledColumns(snapshot, t)
+      const doneColumn = columns.find((column) => column.key === 'done')
+      const progressColumn = columns.find((column) => column.key === 'in_progress')
+      expect(doneColumn?.label).toBe(doneLabel)
+      expect(progressColumn?.label).toBeTruthy()
+
+      const issues = [
+        issue('Todo', 'OPEN', 1),
+        issue('In Progress', 'OPEN', 2),
+        issue('Done', 'CLOSED', 3)
+      ]
+      const clicked = withWorkstreamStatusFilters([], [
+        { key: doneColumn!.key, label: doneColumn!.label }
+      ])
+      expect(clicked).toHaveLength(1)
+      expect(clicked[0]).toMatchObject({
+        value: 'done',
+        label: doneLabel,
+        statusKey: 'done'
+      })
+      expect(applyIssueFilters(issues, clicked, 'all', true).matched.map((item) => item.statusName))
+        .toEqual(['Done'])
+
+      const switched = withWorkstreamStatusFilters(clicked, [
+        { key: progressColumn!.key, label: progressColumn!.label }
+      ])
+      expect(switched).toHaveLength(1)
+      expect(switched[0]).toMatchObject({
+        value: 'in_progress',
+        label: progressColumn!.label,
+        statusKey: 'in_progress'
+      })
+      expect(applyIssueFilters(issues, switched, 'all', true).matched.map((item) => item.statusName))
+        .toEqual(['In Progress'])
+
+      expect(withWorkstreamStatusFilters(switched, [])).toEqual([])
+    }
+  )
+
+  it('matches duplicate custom board status labels by stable option id', () => {
+    const snapshot = {
+      state: {
+        taskSource: 'github_project',
+        githubProject: {
+          enabled: true,
+          projectId: 'PVT_1',
+          statusColumns: [
+            { id: 'OPT_QA', name: 'QA' },
+            { id: 'OPT_QA2', name: 'QA' }
+          ]
+        }
+      },
+      tasks: []
+    } as unknown as Parameters<typeof labelledColumns>[0]
+    const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) =>
+      translate('zh-CN', key, vars)
+    const columns = labelledColumns(snapshot, t)
+    const duplicate = columns.find((column) => column.optionId === 'OPT_QA2')
+    expect(duplicate?.label).toContain('OPT_QA2')
+    const filters = withWorkstreamStatusFilters([], [
+      { key: duplicate!.key, label: duplicate!.label }
+    ])
+    const first = { ...issue('QA', 'OPEN', 1), statusOptionId: 'OPT_QA' }
+    const second = { ...issue('QA', 'OPEN', 2), statusOptionId: 'OPT_QA2' }
+    expect(applyIssueFilters([first, second], filters, 'all', true).matched.map((item) => item.projectItemId))
+      .toEqual([second.projectItemId])
   })
 })
 
@@ -391,6 +474,77 @@ describe('M5.4 identity, local-first properties and relocation candidates', () =
     expect(privateModel.localPath).toBe('/tmp/private-project')
     expect(privateModel.canOpenDir).toBe(true)
     expect(privateModel.canRelocate).toBe(true)
+  })
+
+  it('derives host GitHub board URLs and prefers cached project URLs', () => {
+    const workspace = localWorkspace({
+      workspaceRoot: '/tmp/host-project',
+      name: 'Host Project',
+      hostBoard: {
+        id: 'PVT_host',
+        number: 4,
+        repo: 'org/demo',
+        owner: 'org',
+        accountLogin: 'octocat'
+      }
+    })
+    const derivedUrl = 'https://github.com/orgs/org/projects/4'
+    const local = localWorkspaceProject(workspace)
+    expect(local.url).toBe(derivedUrl)
+    expect(
+      buildOverviewConfigModel({
+        project: local,
+        workspace,
+        taskSource: 'github_project'
+      }).projectUrl
+    ).toBe(derivedUrl)
+    expect(
+      buildProjectPropertiesModel({
+        project: local,
+        workspace,
+        taskSource: 'github_project'
+      }).githubUrl
+    ).toBe(derivedUrl)
+
+    const cached = project({
+      id: 'PVT_host',
+      number: 4,
+      url: 'https://github.com/users/octocat/projects/4',
+      defaultRepoNameWithOwner: 'org/demo',
+      accountLogin: 'octocat'
+    })
+    expect(localWorkspaceProject(workspace, [cached]).url).toBe(cached.url)
+    expect(
+      buildOverviewConfigModel({
+        project: localWorkspaceProject(workspace),
+        workspace,
+        projects: [cached],
+        taskSource: 'github_project'
+      }).projectUrl
+    ).toBe(cached.url)
+    expect(
+      buildProjectPropertiesModel({
+        project: localWorkspaceProject(workspace),
+        workspace,
+        projects: [cached],
+        taskSource: 'github_project'
+      }).githubUrl
+    ).toBe(cached.url)
+
+    const userWorkspace = localWorkspace({
+      workspaceRoot: '/tmp/user-project',
+      name: 'User Project',
+      hostBoard: {
+        id: '',
+        number: 9,
+        repo: 'octocat/demo',
+        owner: 'octocat',
+        accountLogin: 'octocat'
+      }
+    })
+    expect(localWorkspaceProject(userWorkspace).url).toBe(
+      'https://github.com/users/octocat/projects/9'
+    )
   })
 
   it('prioritizes scanned candidates and excludes the current directory', () => {
@@ -512,6 +666,9 @@ describe('M5.4 view source invariants', () => {
     expect(overview).toContain('buildOverviewConfigModel')
     expect(overview).toContain('t(config.modeLabelKey)')
     expect(overview).toContain('overview.workerLabel')
+    expect(overview).toContain('onUpdated')
+    expect(overview).toContain('watchProject')
+    expect(overview).toContain('localRevision')
     expect(overview).not.toContain('overview.writeUpdate')
     expect(overview).not.toContain('common.noPriority')
     expect(overview).not.toContain('PriorityBadge')
@@ -519,13 +676,29 @@ describe('M5.4 view source invariants', () => {
     const activity = readSource('../src/renderer/src/components/ProjectActivity.tsx')
     expect(activity).toContain('activity.workDistribution')
     expect(activity).toContain('jumpToStatusFilter')
+    expect(activity).toContain('onUpdated')
+    expect(activity).toContain('watchProject')
+    expect(activity).toContain('localRevision')
     expect(activity).toContain('AccountAvatar')
     expect(activity).toContain('PlatformIcon')
+    expect(activity).not.toContain('!isGithubView && recentNativeTasks')
     expect(activity).not.toContain('activity.postUpdate')
     expect(activity).not.toContain('activity.onTrack')
     expect(activity).not.toContain('activity.atRisk')
     expect(activity).not.toContain('activity.offTrack')
     expect(activity).not.toContain('addProjectUpdate')
+  })
+
+  it('sanitizes failed repository binding responses and keeps relaxed validation low-level', () => {
+    const main = readSource('../src/main/index.ts')
+    expect(main).toContain('repoRoot: null')
+    expect(main).toMatch(/rail:set-repo-local-path[\s\S]*valid: false[\s\S]*repoRoot: null/)
+    const store = readSource('../src/renderer/src/store/useRailStore.ts')
+    expect(store).toMatch(/pickAndBindLocalRepo[\s\S]*repoRoot: null/)
+    const dispatch = readSource('../src/main/worktree-dispatch.ts')
+    expect(dispatch).toContain('remoteMatches')
+    const settings = readSource('../src/renderer/src/components/SettingsModal.tsx')
+    expect(settings).toContain('res.validation?.repoRoot')
   })
 
   it('renders local-first property controls and relocation entry', () => {

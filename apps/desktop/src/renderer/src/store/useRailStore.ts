@@ -1285,17 +1285,31 @@ export const useRailStore = create<RailState>((set, get) => ({
     if (picked.canceled || !picked.path) {
       return { canceled: true }
     }
+    const failedValidation = (
+      validation: LocalRepoValidation | undefined
+    ): LocalRepoValidation | undefined =>
+      validation
+        ? {
+            ...validation,
+            valid: false,
+            repoRoot: null,
+            error: validation.error ??
+              (validation.remoteMatches === false ? 'Repository does not match' : undefined)
+          }
+        : validation
     if (!picked.validation?.valid || picked.validation.remoteMatches === false) {
       return {
         canceled: false,
-        validation: picked.validation
-          ? { ...picked.validation, valid: false, error: picked.validation.error ?? 'Repository does not match' }
-          : picked.validation
+        validation: failedValidation(picked.validation)
       }
     }
     const res = await window.rail.setRepoLocalPath(repoNameWithOwner, picked.path)
     get().setSnapshot(res.snapshot)
-    return { canceled: false, validation: res.validation ?? picked.validation }
+    const validation = res.validation ?? picked.validation
+    if (validation && (!validation.valid || validation.remoteMatches === false)) {
+      return { canceled: false, validation: failedValidation(validation) }
+    }
+    return { canceled: false, validation }
   },
 
   setRepoLocalPath: async (repoNameWithOwner, localPath) => {

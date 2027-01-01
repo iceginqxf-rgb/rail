@@ -226,8 +226,8 @@ export function App(): React.ReactElement {
     ? workspaces.find(w => w.workspaceRoot === localRoot)
     : project && snapshot ? workspaceForBoard(project, snapshot.repoLocalPaths, workspaces) : undefined
   const activeProject = useMemo(
-    () => project ?? (workspace ? localWorkspaceProject(workspace) : null),
-    [project, workspace]
+    () => project ?? (workspace ? localWorkspaceProject(workspace, snapshot?.projects ?? []) : null),
+    [project, workspace, snapshot?.projects]
   )
   const boardKeys = activeNav === 'project' && !workspace
 

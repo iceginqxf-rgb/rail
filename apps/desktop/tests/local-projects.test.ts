@@ -1137,4 +1137,61 @@ esac
     ])
     expect(bridge.listLocalProjects().some(project => project.workspaceRoot === old)).toBe(false)
   })
+
+  it('rejects and skips a same-title host-only project during relocation and scanning', async () => {
+    const old = join(dir, 'host-source')
+    mkdirSync(old)
+    await bridge.createPrivate(old, 'Source')
+    const hostTarget = join(dir, 'host-only-target')
+    mkdirSync(hostTarget)
+    state(hostTarget, { title: 'Source', taskSource: 'native' })
+    const hostState = readFileSync(join(hostTarget, '.workstream/state.json'), 'utf8')
+    const registry = join(registries[0], 'projects.json')
+    const hostRegistry = JSON.stringify([{ workspaceRoot: hostTarget, title: 'Source' }])
+    writeFileSync(registry, hostRegistry)
+    expect(bridge.registeredWorkspaceRoots()).toContain(hostTarget)
+
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: hostTarget,
+      title: 'Source'
+    })).rejects.toThrow('Target belongs to another project')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([old])
+    expect(readFileSync(registry, 'utf8')).toBe(hostRegistry)
+    expect(readFileSync(join(hostTarget, '.workstream/state.json'), 'utf8')).toBe(hostState)
+
+    rmSync(old, { recursive: true })
+    const recoveries = await bridge.recoveries()
+    expect(recoveries.find(entry => entry.path === old)?.candidates ?? []).not.toContain(hostTarget)
+  })
+
+  it('relocates into an empty .workstream directory without losing source tasks', async () => {
+    const old = join(dir, 'empty-source')
+    mkdirSync(old)
+    await bridge.createPrivate(old, 'Demo')
+    const source = new WorkstreamStore({ workspaceRoot: old })
+    const task = source.createTask({ title: 'Keep task across empty target' })
+    const target = join(dir, 'empty-target')
+    mkdirSync(join(target, '.workstream'), { recursive: true })
+
+    await bridge.relocate({ currentPath: old, replacement: target, title: 'Demo' })
+    expect(JSON.parse(readFileSync(join(target, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: target, initialized: true, title: 'Demo' })
+    const restored = new WorkstreamStore({ workspaceRoot: target })
+    expect(restored.listTasks().tasks.map(item => item.title)).toContain('Keep task across empty target')
+    expect(restored.readTask(task.id)?.title).toBe('Keep task across empty target')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([target])
+    expect(bridge.listLocalProjects().some(project => project.workspaceRoot === old)).toBe(false)
+
+    const invalid = join(dir, 'non-empty-invalid')
+    mkdirSync(join(invalid, '.workstream'), { recursive: true })
+    writeFileSync(join(invalid, '.workstream/sentinel.txt'), 'unrelated')
+    await expect(bridge.relocate({
+      currentPath: target,
+      replacement: invalid,
+      title: 'Demo'
+    })).rejects.toThrow('Unreadable Workstream state')
+    expect(readFileSync(join(invalid, '.workstream/sentinel.txt'), 'utf8')).toBe('unrelated')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([target])
+  })
 })

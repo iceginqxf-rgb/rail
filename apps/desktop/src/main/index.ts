@@ -510,9 +510,13 @@ function registerIpc(): void {
       if (!validation.valid || !validation.repoRoot || validation.remoteMatches === false) {
         return {
           snapshot: syncEngine.getSnapshot(),
-          validation: validation.valid && validation.remoteMatches === false
-            ? { ...validation, valid: false, error: validation.error ?? 'Repository does not match' }
-            : validation
+          validation: {
+            ...validation,
+            valid: false,
+            repoRoot: null,
+            error: validation.error ??
+              (validation.valid && validation.remoteMatches === false ? 'Repository does not match' : undefined)
+          }
         }
       }
       db.setRepoLocalPath(repoNameWithOwner, validation.repoRoot)
@@ -669,6 +673,7 @@ function registerIpc(): void {
         }
       : undefined
     const known = Array.from(new Set([
+      ...workstream.registeredWorkspaceRoots(),
       ...Object.values(db.listRepoLocalPaths()),
       ...db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)
     ]))

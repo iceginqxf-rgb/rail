@@ -158,6 +158,10 @@ interface RecoveryIdentity {
   active: boolean
 }
 
+function identityKey(path: string, repo?: string): string {
+  return 'workspaceIdentity:' + (repo ? JSON.stringify([path, repo.toLowerCase()]) : path)
+}
+
 export class WorkstreamBridge {
   private readonly hostReads = new ReadGate<void>()
   private readonly tools = new Map<string, Map<string, ReturnType<typeof createProjectTools>>>()
@@ -188,11 +192,13 @@ export class WorkstreamBridge {
       const name = project.source === 'github' && typeof state?.title === 'string' ? state.title : project.name
       // Keep the last confirmed identity even when the checkout later disappears.
       if (state) {
-        const key = 'workspaceIdentity:' + project.workspaceRoot
         const identity: RecoveryIdentity = { name, native, board: hostBoard, active: !!active,
           autoSyncOnTaskUpdate: (state.githubProject ?? state.rail)?.autoSyncOnTaskUpdate }
         const value = JSON.stringify(identity)
-        if (this.db.getSetting(key, '') !== value) this.db.setSetting(key, value)
+        for (const repo of hostBoard?.repo ? [undefined, hostBoard.repo] : [undefined]) {
+          const key = identityKey(project.workspaceRoot, repo)
+          if (this.db.getSetting(key, '') !== value) this.db.setSetting(key, value)
+        }
       }
       if (hostBoard) hostBoard.accountLogin = this.db.getSetting(hostEntry(hostBoard), '') || undefined
       project = { ...project, name, hostBoard,
@@ -262,8 +268,9 @@ export class WorkstreamBridge {
     return this.db.getSetting('hiddenLocal:' + path, '') === '1'
   }
 
-  private identity(path: string): RecoveryIdentity | undefined {
-    const saved = this.db.getSetting('workspaceIdentity:' + path, '')
+  private identity(path: string, repo?: string): RecoveryIdentity | undefined {
+    const saved = this.db.getSetting(identityKey(path, repo), '') ||
+      (repo && this.db.getSetting(identityKey(path), ''))
     if (!saved) return
     try { return JSON.parse(saved) } catch { return undefined }
   }
@@ -287,10 +294,11 @@ export class WorkstreamBridge {
       }
       try {
         const root = projectRoot(path)
-        if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }) &&
-            localSources(root).hostBoard?.repo.toLowerCase() !== repo) throw new Error('Missing checkout')
+        // A legacy Git checkout alone has no Workstream entry until the user confirms it.
+        if (!localState(root) || (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }) &&
+            localSources(root).hostBoard?.repo.toLowerCase() !== repo)) throw new Error('Missing checkout')
       } catch {
-        missing.push({ path, name: this.identity(path)?.name ?? repo, repo })
+        missing.push({ path, name: this.identity(path, repo)?.name ?? repo, repo })
       }
     }
     for (const entry of missing) {
@@ -300,12 +308,19 @@ export class WorkstreamBridge {
   }
 
   private recoveryTarget({ path, repo }: Pick<PathRecovery, 'path' | 'repo'>) {
-    const prior = this.identity(path)?.board
+    const prior = this.identity(path, repo)?.board
     // Historical tasks identify a source, but not necessarily the board it came from.
     const reliable = prior && (prior.id?.trim() ||
       (prior.owner?.trim() && Number.isSafeInteger(prior.number) && prior.number > 0))
     const saved = reliable ? { ...prior, repo: prior.repo || repo || '' } : undefined
     const projects = this.db.listProjects()
+    // Reject a path-only legacy identity or a board whose cached repository has since changed.
+    const cachedRepo = saved && projects.find(p => saved.id ? p.id === saved.id :
+      p.number === saved.number && boardOwner(p)?.toLowerCase() === saved.owner?.toLowerCase()
+    )?.defaultRepoNameWithOwner
+    if (repo && [prior?.repo, cachedRepo].some(name => name && name.toLowerCase() !== repo)) {
+      return { board: undefined, cached: undefined, unresolved: true }
+    }
     const cached = saved ? projects.find(p => !p.closed && matchesBoard(p, saved))
       : repo ? uniqueCachedBoard(projects, repo, prior?.number) : undefined
     // Without a cache, only an unchanged numbered record carrying its old root proves a move.
@@ -368,10 +383,10 @@ export class WorkstreamBridge {
     const entries = first ? [first] : this.missing().filter(p => p.path === path)
     const old = !repo && entries.length === 1 ? entries[0] : entries.find(p => p.repo === repo?.toLowerCase())
     repo = old?.repo
-    if (!old || directory.root === path) throw new Error('Stale or mismatched path')
+    if (!old || (directory.root === path && (!repo || directory.initialized))) throw new Error('Stale or mismatched path')
     const root = directory.root
     const local = this.db.listLocalWorkstreamProjects().find(p => p.workspaceRoot === path)
-    const previous = this.identity(path)
+    const previous = this.identity(path, repo)
     const { board: saved, cached: board, unresolved } = first
       ? { board: undefined, cached: first.cached, unresolved: false } : this.recoveryTarget(old)
     if (unresolved || !recoveryBindingMatches(directory, saved)) throw new Error('Rebind required')
@@ -414,12 +429,14 @@ export class WorkstreamBridge {
       if (freshClone && board) publishBoardTasks(this.db, board)
     }
     if (local || !boundRepo) this.addLocalProject(root, local?.name ?? restored.title ?? title)
-    if (path) {
+    if (path && path !== root && repo) this.db.setSetting(identityKey(path, repo), '')
+    const lastRepo = this.identity(path)?.board?.repo?.toLowerCase()
+    if (path && path !== root && (!lastRepo || lastRepo === boundRepo)) {
       for (const registry of this.registries()) {
         relocateKnownProject(registry, path, root, restored.title || title)
       }
       this.removeLocalProject(path)
-      this.db.setSetting('workspaceIdentity:' + path, '')
+      this.db.setSetting(identityKey(path), '')
     }
     this.known = knownRoots(this.registries())
     this.refreshProjects()

@@ -1,4 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { WorkstreamStore } from '@rail/core/storage'
+import { GitHubProjectSync } from '@rail/core/github/github-sync'
+import { WorkstreamBridge } from '../src/main/workstream-bridge'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -205,6 +208,61 @@ describe('saving edits to GitHub', () => {
   })
 
   describe('creating an issue', () => {
+    it('publishes only the newly confirmed card to the open task page and overview', async () => {
+      const root = realpathSync.native(dir)
+      const events = vi.fn()
+      const bridge = new WorkstreamBridge(db, events, () => [])
+      const store = new WorkstreamStore({ workspaceRoot: root })
+      try {
+        const original = store.listTasks().tasks[0]
+        store.updateTask(original.id, { title: 'Newer host edit' })
+        bridge.watchProject(root, 'PVT_1')
+        create('Published now', 'Done')
+        await engine.flushOutbox()
+        expect(card(2).pendingSync).toBe(false)
+        expect(store.readTask(original.id)?.title).toBe('Newer host edit')
+        expect(bridge.getProjectBrief(root, 'PVT_1').board).toMatchObject({ totalTasks: 2, doneTasksTotal: 1 })
+        const snapshot = await bridge.callTool(root, 'app_get_snapshot', {}, 'PVT_1')
+        expect(snapshot.structuredContent).toMatchObject({ tasks: expect.arrayContaining([
+          expect.objectContaining({ title: 'Published now', status: 'done',
+            githubIssue: expect.objectContaining({ number: 2, projectItemId: 'PVTI_2' }) })
+        ]) })
+        expect(github.requests.some(r => r.operation.startsWith('RailBoard'))).toBe(false)
+        await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({
+          scope: 'project', boardId: 'PVT_1', workspaceRoot: root
+        })), { timeout: 3000 })
+      } finally { bridge.dispose() }
+    })
+
+    it('fills an empty workspace only after GitHub confirms the card and never replays a failed local import', async () => {
+      const root = join(dir, 'empty')
+      bindDemoCheckout(db, root)
+      const store = new WorkstreamStore({ workspaceRoot: root })
+      github.fail('RailCreateIssue', 'reject')
+      create('First card')
+      await engine.flushOutbox()
+      expect(store.listTasks().tasks).toEqual([])
+      github.faults = []
+      await engine.flushOutbox()
+      expect(store.listTasks().tasks).toMatchObject([{ title: 'First card', githubIssue: { number: 2 } }])
+      vi.spyOn(GitHubProjectSync.prototype, 'applyRemoteItems').mockImplementationOnce(() => { throw new Error('Local error') })
+      create('Already saved')
+      await engine.flushOutbox()
+      await engine.flushOutbox()
+      expect(db.listOutbox()).toEqual([])
+      expect(github.issues.filter(i => i.title === 'Already saved')).toHaveLength(1)
+    })
+
+    it('keeps an already imported task when the creation is confirmed later', async () => {
+      const store = new WorkstreamStore({ workspaceRoot: dir })
+      await whileSending(() => create('Desktop title'), () => {
+        new GitHubProjectSync(store).applyRemoteItems([{ itemId: 'PVTI_2', number: 2, repo: 'acme/demo',
+          title: 'Host edit', url: 'https://github.com/acme/demo/issues/2', statusName: 'Done' }])
+      })
+      expect(store.listTasks().tasks.filter(t => t.githubIssue?.number === 2))
+        .toMatchObject([{ title: 'Host edit', status: 'done' }])
+    })
+
     it('creates it once, then sets its status and closes it when it starts out as done', async () => {
       create('Shipped already', 'Done')
       await engine.flushOutbox()
@@ -255,6 +313,8 @@ describe('saving edits to GitHub', () => {
       expect(github.writes()).toEqual(['RailCreateIssue'])
       expect(engine.getSnapshot().syncStatus.stuckWrites).toEqual([])
       expect(db.listIssues().filter((i) => i.title === 'Lost answer')).toMatchObject([{ number: 14, syncOutcome: 'synced' }])
+      const store = new WorkstreamStore({ workspaceRoot: dir })
+      expect(store.listTasks().tasks.filter(t => t.githubIssue?.number === 14)).toMatchObject([{ title: 'Lost answer' }])
     })
 
     it('sends it again only after GitHub shows that it was never created', async () => {

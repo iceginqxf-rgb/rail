@@ -1,7 +1,7 @@
 import { GitHubProjectSync, projectPriority } from '@rail/core/github/github-sync'
 import { defaultGitHubProjectConfig, WorkstreamStore } from '@rail/core/storage'
 import type { GitHubProjectConfig } from '@rail/core/types'
-import type { ProjectField, RailProject } from '../shared/types'
+import type { ProjectField, RailIssue, RailProject } from '../shared/types'
 import type { RailDatabase } from './db'
 import { hasLocalBinding, projectRoot } from './local-projects'
 
@@ -24,11 +24,39 @@ export function boardConfig(
   }
 }
 
-// Reuse the completed desktop board read. No second network call or implicit push from the host.
-export function publishBoardTasks(db: RailDatabase, project: RailProject, freshStatus?: ProjectField): void {
+function remoteItem(i: RailIssue) {
+  return {
+    itemId: i.projectItemId, issueNodeId: i.issueId, number: i.number, title: i.title, body: i.body,
+    url: i.url, repo: i.repoNameWithOwner, state: i.state, stateReason: i.stateReason ?? undefined,
+    statusOptionId: i.statusOptionId, statusName: i.statusName,
+    priorityName: i.priorityName ?? undefined
+  }
+}
+
+function boundStore(db: RailDatabase, project: RailProject) {
   const paths = db.listRepoLocalPaths()
   const repo = project.defaultRepoNameWithOwner?.toLowerCase()
   if (!repo || !hasLocalBinding(project, paths)) return
+  return new WorkstreamStore({
+    workspaceRoot: projectRoot(paths[repo]), followProjectHost: true, createIfMissing: false
+  })
+}
+
+// Initial status and priority can still be queued. Import just the confirmed card, never the cached board.
+export function publishCreatedIssue(db: RailDatabase, projectId: string, issueId: string): void {
+  const project = db.listProjects().find(p => p.id === projectId)
+  const store = project && boundStore(db, project)
+  if (!store) return
+  const issue = db.listIssues().find(i => i.projectId === projectId && i.issueId === issueId)
+  if (!issue || issue.number <= 0) return
+  const result = new GitHubProjectSync(store).applyRemoteItems([remoteItem(issue)], { createOnly: true })
+  if (result.errors.length) throw new Error(result.errors[0].error)
+}
+
+// Reuse the completed desktop board read. No second network call or implicit push from the host.
+export function publishBoardTasks(db: RailDatabase, project: RailProject, freshStatus?: ProjectField): void {
+  const store = boundStore(db, project)
+  if (!store) return
   const fields = db.listProjectFields().filter(f => f.projectId === project.id)
   const cached = fields.find(f => f.id === project.statusFieldId) ??
     fields.find(f => f.dataType === 'SINGLE_SELECT' && f.name.toLowerCase() === 'status')
@@ -41,9 +69,6 @@ export function publishBoardTasks(db: RailDatabase, project: RailProject, freshS
   }
   const issues = db.listIssues().filter(i => i.projectId === project.id && i.number > 0 && !i.pendingSync)
   if (!issues.length && !status) return
-  const store = new WorkstreamStore({
-    workspaceRoot: projectRoot(paths[repo]), followProjectHost: true, createIfMissing: false
-  })
   const current = store.getState().githubProject
   if (current.projectId && current.projectId !== project.id) return
   // A full field includes empty columns. Never merge deleted options back from the old binding.
@@ -73,11 +98,6 @@ export function publishBoardTasks(db: RailDatabase, project: RailProject, freshS
   // A retained local card may still refer to a removed option while its refresh is pending.
   const resolved = issues.filter(i => !i.statusOptionId || options.has(i.statusOptionId))
   if (!resolved.length) return
-  const result = new GitHubProjectSync(store).applyRemoteItems(resolved.map(i => ({
-    itemId: i.projectItemId, issueNodeId: i.issueId, number: i.number, title: i.title, body: i.body,
-    url: i.url, repo: i.repoNameWithOwner, state: i.state, stateReason: i.stateReason ?? undefined,
-    statusOptionId: i.statusOptionId, statusName: i.statusName,
-    priorityName: i.priorityName ?? undefined
-  })))
+  const result = new GitHubProjectSync(store).applyRemoteItems(resolved.map(remoteItem))
   if (result.errors.length) throw new Error(result.errors[0].error)
 }

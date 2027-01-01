@@ -276,6 +276,75 @@ describe('local project discovery and recovery', () => {
       }
     })
 
+  function cacheBoard(number: number, repo: string) {
+    const id = 'P' + number
+    db.replaceAccountProjects('org', [{ id, number, title: 'Demo ' + number, url: '', closed: false,
+      shortDescription: '', updatedAt: '', fields: [], statusFieldId: null, priorityFieldId: null }], 'upsert')
+    db.setProjectDefaultRepo(id, 'R' + number, repo)
+  }
+
+  it('offers a registered legacy checkout in place before any host state exists', async () => {
+    const root = checkout('legacy', 'org/demo')
+    cacheBoard(7, 'org/demo')
+    db.setRepoLocalPath('org/demo', root)
+    const file = join(root, '.workstream/state.json')
+    expect(bridge.listLocalProjects()[0].board).toBeUndefined()
+    expect(await bridge.recoveries()).toMatchObject([{ path: root, repo: 'org/demo', candidates: [root] }])
+    expect(existsSync(file)).toBe(false)
+    execFileSync('git', ['-C', root, 'remote', 'set-url', 'origin', 'git@github.com:org/other.git'])
+    await expect(bridge.repair(root, root, 'org/demo')).rejects.toThrow()
+    expect(existsSync(file)).toBe(false)
+    execFileSync('git', ['-C', root, 'remote', 'set-url', 'origin', 'git@github.com:org/demo.git'])
+    await bridge.repair(root, root, 'org/demo')
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ taskSource: 'github_project',
+      githubProject: { enabled: true, projectId: 'P7', projectNumber: 7, owner: 'org', repo: 'demo' } })
+    expect(bridge.listLocalProjects()[0].board?.id).toBe('P7')
+    expect(await bridge.recoveries()).toEqual([])
+    await expect(bridge.repair(root, root, 'org/demo')).rejects.toThrow()
+  })
+
+  it('keeps separate recovery identities for two repositories registered at the same path', async () => {
+    const path = checkout('shared-root', 'org/a')
+    for (const [repo, number] of [['a', 7], ['b', 8]] as const) {
+      cacheBoard(number, 'org/' + repo)
+      db.setRepoLocalPath('org/' + repo, path)
+      state(path, { title: repo, taskSource: 'github_project', githubProject: { enabled: true,
+        owner: 'org', repo, projectOwner: 'org', projectId: 'P' + number, projectNumber: number,
+        autoSyncOnTaskUpdate: repo === 'b' } })
+      bridge.listLocalProjects()
+    }
+    rmSync(path, { recursive: true })
+    const a = checkout('clone-a', 'org/a')
+    const b = checkout('clone-b', 'org/b')
+    expect(await bridge.recoveries()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ repo: 'org/a', candidates: [a] }),
+      expect.objectContaining({ repo: 'org/b', candidates: [b] })
+    ]))
+    await bridge.repair(path, a, 'org/a')
+    expect(new WorkstreamStore({ workspaceRoot: a }).getState().githubProject)
+      .toMatchObject({ projectId: 'P7', repo: 'a', autoSyncOnTaskUpdate: false })
+    await bridge.repair(path, b, 'org/b')
+    expect(new WorkstreamStore({ workspaceRoot: b }).getState().githubProject)
+      .toMatchObject({ projectId: 'P8', repo: 'b', autoSyncOnTaskUpdate: true })
+    expect(await bridge.recoveries()).toEqual([])
+  })
+
+  it.each(['P7', undefined])('requires explicit rebinding for a foreign cache repository (id %s)', async projectId => {
+    const path = checkout('old-root', 'org/a')
+    cacheBoard(7, 'org/a')
+    db.setRepoLocalPath('org/a', path)
+    state(path, { taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'org', repo: 'a', projectId, projectNumber: 7 } })
+    bridge.listLocalProjects()
+    rmSync(path, { recursive: true })
+    db.setProjectDefaultRepo('P7', 'R8', 'org/b')
+    const root = checkout('new-root', 'org/a')
+    expect(await bridge.recoveries()).toMatchObject([{ repo: 'org/a', bindingConflict: true, candidates: [] }])
+    await expect(bridge.repair(path, root, 'org/a')).rejects.toThrow('Rebind required')
+    expect(existsSync(join(root, '.workstream'))).toBe(false)
+    expect(db.getRepoLocalPath('org/a')).toBe(path)
+  })
+
   it('keeps the cached repository when a registered checkout loses state but still has .git', async () => {
     const path = checkout('lost', 'org/demo')
     const moved = checkout('other', 'org/demo')
@@ -288,7 +357,7 @@ describe('local project discovery and recovery', () => {
       enabled: true, owner: 'org', repo: 'demo', projectId: 'P2', projectNumber: 2
     } })
     bridge.listLocalProjects()
-    expect(await bridge.recoveries()).toMatchObject([{ path, repo: 'org/demo', candidates: [], bindingConflict: true }])
+    expect(await bridge.recoveries()).toMatchObject([{ path, repo: 'org/demo', candidates: [path], bindingConflict: true }])
     await expect(bridge.repair(path, moved)).rejects.toThrow('Rebind required')
     expect(db.getRepoLocalPath('org/demo')).toBe(path)
   })

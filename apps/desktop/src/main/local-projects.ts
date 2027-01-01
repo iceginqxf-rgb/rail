@@ -218,7 +218,7 @@ export function recoveryBindingMatches(directory: ProjectDirectory, saved?: Reco
 export async function* recoveryDirectories(
   known: string[], home = homedir(), missing?: Omit<PathRecovery, 'candidates'>
 ) {
-  const paths = new Set(known)
+  const paths = new Set(missing?.repo ? [missing.path, ...known] : known)
   const parents = new Set([...(missing ? [dirname(missing.path)] : []),
     ...['dev', 'Projects', 'workspace', 'code', 'github', 'Documents'].map(name => join(home, name))])
   for (const parent of parents) {
@@ -232,7 +232,7 @@ export async function* recoveryDirectories(
   const markers = !missing || missing.repo ? ['.git', DATA_DIR] : [DATA_DIR]
   for (const path of paths) {
     try {
-      if (path === missing?.path) continue
+      if (path === missing?.path && !missing.repo) continue
       if (!markers.some(marker => lstatSync(join(path, marker), { throwIfNoEntry: false })?.isDirectory())) continue
       yield await inspectDirectory(path)
     } catch { /* candidate vanished or is not a primary checkout */ }
@@ -247,6 +247,7 @@ export async function recoveryCandidates(
   for await (const directory of recoveryDirectories(known, home, missing)) {
     const root = directory.root
     if (missing.repo) {
+      if (root === missing.path && directory.initialized) continue
       if ((directory.binding?.repo.toLowerCase() ?? directory.repo) !== missing.repo.toLowerCase()) continue
     } else {
       const state = localState(root)

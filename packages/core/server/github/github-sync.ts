@@ -1454,7 +1454,7 @@ export class GitHubProjectSync {
   }
 
   /** Apply a completed board read without a second fetch or any outbound writes. */
-  applyRemoteItems(remoteItems: RemoteProjectItem[]) {
+  applyRemoteItems(remoteItems: RemoteProjectItem[], options?: { createOnly?: boolean }) {
     if (!this.isProjectSource() || !this.store.getState().githubProject.enabled) {
       throw new Error('Inactive GitHub Project binding');
     }
@@ -1464,7 +1464,8 @@ export class GitHubProjectSync {
     const { tasks } = this.store.listTasks();
     const { updates, creates } = reconcileRemoteProjectItems(tasks, remoteItems, this.store.getState().githubProject);
 
-    for (const u of updates) {
+    // A creation receipt can fill a missing task, but cannot supersede a host edit.
+    for (const u of options?.createOnly ? [] : updates) {
       try {
         const updated = this.store.updateTask(u.taskId, u.patch);
         pulledUpdated += 1;

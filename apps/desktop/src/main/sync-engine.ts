@@ -1,6 +1,6 @@
 import { WorkstreamStore } from '@rail/core/storage'
 import { projectAutoSync } from '@rail/core/github/github-sync'
-import { boardConfig, publishBoardTasks } from './workstream-board'
+import { boardConfig, publishBoardTasks, publishCreatedIssue } from './workstream-board'
 import { readWorkspaceState, hasLocalBinding, projectRoot } from './local-projects'
 import { extractAgentSessions, extractCommentAgentSessions } from '../shared/agent-sessions'
 import { isUncertainWriteError } from '../shared/error-messages'
@@ -2029,8 +2029,18 @@ export class RailSyncEngine {
           const sent = this.db.getOutboxRecord(op.id) ?? op
           this.db.completeWrite(sent)
           // The issue's activity now shows this edit, so opening it next reads it again.
-          const { issueId } = JSON.parse(sent.payloadJson) as { issueId?: string }
+          const { issueId, projectId, created } = JSON.parse(sent.payloadJson) as {
+            issueId?: string; projectId?: string; created?: { issueId: string }
+          }
           if (issueId) this.issueActivity.forget(issueId)
+          if (sent.opType === 'create_issue' && projectId && created?.issueId) {
+            // Local publication failure must never retry a confirmed GitHub creation.
+            try {
+              publishCreatedIssue(this.db, projectId, created.issueId)
+            } catch (err) {
+              this.recordSyncError(sent.accountLogin, err)
+            }
+          }
         }
         else this.db.setOutboxState(op.id, 'uncertain')
         // A new issue brings its first status and priority with it.

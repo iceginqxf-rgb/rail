@@ -173,9 +173,9 @@ function registerIpc(): void {
   ipcMain.handle('rail:workstream-list', () => workstream.listLocalProjects())
   ipcMain.handle('rail:workstream-add', (_e, root, name) => workstream.addLocalProject(root, name))
   ipcMain.handle('rail:workstream-remove', (_e, root) => workstream.removeLocalProject(root))
-  ipcMain.handle('rail:workstream-watch', (_e, root) => workstream.watchProject(root))
-  ipcMain.handle('rail:workstream-open', async (_e, root, file) => {
-    const path = workstream.resolveLocalPath(root, file)
+  ipcMain.handle('rail:workstream-watch', (_e, root, boardId) => workstream.watchProject(root, boardId))
+  ipcMain.handle('rail:workstream-open', async (_e, root, file, boardId) => {
+    const path = workstream.resolveLocalPath(root, file, boardId)
     return (await shell.openPath(path)) === ''
   })
 
@@ -268,16 +268,16 @@ function registerIpc(): void {
     await syncEngine.scanConfiguredAccounts()
     return syncEngine.getSnapshot()
   })
-  ipcMain.handle('rail:project-options', async (_e, login: string, path: string) => {
-    const { repo } = await inspectDirectory(path)
-    if (!repo) throw new Error('Missing GitHub origin')
+  ipcMain.handle('rail:project-repositories', (_e, login: string) => syncEngine.projectRepositories(login))
+  ipcMain.handle('rail:project-options', async (_e, login: string, path: string, repo: string) => {
+    await inspectDirectory(path)
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Invalid repository')
     return syncEngine.projectOptions(login, repo)
   })
   ipcMain.handle('rail:create-project', async (_e, input: CreateProjectInput) => {
-    const { root, repo } = await inspectDirectory(input.workspaceRoot)
-    if (!repo || repo !== input.repo) throw new Error('GitHub origin changed')
+    const { root } = await inspectDirectory(input.workspaceRoot)
     const result = await syncEngine.createProjectReverse({ ...input, workspaceRoot: root })
-    workstream.refreshProjects()
+    workstream.listLocalProjects()
     return { ...result, snapshot: syncEngine.getSnapshot() }
   })
 

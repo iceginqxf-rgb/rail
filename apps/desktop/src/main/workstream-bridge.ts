@@ -1,20 +1,43 @@
 import { lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, join, relative, resolve, sep } from 'node:path'
 import { createProjectTools } from '@rail/core/app-tools'
 import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
 import { DATA_DIR } from '@rail/core/data-dir'
-import { INBOX_FILES, readLocalBoardBinding, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
+import { inferRecordTaskSource, inferStateTaskSource, INBOX_FILES, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
 import type { UiToolResult } from '@rail/ui/bridge/types'
 import type { GlobalInbox, PathRecovery, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
 import { normalizeRepoKey } from '../shared/agent-dispatch'
-import { workspaceForBoard } from '../shared/project-navigation'
+import { hostEntry, workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
-import { inspectDirectory, knownRoots, localState, projectRoot, recoveryCandidates, registryDirs } from './local-projects'
+import { inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryCandidates, registryDirs } from './local-projects'
 
 function localFile(root: string, path: string): string {
   const file = realpathSync.native(resolve(root, path))
   if (!file.startsWith(root + sep) || !statSync(file).isFile()) throw new Error('Invalid project file')
+  return file
+}
+
+// Task plans, task-specific shared files and worker output follow the selected entry.
+// Project-wide documents and the two inbox queues are shared across entries.
+function visibleFile(root: string, file: string, boardId?: string): boolean {
+  const [folder, id] = file.replaceAll('\\', '/').split('/')
+  if (!id || !/^[\w.-]+$/.test(id) || id === '..' || id === '.') return true
+  let record
+  if (folder === 'tasks' || folder === 'shared') record = taskRecord(root, id)
+  else if (folder === 'runs' || folder === 'handoffs') {
+    try {
+      const meta = join(root, DATA_DIR, 'runs', id.replace(/\.json$/, ''), 'meta.json')
+      if (lstatSync(meta).isFile()) record = JSON.parse(readFileSync(meta, 'utf8'))
+    } catch { /* a run can be removed during notification */ }
+  }
+  if (!record) return true
+  const source = record.taskSource ?? inferRecordTaskSource(record, inferStateTaskSource(localState(root) ?? {}))
+  return source === (boardId ? 'github_project' : 'native')
+}
+
+function checkFile(root: string, file: string, boardId?: string): string {
+  if (!visibleFile(root, relative(join(root, DATA_DIR), file), boardId)) throw new Error('File belongs to another task source')
   return file
 }
 
@@ -29,7 +52,7 @@ export class WorkstreamWatcher {
 
   constructor(private readonly emit: (event: WorkstreamUpdate) => void, private readonly delay = 150) {}
 
-  private subscribe(workspaceRoot: string, scope: WorkstreamUpdate['scope']): Subscription | undefined {
+  private subscribe(workspaceRoot: string, scope: WorkstreamUpdate['scope'], boardId?: string): Subscription | undefined {
     let timer: ReturnType<typeof setTimeout> | undefined
     let watcher: FSWatcher | undefined
     const close = () => {
@@ -40,7 +63,7 @@ export class WorkstreamWatcher {
     const notify = () => {
       clearTimeout(timer)
       timer = setTimeout(() => {
-        this.emit({ workspaceRoot, scope, changedAt: new Date().toISOString() })
+        this.emit({ workspaceRoot, scope, ...(boardId && { boardId }), changedAt: new Date().toISOString() })
       }, this.delay)
     }
     const replace = (next: FSWatcher) => {
@@ -57,9 +80,12 @@ export class WorkstreamWatcher {
       const dir = join(root, DATA_DIR)
       const attach = () => {
         if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false
-        const data = watch(dir, { recursive: scope === 'project', persistent: false }, (_, file) => {
+        const data = watch(dir, { recursive: true, persistent: false }, (_, file) => {
           if (watcher !== data) return
-          if (file && scope === 'global_inbox' && file !== 'state.json' && !INBOX_FILES.includes(file)) return
+          file = file?.replaceAll('\\', '/') ?? null
+          const task = file?.match(/^tasks\/([^/]+)\/task\.json$/)
+          if (file && scope === 'global_inbox' && !task && file !== 'state.json' && !INBOX_FILES.includes(file)) return
+          if (scope === 'project' && file && !visibleFile(root, file, boardId)) return
           if (file && /^(worktrees|locks)(\/|$)/.test(file)) return
           notify()
         })
@@ -89,9 +115,9 @@ export class WorkstreamWatcher {
     }
   }
 
-  watchProject(root: string | null): void {
+  watchProject(root: string | null, boardId?: string): void {
     this.active?.close()
-    this.active = root ? this.subscribe(root, 'project') : undefined
+    this.active = root ? this.subscribe(root, 'project', boardId) : undefined
   }
 
   watchInbox(roots: string[]): void {
@@ -120,7 +146,7 @@ export class WorkstreamWatcher {
 }
 
 export class WorkstreamBridge {
-  private readonly tools = new Map<string, ReturnType<typeof createProjectTools>>()
+  private readonly tools = new Map<string, Map<string, ReturnType<typeof createProjectTools>>>()
   private readonly watcher: WorkstreamWatcher
   private active: string | null = null
 
@@ -142,18 +168,14 @@ export class WorkstreamBridge {
 
   private withBoard(project: WorkstreamProject, paths: Record<string, string>): WorkstreamProject {
     try {
-      const board = readLocalBoardBinding(project.workspaceRoot)
-      if (!board) {
-        const state = localState(project.workspaceRoot)
-        return state && !this.hidden(project.workspaceRoot)
-          ? { ...project, native: true, name: project.source === 'github' && typeof state.title === 'string'
-              ? state.title : project.name }
-          : project
-      }
-      project = { ...project, hostBoard: board }
-      // The registered path can be an alias of the canonical root (e.g. macOS temp directories).
-      const path = paths[normalizeRepoKey(board.repo)]
-      if (path && projectRoot(path) === project.workspaceRoot) return { ...project, board: { ...board, path } }
+      const fallback = Object.keys(paths).find(repo => paths[repo] === project.workspaceRoot)
+      const { state, native, hostBoard, active } = localSources(project.workspaceRoot, fallback)
+      const name = project.source === 'github' && typeof state?.title === 'string' ? state.title : project.name
+      project = { ...project, name, hostBoard,
+        native: !this.hidden(project.workspaceRoot) && (native || (project.source === 'local' && !project.known)) }
+      if (!active) return project
+      const path = paths[normalizeRepoKey(active.repo)]
+      if (path && projectRoot(path) === project.workspaceRoot) return { ...project, board: { ...active, path } }
     } catch {
       // An unreadable state file must never replace the remote board.
     }
@@ -177,9 +199,9 @@ export class WorkstreamBridge {
     for (const [path, name] of this.known) {
       try {
         const workspaceRoot = projectRoot(path)
-        if (projects.has(workspaceRoot) || this.hidden(workspaceRoot)) continue
+        if (projects.has(workspaceRoot)) continue
         const state = localState(workspaceRoot)
-        if (state) projects.set(workspaceRoot, {
+        if (state && (!this.hidden(workspaceRoot) || localSources(workspaceRoot).hostBoard)) projects.set(workspaceRoot, {
           workspaceRoot, source: 'local', known: true, addedAt: '', lastOpenedAt: '',
           name: typeof state.title === 'string' && state.title.trim() || name
         })
@@ -195,8 +217,10 @@ export class WorkstreamBridge {
     if (!project) throw new Error('Unregistered workspace')
     // Recheck on IPC as a checkout may have been rebound since the last renderer snapshot.
     if (boardId !== undefined) {
+      const scoped = this.withBoard(project, paths)
+      if (scoped.hostBoard && boardId === hostEntry(scoped.hostBoard)) return scoped
       const board = this.db.listProjects().find(p => p.id === boardId)
-      if (!board || !workspaceForBoard(board, paths, [this.withBoard(project, paths)])) {
+      if (!board || !workspaceForBoard(board, paths, [scoped])) {
         throw new Error('Workspace board changed')
       }
     }
@@ -228,7 +252,8 @@ export class WorkstreamBridge {
     for (const [repo, path] of Object.entries(this.db.listRepoLocalPaths())) {
       try {
         const root = projectRoot(path)
-        if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false })) throw new Error('Missing checkout')
+        if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }) &&
+            localSources(root).hostBoard?.repo.toLowerCase() !== repo) throw new Error('Missing checkout')
       } catch { missing.push({ path, name: repo, repo }) }
     }
     return missing
@@ -246,12 +271,19 @@ export class WorkstreamBridge {
   async repair(path: string, replacement: string, repo?: string): Promise<void> {
     const directory = await inspectDirectory(replacement)
     const old = this.missing().find(p => p.path === path && p.repo === repo)
-    if (!old || directory.root === path || (repo && directory.repo !== repo)) throw new Error('Stale or mismatched path')
+    if (!old || directory.root === path || (repo && (directory.binding?.repo.toLowerCase() ?? directory.repo) !== repo)) throw new Error('Stale or mismatched path')
+    const state = localState(directory.root)
+    if (!repo && !state) throw new Error('Missing Workstream state')
+    const boundRepo = directory.binding?.repo.toLowerCase()
     if (repo) this.db.setRepoLocalPath(repo, directory.root)
-    else {
-      if (!localState(directory.root)) throw new Error('Missing Workstream state')
-      this.addLocalProject(directory.root, old.name)
+    if (boundRepo && this.db.getRepoLocalPath(boundRepo) === path) this.db.setRepoLocalPath(boundRepo, directory.root)
+    if (state) {
+      // A moved checkout can be registered both as a private root and as the GitHub path.
+      this.openStore(directory.root).saveState({})
+      const local = this.db.listLocalWorkstreamProjects().find(p => p.workspaceRoot === path)
+      if (local || !boundRepo) this.addLocalProject(directory.root, local?.name ?? state.title ?? old.name)
       this.removeLocalProject(path)
+      this.known = knownRoots(this.registries())
     }
     this.refreshProjects()
   }
@@ -261,7 +293,10 @@ export class WorkstreamBridge {
     if (!title.trim()) throw new Error('Invalid name')
     const store = this.openStore(root)
     if (!store.isInitialized()) store.initializeProject(title.trim())
-    else if (store.getTaskSource() !== 'native') throw new Error('Active GitHub workspace')
+    else if (store.getTaskSource() !== 'native') {
+      const { githubProject } = store.getState()
+      store.saveState({ taskSource: 'native', githubProject: { ...githubProject, enabled: false } })
+    }
     return this.addLocalProject(root, title)
   }
 
@@ -284,8 +319,14 @@ export class WorkstreamBridge {
     for (const { workspaceRoot, name: projectName } of this.registeredProjects()) {
       try {
         const inbox = readLocalInbox(workspaceRoot)
-        for (const q of inbox.pendingQuestions) items.push({ ...q, workspaceRoot, projectName, kind: 'question' })
-        for (const a of inbox.attentionItems) items.push({ ...a, workspaceRoot, projectName, kind: 'attention' })
+        if (!inbox.pendingQuestions.length && !inbox.attentionItems.length) continue
+        const { hostBoard, current } = localSources(workspaceRoot)
+        const target = (id?: string | null) => {
+          const source = (id && taskRecord(workspaceRoot, id)?.taskSource) || current
+          return source === 'github_project' && hostBoard ? hostEntry(hostBoard) : undefined
+        }
+        for (const q of inbox.pendingQuestions) items.push({ ...q, boardId: target(q.taskId), workspaceRoot, projectName, kind: 'question' })
+        for (const a of inbox.attentionItems) items.push({ ...a, boardId: target(a.taskId), workspaceRoot, projectName, kind: 'attention' })
       } catch {
         // The directory may disappear between discovery and reading.
       }
@@ -294,8 +335,8 @@ export class WorkstreamBridge {
     return { totalPending: items.length, items }
   }
 
-  private openStore(workspaceRoot: string): WorkstreamStore {
-    return new WorkstreamStore({ workspaceRoot, createIfMissing: false, followProjectHost: true })
+  private openStore(workspaceRoot: string, sourceView?: 'native' | 'github_project'): WorkstreamStore {
+    return new WorkstreamStore({ workspaceRoot, sourceView, createIfMissing: false, followProjectHost: true })
   }
 
   getProjectBrief(path: string, boardId?: string): WorkstreamBrief {
@@ -305,12 +346,13 @@ export class WorkstreamBridge {
     } catch {
       return buildWorkstreamBrief(undefined, false, typeof path === 'string' ? path : '')
     }
-    const store = this.openStore(workspaceRoot)
-    return buildWorkstreamBrief(store, this.tools.get(workspaceRoot)?.isSyncing())
+    const store = this.openStore(workspaceRoot, boardId ? 'github_project' : 'native')
+    return buildWorkstreamBrief(store, this.tools.get(workspaceRoot)?.get(boardId ?? '')?.isSyncing())
   }
 
-  resolveLocalPath(path: string, file: string): string {
-    return localFile(this.registered(path).workspaceRoot, file)
+  resolveLocalPath(path: string, file: string, boardId?: string): string {
+    const root = this.registered(path, boardId).workspaceRoot
+    return checkFile(root, localFile(root, file), boardId)
   }
 
   async callTool(path: string, name: string, args: Record<string, unknown>, boardId?: string): Promise<UiToolResult> {
@@ -324,15 +366,18 @@ export class WorkstreamBridge {
         const input = args.path ?? args.relativePath
         if (typeof input !== 'string') throw new Error('Expected a shared file path')
         const shared = join(root, DATA_DIR, 'shared')
-        const file = localFile(shared, input)
+        const file = checkFile(root, localFile(shared, input), boardId)
         if (statSync(file).size > 1024 * 1024) throw new Error('Shared file exceeds 1 MiB')
         const content = readFileSync(file, 'utf8')
         return { text: content, structuredContent: { path: file, content } }
       }
-      let tools = this.tools.get(root)
+      const key = boardId ?? ''
+      const sources = this.tools.get(root) ?? new Map<string, ReturnType<typeof createProjectTools>>()
+      let tools = sources.get(key)
       if (!tools) {
-        tools = createProjectTools(this.openStore(root))
-        this.tools.set(root, tools)
+        tools = createProjectTools(this.openStore(root, boardId ? 'github_project' : 'native'))
+        sources.set(key, tools)
+        this.tools.set(root, sources)
       }
       const result = await tools.callTool(name, args)
       if (name === 'app_init_workstream' && !result.isError) this.watcher.projectInitialized(root)
@@ -342,11 +387,11 @@ export class WorkstreamBridge {
     }
   }
 
-  watchProject(path: string | null): void {
-    const project = path === null ? null : this.registered(path)
+  watchProject(path: string | null, boardId?: string): void {
+    const project = path === null ? null : this.registered(path, boardId)
     if (project?.source === 'local' && !project.known) this.db.upsertLocalWorkstreamProject(project.workspaceRoot, project.name)
     this.active = project?.workspaceRoot ?? null
-    this.watcher.watchProject(this.active)
+    this.watcher.watchProject(this.active, boardId)
   }
 
   dispose(): void {

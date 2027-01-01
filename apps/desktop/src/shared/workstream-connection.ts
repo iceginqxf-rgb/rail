@@ -43,7 +43,7 @@ export class WorkstreamConnection {
   constructor(
     protected readonly workspaceRoot: string,
     private readonly api: SnapshotApi,
-    private readonly boardId?: string
+    protected readonly boardId?: string
   ) {}
 
   onToolResult: UiHostBridge['onToolResult'] = (listener) => {
@@ -60,7 +60,7 @@ export class WorkstreamConnection {
     let starting = true
     let changed = false
     const unsubscribe = this.api.onUpdated(event => {
-      if (event.scope !== 'project' || event.workspaceRoot !== this.workspaceRoot) return
+      if (event.scope !== 'project' || event.workspaceRoot !== this.workspaceRoot || event.boardId !== this.boardId) return
       // A push during startup must not invalidate the snapshot that settles connect().
       if (starting) changed = true
       else void this.refresh().catch(error => console.error(error))
@@ -68,7 +68,8 @@ export class WorkstreamConnection {
     WorkstreamConnection.watching = this
     this.unsubscribe = unsubscribe
     const start = async () => {
-      await this.api.watchProject(this.workspaceRoot)
+      if (this.boardId) await this.api.watchProject(this.workspaceRoot, this.boardId)
+      else await this.api.watchProject(this.workspaceRoot)
       if (this.unsubscribe !== unsubscribe) return
       await this.refresh()
       starting = false

@@ -29,7 +29,7 @@ export function GlobalInboxView() {
     <div className="overflow-y-auto px-3 py-2">
       {inbox.items.map(item => (
         <button key={JSON.stringify([item.workspaceRoot, item.kind, item.id])}
-          onClick={() => selectLocal(item.workspaceRoot, 'inbox')}
+          onClick={() => selectLocal(item.workspaceRoot, 'inbox', item.boardId)}
           className="w-full text-left rounded-lg hover:bg-[var(--bg-hover)] flex items-center gap-3 p-3">
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 text-[length:var(--fs-sm)] text-[var(--text-muted)]">
@@ -102,10 +102,10 @@ function BriefView({ root, boardId, activity }: { root: string; boardId?: string
       }
     }
     const unsubscribe = api.onUpdated(event => {
-      if (event.scope === 'project' && event.workspaceRoot === root) void load()
+      if (event.scope === 'project' && event.workspaceRoot === root && event.boardId === boardId) void load()
     })
     let disposed = false
-    void api.watchProject(root).then(() => {
+    void api.watchProject(root, boardId).then(() => {
       if (!disposed) void load()
     }).catch(() => { if (!disposed) setFailed(true) })
     return () => {

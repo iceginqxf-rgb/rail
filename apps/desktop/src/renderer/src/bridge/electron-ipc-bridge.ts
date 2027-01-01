@@ -34,7 +34,7 @@ export class ElectronIpcBridge extends WorkstreamConnection implements UiHostBri
   }
 
   async openFile(path: string): Promise<void | 'copied' | 'manual'> {
-    if (await window.rail.workstream.openLocalPath(this.workspaceRoot, path).catch(() => false)) return
+    if (await window.rail.workstream.openLocalPath(this.workspaceRoot, path, this.boardId).catch(() => false)) return
     try {
       await this.copyText(path)
       return 'copied'

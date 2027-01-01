@@ -18,6 +18,9 @@ function ProjectForm(): React.ReactElement {
   const [directory, setDirectory] = useState<ProjectDirectory>()
   const [login, setLogin] = useState('')
   const [options, setOptions] = useState<RepositoryProjects>()
+  const [repos, setRepos] = useState<string[]>([])
+  const [repo, setRepo] = useState('')
+  const [newName, setNewName] = useState('')
   const [boardId, setBoardId] = useState('')
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -26,13 +29,16 @@ function ProjectForm(): React.ReactElement {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const accounts = snapshot?.accounts.filter(a => a.enabled) ?? []
-  const owner = directory?.repo?.split('/')[0]
+  const owner = directory?.binding?.owner?.toLowerCase() ?? directory?.repo?.split('/')[0]
   const account = accounts.find(a => a.login === login) ??
     accounts.find(a => a.login.toLowerCase() === owner) ?? accounts[0]
   const current = account?.login
+  const creatingRepo = repo === '+'
+  const choices = new Set([directory?.binding?.repo.toLowerCase(), directory?.repo, ...repos].filter((r): r is string => !!r))
   const selected = options?.boards.find(b => b.id === boardId)
-  const ready = directory && (!github || (directory.repo && current && options &&
-    options.repo.accountLogin === current && options.repo.nameWithOwner.toLowerCase() === directory.repo))
+  const ready = directory && (!github || (current && (creatingRepo
+    ? /^[\w.-]{1,100}$/.test(newName) && !/^\.{1,2}$/.test(newName)
+    : repo && options && options.repo.accountLogin === current && options.repo.nameWithOwner.toLowerCase() === repo)))
   const close = () => { if (!busy) setCreateProjectOpen(false) }
 
   useEffect(() => {
@@ -45,20 +51,33 @@ function ProjectForm(): React.ReactElement {
   }, [github, setSnapshot, t])
 
   useEffect(() => {
+    setRepos([])
+    if (!github || !current) return
+    let active = true
+    void window.rail.projectRepositories(current).then(list => {
+      if (active) setRepos(list.map(r => r.nameWithOwner.toLowerCase()))
+    }).catch(() => { if (active) setError(t('createProject.scanError')) })
+    return () => { active = false }
+  }, [github, current, t])
+
+  useEffect(() => {
     let active = true
     setOptions(undefined)
     setBoardId('')
     setTemplate(false)
-    if (github && directory?.repo && current) {
-      void window.rail.projectOptions(current, directory.root).then(data => {
+    setWorkflow(true)
+    if (github && directory && current && repo && !creatingRepo) {
+      void window.rail.projectOptions(current, directory.root, repo).then(data => {
         if (!active) return
         setOptions(data)
-        setBoardId(data.boards[0]?.id ?? '')
+        const known = directory.binding
+        const match = known && data.boards.find(b => known.id ? b.id === known.id : b.number === known.number)
+        setBoardId((match || data.boards[0])?.id ?? '')
         setWorkflow(data.boards.length === 0)
       }).catch(() => { if (active) setError(t('createProject.scanError')) })
     }
     return () => { active = false }
-  }, [github, directory, current, t])
+  }, [github, directory, current, repo, creatingRepo, t])
 
   async function pick(): Promise<void> {
     const { path } = await window.rail.pickLocalRepoDir()
@@ -69,6 +88,8 @@ function ProjectForm(): React.ReactElement {
       const dir = await window.rail.workstream.inspectDirectory(path)
       setDirectory(dir)
       setTitle(dir.name)
+      setRepo(dir.binding?.repo.toLowerCase() || dir.repo || '')
+      setNewName(dir.name.replace(/[^\w.-]+/g, '-'))
       setLogin('')
     } catch { setError(t('createProject.invalid')) }
   }
@@ -79,9 +100,11 @@ function ProjectForm(): React.ReactElement {
     setBusy(true)
     setError('')
     try {
-      if (github && current && directory.repo) {
+      if (github && current) {
         await createProject({
-          workspaceRoot: directory.root, repo: directory.repo, accountLogin: current,
+          workspaceRoot: directory.root, accountLogin: current,
+          repo: creatingRepo ? `${current}/${newName}` : repo,
+          newRepoName: creatingRepo ? newName : undefined,
           title: selected?.title || title.trim(), boardId: selected?.id,
           description: description.trim() || undefined, useTemplate: template, installSyncWorkflow: workflow
         })
@@ -126,24 +149,38 @@ function ProjectForm(): React.ReactElement {
             </div>
             {github && <>
               {current ? <label className="block">{t('createProject.account')}
-                <select className={control} value={current} onChange={e => { setLogin(e.target.value); setError('') }}>
+                <select className={control} value={current} onChange={e => {
+                  setLogin(e.target.value)
+                  setRepo(directory?.binding?.repo.toLowerCase() || directory?.repo || '')
+                  setError('')
+                }}>
                   {accounts.map(a => <option key={a.login}>{a.login}</option>)}
                 </select>
               </label> : <p>{t('sidebar.noEnabledAccountHint')}</p>}
-              {directory && <p className="break-all text-[var(--text-secondary)]">
-                {directory.repo || t('createProject.noOrigin')}
+              {directory && current && <label className="block">{t('createProject.repository')}
+                <select className={control} value={repo} onChange={e => { setRepo(e.target.value); setError('') }}>
+                  <option value="" disabled>{t('createProject.repoExisting')}</option>
+                  {[...choices].map(name => <option key={name} value={name}>{name}</option>)}
+                  <option value="+">{t('createProject.repoCreatePrivate')}</option>
+                </select>
+              </label>}
+              {creatingRepo && <label className="block">{t('createProject.newRepoName')}
+                <input required maxLength={100} className={control} value={newName} onChange={e => setNewName(e.target.value)} />
+              </label>}
+              {directory && repo && repo !== directory.repo && <p className="text-[var(--text-muted)]">
+                {t('createProject.keepRemote')}
               </p>}
               {options ? <label className="block">{t('createProject.board')}
                 <select className={control} value={boardId} onChange={e => { setBoardId(e.target.value); setWorkflow(!e.target.value) }}>
                   {options.boards.map(b => <option key={b.id} value={b.id}>{b.title} #{b.number}</option>)}
                   <option value="">{t('createProject.defaultBoard')}</option>
                 </select>
-              </label> : directory?.repo && current && !error && <p role="status">{t('createProject.scanning')}</p>}
+              </label> : directory && repo && !creatingRepo && current && !error && <p role="status">{t('createProject.scanning')}</p>}
             </>}
             {!selected && <label className="block">{t('createProject.name')}
               <input required className={control} value={title} onChange={e => setTitle(e.target.value)} />
             </label>}
-            {github && options && <>
+            {github && (options || creatingRepo) && <>
               {!selected && <label className="block">{t('createProject.shortDesc')}
                 <input className={control} value={description} onChange={e => setDescription(e.target.value)} />
               </label>}

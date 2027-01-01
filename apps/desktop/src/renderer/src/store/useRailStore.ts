@@ -254,13 +254,14 @@ interface IssueActivityState {
 interface RailState {
   snapshot: RailSnapshot | null
   activeNav: NavMode
+  localBoardId?: string
   localRoot: string | null
   recoveries: PathRecovery[]
   workspaces: WorkstreamProject[]
   globalInbox: GlobalInbox
   localRevision: number
   refreshLocal: () => Promise<void>
-  selectLocal: (root: string, tab?: ActiveTab) => void
+  selectLocal: (root: string, tab?: ActiveTab, boardId?: string) => void
   selectedProjectId: string | null
   selectedIssueItemId: string | null
   activeTab: ActiveTab
@@ -511,8 +512,8 @@ export const useRailStore = create<RailState>((set, get) => ({
       get().showToast(translate(resolveLanguage(get().language), 'workspace.error'), 'waiting')
     }
   },
-  selectLocal: (localRoot, activeTab = 'tasks') => {
-    set({ activeNav: 'local', localRoot, activeTab, selectedProjectId: null,
+  selectLocal: (localRoot, activeTab = 'tasks', localBoardId) => {
+    set({ activeNav: 'local', localRoot, localBoardId, activeTab, selectedProjectId: null,
       selectedIssueItemId: null, filters: [], filterMenuOpen: false })
     void window.rail.setActiveContext({ activeNav: 'local', projectId: null }, false)
   },
@@ -629,6 +630,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       filterMenuOpen: false,
       selectedProjectId: null,
       localRoot: null,
+      localBoardId: undefined,
       activeTab: 'tasks'
     })
     void window.rail.setActiveContext(
@@ -643,6 +645,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       selectedProjectId: projectId,
       activeTab: 'tasks',
       localRoot: null,
+      localBoardId: undefined,
       selectedIssueItemId: null,
       filters: [],
       filterMenuOpen: false

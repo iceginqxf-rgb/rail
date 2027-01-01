@@ -1,5 +1,5 @@
 import { normalizeRepoKey } from './agent-dispatch'
-import type { RailProject, WorkstreamProject } from './types'
+import type { LocalBoard, RailProject, WorkstreamProject } from './types'
 
 const views = ['overview', 'activity', 'tasks', 'agents', 'inbox', 'prs', 'files'] as const
 export type ProjectView = typeof views[number]
@@ -11,16 +11,31 @@ export function projectTabs(width: number): { visible: readonly ProjectView[]; o
     : { visible: views, overflow: [] }
 }
 
+type BoardRef = Pick<RailProject, 'id' | 'number' | 'defaultRepoNameWithOwner'> &
+  Partial<Pick<RailProject, 'accountLogin' | 'url'>>
+
+export function matchesBoard(project: BoardRef, board: LocalBoard): boolean {
+  const owner = project.url?.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//i)?.[1] ?? project.accountLogin
+  return !!project.defaultRepoNameWithOwner &&
+    normalizeRepoKey(project.defaultRepoNameWithOwner) === normalizeRepoKey(board.repo) &&
+    (board.number ? project.number === board.number : !!board.id) && (!board.id || board.id === project.id) &&
+    (!board.owner || (owner ? board.owner.toLowerCase() === owner.toLowerCase() : !!board.id))
+}
+
+export function hostEntry(board: LocalBoard): string {
+  return 'host:' + JSON.stringify([board.id, board.number, board.repo.toLowerCase(), board.owner?.toLowerCase()])
+}
+
 // Never guess a binding from the board title or an arbitrary issue in a multi-repo board.
 export function workspaceForBoard(
-  project: Pick<RailProject, 'id' | 'number' | 'defaultRepoNameWithOwner'>,
+  project: BoardRef,
   paths: Record<string, string>,
   workspaces: WorkstreamProject[]
 ): WorkstreamProject | undefined {
   if (!project.defaultRepoNameWithOwner) return
   const repo = normalizeRepoKey(project.defaultRepoNameWithOwner)
   return workspaces.find(w => w.board && w.board.path === paths[repo] &&
-    w.board.id === project.id && w.board.number === project.number && normalizeRepoKey(w.board.repo) === repo)
+    matchesBoard(project, w.board))
 }
 
 // Private tasks and a GitHub board can share one checkout. Keep both destinations,
@@ -29,19 +44,18 @@ export function sidebarProjects(
   workspaces: WorkstreamProject[], projects: RailProject[], paths: Record<string, string>, logins: string[]
 ) {
   const boards = projects.filter(p => !p.closed && logins.includes(p.accountLogin) &&
-    p.defaultRepoNameWithOwner && paths[normalizeRepoKey(p.defaultRepoNameWithOwner)])
+    workspaceForBoard(p, paths, workspaces))
   const local: WorkstreamProject[] = []
   const hosts = new Map<string, WorkstreamProject[]>()
   for (const w of workspaces) {
+    if (w.native || (w.source === 'local' && !w.hostBoard)) local.push(w)
     if (boards.some(p => workspaceForBoard(p, paths, [w]))) continue
-    const owner = w.hostBoard?.repo.split('/')[0].toLowerCase()
+    const owner = w.hostBoard?.owner?.toLowerCase() ?? w.hostBoard?.repo.split('/')[0].toLowerCase()
     const login = logins.find(l => l.toLowerCase() === owner) ?? owner
     if (login) {
       const group = hosts.get(login) ?? []
       group.push(w)
       hosts.set(login, group)
-    } else if (w.source === 'local' || w.native || w.hostBoard) {
-      local.push(w)
     }
   }
   return { local, hosts, boards }

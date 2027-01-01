@@ -286,6 +286,10 @@ export interface ThreadPost {
 export type GitHubErrorCode = 'network' | 'auth' | 'not_found' | 'unknown';
 
 export interface GitHubProjectConfig {
+  /** Project owner may differ from the repository owner. */
+  projectOwner?: string;
+  /** Preserve the checkout identity when unbinding without enabling remote sync. */
+  previousRepo?: string;
   enabled: boolean;
   owner?: string;
   repo?: string;
@@ -307,6 +311,8 @@ export interface GitHubProjectConfig {
 }
 
 export interface WorkstreamState {
+  /** Preserve an initialized private workspace even when it has no tasks at binding time. */
+  hasNativeSource?: boolean;
   active: boolean;
   title: string;
   workspaceRoot: string;

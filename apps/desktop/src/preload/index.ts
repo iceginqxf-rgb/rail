@@ -7,6 +7,7 @@ import type {
   CreateProjectInput,
   ProjectResult,
   RepositoryProjects,
+  RepoSummary,
   DispatchEnvironment,
   DispatchIssueInput,
   DispatchIssueResult,
@@ -50,7 +51,8 @@ import type { IssueReadTrigger } from '../shared/sync-policy'
 export interface RailApi {
   platform: string
   projectAccounts(): Promise<RailSnapshot>
-  projectOptions(login: string, root: string): Promise<RepositoryProjects>
+  projectRepositories(login: string): Promise<RepoSummary[]>
+  projectOptions(login: string, root: string, repo: string): Promise<RepositoryProjects>
   hostPlugins: HostPluginsApi
   workerClis: WorkerClisApi
   workstream: WorkstreamApi
@@ -164,7 +166,8 @@ export interface RailApi {
 const api: RailApi = {
   platform: process.platform,
   projectAccounts: () => ipcRenderer.invoke('rail:project-accounts'),
-  projectOptions: (login, root) => ipcRenderer.invoke('rail:project-options', login, root),
+  projectRepositories: login => ipcRenderer.invoke('rail:project-repositories', login),
+  projectOptions: (login, root, repo) => ipcRenderer.invoke('rail:project-options', login, root, repo),
   ...settingsApi((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   workstream: {
     inspectDirectory: path => ipcRenderer.invoke('rail:inspect-directory', path),
@@ -177,8 +180,8 @@ const api: RailApi = {
     listLocalProjects: () => ipcRenderer.invoke('rail:workstream-list'),
     addLocalProject: (root, name) => ipcRenderer.invoke('rail:workstream-add', root, name),
     removeLocalProject: (root) => ipcRenderer.invoke('rail:workstream-remove', root),
-    watchProject: (root) => ipcRenderer.invoke('rail:workstream-watch', root),
-    openLocalPath: (root, file) => ipcRenderer.invoke('rail:workstream-open', root, file),
+    watchProject: (root, boardId) => ipcRenderer.invoke('rail:workstream-watch', root, boardId),
+    openLocalPath: (root, file, boardId) => ipcRenderer.invoke('rail:workstream-open', root, file, boardId),
     onUpdated: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, update: WorkstreamUpdate) => callback(update)
       ipcRenderer.on('rail:workstream-updated', listener)

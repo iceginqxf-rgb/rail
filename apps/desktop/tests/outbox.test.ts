@@ -6,7 +6,7 @@ import { RailDatabase } from '../src/main/db'
 import { CONFIRM_AFTER_MS, MAX_WRITE_ATTEMPTS } from '../src/main/outbox'
 import { RailSyncEngine } from '../src/main/sync-engine'
 import { FOCUS_SYNC_COOLDOWN_MS } from '../src/shared/sync-policy'
-import { FakeGitHub } from './fixtures/fake-github'
+import { bindDemoCheckout, FakeGitHub } from './fixtures/fake-github'
 
 describe('saving edits to GitHub', () => {
   let dir: string
@@ -33,6 +33,8 @@ describe('saving edits to GitHub', () => {
         ]
       }
     ])
+    db.setProjectDefaultRepo('PVT_1', 'R_1', 'acme/demo')
+    bindDemoCheckout(db, dir)
     engine = new RailSyncEngine(db)
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_1' }, { triggerImmediateSync: false })
     github.add()

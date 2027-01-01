@@ -473,12 +473,12 @@ export const MESSAGES = {
     en: 'One-line project goal...'
   },
   'createProject.cloneTemplate': {
-    zh: '从 6 列模板克隆',
-    en: 'Clone 6-column template (copyProjectV2)'
+    zh: '从账号模板克隆',
+    en: 'Clone account template'
   },
   'createProject.cloneTemplateYes': {
-    zh: '将完整继承模板的 Backlog / Todo / In Progress / In Review / Done / Canceled 状态列与字段。',
-    en: 'Inherits Backlog / Todo / In Progress / In Review / Done / Canceled columns and fields.'
+    zh: '将完整继承模板的 Backlog / Todo / In Progress / In Review / Staging / Done / Canceled 状态列与字段。',
+    en: 'Inherits Backlog / Todo / In Progress / In Review / Staging / Done / Canceled columns and fields.'
   },
   'createProject.cloneTemplateNo': {
     zh: '当前账号尚未在设置中指定模板项目，将先使用标准模式创建。',
@@ -488,6 +488,9 @@ export const MESSAGES = {
     zh: '默认承载任务的仓库（GitHub 任务需归属到仓库下）',
     en: 'Default repository for issues (GitHub issues belong to a repo)'
   },
+  'createProject.repository': { zh: 'GitHub 仓库', en: 'GitHub repository' },
+  'createProject.newRepoName': { zh: '新私有仓库名称', en: 'New private repository name' },
+  'createProject.keepRemote': { zh: '仅绑定任务仓库，不更改本地 Git 远程地址或推送代码。', en: 'Links the issue repository without changing Git remotes or pushing code.' },
   'createProject.repoExisting': { zh: '绑定已有仓库', en: 'Existing repo' },
   'createProject.repoCreatePrivate': { zh: '自动建私有库', en: 'Create private repo' },
   'createProject.repoNone': { zh: '暂不绑定', en: 'None for now' },

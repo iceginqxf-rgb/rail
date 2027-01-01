@@ -1,3 +1,5 @@
+import { WorkstreamStore, defaultGitHubProjectConfig } from '@rail/core/storage'
+import { hasLocalBinding, projectRoot } from './local-projects'
 import { extractAgentSessions, extractCommentAgentSessions } from '../shared/agent-sessions'
 import { isUncertainWriteError } from '../shared/error-messages'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
@@ -50,6 +52,7 @@ import type {
   RailSnapshot,
   RailTimelineEvent,
   ProjectResult,
+  RepoSummary,
   RepositoryProjects,
   SetupWorkflowSyncInput,
   SyncRefreshResult,
@@ -78,6 +81,7 @@ import {
 import { discoverGhAccounts, getGhTokenForUser } from './gh-auth'
 import {
   configureNewProject,
+  createPrivateRepository,
   copyProjectFromTemplate,
   fetchRepositoryProjects,
   linkRepository,
@@ -150,6 +154,8 @@ export class RailSyncEngine {
   private boardReads = new Map<string, Promise<SyncRefreshResult>>()
   private accountProbes = new Map<string, Promise<boolean>>()
   /** Each account's list of boards. */
+  private repositoryLists = new ReadGate<RepoSummary[]>()
+  private bindingReads = new ReadGate<SyncedProjectData[]>()
   private repositoryProjects = new ReadGate<RepositoryProjects>()
   private catalogs = new ReadGate<SyncedProjectData[]>()
   private syncingAccounts = new Set<string>()
@@ -647,7 +653,9 @@ export class RailSyncEngine {
 
   // A foreground refresh may update metadata for this account's local bindings only.
   private async refreshBoundMetadata(trigger: RefreshTrigger, projectId: string): Promise<void> {
-    const login = this.db.listProjects().find(p => p.id === projectId)?.accountLogin
+    const project = this.db.listProjects().find(p => p.id === projectId)
+    if (!project || !hasLocalBinding(project, this.db.listRepoLocalPaths())) return
+    const login = project.accountLogin
     if (!login || this.isAccountBackedOff(login) || !this.db.listAccounts().some(a => a.enabled && a.login === login)) return
     const minAgeMs = refreshCooldownMs(trigger, 'catalog', this.tierOf(login))
     if (minAgeMs === null || this.catalogs.isFresh(login, minAgeMs) ||
@@ -669,7 +677,7 @@ export class RailSyncEngine {
       async () => {
         const paths = this.db.listRepoLocalPaths()
         const ids = this.db.listProjects().filter(p => p.accountLogin === login &&
-          p.defaultRepoNameWithOwner && paths[p.defaultRepoNameWithOwner.toLowerCase()]).map(p => p.id)
+          hasLocalBinding(p, paths)).map(p => p.id)
         const boards: SyncedProjectData[] = []
         for (let i = 0; i < ids.length; i += 50) {
           this.assertNotPaused(login)
@@ -692,6 +700,7 @@ export class RailSyncEngine {
   /** Its data is gone from this Mac, so adding the account again has to read everything. */
   forgetAccount(login: string): void {
     this.catalogs.forget(login)
+    this.repositoryLists.forget(login)
     for (const key of this.repositoryProjects.keysRead()) {
       if (key.startsWith(login + ':')) this.repositoryProjects.forget(key)
     }
@@ -818,7 +827,8 @@ export class RailSyncEngine {
       if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) return
       const target = this.db.listProjects().find(p => p.id === this.activeContext.projectId)
       const account = this.db.listAccounts().find(a => a.enabled && a.login === target?.accountLogin)
-      if (account && !target?.syncedAt) await this.probeAccountMetadata(account.login, account.nodeId)
+      if (!target || !hasLocalBinding(target, this.db.listRepoLocalPaths())) return
+      if (account && !target.syncedAt) await this.probeAccountMetadata(account.login, account.nodeId)
 
       const targetId = this.activeContext.projectId
       if (
@@ -1100,7 +1110,7 @@ export class RailSyncEngine {
     opts?: { skipFlush?: boolean; forcePrs?: boolean }
   ): Promise<SyncRefreshResult> {
     const project = this.db.listProjects().find((p) => p.id === projectId)
-    if (!project) return { status: 'refreshed' }
+    if (!project || !hasLocalBinding(project, this.db.listRepoLocalPaths())) return { status: 'refreshed' }
 
     const account = this.db.listAccounts().find((a) => a.login === project.accountLogin)
     if (account && !account.enabled) return { status: 'refreshed' }
@@ -1811,6 +1821,34 @@ export class RailSyncEngine {
     return comment
   }
 
+  async projectRepositories(login: string): Promise<RepoSummary[]> {
+    if (!this.db.listAccounts().some(a => a.login === login && a.enabled)) throw new Error('Account unavailable')
+    this.assertNotPaused(login)
+    const known = this.repositoryLists.last(login)
+    if (known && this.repositoryLists.isFresh(login, MANUAL_REFRESH_COOLDOWN_MS)) return known
+    return this.repositoryLists.read(login, () => withApiUsage({ source: 'account' }, () =>
+      this.withToken(login, token => fetchViewerRepos(token, login))
+    )).catch(error => {
+      this.noteRateLimit(login, error)
+      throw error
+    })
+  }
+
+  private async newRepository(login: string, name: string, description?: string): Promise<RepositoryProjects> {
+    if (!/^[\w.-]{1,100}$/.test(name) || /^\.{1,2}$/.test(name)) throw new Error('Invalid repository name')
+    const account = this.db.listAccounts().find(a => a.login === login && a.enabled)
+    if (!account) throw new Error('Account unavailable')
+    const viewer = await this.withToken(login, token => fetchViewer(token))
+    if (viewer.login.toLowerCase() !== login.toLowerCase()) throw new Error('Account mismatch')
+    this.db.upsertAccount({ login, source: account.source, avatarUrl: viewer.avatarUrl, nodeId: viewer.id })
+    this.assertNotPaused(login)
+    const repo = await this.once(`repo:${login}:${name}`, () => withApiUsage({ source: 'write' }, () =>
+      this.withToken(login, token => createPrivateRepository(token, login, name, description))
+    ))
+    this.repositoryLists.forget(login)
+    return { repo, boards: [] }
+  }
+
   async projectOptions(login: string, repo: string): Promise<RepositoryProjects> {
     const key = `${login}:${repo.toLowerCase()}`
     const account = this.db.listAccounts().find(a => a.login === login && a.enabled)
@@ -1837,7 +1875,16 @@ export class RailSyncEngine {
     const { accountLogin: login, repo, workspaceRoot, boardId } = input
     this.assertNotPaused(login)
     return this.once(`create:${login}:${repo}:${workspaceRoot}:${boardId || input.title}`, async () => {
-      const options = await this.projectOptions(login, repo)
+      const root = projectRoot(workspaceRoot)
+      const store = new WorkstreamStore({ workspaceRoot: root, followProjectHost: true, createIfMissing: false })
+      if (!input.title.trim() || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Invalid project')
+      if (input.newRepoName && (boardId || repo.toLowerCase() !== `${login}/${input.newRepoName}`.toLowerCase())) {
+        throw new Error('Invalid repository')
+      }
+      if (store.isInitialized()) store.assertTaskSourceSwitchable()
+      const options = input.newRepoName
+        ? await this.newRepository(login, input.newRepoName, input.description)
+        : await this.projectOptions(login, repo)
       const account = this.db.listAccounts().find(a => a.enabled && a.login === login)
       const selected = options.boards.find(b => b.id === boardId)
       const cached = selected && this.db.listProjects().find(p => p.id === selected.id)
@@ -1871,18 +1918,31 @@ export class RailSyncEngine {
           }
         }
       }
-      // Persist a usable local binding even if the post-create metadata request fails.
-      if (!cached) {
-        this.db.replaceAccountProjects(login, [{
-          ...board, shortDescription: input.description ?? '', closed: false, updatedAt: '',
-          statusFieldId: null, priorityFieldId: null, fields: []
-        }], 'upsert')
-      }
+      // Read precisely the selected board before publishing it to either store.
+      this.assertNotPaused(login)
+      const [metadata] = await this.bindingReads.read(`${login}:${board.id}`, () =>
+        withApiUsage({ source: 'write' }, () =>
+          this.withToken(login, token => fetchBoundProjects(token, [board.id]))), { fresh: true })
+      if (!metadata || metadata.closed || metadata.number !== board.number) throw new Error('Board unavailable')
+      const status = metadata.fields.find(f => f.id === metadata.statusFieldId)
+      if (!status) throw new Error('Missing GitHub Status field')
+      const priority = metadata.fields.find(f => f.id === metadata.priorityFieldId)
+      const [owner, name] = options.repo.nameWithOwner.split('/')
+      const projectOwner = metadata.url.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//i)?.[1] ?? login
+      store.bindGitHubProject({
+        ...defaultGitHubProjectConfig(), enabled: true, owner, repo: name, projectOwner,
+        previousRepo: undefined, projectNumber: metadata.number, projectId: metadata.id,
+        projectTitle: metadata.title, statusFieldId: status.id,
+        statusColumns: status.options.map(({ id, name }) => ({ id, name })),
+        statusOptions: Object.fromEntries(status.options.map(o => [o.name, o.id])),
+        priorityFieldId: priority?.id, priorityOptions: Object.fromEntries((priority?.options ?? []).map(o =>
+          [({ P0: 'Urgent', P1: 'High', P2: 'Medium', P3: 'Low' } as Record<string, string>)[o.name] ?? o.name, o.id]))
+      }, title)
+      this.db.replaceAccountProjects(login, [metadata], 'upsert')
       this.db.upsertRepo(options.repo)
       this.db.setProjectDefaultRepo(board.id, options.repo.id, options.repo.nameWithOwner)
-      this.db.setRepoLocalPath(repo, workspaceRoot)
-      await withApiUsage({ source: 'write' }, () => this.readCatalog(login, { fresh: true }))
-        .catch(error => this.noteRateLimit(login, error))
+      this.db.setRepoLocalPath(repo, root)
+      this.catalogs.forget(login)
       if (input.installSyncWorkflow) {
         try {
           this.assertNotPaused(login)

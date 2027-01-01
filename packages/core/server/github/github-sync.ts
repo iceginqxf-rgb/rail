@@ -917,7 +917,7 @@ export class GitHubProjectSync {
     let cursor: string | undefined;
     const seen = new Set<string>();
     do {
-      const { project: page } = await this.fetchProject(owner, gh.projectNumber, buildPullProjectItemsQuery, { cursor });
+      const { project: page } = await this.fetchProject(gh.projectOwner ?? owner, gh.projectNumber, buildPullProjectItemsQuery, { cursor });
       const next = readCatalog(page);
       const items = page.items;
       if (page.id !== gh.projectId || !Array.isArray(items?.nodes) ||
@@ -1061,6 +1061,8 @@ export class GitHubProjectSync {
       enabled: true,
       owner,
       repo,
+      projectOwner: owner,
+      previousRepo: undefined,
       projectNumber: input.projectNumber,
       projectId: project.id,
       projectTitle: project.title,
@@ -1075,23 +1077,10 @@ export class GitHubProjectSync {
     };
 
     return this.enqueue(async () => {
-      this.store.assertTaskSourceSwitchable();
-      const previousProjectId = this.store.getState().githubProject.projectId;
-      this.store.saveState({ taskSource: 'github_project', githubProject: ghConfig });
-      if (previousProjectId && previousProjectId !== ghConfig.projectId) this.forgetProjectItems();
+      this.store.bindGitHubProject(ghConfig);
       this.invalidatePrCache();
       return ghConfig;
     });
-  }
-
-  /** Item IDs belong to one board. Dropping them makes the next push add each issue to the new one. */
-  private forgetProjectItems(): void {
-    for (const task of this.store.listTasks().tasks) {
-      const githubIssue = task.githubIssue ? {
-        ...task.githubIssue, projectItemId: undefined, lastSyncedAt: undefined,
-      } : null;
-      this.store.updateTask(task.id, { githubIssue, githubStatusPending: false, preserveUpdatedAt: true });
-    }
   }
 
   /**
@@ -1102,11 +1091,13 @@ export class GitHubProjectSync {
     this.store.assertTaskSourceSwitchable();
     return this.enqueue(async () => {
       this.store.assertTaskSourceSwitchable();
+      const { owner, repo, previousRepo } = this.store.getState().githubProject;
       const next = this.store.saveState({
         taskSource: 'native',
         githubProject: {
           ...this.store.getState().githubProject,
           enabled: false,
+          previousRepo: owner && repo ? `${owner}/${repo}` : previousRepo,
           owner: undefined,
           repo: undefined,
           lastError: null,
@@ -1164,7 +1155,7 @@ export class GitHubProjectSync {
     const stillPending = (current: TaskRecord) => current.githubIssue?.projectItemId === itemId &&
       current.githubAutoDone === task.githubAutoDone && current.githubStatusPending;
     return this.withGhRetries(async () => {
-      const { project, item } = await this.projectMetadata(owner, projectNumber, itemId);
+      const { project, item } = await this.projectMetadata(gh.projectOwner ?? owner, projectNumber, itemId);
       this.assertBinding(gh);
       const catalog = readCatalog(project);
       if (!item || project.id !== gh.projectId || catalog.statusFieldId !== gh.statusFieldId) {
@@ -1254,7 +1245,7 @@ export class GitHubProjectSync {
       const expected = task.githubStatusOptionId ?? statuses.byKey.get(task.status)?.optionId;
       let remoteStatus: TaskStatus | undefined;
       if (!afterPull) {
-        const metadata = await this.projectMetadata(gh.owner, gh.projectNumber, ref?.projectItemId).catch(error => {
+        const metadata = await this.projectMetadata(gh.projectOwner ?? gh.owner, gh.projectNumber, ref?.projectItemId).catch(error => {
           if (error instanceof MissingProjectItem) return null;
           throw error;
         });
@@ -1332,7 +1323,7 @@ export class GitHubProjectSync {
         const current = this.store.requireActiveTask(task.id);
         if (superseded(current)) return current;
         const itemJson = await this.runGh(
-          ['project', 'item-add', String(gh.projectNumber), '--owner', gh.owner, '--url', ref.url, '--format', 'json'],
+          ['project', 'item-add', String(gh.projectNumber), '--owner', gh.projectOwner ?? gh.owner, '--url', ref.url, '--format', 'json'],
           gh.owner
         );
         ref.projectItemId = (JSON.parse(itemJson) as { id?: string }).id;
@@ -1358,7 +1349,7 @@ export class GitHubProjectSync {
           // Retry the read/check/write as a unit. A lost response can mean
           // either our write or another board user's selection already won.
           restoredStatus = await this.withGhRetries(async () => {
-            const { project, item } = await this.projectMetadata(owner, projectNumber, itemId);
+            const { project, item } = await this.projectMetadata(gh.projectOwner ?? owner, projectNumber, itemId);
             this.assertBinding(gh);
             const catalog = readCatalog(project);
             if (!item || project.id !== gh.projectId || catalog.statusFieldId !== gh.statusFieldId) {

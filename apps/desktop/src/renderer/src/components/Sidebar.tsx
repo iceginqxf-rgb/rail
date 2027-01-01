@@ -16,7 +16,7 @@ import {
   Star
 } from 'lucide-react'
 import type { PathRecovery, WorkstreamProject } from '../../../shared/types'
-import { sidebarProjects } from '../../../shared/project-navigation'
+import { hostEntry, sidebarProjects } from '../../../shared/project-navigation'
 import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { AccountAvatar, PlatformIcon } from './AccountAvatar'
@@ -52,6 +52,7 @@ export function Sidebar({
     workspaces,
     globalInbox,
     localRoot,
+    localBoardId,
     selectLocal,
     refreshLocal,
     recoveries,
@@ -89,20 +90,20 @@ export function Sidebar({
       await refreshLocal()
     } catch { showToast(t('workspace.repairError'), 'waiting') }
   }
-  const workspaceRow = (w: WorkstreamProject) => {
-    const active = activeNav === 'local' && localRoot === w.workspaceRoot
+  const workspaceRow = (w: WorkstreamProject, boardId?: string) => {
+    const active = activeNav === 'local' && localRoot === w.workspaceRoot && boardId === localBoardId
     return (
       <div key={w.workspaceRoot} className={`group flex items-center rounded-[6px] ${active
         ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'}`}>
         <button className="flex items-center gap-2 min-w-0 flex-1 px-2 h-8 text-[length:var(--fs-base)] font-medium"
-          title={w.workspaceRoot} onClick={() => { selectLocal(w.workspaceRoot); closeIfOverlay() }}>
+          title={w.workspaceRoot} onClick={() => { selectLocal(w.workspaceRoot, 'tasks', boardId); closeIfOverlay() }}>
           <Box className="w-3.5 h-3.5 shrink-0" style={{ color: projectBadgeColor(w.workspaceRoot) }} />
           <span className={active
             ? 'truncate px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)]'
             : 'truncate'}>{w.name}</span>
         </button>
-        {w.source === 'local' && <button title={t('workspace.remove')}
+        {!boardId && w.source === 'local' && <button title={t('workspace.remove')}
           className="p-1 opacity-0 group-hover:opacity-100 focus:opacity-100"
           onClick={() => void window.rail.workstream.removeLocalProject(w.workspaceRoot)
             .then(refreshLocal).catch(() => showToast(t('workspace.error'), 'waiting'))}>
@@ -264,7 +265,7 @@ export function Sidebar({
               <span className="text-[calc(var(--fs-base)+1px)] font-semibold">{t('workspace.local')}</span>
             </button>
             {!collapsedAccounts[':local'] && <div className="mt-1.5 space-y-1 pl-4">
-              {local.map(workspaceRow)}
+              {local.map(w => workspaceRow(w))}
               {!local.length && <div className="px-2 py-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
                 {t('workspace.noPrivate')}
               </div>}
@@ -317,7 +318,7 @@ export function Sidebar({
 
                   {!isCollapsed && (
                     <div className="mt-1.5 space-y-1 pl-4">
-                      {hosted.map(workspaceRow)}
+                      {hosted.map(w => workspaceRow(w, hostEntry(w.hostBoard!)))}
                       {!hosted.length && accProjects.length === 0 ? (
                         <div className="px-2 py-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
                           {t('sidebar.noActiveProjects')}

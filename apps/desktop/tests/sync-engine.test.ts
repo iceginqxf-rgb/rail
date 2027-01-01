@@ -1,4 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { listKnownProjects, WorkstreamStore } from '@rail/core/storage'
+import { STANDARD_STATUSES, STATUS_TO_GITHUB } from '@rail/core/task-status'
+import { WorkstreamBridge } from '../src/main/workstream-bridge'
+import { workspaceForBoard } from '../src/shared/project-navigation'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -134,7 +138,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
   let nextItemsErrorByProject: Record<string, { status: number; body: string; headers?: Record<string, string> } | null>
 
   beforeEach(async () => {
-    tmpDir = mkdtempSync(join(tmpdir(), 'rail-sync-engine-'))
+    tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'rail-sync-engine-')))
+    vi.stubEnv('WORKSTREAM_DATA_DIR', join(tmpDir, 'registry'))
     db = new RailDatabase(join(tmpDir, 'rail.db'))
     await db.init()
 
@@ -262,10 +267,17 @@ describe('RailSyncEngine unified on-demand sync', () => {
   })
 
   function bindLocal(p: ReturnType<typeof makeRemoteProject>, login = 'alice') {
-    const repo = login + '/demo'
-    db.replaceAccountProjects(login, [{ ...p, fields: [], statusFieldId: null, priorityFieldId: null }], 'upsert')
+    const repo = login + '/' + (p.id === 'PVT_A' ? 'demo' : p.id.toLowerCase())
+    const root = join(tmpDir, p.id)
+    mkdirSync(join(root, '.workstream'), { recursive: true })
+    writeFileSync(join(root, '.workstream', 'state.json'), JSON.stringify({
+      taskSource: 'github_project', githubProject: {
+        enabled: true, owner: login, repo: repo.split('/')[1], projectNumber: p.number, projectId: p.id
+      }
+    }))
+    db.replaceAccountProjects(login, [{ ...p, url: p.url.replace('/alice/', '/' + login + '/'), fields: [], statusFieldId: null, priorityFieldId: null }], 'upsert')
     db.setProjectDefaultRepo(p.id, 'R_1', repo)
-    db.setRepoLocalPath(repo, tmpDir)
+    db.setRepoLocalPath(repo, root)
   }
 
   afterEach(() => {
@@ -273,11 +285,12 @@ describe('RailSyncEngine unified on-demand sync', () => {
     db.close()
     rmSync(tmpDir, { recursive: true, force: true })
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
   })
 
   it('limits startup, poll, focus and explicit refresh to locally bound IDs', async () => {
-    db.setProjectDefaultRepo('PVT_C', null, null)
+    db.setProjectDefaultRepo('PVT_C', 'R_1', 'alice/demo')
     remoteProjects.push(makeRemoteProject('REMOTE_ONLY', 10, '2026-12-09T00:00:00Z'))
     db.upsertAccount({ login: 'other', source: 'pat', patToken: 'other' })
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' })
@@ -287,6 +300,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
       await engine.refreshCurrentView(trigger)
     }
     await engine.syncAccount('alice')
+    await engine.syncProject('PVT_C')
+    expect(calls.some(c => c.projectId === 'PVT_C')).toBe(false)
     const requests = vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
     expect(requests.every(r => !r.query.includes('projectsV2('))).toBe(true)
     const reads = requests.filter(r => r.query.includes('query RailProjects('))
@@ -334,12 +349,66 @@ describe('RailSyncEngine unified on-demand sync', () => {
     expect(queries.filter(q => q.includes('mutation RailLinkRepository'))).toHaveLength(existing ? 0 : 1)
     const setup = queries.filter(q => q.includes('mutation RailConfigureBoard'))
     expect(setup).toHaveLength(existing ? 0 : 1)
-    if (!existing) expect(setup[0]).toContain('In Review')
+    if (!existing) {
+      const names = [...setup[0].split('createProjectV2Field')[0].matchAll(/name: "([^"]+)"/g)].map(m => m[1])
+      expect(names).toEqual(STANDARD_STATUSES.map(key => STATUS_TO_GITHUB[key]))
+    }
+    const state = new WorkstreamStore({ workspaceRoot: tmpDir, createIfMissing: false }).getState()
+    expect(state).toMatchObject({ initialized: true, taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'alice', repo: 'new', projectNumber: 4, projectId: board.id, projectTitle: board.title,
+      statusFieldId: 'FLD_STATUS_PVT_NEW', statusOptions: { Todo: 'OPT_TODO_PVT_NEW' }
+    } })
+    expect(listKnownProjects(join(tmpDir, 'registry')).map(p => p.workspaceRoot)).toContain(tmpDir)
+    const bridge = new WorkstreamBridge(db, () => {}, () => [join(tmpDir, 'registry')])
+    try {
+      const cached = db.listProjects().find(p => p.id === board.id)!
+      expect(workspaceForBoard(cached, db.listRepoLocalPaths(), bridge.listLocalProjects())?.workspaceRoot).toBe(tmpDir)
+      expect(bridge.getProjectBrief(tmpDir, board.id).state.taskSource).toBe('github_project')
+      expect((await bridge.callTool(tmpDir, 'app_get_snapshot', {}, board.id)).isError).toBeFalsy()
+    } finally { bridge.dispose() }
     expect(db.getRepoLocalPath('alice/new')).toBe(tmpDir)
     expect(db.listProjects().find(p => p.id === board.id)).toMatchObject({
       defaultRepoNameWithOwner: 'alice/new', statusFieldId: 'FLD_STATUS_PVT_NEW'
     })
     expect(db.listProjects()).toHaveLength(4)
+  })
+
+  it('creates a private GitHub repository for an unlinked directory and publishes the binding to hosts', async () => {
+    const inner = globalThis.fetch
+    const board = makeRemoteProject('PVT_FRESH', 7, '2026-12-09T00:00:00Z')
+    remoteProjects.push(board)
+    const writes: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const { query, variables } = JSON.parse(String(init.body))
+      if (query.includes('mutation RailCreateRepository')) {
+        writes.push(variables.name)
+        return Response.json({ data: { createRepository: { repository: {
+          id: 'R_new', nameWithOwner: 'alice/fresh', isPrivate: true
+        } } } })
+      }
+      if (query.includes('mutation RailCreateProject')) {
+        writes.push(variables.title)
+        return Response.json({ data: { createProjectV2: { projectV2: { ...board, field: { id: 'S' } } } } })
+      }
+      return inner(url, init)
+    })
+    expect((await engine.projectRepositories('alice')).map(r => r.nameWithOwner)).toEqual(['alice/demo', 'alice/dormant'])
+    const store = new WorkstreamStore({ workspaceRoot: tmpDir })
+    store.initializeProject('Existing title')
+    const privateTask = store.createTask({ title: 'Still private' })
+    const create = () => engine.createProjectReverse({
+      workspaceRoot: tmpDir, repo: 'alice/fresh', newRepoName: 'fresh', accountLogin: 'alice',
+      title: 'New board', useTemplate: false, installSyncWorkflow: false
+    })
+    await Promise.all([create(), create()])
+    expect(writes).toEqual(['fresh', 'New board'])
+    expect(store.getState()).toMatchObject({
+      title: 'Existing title', taskSource: 'github_project',
+      githubProject: { enabled: true, owner: 'alice', repo: 'fresh', projectId: board.id }
+    })
+    expect(store.listTasks().tasks).toEqual([])
+    expect(store.readTask(privateTask.id)?.taskSource).toBe('native')
+    expect(db.getRepoLocalPath('alice/fresh')).toBe(tmpDir)
   })
 
   it('single project: deduplicates concurrent refreshes, enforces 10s manual cooldown, and respects focus cooldown', async () => {
@@ -431,6 +500,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
   it('pull_requests view runs 1 repo probe and refreshes only changed, unsynced, or open-PR repos', async () => {
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
     await engine.syncStartup()
+    db.setProjectDefaultRepo('PVT_B', null, null)
+    db.setProjectDefaultRepo('PVT_C', null, null)
     // Seed cached PR state for both repos so neither is "never synced"
     db.replaceRepoPullRequests('alice', 'alice/demo', [])
     db.replaceRepoPullRequests('alice', 'alice/dormant', [])
@@ -1345,6 +1416,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     it('one repository that cannot be read does not hold back the others on the PR page', async () => {
       db.replaceRepoPullRequests('alice', 'alice/demo', [])
+      db.setProjectDefaultRepo('PVT_B', null, null)
       db.setProjectDefaultRepo('PVT_C', 'R_2', 'alice/dormant')
       db.replaceRepoPullRequests('alice', 'alice/dormant', [])
       for (const repo of remoteRepos) repo.updatedAt = '2026-12-09T05:00:00Z'
@@ -1397,6 +1469,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     it('still sees which repositories changed after a refresh of the PR page was cut short', async () => {
       db.replaceRepoPullRequests('alice', 'alice/demo', [])
+      db.setProjectDefaultRepo('PVT_B', null, null)
       db.setProjectDefaultRepo('PVT_C', 'R_2', 'alice/dormant')
       db.replaceRepoPullRequests('alice', 'alice/dormant', [])
       remoteRepos[1].updatedAt = '2026-12-09T05:00:00Z'

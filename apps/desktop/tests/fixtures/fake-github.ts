@@ -1,3 +1,18 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { RailDatabase } from '../../src/main/db'
+
+export function bindDemoCheckout(db: RailDatabase, root: string): void {
+  mkdirSync(join(root, '.workstream'), { recursive: true })
+  writeFileSync(join(root, '.workstream/state.json'), JSON.stringify({
+    taskSource: 'github_project',
+    githubProject: {
+      enabled: true, owner: 'acme', repo: 'demo', projectOwner: 'alice', projectId: 'PVT_1', projectNumber: 1
+    }
+  }))
+  db.setRepoLocalPath('acme/demo', root)
+}
+
 interface RemoteIssue {
   id: string
   itemId: string
@@ -73,6 +88,8 @@ export class FakeGitHub {
   private answer(operation: string, query: string, v: Record<string, string>): unknown {
     const option = (name: string | null) => (name ? { name, optionId: name } : null)
     switch (operation) {
+      case 'RailProjects':
+        return { nodes: [] }
       case 'RailBoard':
       case 'RailBoardIndex': {
         const nodes = this.issues

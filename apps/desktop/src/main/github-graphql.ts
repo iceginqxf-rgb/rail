@@ -5,6 +5,7 @@ import {
   type CommitAttributionSignal
 } from '../shared/agent-sessions'
 import { UncertainGitHubWriteError, isUncertainWriteError } from '../shared/error-messages'
+import { STANDARD_STATUSES, STATUS_TO_GITHUB } from '@rail/core/task-status'
 import { isRateLimitMessage, isSecondaryRateLimit } from '../shared/sync-policy'
 import { readGraphQLUsage, reportGraphQLUsage, withRateLimitSelection } from './api-usage'
 import type {
@@ -1045,15 +1046,16 @@ export async function configureNewProject(
     }`)
   }
   if (fieldId) {
+    const colors = {
+      backlog: 'GRAY', todo: 'BLUE', in_progress: 'YELLOW', in_review: 'GREEN',
+      staging: 'ORANGE', done: 'PURPLE', canceled: 'RED'
+    }
+    const columns = STANDARD_STATUSES.map(key =>
+      `{ name: "${STATUS_TO_GITHUB[key]}", color: ${colors[key]}, description: "${STATUS_TO_GITHUB[key]}" }`)
     params.push('$fieldId: ID!')
     variables.fieldId = fieldId
     steps.push(`updateProjectV2Field(input: { fieldId: $fieldId, singleSelectOptions: [
-      { name: "Backlog", color: GRAY, description: "Queued for scoping" }
-      { name: "Todo", color: BLUE, description: "Ready to pick up" }
-      { name: "In Progress", color: YELLOW, description: "In development" }
-      { name: "In Review", color: GREEN, description: "Awaiting review" }
-      { name: "Done", color: PURPLE, description: "Accepted" }
-      { name: "Canceled", color: RED, description: "Closed as not planned" }
+      ${columns.join('\n')}
     ] }) { projectV2Field { ... on ProjectV2SingleSelectField { id } } }
     createProjectV2Field(input: { projectId: $projectId, dataType: SINGLE_SELECT,
       name: "Priority", singleSelectOptions: [

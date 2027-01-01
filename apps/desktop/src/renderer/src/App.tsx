@@ -37,6 +37,7 @@ export function App(): React.ReactElement {
     activeNav,
     selectedProjectId,
     localRoot,
+    localBoardId,
     workspaces,
     refreshLocal,
     selectedIssueItemId,
@@ -72,6 +73,7 @@ export function App(): React.ReactElement {
       activeNav: s.activeNav,
       selectedProjectId: s.selectedProjectId,
       localRoot: s.localRoot,
+      localBoardId: s.localBoardId,
       workspaces: s.workspaces,
       refreshLocal: s.refreshLocal,
       selectedIssueItemId: s.selectedIssueItemId,
@@ -511,8 +513,8 @@ export function App(): React.ReactElement {
                     <PullRequestListView mode="global" compact={compact} />
                   ) : workspace ? (
                     <WorkstreamViews
-                      key={JSON.stringify([workspace.workspaceRoot, project?.id])}
-                      boardId={project?.id}
+                      key={JSON.stringify([workspace.workspaceRoot, project?.id ?? localBoardId])}
+                      boardId={project?.id ?? localBoardId}
                       root={workspace.workspaceRoot}
                       view={activeTab}
                     />

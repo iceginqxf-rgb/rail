@@ -22,7 +22,8 @@ export function boardOwner(project: Pick<BoardRef, 'url' | 'accountLogin'>): str
 export function uniqueCachedBoard(projects: RailProject[], repo: string, number?: number) {
   const matches = projects.filter(p => !p.closed && p.defaultRepoNameWithOwner?.toLowerCase() === repo.toLowerCase() &&
     (!number || p.number === number))
-  return matches.length === 1 ? matches[0] : undefined
+  // Distinguish an ambiguous catalog from a checkout with no cached board.
+  return matches.length > 1 ? null : matches[0]
 }
 
 // null requires a deliberate choice. The empty string selects creation.
@@ -44,17 +45,23 @@ export function matchesBoard(project: BoardRef, board: LocalBoard): boolean {
 }
 
 // An organization can own a board that Rail reads through a personal account.
-export function boardAccountLogin(board: LocalBoard, projects: RailProject[]): string {
+export function boardAccountLogin(board: LocalBoard, projects: RailProject[]): string | undefined {
   const cached = projects.find(p => board.id ? p.id === board.id :
     board.number > 0 && board.number === p.number && !!board.owner &&
     boardOwner(p)?.toLowerCase() === board.owner.toLowerCase())
-  return cached?.accountLogin || board.owner || board.repo.split('/')[0] || 'GitHub'
+  return cached?.accountLogin || board.accountLogin
 }
 
 export function hostEntry(board: LocalBoard): string {
   // Resolving an owner/number binding must not invalidate the open tab or its watcher.
   const owner = board.owner?.toLowerCase()
   return 'host:' + JSON.stringify([owner && board.number ? null : board.id, board.number, board.repo.toLowerCase(), owner])
+}
+
+// Follow a host switch only for an already selected host entry. Private tabs stay private.
+export function currentHostEntry(workspaces: WorkstreamProject[], root: string | null) {
+  const board = workspaces.find(w => w.workspaceRoot === root)?.hostBoard
+  return board && hostEntry(board)
 }
 
 // Never guess a binding from the board title or an arbitrary issue in a multi-repo board.
@@ -99,7 +106,8 @@ export function sidebarProjects(
   for (const w of workspaces) {
     if (w.native || (w.source === 'local' && !w.hostBoard)) local.push(w)
     if (!w.hostBoard || projects.some(p => !p.closed && workspaceForBoard(p, paths, [w]))) continue
-    const owner = boardAccountLogin(w.hostBoard, projects).toLowerCase()
+    const owner = (boardAccountLogin(w.hostBoard, projects) || w.hostBoard.owner ||
+      w.hostBoard.repo.split('/')[0] || 'GitHub').toLowerCase()
     if (disabledLogins.some(login => login.toLowerCase() === owner)) continue
     const login = logins.find(l => l.toLowerCase() === owner) ?? owner
     if (login) {

@@ -165,7 +165,8 @@ export class WorkstreamBridge {
   private known = new Map<string, string>()
 
   constructor(private readonly db: RailDatabase, emit: (event: WorkstreamUpdate) => void,
-    private readonly registries = registryDirs) {
+    private readonly registries = registryDirs,
+    private readonly chooseAccount?: (target: string, logins: string[]) => string | undefined) {
     this.watcher = new WorkstreamWatcher(emit)
     this.known = knownRoots(this.registries())
     this.refreshProjects()
@@ -190,6 +191,7 @@ export class WorkstreamBridge {
         const value = JSON.stringify(identity)
         if (this.db.getSetting(key, '') !== value) this.db.setSetting(key, value)
       }
+      if (hostBoard) hostBoard.accountLogin = this.db.getSetting(hostEntry(hostBoard), '') || undefined
       project = { ...project, name, hostBoard,
         native: !this.hidden(project.workspaceRoot) && (native || (project.source === 'local' && !project.known)) }
       if (!active) return project
@@ -300,9 +302,11 @@ export class WorkstreamBridge {
     const projects = this.db.listProjects()
     const cached = saved ? projects.find(p => !p.closed && matchesBoard(p, saved))
       : repo ? uniqueCachedBoard(projects, repo, prior?.number) : undefined
+    // Without a cache, only an unchanged numbered record carrying its old root proves a move.
+    const moved = cached === undefined && repo && prior?.number ? { ...prior, repo, originalRoot: path } : undefined
     const board = saved ?? (cached && repo ? {
-      id: cached.id, number: cached.number, owner: boardOwner(cached), repo
-    } : undefined)
+      id: cached.id, number: cached.number, owner: boardOwner(cached), repo, fromCache: true
+    } : moved)
     return { board, cached, unresolved: !!(repo || prior) && !board }
   }
 
@@ -451,10 +455,22 @@ export class WorkstreamBridge {
   }
 
   private boardLogin(board: LocalBoard): string {
-    const login = boardAccountLogin(board, this.db.listProjects())
-    const account = this.db.boardAccount(login)
-    if (account && (!account.enabled || account.retryAt)) throw new Error('GitHub account disabled or paused')
-    return account?.login ?? login
+    const key = hostEntry(board)
+    const mapped = boardAccountLogin(board, this.db.listProjects()) || this.db.getSetting(key, '')
+    const owner = board.owner || board.repo.split('/')[0]
+    const account = this.db.boardAccount(mapped || owner)
+    if (account) {
+      if (!account.enabled || account.retryAt) throw new Error('GitHub account disabled or paused')
+      return account.login
+    }
+    if (mapped) throw new Error('GitHub account no longer registered')
+    const available = this.db.listAccounts().filter(a => a.enabled && !this.db.boardAccount(a.login)?.retryAt)
+      .map(a => a.login)
+    if (!available.length) throw new Error('No enabled GitHub account available')
+    const login = available.length === 1 ? available[0] : this.chooseAccount?.(owner, available)
+    if (!login || !available.includes(login)) throw new Error('Select a GitHub authentication account')
+    this.db.setSetting(key, login)
+    return login
   }
 
   // Project tools outlive a single refresh. Recheck the login on every request, including retries.
@@ -496,7 +512,7 @@ export class WorkstreamBridge {
         if (board) this.boardLogin(board)
         else {
           const repo = (await inspectDirectory(root)).repo
-          if (repo) this.boardLogin({ id: '', number: 0, repo })
+          if (repo) this.boardLogin({ id: '', number: 0, repo: '', owner: repo.split('/')[0] })
         }
       }
       if (name === 'app_read_file') {

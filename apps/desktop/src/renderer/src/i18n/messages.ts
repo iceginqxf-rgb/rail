@@ -446,6 +446,10 @@ export const MESSAGES = {
   'workspace.noPrivate': { zh: '暂无私有项目', en: 'No private projects' },
   'workspace.missing': { zh: '{name} 路径失效', en: 'Missing path for {name}' },
   'workspace.confirm': { zh: '确认使用 {path}', en: 'Use {path}' },
+  'workspace.chooseAccount': {
+    zh: '请选择访问 {owner} 看板的 GitHub 账号',
+    en: 'Choose a GitHub account to access projects owned by {owner}'
+  },
   'workspace.hostRefreshFailed': {
     zh: '无法读取已绑定的 GitHub 看板，请检查所有者、看板编号和账号权限。',
     en: 'Cannot read the linked GitHub project. Check the owner, project number and account permissions.'

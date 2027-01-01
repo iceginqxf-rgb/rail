@@ -197,21 +197,28 @@ export async function inspectDirectory(path: string): Promise<ProjectDirectory> 
     description: typeof state?.description === 'string' ? state.description : undefined }
 }
 
+type RecoveryBoard = LocalBoard & { fromCache?: boolean; originalRoot?: string }
+
 // A fresh clone can be initialized from the old identity. Never replace a different existing binding.
-export function recoveryBindingMatches(directory: ProjectDirectory, saved?: LocalBoard): boolean {
-  if (!saved || !directory.initialized) return true
+export function recoveryBindingMatches(directory: ProjectDirectory, saved?: RecoveryBoard): boolean {
+  if (!saved) return true
   const candidate = directory.binding
-  return !!candidate &&
-    (!saved.repo || candidate.repo.toLowerCase() === saved.repo.toLowerCase()) &&
-    (!saved.id || candidate.id === saved.id) &&
+  if (saved.originalRoot && (candidate?.id || candidate?.owner ||
+      localState(directory.root)?.workspaceRoot !== saved.originalRoot)) return false
+  if (!directory.initialized) return true
+  if (!candidate) return false
+  // A unique repo/number match can supply missing fields, never override explicit ones.
+  return (!saved.repo || candidate.repo.toLowerCase() === saved.repo.toLowerCase()) &&
     (!saved.number || candidate.number === saved.number) &&
-    (!saved.owner || candidate.owner?.toLowerCase() === saved.owner.toLowerCase())
+    (!saved.id || candidate.id === saved.id || (saved.fromCache === true && !candidate.id)) &&
+    (!saved.owner || candidate.owner?.toLowerCase() === saved.owner.toLowerCase() ||
+      (saved.fromCache === true && !candidate.owner))
 }
 
 // Bound the search to direct children of common checkout locations. Never descend into projects.
 export async function recoveryCandidates(
   missing: Omit<PathRecovery, 'candidates'>, known: string[], home = homedir(),
-  saved?: LocalBoard, onConflict?: () => void
+  saved?: RecoveryBoard, onConflict?: () => void
 ): Promise<string[]> {
   const paths = new Set(known)
   const parents = new Set([dirname(missing.path),

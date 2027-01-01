@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import { hasLocalBinding, inspectDirectory, recoveryCandidates, registryDirs } from '../src/main/local-projects'
 import { WorkstreamBridge, WorkstreamWatcher } from '../src/main/workstream-bridge'
-import { hostEntry, initialBoardChoice, retainedWorkspace, sidebarProjects } from '../src/shared/project-navigation'
+import { currentHostEntry, hostEntry, initialBoardChoice, retainedWorkspace, sidebarProjects } from '../src/shared/project-navigation'
 
 describe('local project discovery and recovery', () => {
   let dir: string
@@ -238,6 +238,41 @@ describe('local project discovery and recovery', () => {
     } finally { watcher.dispose() }
   })
 
+  it.each(['original', 'original-cached', 'cache', 'ambiguous', 'conflict', 'unverified'])(
+    'rechecks a moved historical number during scanning and confirmation (%s)', async mode => {
+      const lost = checkout('before', 'team/demo')
+      const moved = join(dir, 'after')
+      const history = { enabled: false, previousRepo: 'team/demo', projectNumber: 7 }
+      state(lost, { taskSource: 'native', githubProject: history })
+      db.setRepoLocalPath('team/demo', lost)
+      bridge.listLocalProjects()
+      renameSync(lost, moved)
+      if (mode === 'cache' || mode === 'unverified') state(moved, { taskSource: 'native', githubProject: history })
+      if (mode === 'conflict') state(moved, { workspaceRoot: lost, taskSource: 'native',
+        githubProject: { ...history, projectId: 'P2', projectOwner: 'team' } })
+      if (mode !== 'unverified' && mode !== 'original') {
+        db.replaceAccountProjects('alice', ['alice', 'team'].map((owner, i) => ({
+          id: 'P' + (i + 1), title: owner, number: 7, url: 'https://github.com/users/' + owner + '/projects/7',
+          closed: false, fields: [], shortDescription: '', updatedAt: '', statusFieldId: null, priorityFieldId: null
+        })))
+        db.setProjectDefaultRepo('P1', 'R', 'team/demo')
+        if (mode === 'ambiguous') db.setProjectDefaultRepo('P2', 'R', 'team/demo')
+      }
+      if (mode.startsWith('original') || mode === 'cache') {
+        expect((await bridge.recoveries())[0].candidates).toEqual([moved])
+        await bridge.repair(lost, moved)
+        expect(db.getRepoLocalPath('team/demo')).toBe(moved)
+        expect(await bridge.recoveries()).toEqual([])
+        expect(bridge.listLocalProjects()[0].hostBoard).toMatchObject({ number: 7, repo: 'team/demo' })
+        expect(JSON.parse(readFileSync(join(moved, '.workstream/state.json'), 'utf8')))
+          .toMatchObject({ workspaceRoot: moved, taskSource: 'native', githubProject: history })
+      } else {
+        expect(await bridge.recoveries()).toMatchObject([{ candidates: [], bindingConflict: true }])
+        await expect(bridge.repair(lost, moved)).rejects.toThrow('Rebind required')
+        expect(db.getRepoLocalPath('team/demo')).toBe(lost)
+      }
+    })
+
   it('recovers a GitHub workspace without a git origin using its saved binding', async () => {
     const path = join(dir, 'plain')
     const moved = join(dir, 'moved')
@@ -276,6 +311,7 @@ describe('local project discovery and recovery', () => {
   })
 
   it('binds through the private entry using the actual workspace and imports the linked board once', async () => {
+    db.upsertAccount({ login: 'alice', source: 'gh' })
     const root = checkout('switch', 'org/demo')
     const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: registries[0] })
     store.initializeProject('Both')
@@ -463,6 +499,7 @@ describe('local project discovery and recovery', () => {
   })
 
   function numberedHost(repo?: string) {
+    db.upsertAccount({ login: 'alice', source: 'gh' })
     const root = join(dir, 'numbered')
     state(root, { taskSource: 'github_project',
       githubProject: { enabled: true, owner: 'org', repo, projectNumber: 7 } })
@@ -473,7 +510,47 @@ describe('local project discovery and recovery', () => {
       refresh: () => bridge.callTool(root, 'app_refresh_github_tasks', {}, key) }
   }
 
-  it('queries the organization with the enabled login and never uses the disabled default account', async () => {
+  it('requires a choice between usable logins before a first host read and remembers it', async () => {
+    const { root, key, run, refresh } = numberedHost('demo')
+    db.upsertAccount({ login: 'bob', source: 'gh' })
+    expect(await refresh()).toMatchObject({ isError: true, text: expect.stringContaining('Select') })
+    expect(run).not.toHaveBeenCalled()
+    bridge.dispose()
+    const choose = vi.fn(() => 'bob')
+    bridge = new WorkstreamBridge(db, () => {}, () => registries, choose)
+    run.mockResolvedValue(JSON.stringify({ data: { repository: { projectsV2: { nodes: [] } } } }))
+    for (let i = 0; i < 2; i++) await bridge.callTool(root, 'app_list_github_projects', {}, key)
+    expect(choose).toHaveBeenCalledExactlyOnceWith('org', ['alice', 'bob'])
+    expect(run).toHaveBeenCalledTimes(2)
+    db.setAccountEnabled('bob', false)
+    expect((await refresh()).isError).toBe(true)
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('never requests credentials for the owner if no personal account is available', async () => {
+    const { run, refresh } = numberedHost('demo')
+    db.setAccountEnabled('alice', false)
+    expect((await refresh()).isError).toBe(true)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('replaces stale host subscriptions after a switch and after removing the binding', async () => {
+    const { root, key } = numberedHost('demo')
+    let current: string | undefined = key
+    for (const number of [8, null]) {
+      state(root, number ? { taskSource: 'github_project', githubProject: {
+        enabled: true, owner: 'org', repo: 'demo', projectNumber: number
+      } } : { taskSource: 'native' })
+      const next = currentHostEntry(bridge.listLocalProjects(), root)
+      expect(next).toBe(number ? hostEntry({ id: '', number, repo: 'org/demo', owner: 'org' }) : undefined)
+      expect((await bridge.callTool(root, 'app_get_snapshot', {}, current)).isError).toBe(true)
+      bridge.watchProject(root, next)
+      expect((await bridge.callTool(root, 'app_get_snapshot', {}, next)).isError).toBeFalsy()
+      current = next
+    }
+  })
+
+  it.each([true, false])('queries the organization with the enabled login, never the disabled default (cached: %s)', async cached => {
     const root = join(dir, 'organization')
     state(root, { taskSource: 'github_project', githubProject: {
       enabled: true, owner: 'team', repo: 'demo', projectOwner: 'team', projectNumber: 7
@@ -481,10 +558,14 @@ describe('local project discovery and recovery', () => {
     writeFileSync(join(registries[0], 'projects.json'), JSON.stringify([{ workspaceRoot: root }]))
     db.upsertAccount({ login: 'alice', source: 'gh' })
     db.upsertAccount({ login: 'bob', source: 'gh', enabled: false })
-    db.replaceAccountProjects('alice', [{ id: 'P', number: 7, title: 'Organization',
-      url: 'https://github.com/orgs/team/projects/7', closed: false, shortDescription: '', updatedAt: '',
-      fields: [], statusFieldId: null, priorityFieldId: null }])
-    db.setProjectDefaultRepo('P', 'R', 'team/demo')
+    db.upsertAccount({ login: 'paused', source: 'gh' })
+    db.setAccountPausedUntil('paused', Date.now() + 60_000)
+    if (cached) {
+      db.replaceAccountProjects('alice', [{ id: 'P', number: 7, title: 'Organization',
+        url: 'https://github.com/orgs/team/projects/7', closed: false, shortDescription: '', updatedAt: '',
+        fields: [], statusFieldId: null, priorityFieldId: null }])
+      db.setProjectDefaultRepo('P', 'R', 'team/demo')
+    }
     const log = join(dir, 'calls')
     vi.stubEnv('RAIL_TEST_CALLS', log)
     vi.stubEnv('PATH', dir + ':' + process.env.PATH)
@@ -510,7 +591,13 @@ esac
     const calls = () => readFileSync(log, 'utf8').trim().split('\n')
     expect(calls()).toEqual(['alice', 'alice'])
     writeFileSync(log + '.ready', '')
+    if (!cached) expect(db.listProjects()).toEqual([])
     expect(await refresh()).toEqual({ structuredContent: {} })
+    db.setAccountPausedUntil('paused', null)
+    if (!cached) {
+      expect(bridge.listLocalProjects()[0].hostBoard?.accountLogin).toBe('alice')
+      expect(db.listProjects()).toEqual([])
+    }
     expect((await bridge.callTool(root, 'app_list_github_projects', {}, key)).isError).toBeFalsy()
     expect(calls().slice(2)).toEqual(Array(5).fill(['alice', 'team-query']).flat())
     db.setAccountEnabled('alice', false)

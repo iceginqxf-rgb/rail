@@ -29,6 +29,7 @@ import type { IssueReadTrigger } from '../shared/sync-policy'
 import { resolveHostsDir, settingsHandlers, workerTools } from './settings-ipc'
 import { HostPluginManager } from './host-plugins'
 import { inspectDirectory } from './local-projects'
+import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
@@ -613,6 +614,13 @@ void app.whenReady().then(async () => {
   await db.init()
   workstream = new WorkstreamBridge(db, (event) => {
     getLiveWindow(mainWindow)?.webContents.send('rail:workstream-updated', event)
+  }, undefined, (owner, logins) => {
+    const lang = resolveLanguage('system', app.getLocale())
+    const choice = dialog.showMessageBoxSync({
+      message: translate(lang, 'workspace.chooseAccount', { owner }),
+      buttons: [...logins, translate(lang, 'common.cancel')], cancelId: logins.length
+    })
+    return logins[choice]
   })
 
   const initialTheme = db.getAppSettings().theme

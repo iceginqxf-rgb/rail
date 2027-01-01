@@ -430,6 +430,7 @@ export interface RepoSummary {
 }
 
 export interface LocalBoard {
+  accountLogin?: string
   id: string
   number: number
   repo: string

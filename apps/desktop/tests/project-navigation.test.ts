@@ -58,6 +58,20 @@ describe('project navigation', () => {
       .toMatchObject({ localRoot: 'original', localBoardId: undefined })
   })
 
+  it('follows the new board in the same checkout when there is no private source', () => {
+    const project = (number: number) => ({ id: 'P' + number, number, accountLogin: 'team', defaultRepoNameWithOwner: 'team/demo' })
+    const workspace = (number: number): WorkstreamProject => {
+      const board = { id: 'P' + number, number, repo: 'team/demo', owner: 'team', path: 'work' }
+      return { workspaceRoot: 'work', name: 'Demo', source: 'github', native: false, board, hostBoard: board }
+    }
+    const paths = { 'team/demo': 'work' }
+    const next = retainedWorkspace(project(7), paths, [workspace(7)], [workspace(8)], [project(7), project(8)])
+    expect(next).toMatchObject({ activeNav: 'project', selectedProjectId: 'P8', selectedIssueItemId: null })
+    expect(workspaceForBoard(project(8), paths, [workspace(8)])?.workspaceRoot).toBe('work')
+    expect(retainedWorkspace(project(7), paths, [workspace(7)], [workspace(8)]))
+      .toMatchObject({ activeNav: 'local', localRoot: 'work', localBoardId: hostEntry(workspace(8).hostBoard!) })
+  })
+
   it('requires the same board even for two projects sharing a default checkout', () => {
     const board = { id: 'PVT_A', number: 8, defaultRepoNameWithOwner: 'Org/Example' }
     const paths = { 'org/example': 'work' }

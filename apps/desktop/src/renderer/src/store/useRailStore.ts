@@ -506,12 +506,15 @@ export const useRailStore = create<RailState>((set, get) => ({
       const project = current.activeNav === 'project'
         ? current.snapshot?.projects.find(p => p.id === current.selectedProjectId) : undefined
       const retained = project && current.snapshot
-        ? retainedWorkspace(project, current.snapshot.repoLocalPaths, current.workspaces, workspaces) : undefined
+        ? retainedWorkspace(project, current.snapshot.repoLocalPaths, current.workspaces, workspaces, current.snapshot.projects)
+        : undefined
       // Publish both together. The changed entry key remounts WorkstreamViews and its file subscription.
       const localBoardId = current.activeNav === 'local' && current.localBoardId
         ? currentHostEntry(workspaces, current.localRoot) : current.localBoardId
       set({ workspaces, globalInbox, localBoardId, ...retained })
-      if (retained) void window.rail.setActiveContext({ activeNav: 'local', projectId: null }, false)
+      if (retained) void window.rail.setActiveContext({
+        activeNav: retained.activeNav, projectId: retained.selectedProjectId
+      }, false)
       void window.rail.workstream.recoveries().then(recoveries => {
         if (request === localRequest) set({ recoveries })
       }).catch(() => {})

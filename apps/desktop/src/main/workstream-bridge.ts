@@ -277,14 +277,17 @@ export class WorkstreamBridge {
       } catch { missing.push({ path, name }) }
     }
     for (const [repo, path] of Object.entries(this.db.listRepoLocalPaths())) {
+      const previous = missing.find(p => p.path === path && !p.repo)
+      if (previous) {
+        previous.repo = repo
+        continue
+      }
       try {
         const root = projectRoot(path)
         if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }) &&
             localSources(root).hostBoard?.repo.toLowerCase() !== repo) throw new Error('Missing checkout')
       } catch {
-        const previous = missing.find(p => p.path === path && !p.repo)
-        if (previous) previous.repo = repo
-        else missing.push({ path, name: this.identity(path)?.name ?? repo, repo })
+        missing.push({ path, name: this.identity(path)?.name ?? repo, repo })
       }
     }
     for (const entry of missing) {

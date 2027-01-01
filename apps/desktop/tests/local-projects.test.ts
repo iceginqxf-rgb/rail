@@ -273,6 +273,23 @@ describe('local project discovery and recovery', () => {
       }
     })
 
+  it('keeps the cached repository when a registered checkout loses state but still has .git', async () => {
+    const path = checkout('lost', 'org/demo')
+    const moved = checkout('other', 'org/demo')
+    writeFileSync(join(registries[0], 'projects.json'), JSON.stringify([{ workspaceRoot: path }]))
+    db.setRepoLocalPath('org/demo', path)
+    db.replaceAccountProjects('org', [{ id: 'P1', number: 1, title: 'Demo', url: '', closed: false,
+      shortDescription: '', updatedAt: '', fields: [], statusFieldId: null, priorityFieldId: null }])
+    db.setProjectDefaultRepo('P1', 'R', 'org/demo')
+    state(moved, { workspaceRoot: path, githubProject: {
+      enabled: true, owner: 'org', repo: 'demo', projectId: 'P2', projectNumber: 2
+    } })
+    bridge.listLocalProjects()
+    expect(await bridge.recoveries()).toMatchObject([{ path, repo: 'org/demo', candidates: [], bindingConflict: true }])
+    await expect(bridge.repair(path, moved)).rejects.toThrow('Rebind required')
+    expect(db.getRepoLocalPath('org/demo')).toBe(path)
+  })
+
   it('recovers a GitHub workspace without a git origin using its saved binding', async () => {
     const path = join(dir, 'plain')
     const moved = join(dir, 'moved')

@@ -77,9 +77,9 @@ export function workspaceForBoard(
 }
 
 // Keep the open tab on the same checkout when the host changes its task source.
-// A different board sharing the checkout must never inherit the previous selection.
 export function retainedWorkspace(
-  project: BoardRef, paths: Record<string, string>, previous: WorkstreamProject[], next: WorkstreamProject[]
+  project: BoardRef, paths: Record<string, string>, previous: WorkstreamProject[], next: WorkstreamProject[],
+  projects: (BoardRef & { closed?: boolean })[] = []
 ) {
   if (workspaceForBoard(project, paths, next)) return
   const prior = workspaceForBoard(project, paths, previous)
@@ -88,9 +88,15 @@ export function retainedWorkspace(
   if (!retained) return
   const board = retained.hostBoard
   const same = board && (board.id ? board.id === project.id : matchesBoard(project, board))
-  if (!same && !retained.native && retained.source !== 'local') return
+  if (!same && !retained.native) {
+    const replacement = projects.find(p => !p.closed && workspaceForBoard(p, paths, [retained]))
+    if (replacement) return { activeNav: 'project' as const, selectedProjectId: replacement.id,
+      selectedIssueItemId: null, localRoot: null, localBoardId: undefined }
+    if (!board && retained.source !== 'local') return
+  }
   return { activeNav: 'local' as const, localRoot: retained.workspaceRoot,
-    localBoardId: same ? hostEntry(board) : undefined, selectedProjectId: null, selectedIssueItemId: null }
+    localBoardId: board && (same || !retained.native) ? hostEntry(board) : undefined,
+    selectedProjectId: null, selectedIssueItemId: null }
 }
 
 // Private tasks and a GitHub board can share one checkout. Keep both destinations,

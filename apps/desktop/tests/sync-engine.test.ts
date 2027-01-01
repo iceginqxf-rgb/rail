@@ -431,6 +431,20 @@ describe('RailSyncEngine unified on-demand sync', () => {
     expect(db.listProjects()).toHaveLength(4)
   })
 
+  it('keeps the host auto-sync preference when linking the same board again', async () => {
+    const workspaceRoot = join(tmpDir, 'PVT_A')
+    const store = new WorkstreamStore({ workspaceRoot })
+    store.saveState({ githubProject: { ...store.getState().githubProject, autoSyncOnTaskUpdate: false } })
+    vi.spyOn(engine, 'projectOptions').mockResolvedValue({
+      repo: { ...remoteRepos[0], accountLogin: 'alice' }, boards: [remoteProjects[0]], projectOwnerId: 'U_alice'
+    })
+    await engine.createProjectReverse({ workspaceRoot, repo: 'alice/demo', accountLogin: 'alice', title: 'Demo',
+      boardId: 'PVT_A', installSyncWorkflow: false, useTemplate: false })
+    expect(store.getState().githubProject).toMatchObject({
+      projectId: 'PVT_A', enabled: true, autoSyncOnTaskUpdate: false, statusFieldId: 'FLD_STATUS_PVT_A'
+    })
+  })
+
   it.each(['link', 'create', 'repository'])('refuses malformed state before any GitHub request (%s)', async action => {
     const file = join(tmpDir, '.workstream/state.json')
     mkdirSync(join(tmpDir, '.workstream'), { recursive: true })

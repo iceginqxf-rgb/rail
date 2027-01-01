@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { constants, statSync } from 'node:fs'
+import { constants, existsSync, statSync } from 'node:fs'
 import {
   access, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink
 } from 'node:fs/promises'
@@ -10,7 +10,8 @@ import {
   HOST_REGISTRY, isRegisteredHost, listRegisteredHosts, type OrchestratorHost
 } from '@rail/core/host-types'
 import {
-  buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, type HostPluginStatus
+  buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, buildHostSetupPrompt,
+  hostPluginState, type HostPluginStatus
 } from '../shared/host-plugins'
 
 const plugin = 'harness-workstream'
@@ -31,11 +32,57 @@ const runtimeFiles = [
 const codexFiles = [...runtimeFiles, 'mcp.json', 'hooks/hooks.json', 'hooks/adapter.mjs',
   'runtime/hooks/pre-tool-use.mjs', 'runtime/hooks/stop-check.mjs', 'runtime/hooks/track-workspace.mjs']
 
+const HOST_HOME_MARKERS: Record<OrchestratorHost, string[]> = {
+  antigravity: ['.gemini'],
+  'claude-code': ['.claude', '.claude.json'],
+  codex: ['.codex'],
+  'grok-bot': ['.grok', '.config/harness-workstream/grok-bot', '.config/grok']
+}
+
+const HOST_APP_MARKERS: Record<OrchestratorHost, string[]> = {
+  antigravity: ['Antigravity.app'],
+  'claude-code': ['Claude.app', 'Claude Code.app'],
+  codex: ['Codex.app', 'Codex Desktop.app'],
+  'grok-bot': ['Grok Bot.app', 'Grok.app']
+}
+
 export interface HostPluginOptions {
   hostsDir?: string
   homeDir?: string
   nodeBinaryPath?: string
   claudeBinaryPath?: string
+  /** Application folders used to detect installed host apps. Tests can pass an empty list. */
+  appDirs?: string[]
+}
+
+export interface HostInstallationOptions {
+  homeDir?: string
+  appDirs?: string[]
+}
+
+export function defaultHostAppDirs(homeDir = homedir()): string[] {
+  return [join(homeDir, 'Applications'), '/Applications']
+}
+
+export function isHostInstalled(
+  id: OrchestratorHost,
+  options: HostInstallationOptions = {}
+): boolean {
+  if (!isRegisteredHost(id)) return false
+  const home = resolve(options.homeDir ?? homedir())
+  const appDirs = options.appDirs ?? defaultHostAppDirs(home)
+  if (HOST_HOME_MARKERS[id].some(marker => existsSync(join(home, marker)))) return true
+  return appDirs.some(dir => HOST_APP_MARKERS[id].some(app => existsSync(join(dir, app))))
+}
+
+export function detectInstalledHosts(
+  options: HostInstallationOptions = {}
+): OrchestratorHost[] {
+  const home = resolve(options.homeDir ?? homedir())
+  const appDirs = options.appDirs ?? defaultHostAppDirs(home)
+  return listRegisteredHosts()
+    .map(host => host.id)
+    .filter(id => isHostInstalled(id, { homeDir: home, appDirs }))
 }
 
 type Reason = HostPluginStatus['detail']
@@ -154,10 +201,12 @@ async function findNode(explicitPath?: string) {
 export class HostPluginManager {
   private readonly home: string
   private readonly hosts: string
+  private readonly appDirs: string[]
 
   constructor(private readonly options: HostPluginOptions = {}) {
     this.home = resolve(options.homeDir ?? homedir())
     this.hosts = resolve(options.hostsDir ?? join(__dirname, '../../../../packages/hosts'))
+    this.appDirs = options.appDirs ?? defaultHostAppDirs(this.home)
   }
 
   list(): Promise<HostPluginStatus[]> {
@@ -177,9 +226,13 @@ export class HostPluginManager {
     const { displayName, brand, installEntry } = HOST_REGISTRY[id]
     const manifest = join(this.hosts, installEntry)
     const status: HostPluginStatus = {
-      id, displayName, brand, sourceVersion: null, installedVersion: null,
-      targetPath: dirname(manifest), symlinkCount: 0, installState: 'broken', detail: 'invalid_manifest'
+      id, displayName, brand,
+      installed: isHostInstalled(id, { homeDir: this.home, appDirs: this.appDirs }),
+      sourceVersion: null, installedVersion: null,
+      targetPath: dirname(manifest), symlinkCount: 0, installState: 'broken', detail: 'invalid_manifest',
+      state: 'repair'
     }
+    if (id !== 'grok-bot') status.setup = { setupPrompt: buildHostSetupPrompt(id) }
     try {
       status.sourceVersion = await manifestVersion(manifest)
       if (!status.sourceVersion) return status
@@ -189,6 +242,8 @@ export class HostPluginManager {
       if (status.detail === 'version_mismatch') status.installState = 'outdated'
     } catch (error) {
       status.detail = error instanceof SyntaxError ? 'invalid_manifest' : 'io_error'
+    } finally {
+      status.state = hostPluginState(status)
     }
     return status
   }
@@ -312,8 +367,10 @@ export class HostPluginManager {
       status.targetPath = target
       if (!await safeParent(this.home, ...parts)) return 'unsafe_link'
       const current = await entry(target)
-      if (current && !current.isSymbolicLink()) return 'wrong_target'
-      status.symlinkCount = current ? 1 : 0
+      // A real directory is a standard installation too; never overwrite it during sync.
+      if (current && !current.isSymbolicLink() && !current.isDirectory()) return 'wrong_target'
+      if (sync && current && !current.isSymbolicLink()) return 'wrong_target'
+      status.symlinkCount = current?.isSymbolicLink() ? 1 : 0
       if (!current && !sync) return 'missing'
       if (await firstMissingFile(this.hosts, ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'])) {
         return 'missing_files'
@@ -338,7 +395,16 @@ export class HostPluginManager {
       status.installedVersion = await manifestVersion(join(actual, HOST_REGISTRY.antigravity.installEntry))
       if (!status.installedVersion) return 'invalid_manifest'
       if (status.installedVersion !== status.sourceVersion) return 'version_mismatch'
-      return actual === source ? 'ready' : 'wrong_target'
+      // A valid dev checkout symlink or a different standard install directory is
+      // complete by version and content, not by matching the packaged app path.
+      const missing = await firstMissingFile(actual, [
+        'mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'
+      ])
+      if (missing) {
+        status.missingFile = missing
+        return 'missing_files'
+      }
+      return 'ready'
     },
 
     'claude-code': async (status, sync, version) => {

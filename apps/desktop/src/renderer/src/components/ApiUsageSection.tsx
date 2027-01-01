@@ -31,11 +31,8 @@ export function ApiUsageSection(): React.ReactElement {
       <h3 className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">
         {t('settings.usageTitle')}
       </h3>
-      <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)] leading-[1.5] mt-0.5">
-        {t('settings.usageDesc')}
-      </p>
 
-      <div className="mt-3 space-y-3.5">
+      <div className="mt-2 space-y-3.5">
         {!usage?.length && (
           <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
             {t(usage ? 'settings.usageEmpty' : 'settings.hostWorking')}

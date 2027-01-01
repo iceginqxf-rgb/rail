@@ -32,8 +32,7 @@ import { inspectDirectory } from './local-projects'
 import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
-import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
-import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
+import { buildGhWebLoginCommand } from './gh-auth'
 import { mergePullRequestAndCleanup, RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
 import { applyWindowBackgroundColor, getLiveWindow } from './window-lifecycle'
@@ -402,27 +401,26 @@ function registerIpc(): void {
     return dockManager?.requestAccessibility() ?? null
   })
 
-  ipcMain.handle('rail:get-gh-shim-status', () => getGhShimStatus())
-  ipcMain.handle('rail:install-gh-shim', () => installGhShim())
-  ipcMain.handle('rail:uninstall-gh-shim', () => uninstallGhShim())
-
-  ipcMain.handle('rail:get-skill-status', () => {
-    const installedClis = detectDispatchEnvironment()
-      .agents.filter((a) => a.installed)
-      .map((a) => a.id)
-    return getRailSkillStatus({ installedClis })
-  })
-  ipcMain.handle('rail:sync-skill', () => {
-    const installedClis = detectDispatchEnvironment()
-      .agents.filter((a) => a.installed)
-      .map((a) => a.id)
-    return syncRailSkill({ installedClis })
-  })
-  ipcMain.handle('rail:uninstall-skill', () => {
-    const installedClis = detectDispatchEnvironment()
-      .agents.filter((a) => a.installed)
-      .map((a) => a.id)
-    return uninstallRailSkill({ installedClis })
+  // M5.3 Settings: browser auth launches `gh auth login --web` in Terminal.
+  ipcMain.handle('rail:gh-web-login', () => {
+    const ghPath = resolveAgentBinary('gh')
+    if (!ghPath) return { started: false, error: 'gh CLI not found' }
+    try {
+      const env = detectDispatchEnvironment()
+      const targetTerminal: DispatchTerminalId =
+        env.terminals.find((tm) => tm.id === 'terminal' && tm.installed)?.id ??
+        env.terminals.find((tm) => tm.installed)?.id ??
+        'terminal'
+      launchTerminalTab({
+        terminalApp: targetTerminal,
+        worktreePath: app.getPath('home'),
+        command: buildGhWebLoginCommand(ghPath),
+        tabTitle: 'Rail GitHub Login'
+      })
+      return { started: true }
+    } catch (err) {
+      return { started: false, error: err instanceof Error ? err.message : String(err) }
+    }
   })
 
   // ---- Issue Worktree & Coding Agent TUI Dispatch ----
@@ -515,17 +513,6 @@ function registerIpc(): void {
           : ''
       )
     }
-    if (prefs.preferredTerminal !== undefined) {
-      db.setSetting(
-        'preferredTerminal',
-        prefs.preferredTerminal && isDispatchTerminalId(prefs.preferredTerminal)
-          ? prefs.preferredTerminal
-          : ''
-      )
-    }
-    if (prefs.autoCleanupWorktrees !== undefined) {
-      db.setSetting('autoCleanupWorktrees', prefs.autoCleanupWorktrees ? 'true' : 'false')
-    }
     syncEngine.notifyAppearanceChanged()
     return syncEngine.getSnapshot()
   })
@@ -590,13 +577,10 @@ function registerIpc(): void {
         return true
       }
       const env = detectDispatchEnvironment()
-      const preferred = db.getAppSettings().preferredTerminal
       const targetTerm: DispatchTerminalId =
         terminalApp && isDispatchTerminalId(terminalApp)
           ? terminalApp
-          : preferred && env.terminals.some((t) => t.id === preferred && t.installed)
-            ? preferred
-            : (env.terminals.find((t) => t.installed)?.id ?? 'terminal')
+          : (env.terminals.find((t) => t.installed)?.id ?? 'terminal')
       launchTerminalTab({
         terminalApp: targetTerm,
         worktreePath,

@@ -2,9 +2,18 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { isRegisteredHost } from '@rail/core/host-types'
 import { createProjectTools } from '@rail/core/app-tools'
-import { WorkstreamStore } from '@rail/core/storage'
-import type { DetectedCliInfo } from '@rail/core/types'
-import { channels, isWorkerCli, workerProviders, type WorkerCli, type WorkerCliId } from '../shared/settings-api'
+import { pluginDataDir } from '@rail/core/data-dir'
+import { readGlobalProfiles, updateGlobalProfiles, WorkstreamStore } from '@rail/core/storage'
+import type {
+  DetectedCliInfo, ReasoningEffort, WorkerProfileSelection, WorkerProfilesConfig
+} from '@rail/core/types'
+import {
+  channels, isWorkerCli, workerProviders, workerRoleKeys,
+  type GlobalWorkerProfilePatch, type WorkerCli, type WorkerCliId, type WorkerRoleKey
+} from '../shared/settings-api'
+import {
+  CODEX_SERVICE_TIER_VALUES, WORKER_REASONING_EFFORTS
+} from '../shared/worker-profile'
 import type { HostPluginManager } from './host-plugins'
 
 export function resolveMonorepoRoot(appPath: string): string | null {
@@ -46,10 +55,82 @@ async function workers(call: CallTool, provider?: WorkerCliId): Promise<WorkerCl
   return workerProviders.flatMap(provider => {
     const cli = clis.find(item => item.provider === provider && !item.native)
     if (!cli) return []
-    // No authentication details, installer logs or model lists in settings.
-    const { label, path, available, version, installCommand, docsUrl, installState } = cli
-    return [{ provider, label, path, available, version, installCommand, docsUrl, installState }]
+    // No authentication details or installer logs in settings; model choices are needed
+    // to edit the global Worker template with the same options as the host sidebar.
+    const {
+      label, available, version, installCommand, docsUrl, installState, suggestedModels, modelOptions
+    } = cli
+    return [{
+      provider, label, available, version, installCommand, docsUrl, installState,
+      suggestedModels: suggestedModels ?? [],
+      ...(modelOptions ? { modelOptions } : {})
+    }]
   })
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+const reasoningEfforts = new Set<string>(WORKER_REASONING_EFFORTS)
+const serviceTiers = new Set<string>(CODEX_SERVICE_TIER_VALUES)
+
+function sanitizeWorkerProfileSelection(raw: unknown): WorkerProfileSelection {
+  if (!isRecord(raw) || !isWorkerCli(raw.provider)) {
+    throw new Error('Invalid worker profile')
+  }
+  if (typeof raw.model !== 'string' || !raw.model.trim()) {
+    throw new Error('Invalid worker model')
+  }
+  if (typeof raw.reasoningEffort !== 'string' || !reasoningEfforts.has(raw.reasoningEffort)) {
+    throw new Error('Invalid reasoning effort')
+  }
+  let serviceTier: WorkerProfileSelection['serviceTier']
+  if (raw.serviceTier !== undefined && raw.serviceTier !== null) {
+    if (typeof raw.serviceTier !== 'string' || !serviceTiers.has(raw.serviceTier)) {
+      throw new Error('Invalid service tier')
+    }
+    if (raw.provider === 'codex') {
+      serviceTier = raw.serviceTier as WorkerProfileSelection['serviceTier']
+    }
+  }
+  return {
+    provider: raw.provider,
+    model: raw.model.trim(),
+    reasoningEffort: raw.reasoningEffort as ReasoningEffort,
+    ...(serviceTier ? { serviceTier } : {})
+  }
+}
+
+function sanitizeWorkerProfilePatch(raw: unknown): GlobalWorkerProfilePatch {
+  if (!isRecord(raw)) throw new Error('Invalid worker profile patch')
+  const patch: GlobalWorkerProfilePatch = {}
+  if (raw.defaultProfile !== undefined) {
+    patch.defaultProfile = sanitizeWorkerProfileSelection(raw.defaultProfile)
+  }
+  if (raw.roleOverrides !== undefined) {
+    if (!isRecord(raw.roleOverrides)) throw new Error('Invalid role overrides')
+    const roleOverrides: Partial<Record<WorkerRoleKey, WorkerProfileSelection | null>> = {}
+    for (const [role, value] of Object.entries(raw.roleOverrides)) {
+      if (!workerRoleKeys.includes(role as WorkerRoleKey)) throw new Error('Invalid worker role')
+      roleOverrides[role as WorkerRoleKey] = value === null
+        ? null
+        : sanitizeWorkerProfileSelection(value)
+    }
+    patch.roleOverrides = roleOverrides
+  }
+  if (patch.defaultProfile === undefined && patch.roleOverrides === undefined) {
+    throw new Error('Empty worker profile patch')
+  }
+  return patch
+}
+
+export function readWorkerProfiles(): WorkerProfilesConfig {
+  return readGlobalProfiles(pluginDataDir())
+}
+
+export function updateWorkerProfiles(raw: unknown): WorkerProfilesConfig {
+  return updateGlobalProfiles(pluginDataDir(), sanitizeWorkerProfilePatch(raw))
 }
 
 export function settingsHandlers(manager: () => Pick<HostPluginManager, 'list' | 'probe' | 'sync'>, call: CallTool) {
@@ -71,6 +152,8 @@ export function settingsHandlers(manager: () => Pick<HostPluginManager, 'list' |
     [channels.install]: async (id: unknown) => {
       if (!isWorkerCli(id)) throw new Error('Invalid worker CLI')
       return workers(call, id)
-    }
+    },
+    [channels.profiles]: () => readWorkerProfiles(),
+    [channels.updateProfiles]: (patch: unknown) => updateWorkerProfiles(patch)
   }
 }

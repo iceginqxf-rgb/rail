@@ -3,13 +3,42 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { shellSingleQuote } from '../shared/agent-dispatch'
 
 const execFileAsync = promisify(execFile)
 
 export const GH_EXEC_ENV = {
   ...process.env,
-  RAIL_GH_SHIM_BYPASS: '1',
   PATH: `${join(homedir(), '.local/bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`
+}
+
+// Browser login is the only supported gh auth mutation. Never run `gh auth switch`.
+export const GH_WEB_LOGIN_ARGS = [
+  'auth', 'login', '--web', '--hostname', 'github.com', '--git-protocol', 'https'
+] as const
+
+function shellToken(value: string): string {
+  return /^[A-Za-z0-9_./:=+-]+$/.test(value) ? value : shellSingleQuote(value)
+}
+
+export function buildGhWebLoginInvocation(ghPath = 'gh'): {
+  file: string
+  args: string[]
+  command: string
+} {
+  if (typeof ghPath !== 'string' || !ghPath || /[\0\r\n]/.test(ghPath)) {
+    throw new Error('Invalid gh CLI path')
+  }
+  const args = [...GH_WEB_LOGIN_ARGS]
+  return {
+    file: ghPath,
+    args,
+    command: [ghPath, ...args].map(shellToken).join(' ')
+  }
+}
+
+export function buildGhWebLoginCommand(ghPath = 'gh'): string {
+  return buildGhWebLoginInvocation(ghPath).command
 }
 
 export interface DiscoveredGhAccount {

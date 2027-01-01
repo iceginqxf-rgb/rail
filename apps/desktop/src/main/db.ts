@@ -495,11 +495,6 @@ export class RailDatabase {
       ? rawPreferredAgent
       : null
 
-    const rawPreferredTerminal = this.getSetting('preferredTerminal', '')
-    const preferredTerminal: DispatchTerminalId | null = isDispatchTerminalId(rawPreferredTerminal)
-      ? rawPreferredTerminal
-      : null
-
     return {
       alwaysOnTop: this.getSetting('alwaysOnTop', 'false') === 'true',
       compactMode: this.getSetting('compactMode', 'false') === 'true',
@@ -507,9 +502,7 @@ export class RailDatabase {
       resolvedTheme,
       fontSize,
       favoriteProjectIds,
-      preferredAgentCli,
-      preferredTerminal,
-      autoCleanupWorktrees: this.getSetting('autoCleanupWorktrees', 'true') !== 'false'
+      preferredAgentCli
     }
   }
 

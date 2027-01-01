@@ -8,8 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOST_REGISTRY, listRegisteredHosts } from '@rail/core/host-types'
 import { settingsHandlers } from '../src/main/settings-ipc'
 import { channels } from '../src/shared/settings-api'
-import { HostPluginManager } from '../src/main/host-plugins'
-import { buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, canSyncHostPlugin } from '../src/shared/host-plugins'
+import { HostPluginManager, detectInstalledHosts, isHostInstalled } from '../src/main/host-plugins'
+import {
+  HOST_PLUGIN_STATE_KEYS, SUPPORTED_HOST_IDS, buildGrokBotConnectorConfig,
+  buildGrokBotSetupPrompt, buildHostSetupPrompt, canSyncHostPlugin, filterInstalledHosts,
+  hostPluginState, type HostPluginStatus
+} from '../src/shared/host-plugins'
 
 const name = 'harness-workstream'
 const version = '0.1.0'
@@ -127,12 +131,18 @@ describe('Antigravity', () => {
       installState: 'synced', targetPath: link, installedVersion: version, symlinkCount: 1
     })
     rmSync(link)
-    const previous = join(root, 'previous')
+    const previous = join(root, 'packages/hosts-previous')
     manifest(join(previous, 'plugin.json'), old)
     symlinkSync(previous, link)
     expect(await manager.probe('antigravity')).toMatchObject({ installState: 'outdated', installedVersion: old })
     manifest(join(previous, 'plugin.json'))
-    expect(await manager.probe('antigravity')).toMatchObject({ installState: 'broken', detail: 'wrong_target' })
+    for (const file of ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']) {
+      write(join(previous, file))
+    }
+    // A complete development checkout symlink is latest by version, even though its target differs.
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'synced', detail: 'ready', installedVersion: version
+    })
     expect((await manager.sync('antigravity')).installState).toBe('synced')
     expect(existsSync(join(previous, 'plugin.json'))).toBe(true)
     rmSync(link)
@@ -150,6 +160,98 @@ describe('Antigravity', () => {
     rmSync(join(hosts, '../core/dist/index.js'))
     expect((await manager.sync('antigravity')).detail).toBe('missing_files')
     expect(existsSync(link)).toBe(false)
+  })
+
+  it('accepts a valid standard install directory regardless of the packaged app path', async () => {
+    manifest(join(link, 'plugin.json'))
+    for (const file of ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']) {
+      write(join(link, file))
+    }
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: version
+    })
+    manifest(join(link, 'plugin.json'), old)
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'outdated', state: 'updatable', installedVersion: old
+    })
+    expect((await manager.sync('antigravity')).detail).toBe('wrong_target')
+  })
+})
+
+describe('M5.3 settings state mapping and prompts', () => {
+  it('filters host rows to hosts installed on this machine', async () => {
+    const localHome = join(root, 'installed-home')
+    const appDir = join(root, 'installed-apps')
+    mkdirSync(join(localHome, '.claude'), { recursive: true })
+    mkdirSync(join(appDir, 'Codex.app'), { recursive: true })
+    expect(isHostInstalled('claude-code', { homeDir: localHome, appDirs: [] })).toBe(true)
+    expect(isHostInstalled('codex', { homeDir: localHome, appDirs: [appDir] })).toBe(true)
+    expect(isHostInstalled('antigravity', { homeDir: localHome, appDirs: [appDir] })).toBe(false)
+    expect(detectInstalledHosts({ homeDir: localHome, appDirs: [appDir] }))
+      .toEqual(['claude-code', 'codex'])
+    const isolated = new HostPluginManager({
+      hostsDir: hosts, homeDir: localHome, appDirs: [appDir]
+    })
+    const statuses = await isolated.list()
+    expect(filterInstalledHosts(statuses).map(status => status.id)).toEqual(['claude-code', 'codex'])
+    expect(statuses.every(status => typeof status.installed === 'boolean')).toBe(true)
+  })
+
+  it('maps host plugin outcomes to the unified four states', async () => {
+    expect(hostPluginState('synced')).toBe('latest')
+    expect(hostPluginState('outdated')).toBe('updatable')
+    expect(hostPluginState('not_installed')).toBe('installable')
+    expect(hostPluginState('broken')).toBe('repair')
+    expect(Object.values(HOST_PLUGIN_STATE_KEYS)).toEqual([
+      'settings.state.installable', 'settings.state.updatable',
+      'settings.state.latest', 'settings.state.repair'
+    ])
+
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'not_installed', state: 'installable'
+    })
+    expect(await manager.sync('antigravity')).toMatchObject({
+      installState: 'synced', state: 'latest'
+    })
+    rmSync(link)
+    const previous = join(root, 'packages/hosts-previous')
+    manifest(join(previous, 'plugin.json'), old)
+    symlinkSync(previous, link)
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'outdated', state: 'updatable'
+    })
+    await manager.sync('antigravity')
+    rmSync(join(hosts, '../ui/dist/index.html'))
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'broken', detail: 'missing_files', state: 'repair'
+    })
+  })
+
+  it('builds copyable setup prompts for all four hosts without secrets', async () => {
+    runtime(grok)
+    vi.stubEnv('GH_TOKEN', 'secret-gh-token')
+    vi.stubEnv('ANTHROPIC_API_KEY', 'secret-anthropic-key')
+    const rows: HostPluginStatus[] = await manager.list()
+    expect(rows.map(row => row.id)).toEqual(SUPPORTED_HOST_IDS)
+    for (const row of rows) {
+      const prompt = row.setup?.setupPrompt ?? buildHostSetupPrompt(row.id, row.setup)
+      expect(prompt.length).toBeGreaterThan(20)
+      expect(prompt).toContain('Workstream')
+      expect(prompt).not.toMatch(/secret-|GH_TOKEN|ANTHROPIC_API_KEY|password|bearer/i)
+    }
+    const claude = buildHostSetupPrompt('claude-code')
+    const antigravity = buildHostSetupPrompt('antigravity')
+    const codex = buildHostSetupPrompt('codex')
+    const grokStatus = await manager.sync('grok-bot')
+    const grokPrompt = buildHostSetupPrompt('grok-bot', grokStatus.setup)
+    expect(claude).toContain('/plugin')
+    expect(antigravity).toContain('Settings')
+    expect(codex).toContain('Plugins')
+    expect(grokPrompt).toContain('Connect apps')
+    expect(grokPrompt).toContain(join(grok, 'skills/workstream/SKILL.md'))
+    expect(grokPrompt).toContain(grokStatus.setup!.connectorJson!)
+    expect(JSON.parse(grokStatus.setup!.connectorJson!).mcpServers.workstream.args)
+      .toEqual([join(grok, 'mcp/server.mjs')])
   })
 })
 
@@ -293,7 +395,7 @@ describe('Grok Bot', () => {
     vi.stubEnv('PATH', [first, second].join(delimiter))
     const desktop = new HostPluginManager({ hostsDir: hosts, homeDir: home })
     const result = await desktop.probe('grok-bot')
-    expect(JSON.parse(result.setup!.connectorJson).mcpServers.workstream.command).toBe(join(second, 'node'))
+    expect(JSON.parse(result.setup!.connectorJson!).mcpServers.workstream.command).toBe(join(second, 'node'))
     chmodSync(node, 0o644)
     expect((await desktop.sync('grok-bot')).detail).toBe('node_unavailable')
   })
@@ -308,8 +410,8 @@ describe('Grok Bot', () => {
     const { setup, installState } = await manager.sync('grok-bot')
     expect(installState).toBe('synced')
     expect(setup?.setupPrompt).toContain(join(grok, 'skills/workstream/SKILL.md'))
-    expect(setup?.setupPrompt).toContain(setup!.connectorJson)
-    expect(JSON.parse(setup!.connectorJson).mcpServers.workstream.args).toEqual([join(grok, 'mcp/server.mjs')])
+    expect(setup?.setupPrompt).toContain(setup!.connectorJson!)
+    expect(JSON.parse(setup!.connectorJson!).mcpServers.workstream.args).toEqual([join(grok, 'mcp/server.mjs')])
     rmSync(join(grok, 'skills/workstream/SKILL.md'))
     expect((await manager.probe('grok-bot')).setup).toBeUndefined()
   })

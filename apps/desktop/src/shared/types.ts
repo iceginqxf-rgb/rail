@@ -245,37 +245,6 @@ export interface BatchCleanupWorktreesResult {
 
 export interface DispatchPreferencesInput {
   preferredAgentCli?: DispatchAgentCliId | null
-  preferredTerminal?: DispatchTerminalId | null
-  autoCleanupWorktrees?: boolean
-}
-
-export interface GhShimStatus {
-  supported: boolean
-  installed: boolean
-  upToDate: boolean
-  shimPath: string
-  realGhPath: string | null
-  shellConfigured: boolean
-  configuredFiles: string[]
-  error?: string
-}
-
-export interface RailSkillTargetStatus {
-  id: string
-  label: string
-  path: string
-  linked: boolean
-  managed: boolean
-}
-
-export interface RailSkillStatus {
-  supported: boolean
-  bundledAvailable: boolean
-  installed: boolean
-  upToDate: boolean
-  canonicalPath: string
-  targets: RailSkillTargetStatus[]
-  error?: string
 }
 
 export interface IssueBlockerRef {
@@ -692,8 +661,6 @@ export interface RailSnapshot {
     fontSize: FontSizePreference
     favoriteProjectIds: string[]
     preferredAgentCli: DispatchAgentCliId | null
-    preferredTerminal: DispatchTerminalId | null
-    autoCleanupWorktrees: boolean
   }
 }
 

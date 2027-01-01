@@ -258,11 +258,11 @@ github.com
     ])
   })
 
-  it('persists repo local paths, issue worktrees, and dispatch settings across reload', async () => {
+  it('persists repo local paths, issue worktrees, and current settings across reload', async () => {
     db.setRepoLocalPath('Acme/App', '/tmp/acme-app')
     db.setSetting('preferredAgentCli', 'hermes')
+    // Legacy settings written by older Rail versions are ignored.
     db.setSetting('preferredTerminal', 'warp')
-    expect(db.getAppSettings().autoCleanupWorktrees).toBe(true)
     db.setSetting('autoCleanupWorktrees', 'false')
     db.upsertIssueWorktree({
       repoNameWithOwner: 'Acme/App',
@@ -284,8 +284,8 @@ github.com
     const snap = reloaded.getSnapshot(false)
     expect(snap.repoLocalPaths).toEqual({ 'acme/app': '/tmp/acme-app' })
     expect(snap.settings.preferredAgentCli).toBe('hermes')
-    expect(snap.settings.preferredTerminal).toBe('warp')
-    expect(snap.settings.autoCleanupWorktrees).toBe(false)
+    expect(Object.keys(snap.settings)).not.toContain('preferredTerminal')
+    expect(Object.keys(snap.settings)).not.toContain('autoCleanupWorktrees')
     expect(snap.worktrees).toHaveLength(1)
     expect(snap.worktrees[0].branchName).toBe('rail/issue-16')
 

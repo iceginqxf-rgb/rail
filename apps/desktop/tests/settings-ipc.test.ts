@@ -1,10 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HostPluginManager } from '../src/main/host-plugins'
-import { resolveHostsDir, resolveMonorepoRoot, settingsHandlers } from '../src/main/settings-ipc'
-import { availableWorkerCount, channels, settingsApi } from '../src/shared/settings-api'
+import {
+  resolveHostsDir, resolveMonorepoRoot, settingsHandlers, updateWorkerProfiles
+} from '../src/main/settings-ipc'
+import { availableWorkerCount, channels, settingsApi, workerCliState } from '../src/shared/settings-api'
+import {
+  CODEX_SERVICE_TIER_VALUES, buildGlobalWorkerProfilePatch
+} from '../src/shared/worker-profile'
 
 let root: string
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'rail-settings-')) })
@@ -33,16 +38,28 @@ describe('settings IPC', () => {
 
   it('exposes the namespaced preload contract with fixed channels and payloads', async () => {
     const invoke = vi.fn().mockResolvedValue(null)
-    const { hostPlugins, workerClis } = settingsApi(invoke)
+    const api = settingsApi(invoke)
+    const { hostPlugins, workerClis, workerProfiles } = api
     await hostPlugins.listStatuses()
     await hostPlugins.syncHost('claude-code')
     await hostPlugins.getGrokBotConnector()
     await workerClis.list()
     await workerClis.install('pi')
+    const patch = { defaultProfile: { provider: 'codex' as const, model: 'inherit', reasoningEffort: 'high' as const } }
+    await workerProfiles.get()
+    await workerProfiles.update(patch)
+    expect(Object.keys(api).sort()).toEqual(['hostPlugins', 'workerClis', 'workerProfiles'])
     expect(invoke.mock.calls).toEqual([
       ['rail:host-plugins:list'], ['rail:host-plugins:sync', 'claude-code'],
-      ['rail:host-plugins:grok-connector'], ['rail:worker-clis:list'], ['rail:worker-clis:install', 'pi']
+      ['rail:host-plugins:grok-connector'], ['rail:worker-clis:list'], ['rail:worker-clis:install', 'pi'],
+      ['rail:worker-profiles:get'], ['rail:worker-profiles:update', patch]
     ])
+    expect(Object.values(channels).sort()).toEqual([
+      'rail:host-plugins:grok-connector', 'rail:host-plugins:list', 'rail:host-plugins:sync',
+      'rail:worker-clis:install', 'rail:worker-clis:list',
+      'rail:worker-profiles:get', 'rail:worker-profiles:update'
+    ])
+    expect(Object.keys(api).join(' ')).not.toMatch(/ghShim|gh-shim|railSkill|rail-skill/i)
   })
 
   it('rejects unknown IDs before touching disk, serializes writes and probes Grok anew', async () => {
@@ -82,5 +99,93 @@ describe('settings IPC', () => {
     expect(call).toHaveBeenLastCalledWith('app_install_cli', { provider: 'pi' })
     call.mockResolvedValue({ structuredContent: { clis, started: false } })
     await expect(handlers[channels.install]('pi')).rejects.toThrow('Worker CLI action failed')
+  })
+
+  it('reads and writes the complete global Worker template with four roles and Codex tiers', async () => {
+    const dataDir = join(root, 'global-profiles')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', dataDir)
+    const handlers = settingsHandlers(
+      () => new HostPluginManager({ hostsDir: root, homeDir: root, appDirs: [] }), vi.fn()
+    )
+    expect(await handlers[channels.profiles]()).toMatchObject({
+      defaultProfile: expect.objectContaining({ provider: expect.any(String) })
+    })
+    const patch = buildGlobalWorkerProfilePatch(
+      { provider: 'codex', model: 'gpt-5.1-codex', reasoningEffort: 'high', serviceTier: 'fast' },
+      {
+        research: { provider: 'claude', model: 'claude-sonnet-4', reasoningEffort: 'medium' },
+        implementation: { provider: 'droid', model: 'inherit', reasoningEffort: 'xhigh' },
+        review: {
+          provider: 'codex', model: 'gpt-5.1-codex', reasoningEffort: 'xhigh', serviceTier: 'ultrafast'
+        },
+        verification: { provider: 'pi', model: 'inherit', reasoningEffort: 'high' }
+      }
+    )
+    const saved = await handlers[channels.updateProfiles](patch)
+    expect(saved.defaultProfile).toEqual({
+      provider: 'codex', model: 'gpt-5.1-codex', reasoningEffort: 'high', serviceTier: 'fast'
+    })
+    expect(saved.roleOverrides).toEqual({
+      research: { provider: 'claude', model: 'claude-sonnet-4', reasoningEffort: 'medium' },
+      implementation: { provider: 'droid', model: 'inherit', reasoningEffort: 'xhigh' },
+      review: {
+        provider: 'codex', model: 'gpt-5.1-codex', reasoningEffort: 'xhigh', serviceTier: 'ultrafast'
+      },
+      verification: { provider: 'pi', model: 'inherit', reasoningEffort: 'high' }
+    })
+    const disk = JSON.parse(readFileSync(join(dataDir, 'profiles.json'), 'utf8'))
+    expect(disk.defaultProfile).toEqual(saved.defaultProfile)
+    expect(Object.keys(disk.roleOverrides).sort()).toEqual([
+      'implementation', 'research', 'review', 'verification'
+    ])
+    expect(CODEX_SERVICE_TIER_VALUES).toEqual(['fast', 'ultrafast', 'flex'])
+
+    const cleared = await handlers[channels.updateProfiles]({
+      roleOverrides: { research: null }
+    })
+    expect(cleared.roleOverrides.research).toBeUndefined()
+    expect(cleared.roleOverrides.review).toEqual(saved.roleOverrides.review)
+  })
+
+  it('rejects malformed global Worker template updates before writing', () => {
+    const dataDir = join(root, 'invalid-profiles')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', dataDir)
+    const base = { provider: 'codex', model: 'gpt-5.1-codex', reasoningEffort: 'high' }
+    for (const invalid of [
+      null, {}, { defaultProfile: { ...base, provider: 'antigravity' } },
+      { defaultProfile: { ...base, model: ' ' } },
+      { defaultProfile: { ...base, reasoningEffort: 'turbo' } },
+      { defaultProfile: { ...base, serviceTier: 'turbo' } },
+      { roleOverrides: { unknown: base } },
+      { roleOverrides: { review: { ...base, provider: 'hermes' } } }
+    ]) {
+      expect(() => updateWorkerProfiles(invalid)).toThrow()
+    }
+  })
+
+  it('maps Worker CLI install states to the unified four states without exposing paths', async () => {
+    expect(workerCliState({ available: false, installState: 'idle' })).toBe('installable')
+    expect(workerCliState({ available: true, installState: 'installed' })).toBe('latest')
+    expect(workerCliState({ available: true, installState: 'idle', updateAvailable: true })).toBe('updatable')
+    expect(workerCliState({ available: true, installState: 'error' })).toBe('repair')
+    expect(workerCliState({ available: true, installState: 'installing' })).toBe('updatable')
+    const call = vi.fn().mockResolvedValue({
+      structuredContent: {
+        clis: [{
+          provider: 'codex', native: false, label: 'Codex', available: true, version: '1.2.3',
+          path: '/private/bin/codex', installMessage: 'private', authDetail: 'token',
+          suggestedModels: ['gpt-5.1-codex'], modelOptions: [{ id: 'gpt-5.1-codex', label: 'Codex' }]
+        }]
+      }
+    })
+    const rows = await settingsHandlers(vi.fn(), call)[channels.workers]()
+    expect(rows).toEqual([expect.objectContaining({
+      provider: 'codex', label: 'Codex', available: true, version: '1.2.3',
+      suggestedModels: ['gpt-5.1-codex'], modelOptions: [{ id: 'gpt-5.1-codex', label: 'Codex' }]
+    })])
+    expect(rows[0]).not.toHaveProperty('path')
+    expect(rows[0]).not.toHaveProperty('authDetail')
+    expect(rows[0]).not.toHaveProperty('installMessage')
+    expect(rows[0]).not.toHaveProperty('binary')
   })
 })

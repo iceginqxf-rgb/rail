@@ -17,7 +17,6 @@ import type {
   DockOptionsInput,
   DockState,
   FontSizePreference,
-  GhShimStatus,
   InstallAgentCliInput,
   InstallAgentCliResult,
   IssueActivityPayload,
@@ -27,7 +26,6 @@ import type {
   ProjectWorkflowSyncStatus,
   RailComment,
   RailIssue,
-  RailSkillStatus,
   RailSnapshot,
   RemoveWorktreeInput,
   RemoveWorktreeResult,
@@ -45,7 +43,9 @@ import type {
   WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../shared/types'
-import { settingsApi, type HostPluginsApi, type WorkerClisApi } from '../shared/settings-api'
+import {
+  settingsApi, type HostPluginsApi, type WorkerClisApi, type WorkerProfilesApi
+} from '../shared/settings-api'
 import type { IssueReadTrigger } from '../shared/sync-policy'
 
 export interface RailApi {
@@ -55,6 +55,7 @@ export interface RailApi {
   projectOptions(login: string, root: string, repo: string): Promise<RepositoryProjects>
   hostPlugins: HostPluginsApi
   workerClis: WorkerClisApi
+  workerProfiles: WorkerProfilesApi
   workstream: WorkstreamApi
   getSnapshot: () => Promise<RailSnapshot>
   refreshCurrentView: () => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
@@ -120,12 +121,6 @@ export interface RailApi {
   updateDockOptions: (opts: DockOptionsInput) => Promise<DockState | null>
   requestDockAccessibility: () => Promise<DockState | null>
   onDockUpdated: (cb: (state: DockState) => void) => () => void
-  getGhShimStatus: () => Promise<GhShimStatus>
-  installGhShim: () => Promise<GhShimStatus>
-  uninstallGhShim: () => Promise<GhShimStatus>
-  getRailSkillStatus: () => Promise<RailSkillStatus>
-  syncRailSkill: () => Promise<RailSkillStatus>
-  uninstallRailSkill: () => Promise<RailSkillStatus>
   getDispatchEnvironment: (forceRefresh?: boolean) => Promise<DispatchEnvironment>
   installAgentCli: (input: InstallAgentCliInput) => Promise<InstallAgentCliResult>
   pickLocalRepoDir: (
@@ -161,6 +156,8 @@ export interface RailApi {
     action: 'finder' | 'terminal',
     terminalApp?: DispatchTerminalId
   ) => Promise<boolean>
+  // M5.3 Settings
+  startGhWebLogin: () => Promise<{ started: boolean; error?: string }>
 }
 
 const api: RailApi = {
@@ -252,12 +249,6 @@ const api: RailApi = {
       ipcRenderer.removeListener('rail:dock-updated', listener)
     }
   },
-  getGhShimStatus: () => ipcRenderer.invoke('rail:get-gh-shim-status'),
-  installGhShim: () => ipcRenderer.invoke('rail:install-gh-shim'),
-  uninstallGhShim: () => ipcRenderer.invoke('rail:uninstall-gh-shim'),
-  getRailSkillStatus: () => ipcRenderer.invoke('rail:get-skill-status'),
-  syncRailSkill: () => ipcRenderer.invoke('rail:sync-skill'),
-  uninstallRailSkill: () => ipcRenderer.invoke('rail:uninstall-skill'),
   getDispatchEnvironment: (forceRefresh) =>
     ipcRenderer.invoke('rail:get-dispatch-env', forceRefresh),
   installAgentCli: (input) => ipcRenderer.invoke('rail:install-agent-cli', input),
@@ -282,7 +273,9 @@ const api: RailApi = {
     }
   },
   openWorktreePath: (worktreePath, action, terminalApp) =>
-    ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp)
+    ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp),
+  // M5.3 Settings
+  startGhWebLogin: () => ipcRenderer.invoke('rail:gh-web-login')
 }
 
 contextBridge.exposeInMainWorld('rail', api)

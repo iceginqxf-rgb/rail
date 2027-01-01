@@ -197,6 +197,13 @@ function installToApplications() {
     // Ignore if no extended attributes exist
   }
   run('touch', [targetApp])
+  const lsregister =
+    '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+  try {
+    run(lsregister, ['-f', targetApp], { stdio: 'ignore', timeout: 5000 })
+  } catch {
+    // Installation is complete even if Launch Services cannot refresh the icon.
+  }
   console.log(`Installed ${targetApp}`)
 }
 

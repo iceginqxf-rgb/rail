@@ -5,7 +5,7 @@ import { STANDARD_STATUSES, STATUS_TO_GITHUB } from '@rail/core/task-status'
 import { publishBoardTasks } from '../src/main/workstream-board'
 import { WorkstreamBridge } from '../src/main/workstream-bridge'
 import { hostEntry, sidebarProjects, workspaceForBoard } from '../src/shared/project-navigation'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -568,6 +568,42 @@ describe('RailSyncEngine unified on-demand sync', () => {
       expect(requests.filter(q => q.includes('mutation RailLinkRepository')))
         .toHaveLength(['denied', 'forbidden'].includes(outcome) ? 0 : 1)
     })
+
+  it('keeps the newer workspace task and columns when reconnecting a moved checkout', async () => {
+    const path = join(tmpDir, 'PVT_A')
+    const moved = join(tmpDir, 'moved')
+    const store = new WorkstreamStore({ workspaceRoot: path })
+    const bridge = new WorkstreamBridge(db, () => {}, () => [])
+    try {
+      expect((await engine.syncProject('PVT_A')).status).toBe('refreshed')
+      bridge.listLocalProjects()
+      const task = store.listTasks().tasks[0]
+      const columns = [{ id: 'latest', name: 'Done' }, { id: 'unused', name: 'Waiting' }]
+      store.saveState({ githubProject: { ...store.getState().githubProject, statusColumns: columns } })
+      new GitHubProjectSync(store).applyRemoteItems([{ itemId: 'PVTI_PVT_A_1', repo: 'alice/demo',
+        number: 1, title: 'Host finished', statusName: 'Done', statusOptionId: 'latest' }])
+      expect(store.readTask(task.id)).toMatchObject({ title: 'Host finished', status: 'done' })
+      const before = readFileSync(store.taskJsonPath(task.id), 'utf8')
+      renameSync(path, moved)
+      await bridge.repair(path, moved, 'alice/demo')
+      const restored = new WorkstreamStore({ workspaceRoot: moved })
+      expect(readFileSync(restored.taskJsonPath(task.id), 'utf8')).toBe(before)
+      expect(restored.getState().githubProject.statusColumns).toEqual(columns)
+      expect(bridge.getProjectBrief(moved, 'PVT_A').board.doneTasksTotal).toBe(1)
+    } finally { bridge.dispose() }
+  })
+
+  it('imports P0 through P3 consistently from the desktop cache', () => {
+    const project = db.listProjects().find(p => p.id === 'PVT_A')!
+    db.replaceProjectIssues(project.id, [0, 1, 2, 3].map(n => ({
+      ...makeStoredIssue(), issueId: 'I' + n, projectItemId: 'ITEM' + n, priorityName: 'P' + n,
+      number: n + 1, url: 'https://github.com/alice/demo/issues/' + (n + 1)
+    })))
+    publishBoardTasks(db, project)
+    const store = new WorkstreamStore({ workspaceRoot: join(tmpDir, project.id) })
+    const tasks = store.listTasks().tasks.sort((a, b) => a.githubIssue!.number - b.githubIssue!.number)
+    expect(tasks.map(t => t.priority)).toEqual(['Urgent', 'High', 'Medium', 'Low'])
+  })
 
   it('opens cached cards from a matching fresh clone without another GitHub request', async () => {
     const path = join(tmpDir, 'PVT_A')

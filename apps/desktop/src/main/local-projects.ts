@@ -215,12 +215,11 @@ export function recoveryBindingMatches(directory: ProjectDirectory, saved?: Reco
 }
 
 // Bound the search to direct children of common checkout locations. Never descend into projects.
-export async function recoveryCandidates(
-  missing: Omit<PathRecovery, 'candidates'>, known: string[], home = homedir(),
-  saved?: RecoveryBoard, onConflict?: () => void
-): Promise<string[]> {
+export async function* recoveryDirectories(
+  known: string[], home = homedir(), missing?: Omit<PathRecovery, 'candidates'>
+) {
   const paths = new Set(known)
-  const parents = new Set([dirname(missing.path),
+  const parents = new Set([...(missing ? [dirname(missing.path)] : []),
     ...['dev', 'Projects', 'workspace', 'code', 'github', 'Documents'].map(name => join(home, name))])
   for (const parent of parents) {
     try {
@@ -230,27 +229,35 @@ export async function recoveryCandidates(
       }
     } catch { /* disconnected volume or inaccessible directory */ }
   }
-  const matches = new Set<string>()
+  const markers = !missing || missing.repo ? ['.git', DATA_DIR] : [DATA_DIR]
   for (const path of paths) {
     try {
-      if (path === missing.path) continue
-      const markers = missing.repo ? ['.git', DATA_DIR] : [DATA_DIR]
+      if (path === missing?.path) continue
       if (!markers.some(marker => lstatSync(join(path, marker), { throwIfNoEntry: false })?.isDirectory())) continue
-      const root = projectRoot(path)
-      const directory = await inspectDirectory(root)
-      if (missing.repo) {
-        if ((directory.binding?.repo.toLowerCase() ?? directory.repo) !== missing.repo.toLowerCase()) continue
-      } else {
-        const state = localState(root)
-        if (!state || (state.workspaceRoot !== missing.path && state.title !== missing.name &&
-            basename(root) !== basename(missing.path))) continue
-      }
-      if (!recoveryBindingMatches(directory, saved)) {
-        onConflict?.()
-        continue
-      }
-      matches.add(root)
+      yield await inspectDirectory(path)
     } catch { /* candidate vanished or is not a primary checkout */ }
+  }
+}
+
+export async function recoveryCandidates(
+  missing: Omit<PathRecovery, 'candidates'>, known: string[], home = homedir(),
+  saved?: RecoveryBoard, onConflict?: () => void
+): Promise<string[]> {
+  const matches = new Set<string>()
+  for await (const directory of recoveryDirectories(known, home, missing)) {
+    const root = directory.root
+    if (missing.repo) {
+      if ((directory.binding?.repo.toLowerCase() ?? directory.repo) !== missing.repo.toLowerCase()) continue
+    } else {
+      const state = localState(root)
+      if (!state || (state.workspaceRoot !== missing.path && state.title !== missing.name &&
+          basename(root) !== basename(missing.path))) continue
+    }
+    if (!recoveryBindingMatches(directory, saved)) {
+      onConflict?.()
+      continue
+    }
+    matches.add(root)
     if (matches.size >= 5) break
   }
   return [...matches]

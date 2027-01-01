@@ -758,6 +758,53 @@ esac
         .toMatchObject({ projectNumber: 7, autoSyncOnTaskUpdate: false })
     })
 
+  it('requires a matching board identity for the first checkout when a repo has multiple boards', async () => {
+    vi.stubEnv('HOME', dir)
+    const root = checkout(join('dev', 'demo'), 'org/demo')
+    db.replaceAccountProjects('org', [7, 8].map(number => ({
+      id: 'P' + number, number, title: 'Board ' + number, url: '', closed: false, shortDescription: '',
+      updatedAt: '', fields: [], statusFieldId: null, priorityFieldId: null
+    })))
+    for (const id of ['P7', 'P8']) db.setProjectDefaultRepo(id, 'R', 'org/demo')
+    expect(await bridge.recoveries()).toEqual([])
+    await expect(bridge.repair('', root, 'org/demo')).rejects.toThrow()
+    expect(db.getRepoLocalPath('org/demo')).toBeNull()
+    state(root, { taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'org', repo: 'demo', projectId: 'P8', projectNumber: 8
+    } })
+    const [entry] = await bridge.recoveries()
+    expect(entry.candidates).toEqual([root])
+    await bridge.repair(entry.path, root, entry.repo)
+    expect(bridge.listLocalProjects().find(w => w.workspaceRoot === root)?.board?.id).toBe('P8')
+  })
+
+  it.each(['known', 'dev', 'clone'])('offers and confirms the first checkout for an upgraded board (%s)', async kind => {
+    vi.stubEnv('HOME', dir)
+    db.replaceAccountProjects('alice', [{ id: 'P7', number: 7, title: 'Demo', closed: false,
+      url: 'https://github.com/orgs/team/projects/7', shortDescription: '', updatedAt: '',
+      fields: [], statusFieldId: null, priorityFieldId: null }])
+    db.setProjectDefaultRepo('P7', 'R', 'Team/Demo')
+    const root = checkout(join(kind === 'known' ? 'outside' : 'dev', 'demo'), 'team/demo')
+    const wrong = checkout(join('dev', 'other'), 'team/demo')
+    const bind = (path: string, id: string) => state(path, { taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'team', repo: 'demo', projectOwner: 'team', projectId: id, projectNumber: 7
+    } })
+    bind(wrong, 'P8')
+    if (kind !== 'clone') bind(root, 'P7')
+    if (kind === 'known') writeFileSync(join(registries[0], 'projects.json'), JSON.stringify([{ workspaceRoot: root }]))
+    bridge.listLocalProjects()
+    const entries = await bridge.recoveries()
+    expect(entries).toMatchObject([{ repo: 'team/demo', candidates: [root] }])
+    const { path, repo } = entries[0]
+    await expect(bridge.repair(path, wrong, repo)).rejects.toThrow()
+    expect(db.getRepoLocalPath('team/demo')).toBeNull()
+    await bridge.repair(path, root, repo)
+    expect(db.getRepoLocalPath('team/demo')).toBe(root)
+    expect(bridge.listLocalProjects().find(w => w.workspaceRoot === root)?.board?.id).toBe('P7')
+    expect(await bridge.recoveries()).toEqual([])
+    await expect(bridge.repair(path, root, repo)).rejects.toThrow()
+  })
+
   it('restores a fresh clone, carries forward the exact board and moves all old registrations', async () => {
     const path = checkout('lost', 'org/demo')
     const store = new WorkstreamStore({ workspaceRoot: path, pluginDataDir: registries[0] })

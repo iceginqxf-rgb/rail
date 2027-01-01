@@ -10,12 +10,12 @@ import { GH_EXEC_ENV } from './gh-auth'
 import { ReadGate } from './read-gate'
 import { MANUAL_REFRESH_COOLDOWN_MS } from '../shared/sync-policy'
 import { boardConfig, publishBoardTasks } from './workstream-board'
-import type { GlobalInbox, LocalBoard, PathRecovery, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
+import type { GlobalInbox, LocalBoard, PathRecovery, ProjectDirectory, RailProject, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
 import { normalizeRepoKey } from '../shared/agent-dispatch'
 import { boardAccountLogin, boardOwner, hostEntry, matchesBoard, uniqueCachedBoard, workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
-import { boardIdentity, inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryBindingMatches, recoveryCandidates, registryDirs } from './local-projects'
+import { boardIdentity, inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryBindingMatches, recoveryCandidates, recoveryDirectories, registryDirs } from './local-projects'
 
 function localFile(root: string, path: string): string {
   const file = realpathSync.native(resolve(root, path))
@@ -316,6 +316,20 @@ export class WorkstreamBridge {
     return { board, cached, unresolved: !!(repo || prior) && !board }
   }
 
+  // Upgrades can have a cached board but no previous checkout. Scan once for all such repos.
+  private unmappedBoards(paths = this.db.listRepoLocalPaths()) {
+    return this.db.listProjects().filter(p => !p.closed && p.defaultRepoNameWithOwner &&
+      !paths[p.defaultRepoNameWithOwner.toLowerCase()])
+  }
+
+  private firstBoard(directory: ProjectDirectory, projects: RailProject[]) {
+    const { binding, repo } = directory
+    if (!repo || (directory.initialized && !binding)) return
+    const candidates = binding?.id || binding?.owner ? projects.filter(p => matchesBoard(p, binding)) : projects
+    const board = uniqueCachedBoard(candidates, repo, binding?.number)
+    if (board) return { path: '', repo, name: board.title, cached: board }
+  }
+
   async recoveries(): Promise<PathRecovery[]> {
     const paths = this.db.listRepoLocalPaths()
     const known = this.registeredProjects(paths).map(project => {
@@ -330,23 +344,41 @@ export class WorkstreamBridge {
         () => { entry.bindingConflict = true })
       result.push({ ...entry, candidates })
     }
+    const unmapped = this.unmappedBoards(paths)
+    if (unmapped.length) {
+      for await (const directory of recoveryDirectories(known)) {
+        const match = this.firstBoard(directory, unmapped)
+        if (!match) continue
+        const { repo } = match
+        let entry = result.find(e => e.repo === repo)
+        if (entry?.path) continue
+        if (!entry) {
+          entry = { path: '', repo, name: repo, candidates: [] }
+          result.push(entry)
+        }
+        if (entry.candidates.length < 5) entry.candidates.push(directory.root)
+      }
+    }
     return result
   }
 
   async repair(path: string, replacement: string, repo?: string): Promise<void> {
     const directory = await inspectDirectory(replacement)
-    const entries = this.missing().filter(p => p.path === path)
+    const first = path === '' ? this.firstBoard(directory, this.unmappedBoards()) : undefined
+    const entries = first ? [first] : this.missing().filter(p => p.path === path)
     const old = !repo && entries.length === 1 ? entries[0] : entries.find(p => p.repo === repo?.toLowerCase())
     repo = old?.repo
     if (!old || directory.root === path) throw new Error('Stale or mismatched path')
     const root = directory.root
     const local = this.db.listLocalWorkstreamProjects().find(p => p.workspaceRoot === path)
     const previous = this.identity(path)
-    const { board: saved, cached: board, unresolved } = this.recoveryTarget(old)
+    const { board: saved, cached: board, unresolved } = first
+      ? { board: undefined, cached: first.cached, unresolved: false } : this.recoveryTarget(old)
     if (unresolved || !recoveryBindingMatches(directory, saved)) throw new Error('Rebind required')
     if (repo && (directory.binding?.repo.toLowerCase() ?? directory.repo) !== repo) throw new Error('Stale or mismatched path')
     const title = previous?.name ?? local?.name ?? old.name
     const existing = localState(root)
+    const freshClone = !lstatSync(join(root, DATA_DIR), { throwIfNoEntry: false })
     const store = this.openStore(root)
     if (!existing) {
       // Never replace unreadable state or guess between unrelated cached boards.
@@ -376,18 +408,19 @@ export class WorkstreamBridge {
     const restored = store.getState()
     const boundRepo = repo || directory.binding?.repo.toLowerCase()
     const registeredPath = boundRepo && this.db.getRepoLocalPath(boundRepo)
-    for (const registry of this.registries()) {
-      relocateKnownProject(registry, path, root, restored.title || title)
-    }
     if (boundRepo && (!registeredPath || registeredPath === path || registeredPath === root)) {
       this.db.setRepoLocalPath(boundRepo, root)
-      const active = localSources(root).active
-      const board = active && this.db.listProjects().find(p => matchesBoard(p, active))
-      if (board) publishBoardTasks(this.db, board)
+      // A moved workspace can contain newer tasks and columns than the desktop cache.
+      if (freshClone && board) publishBoardTasks(this.db, board)
     }
     if (local || !boundRepo) this.addLocalProject(root, local?.name ?? restored.title ?? title)
-    this.removeLocalProject(path)
-    this.db.setSetting('workspaceIdentity:' + path, '')
+    if (path) {
+      for (const registry of this.registries()) {
+        relocateKnownProject(registry, path, root, restored.title || title)
+      }
+      this.removeLocalProject(path)
+      this.db.setSetting('workspaceIdentity:' + path, '')
+    }
     this.known = knownRoots(this.registries())
     this.refreshProjects()
   }

@@ -1,11 +1,9 @@
-import { GitHubProjectSync } from '@rail/core/github/github-sync'
+import { GitHubProjectSync, projectPriority } from '@rail/core/github/github-sync'
 import { defaultGitHubProjectConfig, WorkstreamStore } from '@rail/core/storage'
 import type { GitHubProjectConfig } from '@rail/core/types'
 import type { ProjectField, RailProject } from '../shared/types'
 import type { RailDatabase } from './db'
 import { hasLocalBinding, projectRoot } from './local-projects'
-
-const priorities: Record<string, string> = { P0: 'Urgent', P1: 'High', P2: 'Medium', P3: 'Low' }
 
 export function boardConfig(
   project: Pick<RailProject, 'id' | 'number' | 'title' | 'url' | 'statusFieldId' | 'priorityFieldId'>,
@@ -22,7 +20,7 @@ export function boardConfig(
     statusFieldId: status?.id, statusColumns,
     statusOptions: statusColumns && Object.fromEntries(statusColumns.map(o => [o.name, o.id])),
     priorityFieldId: priority?.id,
-    priorityOptions: Object.fromEntries((priority?.options ?? []).map(o => [priorities[o.name] ?? o.name, o.id]))
+    priorityOptions: Object.fromEntries((priority?.options ?? []).map(o => [projectPriority(o.name) ?? o.name, o.id]))
   }
 }
 
@@ -79,7 +77,7 @@ export function publishBoardTasks(db: RailDatabase, project: RailProject, freshS
     itemId: i.projectItemId, issueNodeId: i.issueId, number: i.number, title: i.title, body: i.body,
     url: i.url, repo: i.repoNameWithOwner, state: i.state, stateReason: i.stateReason ?? undefined,
     statusOptionId: i.statusOptionId, statusName: i.statusName,
-    priorityName: i.priorityName ? priorities[i.priorityName] ?? i.priorityName : undefined
+    priorityName: i.priorityName ?? undefined
   })))
   if (result.errors.length) throw new Error(result.errors[0].error)
 }

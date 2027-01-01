@@ -533,6 +533,15 @@ function linkedPrTasks(tasks: TaskRecord[], repo: string, number: number, view: 
   return fallback ? [fallback] : [];
 }
 
+export function projectPriority(name?: string): TaskPriority | undefined {
+  switch (name) {
+    case 'P0': case 'Urgent': return 'Urgent';
+    case 'P1': case 'High': return 'High';
+    case 'P2': case 'Medium': return 'Medium';
+    case 'P3': case 'Low': return 'Low';
+  }
+}
+
 /**
  * Pure reconciliation between local task records and remote GitHub Projects v2 items.
  *
@@ -571,6 +580,7 @@ export function reconcileRemoteProjectItems(
     seen.add(issueKey);
     const [owner, repo] = repoName.split('/');
     const mappedStatus = statuses.read(item);
+    const priority = projectPriority(item.priorityName);
     // 只纠正仍在标准进行中或待审核列的 Issue。关闭未合并的 PR 不代表交付完成。
     const closed = item.state === 'CLOSED' && item.stateReason !== 'NOT_PLANNED' &&
       item.url?.endsWith(`/issues/${item.number}`) && statuses.byKey.get('done')?.writable;
@@ -588,8 +598,7 @@ export function reconcileRemoteProjectItems(
       result.creates.push({
         title: cleanTitle, notes: item.body || '', status: mappedStatus,
         ...(staleColumn ? { githubAutoDone: 'issue' as const } : {}),
-        priority: item.priorityName && ['Urgent', 'High', 'Medium', 'Low'].includes(item.priorityName)
-          ? item.priorityName as TaskPriority : undefined,
+        priority,
         githubIssue: { owner, repo, number: item.number, url: item.url, nodeId: item.issueNodeId,
           projectItemId: item.itemId, lastSyncedAt: new Date().toISOString() },
       });
@@ -618,10 +627,7 @@ export function reconcileRemoteProjectItems(
       patch.githubStatusPending = unpushedStatus;
     }
 
-    const prio = item.priorityName as TaskPriority | undefined;
-    if (prio && ['Urgent', 'High', 'Medium', 'Low'].includes(prio) && prio !== matched.priority) {
-      patch.priority = prio;
-    }
+    if (priority && priority !== matched.priority) patch.priority = priority;
 
     if (!matched.githubIssue && owner && repo && item.url) {
       patch.githubIssue = {
@@ -1062,7 +1068,8 @@ export class GitHubProjectSync {
       if (node.name.toLowerCase() === 'priority') {
         priorityFieldId = node.id;
         for (const opt of node.options || []) {
-          priorityOptions[opt.name as TaskPriority] = opt.id;
+          const priority = projectPriority(opt.name);
+          if (priority) priorityOptions[priority] = opt.id;
         }
       }
     }

@@ -52,11 +52,12 @@ function boardIdentity(state: LocalState, fallbackRepo?: string): LocalBoard | u
   const id = typeof projectId === 'string' ? projectId.trim() : ''
   const number = projectNumber ?? 0
   if ((!number && !id) || !Number.isSafeInteger(number) || number < 0) return
-  if (!fullName && owner && number) return { id, number, repo: '', owner: config.projectOwner || owner }
+  const projectOwner = config.projectOwner || owner
+  if (!fullName && (id || (projectOwner && number))) return { id, number, repo: '', owner: projectOwner }
   if (!fullName || !/^[\w.-]+\/[\w.-]+$/.test(fullName)) return
   return {
     id, number, repo: fullName,
-    owner: config.projectOwner || owner || fullName.split('/')[0]
+    owner: projectOwner || fullName.split('/')[0]
   }
 }
 
@@ -101,7 +102,7 @@ export function localSources(root: string, fallbackRepo?: string) {
     ? `${githubProject.owner}/${githubProject.repo}` : githubProject?.previousRepo || issueRepo || fallbackRepo
   const hostBoard = binding ?? (github || githubProject?.projectId || githubProject?.projectNumber
     ? { id: githubProject?.projectId || '', number: githubProject?.projectNumber || 0, repo: repo ?? '',
-        owner: githubProject?.projectOwner || repo?.split('/')[0] || 'GitHub' }
+        owner: githubProject?.projectOwner || githubProject?.owner || repo?.split('/')[0] }
     : undefined)
   const active = state && current === 'github_project' && githubProject?.enabled === true && githubProject.owner
     ? configured : undefined

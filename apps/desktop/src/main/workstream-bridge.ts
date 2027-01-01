@@ -11,7 +11,7 @@ import { MANUAL_REFRESH_COOLDOWN_MS } from '../shared/sync-policy'
 import { boardConfig, publishBoardTasks } from './workstream-board'
 import type { GlobalInbox, LocalBoard, PathRecovery, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
 import { normalizeRepoKey } from '../shared/agent-dispatch'
-import { boardOwner, hostEntry, matchesBoard, workspaceForBoard } from '../shared/project-navigation'
+import { boardAccountLogin, boardOwner, hostEntry, matchesBoard, workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
 import { inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryBindingMatches, recoveryCandidates, registryDirs } from './local-projects'
@@ -292,7 +292,11 @@ export class WorkstreamBridge {
   }
 
   private recoveryTarget({ path, repo }: Pick<PathRecovery, 'path' | 'repo'>) {
-    const saved = this.identity(path)?.board
+    const prior = this.identity(path)?.board
+    // Historical tasks identify a source, but not necessarily the board it came from.
+    const reliable = prior && (prior.id?.trim() ||
+      (prior.owner?.trim() && Number.isSafeInteger(prior.number) && prior.number > 0))
+    const saved = reliable ? { ...prior, repo: prior.repo || repo || '' } : undefined
     const matches = repo ? this.db.listProjects().filter(p => !p.closed &&
       p.defaultRepoNameWithOwner?.toLowerCase() === repo && (!saved || matchesBoard(p, saved))) : []
     const cached = matches.length === 1 ? matches[0] : undefined
@@ -446,6 +450,11 @@ export class WorkstreamBridge {
     return checkFile(root, localFile(root, file), boardId)
   }
 
+  private assertBoardAccess(board: LocalBoard): void {
+    const account = this.db.boardAccount(boardAccountLogin(board, this.db.listProjects()))
+    if (account && (!account.enabled || account.retryAt)) throw new Error('GitHub account disabled or paused')
+  }
+
   async callTool(path: string, name: string, args: Record<string, unknown>, boardId?: string): Promise<UiToolResult> {
     try {
       const root = this.registered(path, boardId).workspaceRoot
@@ -457,9 +466,11 @@ export class WorkstreamBridge {
         // Host-only entries have no desktop catalog. A refresh is a pull, never a push.
         const active = localSources(root).active
         if (!active || hostEntry(active) !== boardId) throw new Error('Inactive GitHub Project binding')
+        this.assertBoardAccess(active)
         const key = JSON.stringify([root, boardId])
         if (!this.hostReads.isFresh(key, MANUAL_REFRESH_COOLDOWN_MS)) {
           await this.hostReads.read(key, async () => {
+            this.assertBoardAccess(active)
             const sync = new GitHubProjectSync(this.openStore(root))
             const items = await sync.pullFromProject()
             const { errors } = sync.applyRemoteItems(items)
@@ -467,6 +478,14 @@ export class WorkstreamBridge {
           })
         }
         return { structuredContent: {} }
+      }
+      if (name === 'app_trigger_github_sync' || name === 'app_list_github_projects' || name === 'app_bind_github_project') {
+        const board = localSources(root).hostBoard
+        if (board) this.assertBoardAccess(board)
+        else {
+          const repo = (await inspectDirectory(root)).repo
+          if (repo) this.assertBoardAccess({ id: '', number: 0, repo })
+        }
       }
       if (name === 'app_read_file') {
         const input = args.path ?? args.relativePath

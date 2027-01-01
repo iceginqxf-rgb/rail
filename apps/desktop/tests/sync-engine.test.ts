@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
+import { GitHubProjectSync } from '@rail/core/github/github-sync'
 import { listKnownProjects, WorkstreamStore } from '@rail/core/storage'
 import { STANDARD_STATUSES, STATUS_TO_GITHUB } from '@rail/core/task-status'
 import { publishBoardTasks } from '../src/main/workstream-board'
 import { WorkstreamBridge } from '../src/main/workstream-bridge'
-import { workspaceForBoard } from '../src/shared/project-navigation'
+import { hostEntry, sidebarProjects, workspaceForBoard } from '../src/shared/project-navigation'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -293,6 +294,33 @@ describe('RailSyncEngine unified on-demand sync', () => {
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
+  })
+
+  it.each(['disabled', 'paused'])('prevents %s desktop accounts from refreshing via an organization host alias', async mode => {
+    const root = join(tmpDir, 'PVT_A')
+    const project = db.listProjects().find(p => p.id === 'PVT_A')!
+    db.replaceAccountProjects('alice', [{ ...project, url: 'https://github.com/orgs/team/projects/1', fields: [] }], 'upsert')
+    const store = new WorkstreamStore({ workspaceRoot: root })
+    store.saveState({ githubProject: { ...store.getState().githubProject, projectOwner: 'team' } })
+    const bridge = new WorkstreamBridge(db, () => {}, () => [])
+    const run = vi.spyOn(GitHubProjectSync.prototype, 'pullFromProject').mockResolvedValue([])
+    try {
+      const entries = bridge.listLocalProjects()
+      const key = hostEntry(entries.find(w => w.workspaceRoot === root)!.hostBoard!)
+      if (mode === 'disabled') db.setAccountEnabled('alice', false)
+      else db.setAccountPausedUntil('alice', nowMs + 60_000)
+      const groups = sidebarProjects(entries, db.listProjects(), db.listRepoLocalPaths(),
+        mode === 'disabled' ? [] : ['alice'], mode === 'disabled' ? ['alice'] : [])
+      expect(groups.hosts.size).toBe(0)
+      expect(groups.boards.some(p => p.id === 'PVT_A')).toBe(mode !== 'disabled')
+      expect((await engine.syncProject('PVT_A', { force: true })).status)
+        .toBe(mode === 'disabled' ? 'error' : 'rate_limited')
+      expect((await engine.syncAccount('alice')).status).toBe(mode === 'disabled' ? 'error' : 'rate_limited')
+      await engine.syncAccountCatalog('alice')
+      expect((await bridge.callTool(root, 'app_refresh_github_tasks', {}, key)).isError).toBe(true)
+      expect(run).not.toHaveBeenCalled()
+      expect(globalThis.fetch).not.toHaveBeenCalled()
+    } finally { bridge.dispose() }
   })
 
   it('limits startup, poll, focus and explicit refresh to locally bound IDs', async () => {

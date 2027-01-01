@@ -76,7 +76,7 @@ export function Sidebar({
   const { accounts, projects, syncStatus, settings } = snapshot
   const enabledAccounts = accounts.filter((a) => a.enabled)
   const { local, hosts, boards } = sidebarProjects(workspaces, projects, snapshot.repoLocalPaths,
-    enabledAccounts.map(a => a.login))
+    enabledAccounts.map(a => a.login), accounts.filter(a => !a.enabled).map(a => a.login))
   const groups = [
     ...enabledAccounts,
     ...[...hosts.keys()].filter(login => !enabledAccounts.some(a => a.login === login))

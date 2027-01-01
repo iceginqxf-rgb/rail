@@ -258,11 +258,12 @@ describe('task source isolation', () => {
   });
 
   it('refuses a bind when a worker starts while the board is being looked up', async () => {
-    const { store, sync, native } = await bothSources();
-    sync.detectRepo = async () => {
+    const { store, native } = await bothSources();
+    // Rebinding uses previousRepo, so start the worker during the metadata request itself.
+    const { sync } = fakeGitHub(store, () => {
       store.saveWorkerMeta(meta(native, { status: 'running' }));
-      return { owner: 'acme', repo: 'widgets' };
-    };
+      return 'PVT_1';
+    });
     await assert.rejects(sync.bindProject({ projectNumber: 1 }), /running or pending/);
     assert.equal(store.getState().taskSource, 'native');
     assert.equal(store.getState().githubProject.enabled, false);

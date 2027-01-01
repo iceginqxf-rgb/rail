@@ -550,7 +550,7 @@ export class RailSyncEngine {
     if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) return
     const active = this.db.listProjects().find(p => p.id === this.activeContext.projectId)
     const acc = this.db.listAccounts().find(a => a.enabled && a.login === active?.accountLogin)
-    if (!acc || this.isAccountBackedOff(acc.login)) return
+    if (!acc || this.boardRefreshBlock(acc.login)) return
     try {
       const viewer = await this.withToken(acc.login, (token) => fetchViewer(token))
       this.db.upsertAccount({
@@ -652,12 +652,19 @@ export class RailSyncEngine {
     return result
   }
 
+  private boardRefreshBlock(login: string): SyncRefreshResult | undefined {
+    const account = this.db.boardAccount(login)
+    if (!account?.enabled) return { status: 'error' }
+    const retryAt = account.retryAt ?? this.getEarliestRetryAt([login])
+    if (retryAt) return { status: 'rate_limited', retryAt }
+  }
+
   // A foreground refresh may update metadata for this account's local bindings only.
   private async refreshBoundMetadata(trigger: RefreshTrigger, projectId: string): Promise<void> {
     const project = this.db.listProjects().find(p => p.id === projectId)
     if (!project || !hasLocalBinding(project, this.db.listRepoLocalPaths())) return
     const login = project.accountLogin
-    if (!login || this.isAccountBackedOff(login) || !this.db.listAccounts().some(a => a.enabled && a.login === login)) return
+    if (this.boardRefreshBlock(login)) return
     const minAgeMs = refreshCooldownMs(trigger, 'catalog', this.tierOf(login))
     if (minAgeMs === null || this.catalogs.isFresh(login, minAgeMs) ||
         this.catalogs.failedWithin(login, minAgeMs)) return
@@ -727,11 +734,8 @@ export class RailSyncEngine {
   }
 
   private async refreshAccount(login: string): Promise<SyncRefreshResult> {
-    if (!this.db.listAccounts().some((a) => a.login === login && a.enabled)) {
-      return { status: 'error' }
-    }
-    const retryAt = this.getEarliestRetryAt([login])
-    if (retryAt) return { status: 'rate_limited', retryAt }
+    const blocked = this.boardRefreshBlock(login)
+    if (blocked) return blocked
 
     return await this.runScopedRefresh(
       `account:${login}`,
@@ -1001,7 +1005,7 @@ export class RailSyncEngine {
     login: string,
     existingNodeId: string
   ): Promise<boolean> {
-    if (this.isAccountBackedOff(login)) return false
+    if (this.boardRefreshBlock(login)) return false
 
     try {
       let anyFailed = false
@@ -1113,13 +1117,8 @@ export class RailSyncEngine {
     const project = this.db.listProjects().find((p) => p.id === projectId)
     if (!project || !hasLocalBinding(project, this.db.listRepoLocalPaths())) return { status: 'refreshed' }
 
-    const account = this.db.listAccounts().find((a) => a.login === project.accountLogin)
-    if (account && !account.enabled) return { status: 'refreshed' }
-
-    const retryAt = this.getEarliestRetryAt([project.accountLogin])
-    if (retryAt) {
-      return { status: 'rate_limited', retryAt }
-    }
+    const blocked = this.boardRefreshBlock(project.accountLogin)
+    if (blocked) return blocked
 
     try {
       if (!opts?.skipFlush) {

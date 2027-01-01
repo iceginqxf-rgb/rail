@@ -34,6 +34,14 @@ export function matchesBoard(project: BoardRef, board: LocalBoard): boolean {
     (!board.owner || (owner ? board.owner.toLowerCase() === owner.toLowerCase() : !!board.id))
 }
 
+// An organization can own a board that Rail reads through a personal account.
+export function boardAccountLogin(board: LocalBoard, projects: RailProject[]): string {
+  const cached = projects.find(p => board.id ? p.id === board.id :
+    board.number > 0 && board.number === p.number && !!board.owner &&
+    boardOwner(p)?.toLowerCase() === board.owner.toLowerCase())
+  return cached?.accountLogin || board.owner || board.repo.split('/')[0] || 'GitHub'
+}
+
 export function hostEntry(board: LocalBoard): string {
   // Resolving an owner/number binding must not invalidate the open tab or its watcher.
   const owner = board.owner?.toLowerCase()
@@ -55,7 +63,8 @@ export function workspaceForBoard(
 // Private tasks and a GitHub board can share one checkout. Keep both destinations,
 // but never infer a remote board just from the directory or project title.
 export function sidebarProjects(
-  workspaces: WorkstreamProject[], projects: RailProject[], paths: Record<string, string>, logins: string[]
+  workspaces: WorkstreamProject[], projects: RailProject[], paths: Record<string, string>, logins: string[],
+  disabledLogins: string[] = []
 ) {
   const boards = projects.filter(p => !p.closed && logins.includes(p.accountLogin) &&
     workspaceForBoard(p, paths, workspaces))
@@ -63,8 +72,9 @@ export function sidebarProjects(
   const hosts = new Map<string, WorkstreamProject[]>()
   for (const w of workspaces) {
     if (w.native || (w.source === 'local' && !w.hostBoard)) local.push(w)
-    if (boards.some(p => workspaceForBoard(p, paths, [w]))) continue
-    const owner = w.hostBoard?.owner?.toLowerCase() ?? w.hostBoard?.repo.split('/')[0].toLowerCase()
+    if (!w.hostBoard || projects.some(p => !p.closed && workspaceForBoard(p, paths, [w]))) continue
+    const owner = boardAccountLogin(w.hostBoard, projects).toLowerCase()
+    if (disabledLogins.some(login => login.toLowerCase() === owner)) continue
     const login = logins.find(l => l.toLowerCase() === owner) ?? owner
     if (login) {
       const group = hosts.get(login) ?? []

@@ -112,6 +112,46 @@ describe('listRepoProjects', () => {
     return { ...result, calls };
   }
 
+  for (const origin of [null, { owner: 'other', repo: 'fork' }]) {
+    it(`reconnects the previous repository and board owner with ${origin ? 'a different' : 'no'} origin`, async () => {
+      await withTempDir(async dir => {
+        const store = new WorkstreamStore({ workspaceRoot: dir, pluginDataDir: path.join(dir, 'data') });
+        store.bindGitHubProject({ enabled: true, owner: 'repo-owner', repo: 'demo', projectOwner: 'team',
+          projectId: 'P1', projectNumber: 7, autoSyncOnTaskUpdate: true });
+        const sync = new GitHubProjectSync(store);
+        await sync.unbindProject();
+        const unbound = store.getState().githubProject;
+        assert.equal(unbound.previousRepo, 'repo-owner/demo');
+        assert.equal(unbound.projectOwner, 'team');
+        assert.equal(unbound.projectId, 'P1');
+        sync.detectRepo = async () => origin;
+        const calls: string[][] = [];
+        let id = 'P2';
+        (sync as unknown as { runGh(args: string[]): Promise<string> }).runGh = async args => {
+          calls.push(args);
+          if (args.join(' ').includes('repository(owner:')) {
+            return JSON.stringify({ data: { repository: { projectsV2: { nodes: [
+              { id: 'P2', number: 7, title: 'Fork', url: 'https://github.com/users/other/projects/7' },
+              { id: 'P1', number: 7, title: 'Original', url: 'https://github.com/orgs/team/projects/7' }
+            ] } } } });
+          }
+          return JSON.stringify({ data: { user: { projectV2: { id, title: 'Original',
+            statusField: { id: 'S', options: [{ id: 'T', name: 'Todo' }] } } } } });
+        };
+        const list = await sync.listRepoProjects();
+        assert.deepEqual([list.owner, list.repo, list.projects.map(p => p.title)], ['repo-owner', 'demo', ['Original']]);
+        assert.ok(calls[0].includes('owner=repo-owner') && calls[0].includes('name=demo'));
+        await assert.rejects(sync.bindProject({ projectNumber: 7 }), /identity changed/);
+        assert.deepEqual(store.getState().githubProject, unbound);
+        id = 'P1';
+        const restored = await sync.bindProject({ projectNumber: 7 });
+        assert.ok(calls.slice(1).every(args => args.includes('owner=team') && args.includes('number=7')));
+        assert.deepEqual([restored.owner, restored.repo, restored.projectOwner, restored.projectId, restored.previousRepo],
+          ['repo-owner', 'demo', 'team', 'P1', undefined]);
+      });
+    });
+  }
+
   it('queries only the linked boards of the detected repository and excludes closed boards', async () => {
     const result = await list(() => JSON.stringify({ data: { repository: { projectsV2: { nodes: [
       { number: 2, title: 'Repo board', closed: false },

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import { hasLocalBinding, inspectDirectory, recoveryCandidates, registryDirs } from '../src/main/local-projects'
 import { WorkstreamBridge, WorkstreamWatcher } from '../src/main/workstream-bridge'
-import { hostEntry, sidebarProjects } from '../src/shared/project-navigation'
+import { hostEntry, initialBoardChoice, sidebarProjects } from '../src/shared/project-navigation'
 
 describe('local project discovery and recovery', () => {
   let dir: string
@@ -307,6 +307,49 @@ describe('local project discovery and recovery', () => {
     expect(readFileSync(store.taskJsonPath(local.id), 'utf8')).toBe(before)
   })
 
+  it('uses the unique cached board when only historical GitHub tasks identified the repository', async () => {
+    const lost = checkout('lost-history', 'org/demo')
+    state(lost, { taskSource: 'native' })
+    const tasks = join(lost, '.workstream/tasks/TASK-1')
+    mkdirSync(tasks, { recursive: true })
+    writeFileSync(join(tasks, 'task.json'), JSON.stringify({
+      taskSource: 'github_project', githubIssue: { owner: 'org', repo: 'demo', number: 1 }
+    }))
+    db.replaceAccountProjects('org', [{ id: 'P1', number: 1, title: 'Original', url: '', closed: false,
+      shortDescription: '', updatedAt: '', fields: [], statusFieldId: null, priorityFieldId: null }])
+    db.setProjectDefaultRepo('P1', 'R', 'org/demo')
+    db.setRepoLocalPath('org/demo', lost)
+    expect(bridge.listLocalProjects()[0].hostBoard).toMatchObject({ id: '', number: 0, repo: 'org/demo' })
+    const saved = db.getSetting('workspaceIdentity:' + lost, '')
+    rmSync(lost, { recursive: true })
+    const moved = checkout('moved-history', 'org/demo')
+    const bind = (n: number) => state(moved, { taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'org', repo: 'demo', projectId: 'P' + n, projectNumber: n
+    } })
+    bind(2)
+    const file = join(moved, '.workstream/state.json')
+    const before = readFileSync(file, 'utf8')
+    expect(await bridge.recoveries()).toMatchObject([{ bindingConflict: true, candidates: [] }])
+    await expect(bridge.repair(lost, moved)).rejects.toThrow('Rebind required')
+    expect(db.getRepoLocalPath('org/demo')).toBe(lost)
+    expect(db.getSetting('workspaceIdentity:' + lost, '')).toBe(saved)
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    bind(1)
+    expect((await bridge.recoveries())[0].candidates).toEqual([moved])
+    await bridge.repair(lost, moved)
+    expect(db.getRepoLocalPath('org/demo')).toBe(moved)
+  })
+
+  it('keeps an unbound project ID and owner without a repository or origin', async () => {
+    const root = join(dir, 'legacy')
+    state(root, { taskSource: 'native', githubProject: { enabled: false, projectId: 'P1', projectOwner: 'team' } })
+    const { binding } = await inspectDirectory(root)
+    expect(binding).toEqual({ id: 'P1', number: 0, owner: 'team', repo: '' })
+    const other = { id: 'P2', number: 1, title: 'Other', url: 'https://github.com/orgs/team/projects/1' }
+    expect(initialBoardChoice([other], binding)).toBeNull()
+    expect(initialBoardChoice([{ ...other, id: 'P1' }], binding)).toBe('P1')
+  })
+
   it.each([{ projectId: 'P2' }, { projectNumber: 2 }, { projectOwner: 'other' }])(
     'rejects a same-repository board conflict during discovery and confirmation: %o', async change => {
       const path = checkout('lost', 'org/demo')
@@ -366,6 +409,29 @@ describe('local project discovery and recovery', () => {
     return { root, key, run: vi.spyOn(gh, 'runGh'),
       refresh: () => bridge.callTool(root, 'app_refresh_github_tasks', {}, key) }
   }
+
+  it.each(['disabled', 'paused'])('blocks a %s host account before any GitHub call, even from an open tab', async mode => {
+    const { root, key, run, refresh } = numberedHost('demo')
+    const workspaces = bridge.listLocalProjects()
+    expect(sidebarProjects(workspaces, [], {}, []).hosts.has('org')).toBe(true)
+    db.upsertAccount({ login: 'Org', source: 'gh' })
+    if (mode === 'disabled') db.setAccountEnabled('Org', false)
+    else db.setAccountPausedUntil('Org', Date.now() + 60_000)
+    const accounts = db.listAccounts()
+    const groups = sidebarProjects(workspaces, [], {}, accounts.filter(a => a.enabled).map(a => a.login),
+      accounts.filter(a => !a.enabled).map(a => a.login))
+    expect(groups.hosts.size).toBe(mode === 'disabled' ? 0 : 1)
+    expect(await refresh()).toMatchObject({ isError: true })
+    for (const name of ['app_trigger_github_sync', 'app_list_github_projects', 'app_bind_github_project']) {
+      expect(await bridge.callTool(root, name, { projectNumber: 7 }, key)).toMatchObject({ isError: true })
+    }
+    expect(run).not.toHaveBeenCalled()
+    db.setAccountEnabled('Org', true)
+    db.setAccountPausedUntil('Org', null)
+    run.mockResolvedValue(JSON.stringify({ data: { user: null, organization: null } }))
+    await refresh()
+    expect(run).toHaveBeenCalled()
+  })
 
   it.each(['user', 'organization'])('resolves a numbered %s board without a desktop cache and imports its cards', async kind => {
     const { root, key, run, refresh } = numberedHost(kind === 'user' ? 'demo' : undefined)

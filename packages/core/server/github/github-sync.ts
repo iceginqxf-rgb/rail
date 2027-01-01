@@ -827,6 +827,15 @@ export class GitHubProjectSync {
     }
   }
 
+  private async bindingRepo(binding: GitHubProjectConfig) {
+    if (binding.previousRepo && (!binding.enabled || !binding.owner || !binding.repo)) {
+      const match = /^([\w.-]+)\/([\w.-]+)$/.exec(binding.previousRepo);
+      return match ? { owner: match[1], repo: match[2] } : null;
+    }
+    if (binding.owner && binding.repo) return { owner: binding.owner, repo: binding.repo };
+    return this.detectRepo();
+  }
+
   /** Embedded settings may only enumerate boards linked to this checkout. */
   async listRepoProjects(): Promise<{
     owner: string | null;
@@ -834,17 +843,25 @@ export class GitHubProjectSync {
     projects: ListedProject[];
   }> {
     const binding = this.store.getState().githubProject;
-    const detected = binding.owner && binding.repo ? binding : await this.detectRepo();
+    const detected = await this.bindingRepo(binding);
     const owner = detected?.owner ?? null;
     const repo = detected?.repo ?? null;
     if (!owner || !repo) return { owner, repo, projects: [] };
-    const query = 'query RailRepositoryProjects($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { projectsV2(first: 100) { nodes { number title url closed } } } }';
+    const projectOwner = binding.projectOwner || binding.owner || owner;
+    const query = 'query RailRepositoryProjects($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { projectsV2(first: 100) { nodes { id number title url closed } } } }';
     try {
       const raw = await this.runGh(
-        ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${repo}`], owner
+        ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${repo}`], projectOwner
       );
       const nodes = JSON.parse(raw).data?.repository?.projectsV2?.nodes;
-      return { owner, repo, projects: parseProjectNodes(nodes) };
+      // The embedded picker submits a number only. Exclude other owners' same-number boards.
+      const linked = Array.isArray(nodes) ? nodes.filter(node => {
+        const login = node?.url?.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//i)?.[1];
+        if (login && login.toLowerCase() !== projectOwner.toLowerCase()) return false;
+        return !binding.projectId || node?.id === binding.projectId ||
+          (binding.projectNumber && node?.number !== binding.projectNumber);
+      }) : [];
+      return { owner, repo, projects: parseProjectNodes(linked) };
     } catch {
       return { owner, repo, projects: [] };
     }
@@ -1007,14 +1024,19 @@ export class GitHubProjectSync {
     // Fail before any network call; saveState checks again when the source actually changes.
     this.store.assertTaskSourceSwitchable();
     const binding = this.store.getState().githubProject;
-    const detected = binding.owner && binding.repo ? binding : await this.detectRepo();
+    const detected = await this.bindingRepo(binding);
     const owner = input.owner || detected?.owner;
     const repo = input.repo || detected?.repo;
     if (!owner || !repo) {
       throw new Error('Could not infer GitHub owner/repo from git remote origin. Pass owner and repo explicitly.');
     }
 
-    const { project } = await this.projectMetadata(owner, input.projectNumber);
+    const projectOwner = input.owner || binding.projectOwner || binding.owner || owner;
+    const { project } = await this.projectMetadata(projectOwner, input.projectNumber);
+    if (!input.owner && binding.projectId && binding.projectId !== project.id &&
+        (!binding.projectNumber || binding.projectNumber === input.projectNumber)) {
+      throw new Error('GitHub Project identity changed. Select the board explicitly to rebind.');
+    }
     const catalog = readCatalog(project);
     const priorityOptions: Partial<Record<TaskPriority, string>> = {};
     let priorityFieldId: string | undefined;
@@ -1033,7 +1055,7 @@ export class GitHubProjectSync {
       enabled: true,
       owner,
       repo,
-      projectOwner: owner,
+      projectOwner,
       previousRepo: undefined,
       projectNumber: input.projectNumber,
       projectId: project.id,
@@ -1063,12 +1085,13 @@ export class GitHubProjectSync {
     this.store.assertTaskSourceSwitchable();
     return this.enqueue(async () => {
       this.store.assertTaskSourceSwitchable();
-      const { owner, repo, previousRepo } = this.store.getState().githubProject;
+      const { owner, repo, previousRepo, projectOwner } = this.store.getState().githubProject;
       const next = this.store.saveState({
         taskSource: 'native',
         githubProject: {
           ...this.store.getState().githubProject,
           enabled: false,
+          projectOwner: projectOwner || owner,
           previousRepo: owner && repo ? `${owner}/${repo}` : previousRepo,
           owner: undefined,
           repo: undefined,

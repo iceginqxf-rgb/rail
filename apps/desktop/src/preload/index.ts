@@ -5,6 +5,8 @@ import type {
   BatchCleanupWorktreesResult,
   CreateIssueInput,
   CreateProjectInput,
+  ProjectResult,
+  RepositoryProjects,
   DispatchEnvironment,
   DispatchIssueInput,
   DispatchIssueResult,
@@ -46,6 +48,9 @@ import { settingsApi, type HostPluginsApi, type WorkerClisApi } from '../shared/
 import type { IssueReadTrigger } from '../shared/sync-policy'
 
 export interface RailApi {
+  platform: string
+  projectAccounts(): Promise<RailSnapshot>
+  projectOptions(login: string, root: string): Promise<RepositoryProjects>
   hostPlugins: HostPluginsApi
   workerClis: WorkerClisApi
   workstream: WorkstreamApi
@@ -81,7 +86,7 @@ export interface RailApi {
   ) => Promise<{ comment: RailComment; snapshot: RailSnapshot }>
   createProject: (
     input: CreateProjectInput
-  ) => Promise<{ projectId: string; url: string; snapshot: RailSnapshot }>
+  ) => Promise<ProjectResult & { snapshot: RailSnapshot }>
   setAccountEnabled: (login: string, enabled: boolean) => Promise<RailSnapshot>
   setAccountTemplate: (login: string, projectId: string | null) => Promise<RailSnapshot>
   setProjectDefaultRepo: (
@@ -157,8 +162,15 @@ export interface RailApi {
 }
 
 const api: RailApi = {
+  platform: process.platform,
+  projectAccounts: () => ipcRenderer.invoke('rail:project-accounts'),
+  projectOptions: (login, root) => ipcRenderer.invoke('rail:project-options', login, root),
   ...settingsApi((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   workstream: {
+    inspectDirectory: path => ipcRenderer.invoke('rail:inspect-directory', path),
+    createPrivate: (path, title) => ipcRenderer.invoke('rail:create-private', path, title),
+    recoveries: () => ipcRenderer.invoke('rail:recoveries'),
+    repair: (path, replacement, repo) => ipcRenderer.invoke('rail:repair', path, replacement, repo),
     callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),
     getProjectBrief: (root, boardId) => ipcRenderer.invoke('rail:workstream-brief', root, boardId),
     getGlobalInbox: () => ipcRenderer.invoke('rail:workstream-inbox'),

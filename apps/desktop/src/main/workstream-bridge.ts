@@ -1,27 +1,16 @@
 import { lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { createProjectTools } from '@rail/core/app-tools'
 import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
 import { DATA_DIR } from '@rail/core/data-dir'
-import { INBOX_FILES, isDisallowedWorkspaceRoot, readLocalBoardBinding, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
+import { INBOX_FILES, readLocalBoardBinding, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
 import type { UiToolResult } from '@rail/ui/bridge/types'
-import type { GlobalInbox, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
+import type { GlobalInbox, PathRecovery, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
 import { normalizeRepoKey } from '../shared/agent-dispatch'
 import { workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
-
-function projectRoot(path: string): string {
-  if (typeof path !== 'string' || !isAbsolute(path) || isDisallowedWorkspaceRoot(path)) {
-    throw new Error('Invalid workspace root')
-  }
-  const root = realpathSync.native(path)
-  const data = lstatSync(join(root, DATA_DIR), { throwIfNoEntry: false })
-  if (!statSync(root).isDirectory() || (data && !data.isDirectory())) {
-    throw new Error('Invalid Workstream directory')
-  }
-  return root
-}
+import { inspectDirectory, knownRoots, localState, projectRoot, recoveryCandidates, registryDirs } from './local-projects'
 
 function localFile(root: string, path: string): string {
   const file = realpathSync.native(resolve(root, path))
@@ -135,12 +124,18 @@ export class WorkstreamBridge {
   private readonly watcher: WorkstreamWatcher
   private active: string | null = null
 
-  constructor(private readonly db: RailDatabase, emit: (event: WorkstreamUpdate) => void) {
+  private known = new Map<string, string>()
+
+  constructor(private readonly db: RailDatabase, emit: (event: WorkstreamUpdate) => void,
+    private readonly registries = registryDirs) {
     this.watcher = new WorkstreamWatcher(emit)
+    this.known = knownRoots(this.registries())
     this.refreshProjects()
   }
 
   listLocalProjects(): WorkstreamProject[] {
+    this.known = knownRoots(this.registries())
+    this.refreshProjects()
     const paths = this.db.listRepoLocalPaths()
     return this.registeredProjects(paths).map(project => this.withBoard(project, paths))
   }
@@ -148,7 +143,14 @@ export class WorkstreamBridge {
   private withBoard(project: WorkstreamProject, paths: Record<string, string>): WorkstreamProject {
     try {
       const board = readLocalBoardBinding(project.workspaceRoot)
-      if (!board) return project
+      if (!board) {
+        const state = localState(project.workspaceRoot)
+        return state && !this.hidden(project.workspaceRoot)
+          ? { ...project, native: true, name: project.source === 'github' && typeof state.title === 'string'
+              ? state.title : project.name }
+          : project
+      }
+      project = { ...project, hostBoard: board }
       // The registered path can be an alias of the canonical root (e.g. macOS temp directories).
       const path = paths[normalizeRepoKey(board.repo)]
       if (path && projectRoot(path) === project.workspaceRoot) return { ...project, board: { ...board, path } }
@@ -171,6 +173,17 @@ export class WorkstreamBridge {
     for (const project of this.db.listLocalWorkstreamProjects()) add({ ...project, source: 'local' })
     for (const [name, workspaceRoot] of Object.entries(paths)) {
       add({ workspaceRoot, name, source: 'github' })
+    }
+    for (const [path, name] of this.known) {
+      try {
+        const workspaceRoot = projectRoot(path)
+        if (projects.has(workspaceRoot) || this.hidden(workspaceRoot)) continue
+        const state = localState(workspaceRoot)
+        if (state) projects.set(workspaceRoot, {
+          workspaceRoot, source: 'local', known: true, addedAt: '', lastOpenedAt: '',
+          name: typeof state.title === 'string' && state.title.trim() || name
+        })
+      } catch { /* unavailable roots are handled by path recovery */ }
     }
     return [...projects.values()]
   }
@@ -197,14 +210,71 @@ export class WorkstreamBridge {
     this.watcher.watchInbox(roots)
   }
 
+  private hidden(path: string): boolean {
+    return this.db.getSetting('hiddenLocal:' + path, '') === '1'
+  }
+
+  private missing(): Omit<PathRecovery, 'candidates'>[] {
+    const missing: Omit<PathRecovery, 'candidates'>[] = []
+    const roots = new Map(this.known)
+    for (const p of this.db.listLocalWorkstreamProjects()) roots.set(p.workspaceRoot, p.name)
+    for (const [path, name] of roots) {
+      if (this.hidden(path)) continue
+      try {
+        const root = projectRoot(path)
+        if (this.known.has(path) && !localState(root)) missing.push({ path, name })
+      } catch { missing.push({ path, name }) }
+    }
+    for (const [repo, path] of Object.entries(this.db.listRepoLocalPaths())) {
+      try {
+        const root = projectRoot(path)
+        if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false })) throw new Error('Missing checkout')
+      } catch { missing.push({ path, name: repo, repo }) }
+    }
+    return missing
+  }
+
+  async recoveries(): Promise<PathRecovery[]> {
+    const known = this.registeredProjects().map(p => p.workspaceRoot)
+    const result: PathRecovery[] = []
+    for (const entry of this.missing()) {
+      result.push({ ...entry, candidates: await recoveryCandidates(entry, known) })
+    }
+    return result
+  }
+
+  async repair(path: string, replacement: string, repo?: string): Promise<void> {
+    const directory = await inspectDirectory(replacement)
+    const old = this.missing().find(p => p.path === path && p.repo === repo)
+    if (!old || directory.root === path || (repo && directory.repo !== repo)) throw new Error('Stale or mismatched path')
+    if (repo) this.db.setRepoLocalPath(repo, directory.root)
+    else {
+      if (!localState(directory.root)) throw new Error('Missing Workstream state')
+      this.addLocalProject(directory.root, old.name)
+      this.removeLocalProject(path)
+    }
+    this.refreshProjects()
+  }
+
+  async createPrivate(path: string, title: string): Promise<WorkstreamProject> {
+    const { root } = await inspectDirectory(path)
+    if (!title.trim()) throw new Error('Invalid name')
+    const store = this.openStore(root)
+    if (!store.isInitialized()) store.initializeProject(title.trim())
+    else if (store.getTaskSource() !== 'native') throw new Error('Active GitHub workspace')
+    return this.addLocalProject(root, title)
+  }
+
   addLocalProject(path: string, name?: string): WorkstreamProject & { source: 'local' } {
     const root = projectRoot(path)
+    if (this.hidden(root)) this.db.setSetting('hiddenLocal:' + root, '')
     const project = this.db.upsertLocalWorkstreamProject(root, name?.trim() || basename(root))
     this.refreshProjects()
     return { ...project, source: 'local' }
   }
 
   removeLocalProject(root: string): void {
+    this.db.setSetting('hiddenLocal:' + root, '1')
     this.db.removeLocalWorkstreamProject(root)
     this.refreshProjects()
   }
@@ -274,7 +344,7 @@ export class WorkstreamBridge {
 
   watchProject(path: string | null): void {
     const project = path === null ? null : this.registered(path)
-    if (project?.source === 'local') this.db.upsertLocalWorkstreamProject(project.workspaceRoot, project.name)
+    if (project?.source === 'local' && !project.known) this.db.upsertLocalWorkstreamProject(project.workspaceRoot, project.name)
     this.active = project?.workspaceRoot ?? null
     this.watcher.watchProject(this.active)
   }

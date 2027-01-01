@@ -637,7 +637,7 @@ export class RailDatabase {
     return rows.map((r) => ({
       login: r.login,
       nodeId: r.node_id,
-      avatarUrl: r.avatar_url,
+      avatarUrl: r.avatar_url || `https://github.com/${encodeURIComponent(r.login)}.png?size=48`,
       source: r.source,
       enabled: r.enabled === 1,
       templateProjectId: r.template_project_id,
@@ -660,7 +660,8 @@ export class RailDatabase {
       priorityFieldId: string | null
       updatedAt: string
       fields: ProjectField[]
-    }>
+    }>,
+    mode: 'replace' | 'upsert' = 'replace'
   ): void {
     const existingDefaults = new Map<string, { repoId: string | null; repoName: string | null }>()
     for (const row of this.queryAll<{
@@ -678,7 +679,7 @@ export class RailDatabase {
 
     const incomingIds = new Set(projects.map((p) => p.id))
     for (const oldId of existingDefaults.keys()) {
-      if (!incomingIds.has(oldId)) {
+      if (mode === 'replace' && !incomingIds.has(oldId)) {
         this.db.run('DELETE FROM projects WHERE id = ?', [oldId])
         this.db.run('DELETE FROM project_fields WHERE project_id = ?', [oldId])
         this.db.run('DELETE FROM issues WHERE project_id = ? AND pending_sync = 0', [oldId])

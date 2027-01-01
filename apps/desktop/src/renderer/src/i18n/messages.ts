@@ -71,14 +71,14 @@ export const MESSAGES = {
   'sidebar.projects': { zh: '项目', en: 'Projects' },
   'sidebar.newProject': { zh: '新建', en: 'New' },
   'sidebar.newProjectTooltip': {
-    zh: '新建项目并同步到 GitHub',
-    en: 'Create a Project and sync to GitHub'
+    zh: '新建私有或 GitHub 项目',
+    en: 'Create a private or GitHub project'
   },
   'sidebar.noEnabledAccountHint': {
     zh: '未检测到启用账号，请在左下角设置中检查 gh 登录或添加 PAT。',
     en: 'No active account found. Check gh CLI login or add a PAT in Settings.'
   },
-  'sidebar.noActiveProjects': { zh: '同步此账号以加载项目', en: 'Sync this account to load projects' },
+  'sidebar.noActiveProjects': { zh: '暂无本地绑定的看板', en: 'No locally linked boards' },
   'sidebar.settings': { zh: '设置', en: 'Settings' },
   'sidebar.searchTooltip': { zh: '全局搜索与命令 (⌘K)', en: 'Search & commands (⌘K)' },
   'sidebar.newIssueTooltip': { zh: '新建任务 (C)', en: 'New Issue (C)' },
@@ -443,10 +443,24 @@ export const MESSAGES = {
   'createIssue.submit': { zh: '创建任务', en: 'Create Issue' },
 
   // Create Project Modal
-  'createProject.title': {
-    zh: '新建项目（同步到 GitHub）',
-    en: 'New Project (Sync to GitHub)'
-  },
+  'workspace.noPrivate': { zh: '暂无私有项目', en: 'No private projects' },
+  'workspace.missing': { zh: '{name} 路径失效', en: 'Missing path for {name}' },
+  'workspace.confirm': { zh: '确认使用 {path}', en: 'Use {path}' },
+  'workspace.repairError': { zh: '目录不可用或仓库不匹配，请重新选择。', en: 'Folder unavailable or repository mismatch. Choose again.' },
+  'createProject.title': { zh: '新建项目', en: 'New project' },
+  'createProject.github': { zh: 'GitHub', en: 'GitHub' },
+  'createProject.private': { zh: '私有', en: 'Private' },
+  'createProject.main': { zh: '本地 main 目录（必选）', en: 'Local main folder (required)' },
+  'createProject.choose': { zh: '选择目录', en: 'Choose folder' },
+  'createProject.invalid': { zh: '请选择 main 分支的主目录，勿选子目录或关联工作树。', en: 'Choose the primary checkout on main. Subfolders and linked worktrees are unavailable.' },
+  'createProject.noOrigin': { zh: '未找到 GitHub origin，请选择已关联仓库的主目录。', en: 'No GitHub origin. Choose a linked checkout.' },
+  'createProject.scanError': { zh: '无法读取仓库或看板，请检查账号权限或重选目录。', en: 'Cannot load repository or boards. Check access or choose the folder again.' },
+  'createProject.privateError': { zh: '无法创建私有项目，请检查目录权限及当前 Workstream 任务源。', en: 'Check folder permissions and the active Workstream task source.' },
+  'createProject.scanning': { zh: '正在查找关联看板…', en: 'Looking for linked boards…' },
+  'createProject.board': { zh: 'GitHub Projects v2 看板', en: 'GitHub Projects v2 board' },
+  'createProject.defaultBoard': { zh: '新建默认看板', en: 'Create a default board' },
+  'createProject.bind': { zh: '关联看板', en: 'Link board' },
+  'createProject.partial': { zh: '已保存本地绑定。请在 GitHub 检查看板字段与仓库关联，并在项目属性中检查同步工作流。', en: 'Local binding saved. Check the board fields and repository link on GitHub and the workflow in project properties.' },
   'createProject.account': { zh: '归属 GitHub 账号', en: 'GitHub account' },
   'createProject.name': { zh: '项目名称', en: 'Project name' },
   'createProject.namePlaceholder': {

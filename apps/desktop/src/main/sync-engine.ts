@@ -49,7 +49,8 @@ import type {
   RailProject,
   RailSnapshot,
   RailTimelineEvent,
-  RepoSummary,
+  ProjectResult,
+  RepositoryProjects,
   SetupWorkflowSyncInput,
   SyncRefreshResult,
   UpdateIssueAssigneesInput,
@@ -76,13 +77,15 @@ import {
 } from './outbox'
 import { discoverGhAccounts, getGhTokenForUser } from './gh-auth'
 import {
+  configureNewProject,
   copyProjectFromTemplate,
-  createPrivateRepository,
+  fetchRepositoryProjects,
+  linkRepository,
   createProject,
   fetchIssueDetails,
   fetchRepoPullRequests,
   fetchViewer,
-  fetchViewerProjects,
+  fetchBoundProjects,
   fetchViewerRepos,
   GitHubGraphQLError,
   markPullRequestReady,
@@ -147,6 +150,7 @@ export class RailSyncEngine {
   private boardReads = new Map<string, Promise<SyncRefreshResult>>()
   private accountProbes = new Map<string, Promise<boolean>>()
   /** Each account's list of boards. */
+  private repositoryProjects = new ReadGate<RepositoryProjects>()
   private catalogs = new ReadGate<SyncedProjectData[]>()
   private syncingAccounts = new Set<string>()
   private launch: Promise<void> | null = null
@@ -535,37 +539,28 @@ export class RailSyncEngine {
   }
 
   private async discoverAccounts(): Promise<void> {
-    const offline = this.activeContext.activeNav !== 'project' || !this.activeContext.projectId
-    const ghAccounts = await discoverGhAccounts(offline)
-    for (const acc of ghAccounts) {
+    await this.scanConfiguredAccounts()
+    if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) return
+    const active = this.db.listProjects().find(p => p.id === this.activeContext.projectId)
+    const acc = this.db.listAccounts().find(a => a.enabled && a.login === active?.accountLogin)
+    if (!acc || this.isAccountBackedOff(acc.login)) return
+    try {
+      const viewer = await this.withToken(acc.login, (token) => fetchViewer(token))
       this.db.upsertAccount({
-        login: acc.login,
-        source: 'gh'
+        login: viewer.login, nodeId: viewer.id, avatarUrl: viewer.avatarUrl, source: acc.source
       })
+      this.db.setAccountSyncState(acc.login, null, null)
+    } catch (err) {
+      this.recordSyncError(acc.login, err)
     }
+    this.emitSnapshot()
+  }
 
-    if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) {
-      this.emitSnapshot()
-      return
+  async scanConfiguredAccounts(): Promise<void> {
+    const ghAccounts = await discoverGhAccounts(true)
+    for (const acc of ghAccounts) {
+      if (!this.db.getPatToken(acc.login)) this.db.upsertAccount({ login: acc.login, source: 'gh' })
     }
-    const allAccounts = this.db.listAccounts()
-    await Promise.all(
-      allAccounts.map(async (acc) => {
-        if (!acc.enabled || this.isAccountBackedOff(acc.login)) return
-        try {
-          const viewer = await this.withToken(acc.login, (token) => fetchViewer(token))
-          this.db.upsertAccount({
-            login: viewer.login,
-            nodeId: viewer.id,
-            avatarUrl: viewer.avatarUrl,
-            source: acc.source
-          })
-          this.db.setAccountSyncState(acc.login, null, null)
-        } catch (err) {
-          this.recordSyncError(acc.login, err)
-        }
-      })
-    )
     this.emitSnapshot()
   }
 
@@ -645,33 +640,26 @@ export class RailSyncEngine {
     if (activeNav !== 'project' || !projectId) return { status: 'refreshed' }
     const result = await this.refreshProject(projectId, trigger)
     if ((trigger === 'poll' || trigger === 'focus') && result.status !== 'error') {
-      await this.discoverBoards(trigger)
+      await this.refreshBoundMetadata(trigger, projectId)
     }
     return result
   }
 
-  /** Discover titles only. Cards load when their board is opened. */
-  private async discoverBoards(trigger: RefreshTrigger): Promise<void> {
-    const accounts = this.accountsAllowed(trigger, 'catalog')
-    await Promise.all(
-      accounts.map(async ({ login }) => {
-        const minAgeMs = refreshCooldownMs(trigger, 'catalog', this.tierOf(login))
-        if (minAgeMs === null || this.isAccountBackedOff(login)) return
-        if (this.catalogs.isFresh(login, minAgeMs) || this.catalogs.failedWithin(login, minAgeMs)) {
-          return
-        }
-        try {
-          await this.readCatalog(login)
-        } catch (err) {
-          // Nothing on screen depends on this look, so only a rate limit is worth reporting.
-          this.noteRateLimit(login, err)
-        }
-        this.emitSnapshot()
-      })
-    )
+  // A foreground refresh may update metadata for this account's local bindings only.
+  private async refreshBoundMetadata(trigger: RefreshTrigger, projectId: string): Promise<void> {
+    const login = this.db.listProjects().find(p => p.id === projectId)?.accountLogin
+    if (!login || this.isAccountBackedOff(login) || !this.db.listAccounts().some(a => a.enabled && a.login === login)) return
+    const minAgeMs = refreshCooldownMs(trigger, 'catalog', this.tierOf(login))
+    if (minAgeMs === null || this.catalogs.isFresh(login, minAgeMs) ||
+        this.catalogs.failedWithin(login, minAgeMs)) return
+    try {
+      await this.readCatalog(login)
+    } catch (err) {
+      this.noteRateLimit(login, err)
+    }
+    this.emitSnapshot()
   }
 
-  /** The only way to read an account's list of boards, so callers at the same time share it. */
   private async readCatalog(
     login: string,
     opts?: { fresh?: boolean }
@@ -679,8 +667,15 @@ export class RailSyncEngine {
     return await this.catalogs.read(
       login,
       async () => {
-        const boards = await this.withToken(login, (token) => fetchViewerProjects(token))
-        this.db.replaceAccountProjects(login, boards)
+        const paths = this.db.listRepoLocalPaths()
+        const ids = this.db.listProjects().filter(p => p.accountLogin === login &&
+          p.defaultRepoNameWithOwner && paths[p.defaultRepoNameWithOwner.toLowerCase()]).map(p => p.id)
+        const boards: SyncedProjectData[] = []
+        for (let i = 0; i < ids.length; i += 50) {
+          this.assertNotPaused(login)
+          boards.push(...await this.withToken(login, token => fetchBoundProjects(token, ids.slice(i, i + 50))))
+        }
+        if (boards.length) this.db.replaceAccountProjects(login, boards, 'upsert')
         return boards
       },
       opts
@@ -697,6 +692,9 @@ export class RailSyncEngine {
   /** Its data is gone from this Mac, so adding the account again has to read everything. */
   forgetAccount(login: string): void {
     this.catalogs.forget(login)
+    for (const key of this.repositoryProjects.keysRead()) {
+      if (key.startsWith(login + ':')) this.repositoryProjects.forget(key)
+    }
   }
 
   private isDueOnScreen(projectId: string): boolean {
@@ -713,7 +711,7 @@ export class RailSyncEngine {
     )
   }
 
-  /** The sync button beside an account: its list of boards, then only the boards that changed. */
+  /** Explicit account refresh only visits boards with a local binding. */
   async syncAccount(login: string): Promise<SyncRefreshResult> {
     return await withApiUsage({ source: 'account' }, () => this.refreshAccount(login))
   }
@@ -818,17 +816,9 @@ export class RailSyncEngine {
     await this.runTracked(async () => {
       await this.flushOutbox()
       if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) return
-      const accounts = this.db.listAccounts().filter((a) => a.enabled)
-      const cachedProjects = this.db.listProjects()
-      const accountsWithProjects = new Set(cachedProjects.map((p) => p.accountLogin))
-
-      await Promise.all(
-        accounts.map((acc) =>
-          accountsWithProjects.has(acc.login)
-            ? Promise.resolve()
-            : this.probeAccountMetadata(acc.login, acc.nodeId)
-        )
-      )
+      const target = this.db.listProjects().find(p => p.id === this.activeContext.projectId)
+      const account = this.db.listAccounts().find(a => a.enabled && a.login === target?.accountLogin)
+      if (account && !target?.syncedAt) await this.probeAccountMetadata(account.login, account.nodeId)
 
       const targetId = this.activeContext.projectId
       if (
@@ -1528,6 +1518,7 @@ export class RailSyncEngine {
       }
     }
     const login = project.accountLogin
+    const owner = project.url.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//)?.[1] ?? login
     const repo = project.defaultRepoNameWithOwner
     const key = `${projectId}:${repo}`
     const known = this.workflowChecks.last(key)
@@ -1551,13 +1542,13 @@ export class RailSyncEngine {
             configuredProjectNumber: null,
             configuredProjectOwner: null,
             expectedProjectNumber: project.number,
-            expectedOwner: login,
+            expectedOwner: owner,
             error: REST_RATE_LIMIT_ERROR
           })
     }
     return await this.workflowChecks.read(key, () =>
       this.withToken(login, (token) =>
-        checkRepoWorkflowSync(token, repo, project.number, login, this.restDeps(login))
+        checkRepoWorkflowSync(token, repo, project.number, owner, this.restDeps(login))
       )
     )
   }
@@ -1580,6 +1571,7 @@ export class RailSyncEngine {
       throw new Error('Bind a default repository before enabling auto-sync')
     }
     const login = project.accountLogin
+    const owner = project.url.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//)?.[1] ?? login
     const repo = project.defaultRepoNameWithOwner
     if (this.isRestPaused(login)) throw new Error(REST_RATE_LIMIT_ERROR)
     return await this.once(`workflow:${project.id}`, () =>
@@ -1589,7 +1581,7 @@ export class RailSyncEngine {
             token,
             repoNameWithOwner: repo,
             projectNumber: project.number,
-            projectOwner: login,
+            projectOwner: owner,
             customSecretToken: input.customSecretToken
           },
           this.restDeps(login)
@@ -1819,91 +1811,89 @@ export class RailSyncEngine {
     return comment
   }
 
-  async createProjectReverse(input: CreateProjectInput): Promise<{ projectId: string; url: string }> {
-    this.assertNotPaused(input.accountLogin)
-    return await this.once(`create:${input.accountLogin}:${input.title.trim()}`, () =>
-      withApiUsage({ source: 'write' }, () => this.createRemoteProject(input))
-    )
+  async projectOptions(login: string, repo: string): Promise<RepositoryProjects> {
+    const key = `${login}:${repo.toLowerCase()}`
+    const account = this.db.listAccounts().find(a => a.login === login && a.enabled)
+    if (!account) throw new Error('Account unavailable')
+    this.assertNotPaused(login)
+    const recent = this.repositoryProjects.last(key)
+    if (recent && this.repositoryProjects.isFresh(key, MANUAL_REFRESH_COOLDOWN_MS)) return recent
+    return this.repositoryProjects.read(key, () => withApiUsage({ source: 'account' }, () =>
+      this.withToken(login, async token => {
+        const viewer = await fetchViewer(token)
+        if (viewer.login.toLowerCase() !== login.toLowerCase()) throw new Error('Account mismatch')
+        this.db.upsertAccount({ login, source: account.source, avatarUrl: viewer.avatarUrl, nodeId: viewer.id })
+        this.emitSnapshot()
+        this.assertNotPaused(login)
+        return fetchRepositoryProjects(token, login, repo)
+      })
+    )).catch(error => {
+      this.noteRateLimit(login, error)
+      throw error
+    })
   }
 
-  private async createRemoteProject(input: CreateProjectInput): Promise<{ projectId: string; url: string }> {
-    const account = this.db.listAccounts().find((a) => a.login === input.accountLogin)
-    if (!account) {
-      throw new Error(`Account "${input.accountLogin}" not found`)
-    }
-
-    let ownerId = account.nodeId
-    return await this.withToken(input.accountLogin, async (token) => {
-      if (!ownerId) {
-        const viewer = await fetchViewer(token)
-        ownerId = viewer.id
-      }
-
-      let defaultRepo: RepoSummary | null = null
-      if (input.defaultRepoMode === 'create_private') {
-        const repoName = (input.newRepoName || input.title)
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9._-]+/g, '-')
-          .replace(/^-+|-+$/g, '')
-        if (!repoName) {
-          throw new Error('Invalid repository name')
-        }
-        defaultRepo = await createPrivateRepository(
-          token,
-          input.accountLogin,
-          repoName,
-          input.description
-        )
-        this.db.upsertRepo(defaultRepo)
-      } else if (input.defaultRepoMode === 'existing' && input.existingRepoId) {
-        defaultRepo = {
-          id: input.existingRepoId,
-          accountLogin: input.accountLogin,
-          nameWithOwner: input.existingRepoName ?? '',
-          isPrivate: false
-        }
-      }
-
-      const templateId = input.useTemplate
-        ? input.templateProjectId || account.templateProjectId
-        : null
-
-      const created = templateId
-        ? await copyProjectFromTemplate(
-            token,
-            ownerId,
-            templateId,
-            input.title.trim(),
-            input.description
-          )
-        : await createProject(token, ownerId, input.title.trim(), input.description)
-
-      // Refresh projects for this account so fields & options are persisted cleanly
-      const projects = await this.readCatalog(input.accountLogin, { fresh: true })
-
-      if (defaultRepo) {
-        this.db.setProjectDefaultRepo(created.id, defaultRepo.id, defaultRepo.nameWithOwner)
-      }
-
-      if (input.installSyncWorkflow && defaultRepo?.nameWithOwner) {
-        const createdNumber = projects.find((p) => p.id === created.id)?.number
-        if (createdNumber) {
+  async createProjectReverse(input: CreateProjectInput): Promise<ProjectResult> {
+    const { accountLogin: login, repo, workspaceRoot, boardId } = input
+    this.assertNotPaused(login)
+    return this.once(`create:${login}:${repo}:${workspaceRoot}:${boardId || input.title}`, async () => {
+      const options = await this.projectOptions(login, repo)
+      const account = this.db.listAccounts().find(a => a.enabled && a.login === login)
+      const selected = options.boards.find(b => b.id === boardId)
+      const cached = selected && this.db.listProjects().find(p => p.id === selected.id)
+      if (cached && cached.accountLogin !== login) throw new Error('Board belongs to another account')
+      if (!account || (boardId && !selected) || !input.title.trim() ||
+          options.repo.nameWithOwner.toLowerCase() !== repo.toLowerCase()) throw new Error('Invalid project')
+      this.assertNotPaused(login)
+      const title = input.title.trim()
+      // Keep the creation separate from subsequent reads, so a 401 retry cannot create twice.
+      const template = input.useTemplate && account.templateProjectId
+      const board = selected ?? await withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
+        template
+          ? copyProjectFromTemplate(token, account.nodeId, template, title)
+          : createProject(token, account.nodeId, title)
+      ))
+      const result: ProjectResult = { projectId: board.id, url: board.url }
+      if (!selected) {
+        this.repositoryProjects.forget(`${login}:${repo.toLowerCase()}`)
+        const fieldId = template ? undefined : board.field?.id
+        if (!template && !fieldId) result.setupFailed = true
+        for (const step of [
+          (token: string) => linkRepository(token, board.id, options.repo.id),
+          (token: string) => configureNewProject(token, board.id, fieldId, input.description)
+        ]) {
           try {
-            await setupRepoWorkflowSync({
-              token,
-              repoNameWithOwner: defaultRepo.nameWithOwner,
-              projectNumber: createdNumber,
-              projectOwner: input.accountLogin
-            })
-          } catch {
-            // Non-fatal: user can inspect/retry setup directly in Project Properties
+            this.assertNotPaused(login)
+            await withApiUsage({ source: 'write' }, () => this.withToken(login, step))
+          } catch (error) {
+            this.noteRateLimit(login, error)
+            result.setupFailed = true
           }
         }
       }
-
+      // Persist a usable local binding even if the post-create metadata request fails.
+      if (!cached) {
+        this.db.replaceAccountProjects(login, [{
+          ...board, shortDescription: input.description ?? '', closed: false, updatedAt: '',
+          statusFieldId: null, priorityFieldId: null, fields: []
+        }], 'upsert')
+      }
+      this.db.upsertRepo(options.repo)
+      this.db.setProjectDefaultRepo(board.id, options.repo.id, options.repo.nameWithOwner)
+      this.db.setRepoLocalPath(repo, workspaceRoot)
+      await withApiUsage({ source: 'write' }, () => this.readCatalog(login, { fresh: true }))
+        .catch(error => this.noteRateLimit(login, error))
+      if (input.installSyncWorkflow) {
+        try {
+          this.assertNotPaused(login)
+          const status = await this.setupProjectWorkflowSync({ projectId: board.id })
+          result.workflowFailed = !status.ready
+        } catch {
+          result.workflowFailed = true
+        }
+      }
       this.emitSnapshot()
-      return { projectId: created.id, url: created.url }
+      return result
     })
   }
 

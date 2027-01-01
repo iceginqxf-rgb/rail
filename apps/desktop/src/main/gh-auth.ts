@@ -70,7 +70,9 @@ export function configuredGhLogins(config: string): string[] {
 }
 
 async function offlineAccounts(): Promise<DiscoveredGhAccount[]> {
-  const dir = process.env.GH_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'gh')
+  const config = process.env.XDG_CONFIG_HOME ||
+    (process.platform === 'win32' && process.env.APPDATA) || join(homedir(), '.config')
+  const dir = process.env.GH_CONFIG_DIR || join(config, 'gh')
   try {
     const names = configuredGhLogins(await readFile(join(dir, 'hosts.yml'), 'utf8'))
     return names.map(login => ({ login, active: false }))

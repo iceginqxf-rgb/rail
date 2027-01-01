@@ -28,6 +28,7 @@ import type {
 import type { IssueReadTrigger } from '../shared/sync-policy'
 import { resolveHostsDir, settingsHandlers, workerTools } from './settings-ipc'
 import { HostPluginManager } from './host-plugins'
+import { inspectDirectory } from './local-projects'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
@@ -162,6 +163,13 @@ function registerIpc(): void {
   ipcMain.handle('rail:workstream-call-tool', (_e, root, name, args, boardId) => workstream.callTool(root, name, args, boardId))
   ipcMain.handle('rail:workstream-brief', (_e, root, boardId) => workstream.getProjectBrief(root, boardId))
   ipcMain.handle('rail:workstream-inbox', () => workstream.getGlobalInbox())
+  ipcMain.handle('rail:inspect-directory', (_e, path) => inspectDirectory(path))
+  ipcMain.handle('rail:create-private', (_e, path, title) => workstream.createPrivate(path, title))
+  ipcMain.handle('rail:recoveries', () => workstream.recoveries())
+  ipcMain.handle('rail:repair', async (_e, path, replacement, repo) => {
+    await workstream.repair(path, replacement, repo)
+    return syncEngine.getSnapshot()
+  })
   ipcMain.handle('rail:workstream-list', () => workstream.listLocalProjects())
   ipcMain.handle('rail:workstream-add', (_e, root, name) => workstream.addLocalProject(root, name))
   ipcMain.handle('rail:workstream-remove', (_e, root) => workstream.removeLocalProject(root))
@@ -256,8 +264,20 @@ function registerIpc(): void {
     return { comment, snapshot: syncEngine.getSnapshot() }
   })
 
+  ipcMain.handle('rail:project-accounts', async () => {
+    await syncEngine.scanConfiguredAccounts()
+    return syncEngine.getSnapshot()
+  })
+  ipcMain.handle('rail:project-options', async (_e, login: string, path: string) => {
+    const { repo } = await inspectDirectory(path)
+    if (!repo) throw new Error('Missing GitHub origin')
+    return syncEngine.projectOptions(login, repo)
+  })
   ipcMain.handle('rail:create-project', async (_e, input: CreateProjectInput) => {
-    const result = await syncEngine.createProjectReverse(input)
+    const { root, repo } = await inspectDirectory(input.workspaceRoot)
+    if (!repo || repo !== input.repo) throw new Error('GitHub origin changed')
+    const result = await syncEngine.createProjectReverse({ ...input, workspaceRoot: root })
+    workstream.refreshProjects()
     return { ...result, snapshot: syncEngine.getSnapshot() }
   })
 

@@ -429,17 +429,48 @@ export interface RepoSummary {
   updatedAt?: string
 }
 
+export interface ProjectDirectory {
+  root: string
+  name: string
+  repo: string | null
+}
+
+export interface ProjectChoice {
+  id: string
+  title: string
+  number: number
+  url: string
+  field?: { id: string }
+}
+
+export interface RepositoryProjects {
+  repo: RepoSummary
+  boards: ProjectChoice[]
+}
+
+export interface PathRecovery {
+  path: string
+  name: string
+  repo?: string
+  candidates: string[]
+}
+
 export interface CreateProjectInput {
+  workspaceRoot: string
   accountLogin: string
   title: string
   description?: string
+  repo: string
+  boardId?: string
   useTemplate: boolean
-  templateProjectId?: string
-  defaultRepoMode: 'existing' | 'create_private' | 'none'
-  existingRepoId?: string
-  existingRepoName?: string
-  newRepoName?: string
-  installSyncWorkflow?: boolean
+  installSyncWorkflow: boolean
+}
+
+export interface ProjectResult {
+  projectId: string
+  url: string
+  workflowFailed?: boolean
+  setupFailed?: boolean
 }
 
 export interface ProjectWorkflowSyncStatus {
@@ -701,7 +732,12 @@ export interface LocalWorkstreamProject {
 export type WorkstreamProject = (
   | (LocalWorkstreamProject & { source: 'local' })
   | { workspaceRoot: string; name: string; source: 'github' }
-) & { board?: { id: string; number: number; repo: string; path: string } }
+) & {
+  known?: boolean
+  native?: boolean
+  hostBoard?: { id: string; number: number; repo: string }
+  board?: { id: string; number: number; repo: string; path: string }
+}
 
 export type GlobalInboxItem = { workspaceRoot: string; projectName: string } & (
   | ({ kind: 'question' } & import('@rail/core/types').PendingQuestionSet)
@@ -723,6 +759,10 @@ export interface WorkstreamApi {
   callTool(root: string, name: string, args: Record<string, unknown>, boardId?: string): Promise<import('@rail/ui/bridge/types').UiToolResult>
   getProjectBrief(root: string, boardId?: string): Promise<import('@rail/core/brief').WorkstreamBrief>
   getGlobalInbox(): Promise<GlobalInbox>
+  inspectDirectory(path: string): Promise<ProjectDirectory>
+  createPrivate(path: string, title: string): Promise<WorkstreamProject>
+  recoveries(): Promise<PathRecovery[]>
+  repair(path: string, replacement: string, repo?: string): Promise<RailSnapshot>
   listLocalProjects(): Promise<WorkstreamProject[]>
   addLocalProject(root: string, name?: string): Promise<WorkstreamProject & { source: 'local' }>
   removeLocalProject(root: string): Promise<void>

@@ -16,6 +16,7 @@ import type {
   BatchCleanupWorktreesResult,
   CreateIssueInput,
   CreateProjectInput,
+  PathRecovery,
   DispatchEnvironment,
   DispatchIssueInput,
   DispatchIssueResult,
@@ -254,6 +255,7 @@ interface RailState {
   snapshot: RailSnapshot | null
   activeNav: NavMode
   localRoot: string | null
+  recoveries: PathRecovery[]
   workspaces: WorkstreamProject[]
   globalInbox: GlobalInbox
   localRevision: number
@@ -486,6 +488,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   snapshot: null,
   activeNav: 'inbox',
   localRoot: null,
+  recoveries: [],
   workspaces: [],
   globalInbox: { totalPending: 0, items: [] },
   localRevision: 0,
@@ -498,6 +501,9 @@ export const useRailStore = create<RailState>((set, get) => ({
       ])
       if (request !== localRequest) return
       set({ workspaces, globalInbox })
+      void window.rail.workstream.recoveries().then(recoveries => {
+        if (request === localRequest) set({ recoveries })
+      }).catch(() => {})
       if (get().activeNav === 'local' && !workspaces.some(w => w.workspaceRoot === get().localRoot)) {
         get().setActiveNav('inbox')
       }
@@ -898,7 +904,11 @@ export const useRailStore = create<RailState>((set, get) => ({
   createProject: async (input) => {
     const res = await window.rail.createProject(input)
     get().setSnapshot(res.snapshot)
+    await get().refreshLocal()
     get().selectProject(res.projectId)
+    if (res.workflowFailed || res.setupFailed) {
+      get().showToast(translate(resolveLanguage(get().language), 'createProject.partial'), 'waiting')
+    }
     return { projectId: res.projectId, url: res.url }
   },
 

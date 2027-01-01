@@ -180,10 +180,11 @@ describe('RailSyncEngine unified on-demand sync', () => {
         }
         const query = parsed.query ?? ''
 
-        if (query.includes('projectsV2(first: 50')) {
+        if (query.includes('query RailProjects(')) {
           calls.push({ kind: 'projects' })
           return new Response(
-            JSON.stringify({ data: { viewer: { projectsV2: { nodes: remoteProjects } } } }),
+            JSON.stringify({ data: { nodes: remoteProjects.filter(p =>
+              (parsed.variables?.ids as string[]).includes(p.id)) } }),
             { status: 200, headers: { 'content-type': 'application/json' } }
           )
         }
@@ -256,8 +257,16 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
     )
 
+    for (const project of remoteProjects) bindLocal(project)
     engine = new RailSyncEngine(db, () => 'dark')
   })
+
+  function bindLocal(p: ReturnType<typeof makeRemoteProject>, login = 'alice') {
+    const repo = login + '/demo'
+    db.replaceAccountProjects(login, [{ ...p, fields: [], statusFieldId: null, priorityFieldId: null }], 'upsert')
+    db.setProjectDefaultRepo(p.id, 'R_1', repo)
+    db.setRepoLocalPath(repo, tmpDir)
+  }
 
   afterEach(() => {
     engine.stopBackgroundSync()
@@ -265,6 +274,72 @@ describe('RailSyncEngine unified on-demand sync', () => {
     rmSync(tmpDir, { recursive: true, force: true })
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('limits startup, poll, focus and explicit refresh to locally bound IDs', async () => {
+    db.setProjectDefaultRepo('PVT_C', null, null)
+    remoteProjects.push(makeRemoteProject('REMOTE_ONLY', 10, '2026-12-09T00:00:00Z'))
+    db.upsertAccount({ login: 'other', source: 'pat', patToken: 'other' })
+    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' })
+    await engine.start()
+    for (const trigger of ['focus', 'poll'] as const) {
+      nowMs += 60 * 60_000
+      await engine.refreshCurrentView(trigger)
+    }
+    await engine.syncAccount('alice')
+    const requests = vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(requests.every(r => !r.query.includes('projectsV2('))).toBe(true)
+    const reads = requests.filter(r => r.query.includes('query RailProjects('))
+    expect(reads.length).toBeGreaterThan(0)
+    for (const read of reads) expect(read.variables.ids.sort()).toEqual(['PVT_A', 'PVT_B'])
+    expect(db.listProjects().map(p => p.id).sort()).toEqual(['PVT_A', 'PVT_B', 'PVT_C'])
+  })
+
+  it.each([true, false])('scans one repository and saves the selected or newly created board (existing=%s)', async existing => {
+    const inner = globalThis.fetch
+    const queries: string[] = []
+    const board = makeRemoteProject('PVT_NEW', 4, '2026-12-09T00:00:00Z')
+    remoteProjects.push(board)
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const { query, variables } = JSON.parse(String(init.body))
+      queries.push(query)
+      if (query.includes('query RailRepositoryProjects')) {
+        expect(variables).toEqual({ owner: 'alice', name: 'new' })
+        return Response.json({ data: { repository: {
+          nameWithOwner: 'alice/new', id: 'R_new', isPrivate: true,
+          projectsV2: { nodes: [existing ? board : null, { ...board, closed: true }] }
+        } } })
+      }
+      if (query.includes('mutation RailCreateProject')) {
+        return Response.json({ data: { createProjectV2: { projectV2: { ...board, field: { id: 'STATUS' } } } } })
+      }
+      return inner(url, init)
+    })
+    const options = await engine.projectOptions('alice', 'alice/new')
+    expect(options.boards.length).toBe(existing ? 1 : 0)
+    const workflow = vi.spyOn(engine, 'setupProjectWorkflowSync').mockRejectedValue(new Error('Workflow unavailable'))
+    const create = () => engine.createProjectReverse({
+      workspaceRoot: tmpDir, repo: 'alice/new', accountLogin: 'alice', title: 'Board',
+      boardId: options.boards[0]?.id, installSyncWorkflow: !existing, useTemplate: false
+    })
+    const result = await Promise.all([create(), create()])
+    expect(result[0].projectId).toBe('PVT_NEW')
+    expect(workflow).toHaveBeenCalledTimes(existing ? 0 : 1)
+    if (!existing) {
+      expect(workflow).toHaveBeenCalledWith({ projectId: 'PVT_NEW' })
+      expect(result[0].workflowFailed).toBe(true)
+    }
+    expect(queries.filter(q => q.includes('query RailRepositoryProjects'))).toHaveLength(1)
+    expect(queries.filter(q => q.includes('mutation RailCreateProject'))).toHaveLength(existing ? 0 : 1)
+    expect(queries.filter(q => q.includes('mutation RailLinkRepository'))).toHaveLength(existing ? 0 : 1)
+    const setup = queries.filter(q => q.includes('mutation RailConfigureBoard'))
+    expect(setup).toHaveLength(existing ? 0 : 1)
+    if (!existing) expect(setup[0]).toContain('In Review')
+    expect(db.getRepoLocalPath('alice/new')).toBe(tmpDir)
+    expect(db.listProjects().find(p => p.id === board.id)).toMatchObject({
+      defaultRepoNameWithOwner: 'alice/new', statusFieldId: 'FLD_STATUS_PVT_NEW'
+    })
+    expect(db.listProjects()).toHaveLength(4)
   })
 
   it('single project: deduplicates concurrent refreshes, enforces 10s manual cooldown, and respects focus cooldown', async () => {
@@ -654,7 +729,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
       const focused = relaunched.refreshCurrentView('focus')
       relaunched.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
       await Promise.all([launch, focused, relaunched.refreshCurrentView('focus')])
-      // The last one looks for boards made while Rail was closed.
+      // The last read updates metadata for locally bound boards.
       expect(calls.map((c) => c.kind)).toEqual(['viewer', 'items', 'prs', 'projects'])
       relaunched.stopBackgroundSync()
     })
@@ -839,8 +914,9 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
     }
 
-    function addBoardOnGitHub(id: string): void {
+    function addBoundBoard(id: string): void {
       remoteProjects = [makeRemoteProject(id, 9, '2026-12-09T00:00:00Z'), ...remoteProjects]
+      bindLocal(remoteProjects[0])
       remoteItemsByProject[id] = [makeRemoteItem(id, 1, `${id} task`)]
     }
 
@@ -861,7 +937,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
 
       it('loads new boards and boards that changed, and leaves the others and closed ones alone', async () => {
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         remoteProjects = remoteProjects.map((p) => (p.id === 'PVT_B' ? { ...p, updatedAt: '2026-12-09T00:00:00Z' } : p))
         remoteProjects.push(makeRemoteProject('PVT_OLD', 8, '2026-12-09T00:00:00Z', true))
         await engine.syncAccount('alice')
@@ -907,7 +983,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
       it('keeps the inbox offline until the account is explicitly synced', async () => {
         engine.setActiveContext({ activeNav: 'inbox', projectId: null })
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         await engine.refreshCurrentView('focus')
         expect(calls).toEqual([])
         await engine.syncAccount('alice')
@@ -916,7 +992,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
       it('reads only the list when little quota is left, and says what it skipped', async () => {
         setRemaining(500)
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         expect(await engine.syncAccount('alice')).toEqual({ status: 'refreshed', boardsSkipped: 1 })
         expect(calls).toEqual([{ kind: 'projects' }])
         expect(titles()).toContain('PVT_NEW')
@@ -928,8 +1004,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
 
       it('stops reading boards once the first ones used up what was left', async () => {
-        addBoardOnGitHub('PVT_N1')
-        addBoardOnGitHub('PVT_N2')
+        addBoundBoard('PVT_N1')
+        addBoundBoard('PVT_N2')
         const inner = globalThis.fetch
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
           const res = await inner(url, init)
@@ -958,7 +1034,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
       it('can be tried again at once after a failure, and carries on with the other boards', async () => {
         nextItemsErrorByProject.PVT_A = { status: 500, body: 'Server hiccup' }
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         expect(await engine.syncAccount('alice')).toEqual({ status: 'error' })
         expect(boards()).toEqual(['PVT_A', 'PVT_NEW'])
         expect(accountState()).toMatchObject({ syncing: false, readyAt: null })
@@ -992,6 +1068,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
       it('treats two accounts apart: own list, own progress, own wait', async () => {
         db.upsertAccount({ login: 'bob', nodeId: 'U_bob', avatarUrl: '', source: 'pat', patToken: 'pat_bob', enabled: true })
+        bindLocal(makeRemoteProject('PVT_BOB', 1, '2026-12-09T00:00:00Z'), 'bob')
         const inner = globalThis.fetch
         const lists: string[] = []
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -1000,10 +1077,10 @@ describe('RailSyncEngine unified on-demand sync', () => {
           if (isBob && query.includes('repositories(first: 100')) {
             return Response.json({ data: { viewer: { repositories: { nodes: [] } } } })
           }
-          if (!query.includes('projectsV2(first: 50')) return await inner(url, init)
+          if (!query.includes('query RailProjects(')) return await inner(url, init)
           lists.push(isBob ? 'bob' : 'alice')
           return isBob
-            ? Response.json({ data: { viewer: { projectsV2: { nodes: [makeRemoteProject('PVT_BOB', 1, '2026-12-09T00:00:00Z')] } } } })
+            ? Response.json({ data: { nodes: [makeRemoteProject('PVT_BOB', 1, '2026-12-09T00:00:00Z')] } })
             : await inner(url, init)
         })
         const both = Promise.all([engine.syncAccount('alice'), engine.syncAccount('bob')])
@@ -1021,8 +1098,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
     })
 
     describe('found while a project is on screen', () => {
-      it('looks for new boards on the timer, but not on every round', async () => {
-        addBoardOnGitHub('PVT_NEW')
+      it('updates local board metadata on the timer without importing unrelated remote projects', async () => {
+        addBoundBoard('PVT_NEW')
         remoteProjects = remoteProjects.map((p) => (p.id === 'PVT_B' ? { ...p, updatedAt: '2026-12-09T00:00:00Z' } : p))
         nowMs += POLL_INTERVAL_MS
         await engine.refreshCurrentView('poll')
@@ -1031,7 +1108,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
         nowMs += CATALOG_POLL_MIN_AGE_MS
         calls = []
         await engine.refreshCurrentView('poll')
-        // Only the catalog is loaded until the new board is opened.
+        // Metadata only. Cards wait until the newly bound board is opened.
         expect(calls.filter((c) => c.kind !== 'prs')).toEqual([
           { kind: 'items', projectId: 'PVT_A' },
           { kind: 'projects' }
@@ -1043,7 +1120,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
 
       it('does not discover boards from the global PR page', async () => {
-        addBoardOnGitHub('PVT_NEW')
+        remoteProjects.push(makeRemoteProject('PVT_NEW', 9, '2026-12-09T00:00:00Z'))
         engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: false })
         nowMs += CATALOG_FOCUS_MIN_AGE_MS
         await engine.refreshCurrentView('focus')
@@ -1053,7 +1130,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
       it('looks less often below half of the quota, for the list alone, and not at all below a fifth', async () => {
         setRemaining(2000)
         await engine.refreshCurrentView('manual')
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         nowMs += CATALOG_SAVING_MIN_AGE_MS - MANUAL_REFRESH_COOLDOWN_MS - 1_000
         calls = []
         await engine.refreshCurrentView('focus')

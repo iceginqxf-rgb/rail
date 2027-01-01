@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Check, PanelLeft, RefreshCw } from 'lucide-react'
+import { AccountAvatar } from './components/AccountAvatar'
 import { workspaceForBoard } from '../../shared/project-navigation'
 import { ConnectRepository, GlobalInboxView, WorkstreamViews } from './components/WorkstreamViews'
 import { applyIssueFilters } from '../../shared/issue-filters'
@@ -111,6 +112,7 @@ export function App(): React.ReactElement {
     const unsubscribeLocal = window.rail.workstream.onUpdated(event => {
       if (event.scope === 'global_inbox') void refreshLocal()
     })
+    window.addEventListener('focus', refreshLocal)
     void init()
     void initDock()
     const unsubscribeSync = window.rail.onSyncUpdated((nextSnap) => {
@@ -120,6 +122,7 @@ export function App(): React.ReactElement {
       setDockState(nextDock)
     })
     return () => {
+      window.removeEventListener('focus', refreshLocal)
       unsubscribeLocal()
       unsubscribeSync()
       unsubscribeDock()
@@ -420,15 +423,7 @@ export function App(): React.ReactElement {
                   compact ? 'max-w-full' : 'max-w-[240px]'
                 }`}
               >
-                {activeAccount.avatarUrl ? (
-                  <img
-                    src={activeAccount.avatarUrl}
-                    alt={activeAccount.login}
-                    className="w-[18px] h-[18px] rounded-[4px] bg-[var(--bg-elevated)] ring-1 ring-[var(--border-subtle)] shrink-0"
-                  />
-                ) : (
-                  <span className="w-[18px] h-[18px] rounded-[4px] bg-[var(--accent-soft)] ring-1 ring-[var(--border-subtle)] shrink-0" />
-                )}
+                <AccountAvatar login={activeAccount.login} avatarUrl={activeAccount.avatarUrl} />
                 <span className="truncate">{activeAccount.login}</span>
               </div>
             )}

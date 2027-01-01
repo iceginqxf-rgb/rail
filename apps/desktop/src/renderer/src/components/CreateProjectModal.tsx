@@ -1,250 +1,171 @@
 import React, { useEffect, useState } from 'react'
-import { X } from 'lucide-react'
+import { FolderOpen, Github, Lock, X } from 'lucide-react'
+import type { ProjectDirectory, RepositoryProjects } from '../../../shared/types'
 import { resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
-export function CreateProjectModal(): React.ReactElement | null {
-  const { t } = useI18n()
-  const { snapshot, createProjectOpen, setCreateProjectOpen, createProject } = useRailStore()
+const control = 'block mt-1 w-full rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] px-2.5 py-2 focus:outline-none focus:border-[var(--accent)]'
 
-  const enabledAccounts = snapshot?.accounts.filter((a) => a.enabled) ?? []
-  const [accountLogin, setAccountLogin] = useState('')
+export function CreateProjectModal(): React.ReactElement | null {
+  const open = useRailStore(s => s.createProjectOpen)
+  return open ? <ProjectForm /> : null
+}
+
+function ProjectForm(): React.ReactElement {
+  const { t } = useI18n()
+  const { snapshot, setSnapshot, setCreateProjectOpen, createProject, refreshLocal, selectLocal } = useRailStore()
+  const [github, setGithub] = useState(false)
+  const [directory, setDirectory] = useState<ProjectDirectory>()
+  const [login, setLogin] = useState('')
+  const [options, setOptions] = useState<RepositoryProjects>()
+  const [boardId, setBoardId] = useState('')
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [useTemplate, setUseTemplate] = useState(true)
-  const [defaultRepoMode, setDefaultRepoMode] = useState<'existing' | 'create_private' | 'none'>(
-    'existing'
-  )
-  const [existingRepoId, setExistingRepoId] = useState('')
-  const [newRepoName, setNewRepoName] = useState('')
-  const [installSyncWorkflow, setInstallSyncWorkflow] = useState(true)
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [template, setTemplate] = useState(false)
+  const [workflow, setWorkflow] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const accounts = snapshot?.accounts.filter(a => a.enabled) ?? []
+  const owner = directory?.repo?.split('/')[0]
+  const account = accounts.find(a => a.login === login) ??
+    accounts.find(a => a.login.toLowerCase() === owner) ?? accounts[0]
+  const current = account?.login
+  const selected = options?.boards.find(b => b.id === boardId)
+  const ready = directory && (!github || (directory.repo && current && options &&
+    options.repo.accountLogin === current && options.repo.nameWithOwner.toLowerCase() === directory.repo))
+  const close = () => { if (!busy) setCreateProjectOpen(false) }
 
   useEffect(() => {
-    if (!createProjectOpen) return
-    const firstAcc = enabledAccounts[0]
-    if (firstAcc && !accountLogin) {
-      setAccountLogin(firstAcc.login)
-      setUseTemplate(Boolean(firstAcc.templateProjectId))
+    if (!github) return
+    let active = true
+    void window.rail.projectAccounts().then(s => {
+      if (active) setSnapshot(s)
+    }).catch(() => { if (active) setError(t('workspace.error')) })
+    return () => { active = false }
+  }, [github, setSnapshot, t])
+
+  useEffect(() => {
+    let active = true
+    setOptions(undefined)
+    setBoardId('')
+    setTemplate(false)
+    if (github && directory?.repo && current) {
+      void window.rail.projectOptions(current, directory.root).then(data => {
+        if (!active) return
+        setOptions(data)
+        setBoardId(data.boards[0]?.id ?? '')
+        setWorkflow(data.boards.length === 0)
+      }).catch(() => { if (active) setError(t('createProject.scanError')) })
     }
-    setError(null)
-  }, [createProjectOpen, enabledAccounts, accountLogin])
+    return () => { active = false }
+  }, [github, directory, current, t])
 
-  if (!createProjectOpen || !snapshot) return null
-
-  const currentAccount = enabledAccounts.find((a) => a.login === accountLogin) ?? enabledAccounts[0]
-  const accountRepos = snapshot.repos.filter((r) => r.accountLogin === currentAccount?.login)
-  const hasTemplate = Boolean(currentAccount?.templateProjectId)
-
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault()
-    if (!currentAccount || !title.trim()) return
-    setSubmitting(true)
-    setError(null)
+  async function pick(): Promise<void> {
+    const { path } = await window.rail.pickLocalRepoDir()
+    if (!path) return
+    setError('')
+    setDirectory(undefined)
     try {
-      const selectedRepo = accountRepos.find((r) => r.id === existingRepoId) ?? accountRepos[0]
-      await createProject({
-        accountLogin: currentAccount.login,
-        title: title.trim(),
-        description: description.trim() || undefined,
-        useTemplate: useTemplate && hasTemplate,
-        templateProjectId: currentAccount.templateProjectId ?? undefined,
-        defaultRepoMode,
-        existingRepoId: defaultRepoMode === 'existing' ? selectedRepo?.id : undefined,
-        existingRepoName:
-          defaultRepoMode === 'existing' ? selectedRepo?.nameWithOwner : undefined,
-        newRepoName: defaultRepoMode === 'create_private' ? newRepoName || title : undefined,
-        installSyncWorkflow: defaultRepoMode !== 'none' && installSyncWorkflow
-      })
-      setTitle('')
-      setDescription('')
-      setNewRepoName('')
+      const dir = await window.rail.workstream.inspectDirectory(path)
+      setDirectory(dir)
+      setTitle(dir.name)
+      setLogin('')
+    } catch { setError(t('createProject.invalid')) }
+  }
+
+  async function submit(e: React.FormEvent): Promise<void> {
+    e.preventDefault()
+    if (busy || !ready || !directory) return
+    setBusy(true)
+    setError('')
+    try {
+      if (github && current && directory.repo) {
+        await createProject({
+          workspaceRoot: directory.root, repo: directory.repo, accountLogin: current,
+          title: selected?.title || title.trim(), boardId: selected?.id,
+          description: description.trim() || undefined, useTemplate: template, installSyncWorkflow: workflow
+        })
+      } else {
+        const local = await window.rail.workstream.createPrivate(directory.root, title.trim())
+        await refreshLocal()
+        selectLocal(local.workspaceRoot)
+      }
       setCreateProjectOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSubmitting(false)
-    }
+      setError(github ? t(resolveUserErrorMessageKey(String(err), 'mutation')) : t('createProject.privateError'))
+    } finally { setBusy(false) }
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
-      onClick={() => setCreateProjectOpen(false)}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[88vh] flex flex-col rounded-xl bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden"
-      >
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
-          <h3 className="text-[length:var(--fs-base)] font-semibold text-[var(--text-primary)] truncate">
-            {t('createProject.title')}
-          </h3>
-          <button
-            onClick={() => setCreateProjectOpen(false)}
-            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3" onClick={close}>
+      <div role="dialog" aria-modal="true" aria-labelledby="new-project" onClick={e => e.stopPropagation()}
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] text-[var(--text-primary)]">
+        <div className="flex items-center justify-between p-4 pb-0">
+          <h3 id="new-project" className="text-[length:var(--fs-base)] font-semibold">{t('createProject.title')}</h3>
+          <button onClick={close} aria-label={t('common.cancel')}><X size={16} /></button>
         </div>
-
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-4 space-y-3.5 overflow-y-auto">
-          <div>
-            <label className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
-              {t('createProject.account')}
-            </label>
-            <select
-              value={currentAccount?.login ?? ''}
-              onChange={(e) => {
-                const login = e.target.value
-                setAccountLogin(login)
-                const acc = enabledAccounts.find((a) => a.login === login)
-                setUseTemplate(Boolean(acc?.templateProjectId))
-                setExistingRepoId('')
-              }}
-              className="w-full h-[30px] px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
-            >
-              {enabledAccounts.map((a) => (
-                <option key={a.login} value={a.login}>
-                  {a.login}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
-              {t('createProject.name')}
-            </label>
-            <input
-              autoFocus
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={t('createProject.namePlaceholder')}
-              className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] placeholder:text-[length:var(--fs-meta)] focus:outline-none focus:border-[var(--accent)]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] mb-1">
-              {t('createProject.shortDesc')}
-            </label>
-            <input
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('createProject.shortDescPlaceholder')}
-              className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] placeholder:text-[length:var(--fs-meta)] focus:outline-none focus:border-[var(--accent)]"
-            />
-          </div>
-
-          <div className="p-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
-            <label className="flex items-center gap-2 text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={useTemplate && hasTemplate}
-                disabled={!hasTemplate}
-                onChange={(e) => setUseTemplate(e.target.checked)}
-                className="accent-[var(--accent)]"
-              />
-              <span>{t('createProject.cloneTemplate')}</span>
-            </label>
-            <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)] pl-5 leading-[1.5]">
-              {hasTemplate ? t('createProject.cloneTemplateYes') : t('createProject.cloneTemplateNo')}
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            <label className="block text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)]">
-              {t('createProject.defaultRepo')}
-            </label>
-            <div className="grid grid-cols-3 gap-1.5">
-              {[
-                { key: 'existing', label: t('createProject.repoExisting') },
-                { key: 'create_private', label: t('createProject.repoCreatePrivate') },
-                { key: 'none', label: t('createProject.repoNone') }
-              ].map((opt) => (
-                <button
-                  type="button"
-                  key={opt.key}
-                  onClick={() =>
-                    setDefaultRepoMode(opt.key as 'existing' | 'create_private' | 'none')
-                  }
-                  className={`px-2 py-1.5 rounded-md text-[length:var(--fs-meta)] font-medium border transition-colors ${
-                    defaultRepoMode === opt.key
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--text-primary)]'
-                      : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {opt.label}
+        <form onSubmit={submit}>
+          <fieldset disabled={busy} className="p-4 space-y-4 min-w-0">
+            <div className="grid grid-cols-2 gap-1 bg-[var(--bg-surface)] rounded-lg p-1">
+              {[false, true].map(mode => (
+                <button key={String(mode)} type="button" aria-pressed={github === mode}
+                  onClick={() => { if (github !== mode) { setGithub(mode); setError('') } }}
+                  className={`rounded-md h-8 flex items-center gap-2 justify-center font-medium ${github === mode
+                    ? 'bg-[var(--bg-elevated)] shadow-[var(--shadow-card)]' : 'text-[var(--text-secondary)]'}`}>
+                  {mode ? <Github size={15} /> : <Lock size={14} />}
+                  {mode ? t('createProject.github') : t('createProject.private')}
                 </button>
               ))}
             </div>
-
-            {defaultRepoMode === 'existing' && (
-              <select
-                value={existingRepoId || accountRepos[0]?.id || ''}
-                onChange={(e) => setExistingRepoId(e.target.value)}
-                className="w-full h-[30px] px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
-              >
-                {accountRepos.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.nameWithOwner} {r.isPrivate ? '(Private)' : ''}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {defaultRepoMode === 'create_private' && (
-              <input
-                value={newRepoName}
-                onChange={(e) => setNewRepoName(e.target.value)}
-                placeholder={t('createProject.privateRepoPlaceholder')}
-                className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] placeholder:text-[length:var(--fs-meta)] focus:outline-none focus:border-[var(--accent)]"
-              />
-            )}
-
-            {defaultRepoMode !== 'none' && (
-              <div className="p-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
-                <label className="flex items-center gap-2 text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={installSyncWorkflow}
-                    onChange={(e) => setInstallSyncWorkflow(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span>{t('createProject.autoSyncWorkflow')}</span>
-                </label>
-                <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)] pl-5 leading-[1.5]">
-                  {t('createProject.autoSyncWorkflowDesc')}
-                </p>
-              </div>
-            )}
-          </div>
-
-          {error && (
-            <div className="p-2 rounded bg-amber-500/12 border border-amber-500/25 text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
-              {t(resolveUserErrorMessageKey(error, 'mutation'))}
+            <div>
+              {t('createProject.main')}
+              <button type="button" onClick={() => void pick()} className={control + ' flex items-center gap-2'} title={directory?.root}>
+                <FolderOpen size={15} className="shrink-0" />
+                <span className="truncate">{directory?.root || t('createProject.choose')}</span>
+              </button>
             </div>
-          )}
-
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setCreateProjectOpen(false)}
-              className="px-3 py-1.5 rounded-md text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              disabled={submitting || !title.trim()}
-              className="px-3.5 py-1.5 rounded-md bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium"
-            >
-              {submitting ? t('createProject.submitting') : t('createProject.submit')}
-            </button>
-          </div>
+            {github && <>
+              {current ? <label className="block">{t('createProject.account')}
+                <select className={control} value={current} onChange={e => { setLogin(e.target.value); setError('') }}>
+                  {accounts.map(a => <option key={a.login}>{a.login}</option>)}
+                </select>
+              </label> : <p>{t('sidebar.noEnabledAccountHint')}</p>}
+              {directory && <p className="break-all text-[var(--text-secondary)]">
+                {directory.repo || t('createProject.noOrigin')}
+              </p>}
+              {options ? <label className="block">{t('createProject.board')}
+                <select className={control} value={boardId} onChange={e => { setBoardId(e.target.value); setWorkflow(!e.target.value) }}>
+                  {options.boards.map(b => <option key={b.id} value={b.id}>{b.title} #{b.number}</option>)}
+                  <option value="">{t('createProject.defaultBoard')}</option>
+                </select>
+              </label> : directory?.repo && current && !error && <p role="status">{t('createProject.scanning')}</p>}
+            </>}
+            {!selected && <label className="block">{t('createProject.name')}
+              <input required className={control} value={title} onChange={e => setTitle(e.target.value)} />
+            </label>}
+            {github && options && <>
+              {!selected && <label className="block">{t('createProject.shortDesc')}
+                <input className={control} value={description} onChange={e => setDescription(e.target.value)} />
+              </label>}
+              {!selected && account?.templateProjectId && <label className="flex gap-2">
+                <input type="checkbox" className="accent-[var(--accent)]" checked={template} onChange={e => setTemplate(e.target.checked)} />
+                {t('createProject.cloneTemplate')}
+              </label>}
+              <label className="flex gap-2">
+                <input type="checkbox" className="accent-[var(--accent)]" checked={workflow} onChange={e => setWorkflow(e.target.checked)} />
+                {t('createProject.autoSyncWorkflow')}
+              </label>
+              {workflow && <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">{t('createProject.autoSyncWorkflowDesc')}</p>}
+            </>}
+            {error && <p role="alert" className="text-amber-600 dark:text-amber-400">{error}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={close} className="px-3 py-2">{t('common.cancel')}</button>
+              <button type="submit" disabled={!ready || (!selected && !title.trim())}
+                className="rounded-md px-3 py-2 font-medium bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45">
+                {busy ? t('createProject.submitting') : selected ? t('createProject.bind') : t('createProject.submit')}
+              </button>
+            </div>
+          </fieldset>
         </form>
       </div>
     </div>

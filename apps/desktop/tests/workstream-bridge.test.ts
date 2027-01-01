@@ -30,7 +30,7 @@ describe('Desktop Workstream', () => {
     db = new RailDatabase(join(dir, 'rail-v2.db'))
     await db.init()
     events = []
-    bridge = new WorkstreamBridge(db, event => events.push(event))
+    bridge = new WorkstreamBridge(db, event => events.push(event), () => [join(dir, 'profiles')])
   })
 
   afterEach(() => {

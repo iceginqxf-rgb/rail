@@ -23,7 +23,9 @@ export function matchesBoard(project: BoardRef, board: LocalBoard): boolean {
 }
 
 export function hostEntry(board: LocalBoard): string {
-  return 'host:' + JSON.stringify([board.id, board.number, board.repo.toLowerCase(), board.owner?.toLowerCase()])
+  // Resolving an owner/number binding must not invalidate the open tab or its watcher.
+  const owner = board.owner?.toLowerCase()
+  return 'host:' + JSON.stringify([owner && board.number ? null : board.id, board.number, board.repo.toLowerCase(), owner])
 }
 
 // Never guess a binding from the board title or an arbitrary issue in a multi-repo board.

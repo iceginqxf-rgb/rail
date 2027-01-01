@@ -24,6 +24,7 @@ function ProjectForm(): React.ReactElement {
   const [boardId, setBoardId] = useState('')
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
+  const [privateDescription, setPrivateDescription] = useState('')
   const [template, setTemplate] = useState(false)
   const [workflow, setWorkflow] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -36,7 +37,8 @@ function ProjectForm(): React.ReactElement {
   const creatingRepo = repo === '+'
   const choices = new Set([directory?.binding?.repo.toLowerCase(), directory?.repo, ...repos].filter((r): r is string => !!r))
   const selected = options?.boards.find(b => b.id === boardId)
-  const ready = directory && (!github || (current && (creatingRepo
+  const creationDenied = github && !creatingRepo && !selected && options?.projectOwnerId === null
+  const ready = directory && !creationDenied && (!github || (current && (creatingRepo
     ? /^[\w.-]{1,100}$/.test(newName) && !/^\.{1,2}$/.test(newName)
     : repo && options && options.repo.accountLogin === current && options.repo.nameWithOwner.toLowerCase() === repo)))
   const close = () => { if (!busy) setCreateProjectOpen(false) }
@@ -88,6 +90,7 @@ function ProjectForm(): React.ReactElement {
       const dir = await window.rail.workstream.inspectDirectory(path)
       setDirectory(dir)
       setTitle(dir.name)
+      setPrivateDescription(dir.description ?? '')
       setRepo(dir.binding?.repo.toLowerCase() || dir.repo || '')
       setNewName(dir.name.replace(/[^\w.-]+/g, '-'))
       setLogin('')
@@ -109,13 +112,16 @@ function ProjectForm(): React.ReactElement {
           description: description.trim() || undefined, useTemplate: template, installSyncWorkflow: workflow
         })
       } else {
-        const local = await window.rail.workstream.createPrivate(directory.root, title.trim())
+        const local = await window.rail.workstream.createPrivate(directory.root, title.trim(),
+          privateDescription === (directory.description ?? '') ? undefined : privateDescription)
         await refreshLocal()
         selectLocal(local.workspaceRoot)
       }
       setCreateProjectOpen(false)
     } catch (err) {
-      setError(github ? t(resolveUserErrorMessageKey(String(err), 'mutation')) : t('createProject.privateError'))
+      if (String(err).includes('Repository link not confirmed')) setError(t('createProject.linkFailed'))
+      else if (String(err).includes('Project creation not permitted')) setError(t('createProject.creationDenied'))
+      else setError(github ? t(resolveUserErrorMessageKey(String(err), 'mutation')) : t('createProject.privateError'))
     } finally { setBusy(false) }
   }
 
@@ -147,6 +153,7 @@ function ProjectForm(): React.ReactElement {
                 <span className="truncate">{directory?.root || t('createProject.choose')}</span>
               </button>
             </div>
+            {directory?.initialized && <p className="text-[var(--text-muted)]">{t('createProject.existingWorkspace')}</p>}
             {github && <>
               {current ? <label className="block">{t('createProject.account')}
                 <select className={control} value={current} onChange={e => {
@@ -177,8 +184,12 @@ function ProjectForm(): React.ReactElement {
                 </select>
               </label> : directory && repo && !creatingRepo && current && !error && <p role="status">{t('createProject.scanning')}</p>}
             </>}
-            {!selected && <label className="block">{t('createProject.name')}
+            {creationDenied && <p role="alert">{t('createProject.creationDenied')}</p>}
+            {(!github || !selected) && <label className="block">{t('createProject.name')}
               <input required className={control} value={title} onChange={e => setTitle(e.target.value)} />
+            </label>}
+            {!github && <label className="block">{t('createProject.shortDesc')}
+              <input className={control} value={privateDescription} onChange={e => setPrivateDescription(e.target.value)} />
             </label>}
             {github && (options || creatingRepo) && <>
               {!selected && <label className="block">{t('createProject.shortDesc')}

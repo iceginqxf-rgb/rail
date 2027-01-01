@@ -437,6 +437,8 @@ export interface LocalBoard {
 }
 
 export interface ProjectDirectory {
+  initialized: boolean
+  description?: string
   binding?: LocalBoard
   root: string
   name: string
@@ -452,11 +454,13 @@ export interface ProjectChoice {
 }
 
 export interface RepositoryProjects {
+  projectOwnerId: string | null
   repo: RepoSummary
   boards: ProjectChoice[]
 }
 
 export interface PathRecovery {
+  bindingConflict?: boolean
   path: string
   name: string
   repo?: string
@@ -770,7 +774,7 @@ export interface WorkstreamApi {
   getProjectBrief(root: string, boardId?: string): Promise<import('@rail/core/brief').WorkstreamBrief>
   getGlobalInbox(): Promise<GlobalInbox>
   inspectDirectory(path: string): Promise<ProjectDirectory>
-  createPrivate(path: string, title: string): Promise<WorkstreamProject>
+  createPrivate(path: string, title: string, description?: string): Promise<WorkstreamProject>
   recoveries(): Promise<PathRecovery[]>
   repair(path: string, replacement: string, repo?: string): Promise<RailSnapshot>
   listLocalProjects(): Promise<WorkstreamProject[]>

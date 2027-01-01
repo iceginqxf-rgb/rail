@@ -186,6 +186,10 @@ describe('RailSyncEngine unified on-demand sync', () => {
         }
         const query = parsed.query ?? ''
 
+        if (query.includes('mutation RailLinkRepository')) {
+          return Response.json({ data: { linkProjectV2ToRepository: { repository: { id: parsed.variables?.repositoryId } } } })
+        }
+
         if (query.includes('query RailProjects(')) {
           calls.push({ kind: 'projects' })
           return new Response(
@@ -326,6 +330,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
         expect(variables).toEqual({ owner: 'alice', name: 'new' })
         return Response.json({ data: { repository: {
           nameWithOwner: 'alice/new', id: 'R_new', isPrivate: true,
+          owner: { id: 'U_alice', login: 'alice', __typename: 'User' },
           projectsV2: { nodes: [existing ? board : null, { ...board, closed: true }] }
         } } })
       }
@@ -396,6 +401,64 @@ describe('RailSyncEngine unified on-demand sync', () => {
     })
     expect(db.listProjects()).toHaveLength(4)
   })
+
+  it.each(['success', 'denied', 'forbidden', 'error', 'null', 'wrong repository'])(
+    'creates under the organization and publishes only after a confirmed repository link (%s)', async outcome => {
+      const inner = globalThis.fetch
+      const board = { ...makeRemoteProject('ORG_BOARD', 5, '2026-12-09T00:00:00Z'),
+        url: 'https://github.com/orgs/team/projects/5' }
+      remoteProjects.push(board)
+      const requests: string[] = []
+      const store = new WorkstreamStore({ workspaceRoot: tmpDir })
+      store.initializeProject('Before')
+      const before = store.getState()
+      const workflow = vi.spyOn(engine, 'setupProjectWorkflowSync').mockRejectedValue(new Error('Unavailable'))
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const { query, variables } = JSON.parse(String(init.body))
+        requests.push(query)
+        if (query.includes('query RailRepositoryProjects')) {
+          expect(query).toContain('viewerIsAMember')
+          expect(variables).toEqual({ owner: 'team', name: 'demo' })
+          return Response.json({ data: { repository: {
+            id: 'R_team', nameWithOwner: 'team/demo', isPrivate: false, projectsV2: { nodes: [] },
+            owner: { id: 'ORG_ID', login: 'team', __typename: 'Organization', viewerIsAMember: outcome !== 'denied' }
+          } } })
+        }
+        if (query.includes('mutation RailCreateProject')) {
+          expect(variables.ownerId).toBe('ORG_ID')
+          if (outcome === 'forbidden') return Response.json({ errors: [{ message: 'Creation forbidden' }] })
+          return Response.json({ data: { createProjectV2: { projectV2: { ...board, field: { id: 'S' } } } } })
+        }
+        if (query.includes('mutation RailLinkRepository')) {
+          expect(variables).toEqual({ projectId: board.id, repositoryId: 'R_team' })
+          if (outcome === 'error') return Response.json({ errors: [{ message: 'Link failed' }] })
+          if (outcome === 'null') return Response.json({ data: { linkProjectV2ToRepository: null } })
+          if (outcome === 'wrong repository') {
+            return Response.json({ data: { linkProjectV2ToRepository: { repository: { id: 'OTHER' } } } })
+          }
+        }
+        return inner(url, init)
+      })
+      const create = engine.createProjectReverse({ workspaceRoot: tmpDir, repo: 'team/demo', accountLogin: 'alice',
+        title: 'Board', useTemplate: false, installSyncWorkflow: true })
+      if (outcome === 'success') {
+        expect((await create).projectId).toBe(board.id)
+        expect(store.getState().githubProject).toMatchObject({ projectId: board.id, owner: 'team', projectOwner: 'team' })
+        expect(workflow).toHaveBeenCalledWith({ projectId: board.id })
+        expect(db.getRepoLocalPath('team/demo')).toBe(tmpDir)
+      } else {
+        await expect(create).rejects.toThrow(outcome === 'denied' ? 'Project creation not permitted'
+          : outcome === 'forbidden' ? 'Creation forbidden' : 'Repository link not confirmed')
+        expect(requests.some(q => /RailConfigureBoard|RailProjects\(/.test(q))).toBe(false)
+        expect(workflow).not.toHaveBeenCalled()
+        expect(store.getState()).toEqual(before)
+        expect(db.listProjects().some(p => p.id === board.id)).toBe(false)
+        expect(db.getRepoLocalPath('team/demo')).toBeFalsy()
+      }
+      expect(requests.filter(q => q.includes('mutation RailCreateProject'))).toHaveLength(outcome === 'denied' ? 0 : 1)
+      expect(requests.filter(q => q.includes('mutation RailLinkRepository')))
+        .toHaveLength(['denied', 'forbidden'].includes(outcome) ? 0 : 1)
+    })
 
   it('opens cached cards from a matching fresh clone without another GitHub request', async () => {
     const path = join(tmpDir, 'PVT_A')

@@ -1848,7 +1848,9 @@ export class RailSyncEngine {
       this.withToken(login, token => createPrivateRepository(token, login, name, description))
     ))
     this.repositoryLists.forget(login)
-    return { repo, boards: [] }
+    // createRepository without ownerId creates a personal repository for the verified viewer.
+    if (repo.nameWithOwner.toLowerCase() !== `${login}/${name}`.toLowerCase()) throw new Error('Repository owner mismatch')
+    return { repo, boards: [], projectOwnerId: viewer.id }
   }
 
   async projectOptions(login: string, repo: string): Promise<RepositoryProjects> {
@@ -1897,27 +1899,36 @@ export class RailSyncEngine {
       const title = input.title.trim()
       // Keep the creation separate from subsequent reads, so a 401 retry cannot create twice.
       const template = input.useTemplate && account.templateProjectId
-      const board = selected ?? await withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
-        template
-          ? copyProjectFromTemplate(token, account.nodeId, template, title)
-          : createProject(token, account.nodeId, title)
-      ))
+      const createBoard = async () => {
+        const ownerId = options.projectOwnerId
+        if (!ownerId) throw new Error('Project creation not permitted')
+        return withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
+          template
+            ? copyProjectFromTemplate(token, ownerId, template, title)
+            : createProject(token, ownerId, title)
+        ))
+      }
+      const board = selected ?? await createBoard()
       const result: ProjectResult = { projectId: board.id, url: board.url }
       if (!selected) {
         this.repositoryProjects.forget(`${login}:${repo.toLowerCase()}`)
+        this.assertNotPaused(login)
+        try {
+          await withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
+            linkRepository(token, board.id, options.repo.id)))
+        } catch (error) {
+          this.noteRateLimit(login, error)
+          throw new Error('Repository link not confirmed', { cause: error })
+        }
         const fieldId = template ? undefined : board.field?.id
         if (!template && !fieldId) result.setupFailed = true
-        for (const step of [
-          (token: string) => linkRepository(token, board.id, options.repo.id),
-          (token: string) => configureNewProject(token, board.id, fieldId, input.description)
-        ]) {
-          try {
-            this.assertNotPaused(login)
-            await withApiUsage({ source: 'write' }, () => this.withToken(login, step))
-          } catch (error) {
-            this.noteRateLimit(login, error)
-            result.setupFailed = true
-          }
+        try {
+          this.assertNotPaused(login)
+          await withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
+            configureNewProject(token, board.id, fieldId, input.description)))
+        } catch (error) {
+          this.noteRateLimit(login, error)
+          result.setupFailed = true
         }
       }
       // Read precisely the selected board before publishing it to either store.

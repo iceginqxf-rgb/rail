@@ -866,19 +866,28 @@ export class GitHubProjectSync {
 
   private async pullSnapshot(): Promise<RemoteProjectItem[]> {
     const gh = this.store.getState().githubProject;
-    if (!this.isProjectSource() || !gh.enabled || !gh.owner || !gh.repo || !gh.projectNumber || !gh.projectId) {
-      return [];
+    if (!this.isProjectSource() || !gh.enabled) return [];
+    const owner = gh.projectOwner ?? gh.owner;
+    if (!owner || !gh.projectNumber) throw new Error('Missing GitHub Project owner or number');
+    // Host-created workspaces may only know the owner and project number.
+    let projectId = gh.projectId;
+    if (!projectId) {
+      const { project } = await this.fetchProject(owner, gh.projectNumber, root => `
+        query WorkstreamResolveProject($owner: String!, $number: Int!) {
+          ${root}(login: $owner) { projectV2(number: $number) { id } }
+        }`, {});
+      if (!project.id) throw new Error('Cannot resolve GitHub Project ID');
+      projectId = project.id;
     }
-    const owner = gh.owner;
     const allItems: RemoteProjectItem[] = [];
     let catalog: ReturnType<typeof readCatalog> | undefined;
     let cursor: string | undefined;
     const seen = new Set<string>();
     do {
-      const { project: page } = await this.fetchProject(gh.projectOwner ?? owner, gh.projectNumber, buildPullProjectItemsQuery, { cursor });
+      const { project: page } = await this.fetchProject(owner, gh.projectNumber, buildPullProjectItemsQuery, { cursor });
       const next = readCatalog(page);
       const items = page.items;
-      if (page.id !== gh.projectId || !Array.isArray(items?.nodes) ||
+      if (page.id !== projectId || !Array.isArray(items?.nodes) ||
           typeof items.pageInfo?.hasNextPage !== 'boolean' ||
           items.nodes.some(n => !n?.id || !('statusValue' in n) || !('content' in n)) ||
           (catalog && JSON.stringify(next) !== JSON.stringify(catalog))) {
@@ -898,16 +907,20 @@ export class GitHubProjectSync {
     } while (cursor);
 
     // Publish a new directory only after validating the entire snapshot.
-    const { read: validate } = statusResolver({ ...gh, ...catalog });
+    const { read: validate } = statusResolver({ ...gh, ...catalog, projectId });
     for (const item of allItems) if (item.number) validate(item);
-    this.assertBinding(gh);
-    this.store.saveState({ githubProject: { ...this.store.getState().githubProject, ...catalog } });
+    this.store.updateState(state => {
+      this.assertBinding(gh, state);
+      return { githubProject: { ...state.githubProject, ...catalog, projectId } };
+    });
     return allItems;
   }
 
-  private assertBinding(gh: GitHubProjectConfig) {
-    const current = this.store.getState().githubProject;
-    if (!this.isProjectSource() || !current.enabled || current.projectId !== gh.projectId ||
+  private assertBinding(gh: GitHubProjectConfig, state = this.store.getState()) {
+    const current = state.githubProject;
+    if (state.taskSource !== 'github_project' || !current.enabled || current.projectId !== gh.projectId ||
+        current.projectOwner !== gh.projectOwner || current.projectNumber !== gh.projectNumber ||
+        current.owner !== gh.owner || current.repo !== gh.repo ||
         current.statusFieldId !== gh.statusFieldId) throw new Error('GitHub Project binding changed');
   }
 
@@ -1453,7 +1466,7 @@ export class GitHubProjectSync {
     if (!this.isProjectSource()) return { synced: 0, pulledCreated, pulledUpdated, pushed, errors };
 
     let remoteItems: RemoteProjectItem[] = [];
-    const bound = Boolean(gh.enabled && gh.owner && gh.repo && gh.projectNumber && gh.projectId);
+    const bound = Boolean(gh.enabled && gh.owner && gh.projectNumber);
 
     // --- Pull: remote -> local ---
     if (bound) {
@@ -1479,7 +1492,7 @@ export class GitHubProjectSync {
 
     // --- Push: local -> remote, incremental subset only ---
     const { tasks } = this.store.listTasks();
-    if (!bound || errors.length) return { synced: pulledCreated + pulledUpdated, pulledCreated, pulledUpdated, pushed, errors };
+    if (!bound || !gh.repo || errors.length) return { synced: pulledCreated + pulledUpdated, pulledCreated, pulledUpdated, pushed, errors };
     const needingPush = selectTasksNeedingPush(tasks, remoteItems, this.store.getState().githubProject);
     const itemIds = new Set(remoteItems.map(item => item.itemId));
     // The rest match the board. Stamp them so a later board edit is not mistaken for stale.

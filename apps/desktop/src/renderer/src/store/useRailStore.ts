@@ -596,7 +596,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       if (activeNav === 'local' && localRoot && localBoardId) {
         const sync = await window.rail.workstream.callTool(localRoot, 'app_refresh_github_tasks', {}, localBoardId)
         if (sync.isError) {
-          get().showToast(translate(resolveLanguage(get().language), 'workspace.error'), 'waiting')
+          get().showToast(translate(resolveLanguage(get().language), 'workspace.hostRefreshFailed'), 'waiting')
           return { status: 'error' }
         }
       }

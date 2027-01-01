@@ -171,7 +171,7 @@ const api: RailApi = {
   ...settingsApi((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   workstream: {
     inspectDirectory: path => ipcRenderer.invoke('rail:inspect-directory', path),
-    createPrivate: (path, title) => ipcRenderer.invoke('rail:create-private', path, title),
+    createPrivate: (path, title, description) => ipcRenderer.invoke('rail:create-private', path, title, description),
     recoveries: () => ipcRenderer.invoke('rail:recoveries'),
     repair: (path, replacement, repo) => ipcRenderer.invoke('rail:repair', path, replacement, repo),
     callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),

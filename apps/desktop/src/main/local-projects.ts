@@ -24,6 +24,7 @@ export function projectRoot(path: string): string {
 }
 
 interface LocalState {
+  description?: string
   hasNativeSource?: boolean
   title?: string
   workspaceRoot?: string
@@ -50,11 +51,12 @@ function boardIdentity(state: LocalState, fallbackRepo?: string): LocalBoard | u
   const fullName = owner && repo ? `${owner}/${repo}` : config.previousRepo || fallbackRepo
   const id = typeof projectId === 'string' ? projectId.trim() : ''
   const number = projectNumber ?? 0
-  if (!fullName || !/^[\w.-]+\/[\w.-]+$/.test(fullName) || (!number && !id) ||
-      !Number.isSafeInteger(number) || number < 0) return
+  if ((!number && !id) || !Number.isSafeInteger(number) || number < 0) return
+  if (!fullName && owner && number) return { id, number, repo: '', owner: config.projectOwner || owner }
+  if (!fullName || !/^[\w.-]+\/[\w.-]+$/.test(fullName)) return
   return {
     id, number, repo: fullName,
-    owner: config.projectOwner || fullName.split('/')[0]
+    owner: config.projectOwner || owner || fullName.split('/')[0]
   }
 }
 
@@ -92,15 +94,17 @@ export function localSources(root: string, fallbackRepo?: string) {
       }
     }
   }
-  const binding = state && boardIdentity(state, issueRepo || fallbackRepo)
+  // An imported card can belong to any repository on a numbered host board.
+  const configured = state && boardIdentity(state)
+  const binding = configured ?? (state && boardIdentity(state, issueRepo || fallbackRepo))
   const repo = githubProject?.owner && githubProject.repo
     ? `${githubProject.owner}/${githubProject.repo}` : githubProject?.previousRepo || issueRepo || fallbackRepo
   const hostBoard = binding ?? (github || githubProject?.projectId || githubProject?.projectNumber
     ? { id: githubProject?.projectId || '', number: githubProject?.projectNumber || 0, repo: repo ?? '',
         owner: githubProject?.projectOwner || repo?.split('/')[0] || 'GitHub' }
     : undefined)
-  const active = state && current === 'github_project' && githubProject?.enabled === true &&
-    githubProject.owner && githubProject.repo ? boardIdentity(state) : undefined
+  const active = state && current === 'github_project' && githubProject?.enabled === true && githubProject.owner
+    ? configured : undefined
   return { native, hostBoard, active, current, state }
 }
 
@@ -178,12 +182,25 @@ export async function inspectDirectory(path: string): Promise<ProjectDirectory> 
   const state = localState(root)
   const binding = state && boardIdentity(state, repo ?? undefined)
   const name = typeof state?.title === 'string' && state.title.trim() || basename(root)
-  return { root, name, repo: repo ?? binding?.repo.toLowerCase() ?? null, binding }
+  return { root, name, repo: repo || binding?.repo.toLowerCase() || null, binding, initialized: !!state,
+    description: typeof state?.description === 'string' ? state.description : undefined }
+}
+
+// A fresh clone can be initialized from the old identity. Never replace a different existing binding.
+export function recoveryBindingMatches(directory: ProjectDirectory, saved?: LocalBoard): boolean {
+  if (!saved || !directory.initialized) return true
+  const candidate = directory.binding
+  return !!candidate &&
+    (!saved.repo || candidate.repo.toLowerCase() === saved.repo.toLowerCase()) &&
+    (!saved.id || candidate.id === saved.id) &&
+    (!saved.number || candidate.number === saved.number) &&
+    (!saved.owner || candidate.owner?.toLowerCase() === saved.owner.toLowerCase())
 }
 
 // Bound the search to direct children of common checkout locations. Never descend into projects.
 export async function recoveryCandidates(
-  missing: Omit<PathRecovery, 'candidates'>, known: string[], home = homedir()
+  missing: Omit<PathRecovery, 'candidates'>, known: string[], home = homedir(),
+  saved?: LocalBoard, onConflict?: () => void
 ): Promise<string[]> {
   const paths = new Set(known)
   const parents = new Set([dirname(missing.path),
@@ -203,14 +220,17 @@ export async function recoveryCandidates(
       const markers = missing.repo ? ['.git', DATA_DIR] : [DATA_DIR]
       if (!markers.some(marker => lstatSync(join(path, marker), { throwIfNoEntry: false })?.isDirectory())) continue
       const root = projectRoot(path)
+      const directory = await inspectDirectory(root)
       if (missing.repo) {
-        const directory = await inspectDirectory(root)
         if ((directory.binding?.repo.toLowerCase() ?? directory.repo) !== missing.repo) continue
       } else {
         const state = localState(root)
         if (!state || (state.workspaceRoot !== missing.path && state.title !== missing.name &&
             basename(root) !== basename(missing.path))) continue
-        await inspectDirectory(root)
+      }
+      if (!recoveryBindingMatches(directory, saved)) {
+        onConflict?.()
+        continue
       }
       matches.add(root)
     } catch { /* candidate vanished or is not a primary checkout */ }

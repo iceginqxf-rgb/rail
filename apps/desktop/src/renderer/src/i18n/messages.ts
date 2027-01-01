@@ -446,6 +446,10 @@ export const MESSAGES = {
   'workspace.noPrivate': { zh: '暂无私有项目', en: 'No private projects' },
   'workspace.missing': { zh: '{name} 路径失效', en: 'Missing path for {name}' },
   'workspace.confirm': { zh: '确认使用 {path}', en: 'Use {path}' },
+  'workspace.hostRefreshFailed': {
+    zh: '无法读取已绑定的 GitHub 看板，请检查所有者、看板编号和账号权限。',
+    en: 'Cannot read the linked GitHub project. Check the owner, project number and account permissions.'
+  },
   'workspace.rebindRequired': {
     zh: '无法确认原项目绑定。请通过「新建」选择此目录并重新关联看板。',
     en: 'Cannot confirm the previous binding. Use New to select this folder and link the board again.'
@@ -459,6 +463,17 @@ export const MESSAGES = {
   'createProject.invalid': { zh: '请选择 main 分支的主目录，勿选子目录或关联工作树。', en: 'Choose the primary checkout on main. Subfolders and linked worktrees are unavailable.' },
   'createProject.noOrigin': { zh: '未找到 GitHub origin，请选择已关联仓库的主目录。', en: 'No GitHub origin. Choose a linked checkout.' },
   'createProject.scanError': { zh: '无法读取仓库或看板，请检查账号权限或重选目录。', en: 'Cannot load repository or boards. Check access or choose the folder again.' },
+  'createProject.existingWorkspace': {
+    zh: '已检测到现有 Workstream，确认后直接接入。', en: 'Existing Workstream detected. Confirm to connect this workspace.'
+  },
+  'createProject.creationDenied': {
+    zh: '当前账号无法为此仓库的所有者创建看板，请选择已有看板或更换账号。',
+    en: 'This account cannot create a project for the repository owner. Select an existing project or switch accounts.'
+  },
+  'createProject.linkFailed': {
+    zh: '看板已创建，但未能确认仓库关联。未保存本地绑定，请先在 GitHub 检查关联状态。',
+    en: 'Project created, but repository linking was not confirmed. No local binding was saved. Check the link on GitHub.'
+  },
   'createProject.privateError': { zh: '无法创建私有项目，请检查目录权限及当前 Workstream 任务源。', en: 'Check folder permissions and the active Workstream task source.' },
   'createProject.scanning': { zh: '正在查找关联看板…', en: 'Looking for linked boards…' },
   'createProject.board': { zh: 'GitHub Projects v2 看板', en: 'GitHub Projects v2 board' },

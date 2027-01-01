@@ -246,6 +246,7 @@ export function Sidebar({
               <div className="truncate text-[var(--text-muted)]" title={entry.path}>
                 {t('workspace.missing', { name: entry.name })}
               </div>
+              {entry.bindingConflict && <p className="text-[var(--text-muted)]">{t('workspace.rebindRequired')}</p>}
               {entry.candidates.map(path => (
                 <button key={path} title={path} onClick={() => void repair(entry, path)}
                   className="block text-left w-full break-all rounded-md px-2 py-1 text-[var(--accent-text)] hover:bg-[var(--bg-hover)]">

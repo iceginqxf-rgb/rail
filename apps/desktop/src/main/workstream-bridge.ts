@@ -14,7 +14,7 @@ import { normalizeRepoKey } from '../shared/agent-dispatch'
 import { hostEntry, matchesBoard, workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
-import { inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryCandidates, registryDirs } from './local-projects'
+import { inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryBindingMatches, recoveryCandidates, registryDirs } from './local-projects'
 
 function localFile(root: string, path: string): string {
   const file = realpathSync.native(resolve(root, path))
@@ -295,7 +295,9 @@ export class WorkstreamBridge {
     const known = this.registeredProjects().map(p => p.workspaceRoot)
     const result: PathRecovery[] = []
     for (const entry of this.missing()) {
-      result.push({ ...entry, candidates: await recoveryCandidates(entry, known) })
+      const saved = this.identity(entry.path)?.board
+      const candidates = await recoveryCandidates(entry, known, undefined, saved, () => { entry.bindingConflict = true })
+      result.push({ ...entry, candidates })
     }
     return result
   }
@@ -305,10 +307,12 @@ export class WorkstreamBridge {
     const entries = this.missing().filter(p => p.path === path)
     const old = !repo && entries.length === 1 ? entries[0] : entries.find(p => p.repo === repo)
     repo = old?.repo
-    if (!old || directory.root === path || (repo && (directory.binding?.repo.toLowerCase() ?? directory.repo) !== repo)) throw new Error('Stale or mismatched path')
+    if (!old || directory.root === path) throw new Error('Stale or mismatched path')
     const root = directory.root
     const local = this.db.listLocalWorkstreamProjects().find(p => p.workspaceRoot === path)
     const previous = this.identity(path)
+    if (!recoveryBindingMatches(directory, previous?.board)) throw new Error('Rebind required')
+    if (repo && (directory.binding?.repo.toLowerCase() ?? directory.repo) !== repo) throw new Error('Stale or mismatched path')
     const title = previous?.name ?? local?.name ?? old.name
     const existing = localState(root)
     const store = this.openStore(root)
@@ -342,7 +346,7 @@ export class WorkstreamBridge {
     }
 
     const restored = store.getState()
-    const boundRepo = repo ?? directory.binding?.repo.toLowerCase()
+    const boundRepo = repo || directory.binding?.repo.toLowerCase()
     const registeredPath = boundRepo && this.db.getRepoLocalPath(boundRepo)
     for (const registry of this.registries()) {
       relocateKnownProject(registry, path, root, restored.title || title)
@@ -360,15 +364,17 @@ export class WorkstreamBridge {
     this.refreshProjects()
   }
 
-  async createPrivate(path: string, title: string): Promise<WorkstreamProject> {
-    const { root } = await inspectDirectory(path)
+  async createPrivate(path: string, title: string, description?: string): Promise<WorkstreamProject> {
+    const { root, initialized } = await inspectDirectory(path)
     if (!title.trim()) throw new Error('Invalid name')
     const store = this.openStore(root)
-    if (!store.isInitialized()) store.initializeProject(title.trim())
-    else if (store.getTaskSource() !== 'native') {
-      const { githubProject } = store.getState()
-      store.saveState({ taskSource: 'native', githubProject: { ...githubProject, enabled: false } })
+    if (!initialized) {
+      if (store.isInitialized()) throw new Error('Unreadable Workstream state')
+      store.initializeProject(title.trim())
     }
+    // Adding the private entry is independent of the host's selected source and remote settings.
+    store.saveState({ hasNativeSource: true,
+      ...(description !== undefined && { description: description.trim() || undefined }) })
     return this.addLocalProject(root, title)
   }
 
@@ -437,7 +443,7 @@ export class WorkstreamBridge {
       if (name === 'app_refresh_github_tasks') {
         // Host-only entries have no desktop catalog. A refresh is a pull, never a push.
         const active = localSources(root).active
-        if (!active || hostEntry(active) !== boardId) return { structuredContent: {} }
+        if (!active || hostEntry(active) !== boardId) throw new Error('Inactive GitHub Project binding')
         const key = JSON.stringify([root, boardId])
         if (!this.hostReads.isFresh(key, MANUAL_REFRESH_COOLDOWN_MS)) {
           await this.hostReads.read(key, async () => {

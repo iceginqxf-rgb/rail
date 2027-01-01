@@ -311,6 +311,7 @@ export interface GitHubProjectConfig {
 }
 
 export interface WorkstreamState {
+  description?: string;
   /** Preserve an initialized private workspace even when it has no tasks at binding time. */
   hasNativeSource?: boolean;
   active: boolean;

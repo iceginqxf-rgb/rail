@@ -164,7 +164,7 @@ function registerIpc(): void {
   ipcMain.handle('rail:workstream-brief', (_e, root, boardId) => workstream.getProjectBrief(root, boardId))
   ipcMain.handle('rail:workstream-inbox', () => workstream.getGlobalInbox())
   ipcMain.handle('rail:inspect-directory', (_e, path) => inspectDirectory(path))
-  ipcMain.handle('rail:create-private', (_e, path, title) => workstream.createPrivate(path, title))
+  ipcMain.handle('rail:create-private', (_e, path, title, description) => workstream.createPrivate(path, title, description))
   ipcMain.handle('rail:recoveries', () => workstream.recoveries())
   ipcMain.handle('rail:repair', async (_e, path, replacement, repo) => {
     await workstream.repair(path, replacement, repo)

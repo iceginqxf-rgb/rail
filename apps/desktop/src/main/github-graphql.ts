@@ -246,6 +246,7 @@ export async function fetchRepositoryProjects(
   const data = await graphqlRequest<{
     repository: {
       id: string; nameWithOwner: string; isPrivate: boolean
+      owner: { id: string; login: string; __typename: string; viewerIsAMember?: boolean; viewerCanAdminister?: boolean }
       projectsV2: { nodes: Array<{
         id: string; number: number; title: string; url: string; closed: boolean
       } | null> }
@@ -253,22 +254,32 @@ export async function fetchRepositoryProjects(
   }>(token, `query RailRepositoryProjects($owner: String!, $name: String!) {
     repository(owner: $owner, name: $name) {
       id nameWithOwner isPrivate
+      owner { id login __typename ... on Organization { viewerIsAMember viewerCanAdminister } }
       projectsV2(first: 100) { nodes { id number title url closed } }
     }
   }`, { owner, name })
-  const { projectsV2, ...repository } = data.repository
+  const { projectsV2, owner: target, ...repository } = data.repository
+  // GitHub enforces the organization's project policy and token permissions on the mutation.
+  const eligible = target?.login.toLowerCase() === owner.toLowerCase() &&
+    (target.__typename === 'Organization'
+      ? target.viewerIsAMember || target.viewerCanAdminister
+      : target.__typename === 'User' && target.login.toLowerCase() === accountLogin.toLowerCase())
   return {
+    projectOwnerId: eligible ? target.id : null,
     repo: { ...repository, accountLogin },
     boards: projectsV2.nodes.filter((b): b is NonNullable<typeof b> => !!b && !b.closed)
   }
 }
 
 export async function linkRepository(token: string, projectId: string, repositoryId: string): Promise<void> {
-  await graphqlRequest(token, `mutation RailLinkRepository($projectId: ID!, $repositoryId: ID!) {
+  const data = await graphqlRequest<{
+    linkProjectV2ToRepository: { repository: { id: string } | null } | null
+  }>(token, `mutation RailLinkRepository($projectId: ID!, $repositoryId: ID!) {
     linkProjectV2ToRepository(input: { projectId: $projectId, repositoryId: $repositoryId }) {
       repository { id }
     }
   }`, { projectId, repositoryId })
+  if (data.linkProjectV2ToRepository?.repository?.id !== repositoryId) throw new Error('Repository link not confirmed')
 }
 
 export async function fetchBoundProjects(token: string, ids: string[]): Promise<SyncedProjectData[]> {

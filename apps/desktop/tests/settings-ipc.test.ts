@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkstreamStore } from '@rail/core/storage'
-import { HostPluginManager } from '../src/main/host-plugins'
+import { HostPluginManager, detectInstalledHosts } from '../src/main/host-plugins'
 import {
   hostDefaultProfileDataDirs, readWorkerProfiles, resolveHostsDir, resolveMonorepoRoot,
   settingsHandlers, updateWorkerProfiles
@@ -12,6 +14,16 @@ import { availableWorkerCount, channels, settingsApi, workerCliState } from '../
 import {
   CODEX_SERVICE_TIER_VALUES, buildGlobalWorkerProfilePatch
 } from '../src/shared/worker-profile'
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    readFileSync: vi.fn(actual.readFileSync),
+    writeFileSync: vi.fn(actual.writeFileSync),
+    renameSync: vi.fn(actual.renameSync)
+  }
+})
 
 let root: string
 let isolatedHome: string
@@ -198,7 +210,10 @@ describe('settings IPC', () => {
   it('syncs the global template to all four host defaults and preserves host-owned fields', () => {
     const primary = join(root, 'desktop-profiles')
     vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
-    const claudeDir = join(isolatedHome, '.claude/plugins/data/harness-workstream')
+    const claudeDir = join(
+      isolatedHome, '.claude/plugins/data/harness-workstream-harness-workstream'
+    )
+    const extraClaudeDir = join(isolatedHome, '.claude/plugins/data/harness-workstream-inline')
     const grokDir = join(isolatedHome, '.config/harness-workstream/grok-bot')
     const sharedDir = join(isolatedHome, '.gemini/config/plugin-data/harness-workstream')
     expect(new Set(hostDefaultProfileDataDirs())).toEqual(new Set([claudeDir, grokDir, sharedDir]))
@@ -206,8 +221,15 @@ describe('settings IPC', () => {
     writeFileSync(join(claudeDir, 'profiles.json'), JSON.stringify({
       uiLanguage: 'zh-CN', delegationMode: 'balanced'
     }))
+    mkdirSync(extraClaudeDir, { recursive: true })
+    writeFileSync(join(extraClaudeDir, 'profiles.json'), JSON.stringify({
+      uiLanguage: 'ja', delegationMode: 'extreme'
+    }))
     mkdirSync(grokDir, { recursive: true })
     writeFileSync(join(grokDir, 'profiles.json'), JSON.stringify({ uiLanguage: 'en' }))
+    expect(new Set(hostDefaultProfileDataDirs())).toEqual(
+      new Set([claudeDir, extraClaudeDir, grokDir, sharedDir])
+    )
 
     const expected = {
       provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high', serviceTier: 'fast'
@@ -228,11 +250,142 @@ describe('settings IPC', () => {
     expect(JSON.parse(readFileSync(join(claudeDir, 'profiles.json'), 'utf8'))).toMatchObject({
       uiLanguage: 'zh-CN', delegationMode: 'balanced'
     })
+    const extraStore = new WorkstreamStore({
+      workspaceRoot: join(root, 'projects', 'claude-extra'),
+      pluginDataDir: extraClaudeDir, createIfMissing: false
+    })
+    expect(extraStore.getProfiles()).toMatchObject({
+      defaultProfile: expected,
+      roleOverrides: { review: expected },
+      uiLanguage: 'ja',
+      delegationMode: 'extreme'
+    })
 
     updateWorkerProfiles({ roleOverrides: { review: null } })
-    for (const dir of [claudeDir, grokDir, sharedDir]) {
+    for (const dir of [claudeDir, extraClaudeDir, grokDir, sharedDir]) {
       expect(JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8')).roleOverrides.review)
         .toBeUndefined()
+    }
+  })
+
+  it('does not make uninstalled hosts look installed when syncing the template', () => {
+    const primary = join(root, 'detect-template')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
+    const profile = { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    expect(detectInstalledHosts({ homeDir: isolatedHome, appDirs: [] })).toEqual([])
+    updateWorkerProfiles({ defaultProfile: profile, roleOverrides: { review: profile } })
+    expect(detectInstalledHosts({ homeDir: isolatedHome, appDirs: [] })).toEqual([])
+  })
+
+  it('rejects one corrupt role field without dropping valid sibling roles or rewriting defaults', () => {
+    const primary = join(root, 'corrupt-role')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
+    const profile = { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    mkdirSync(primary, { recursive: true })
+    const file = join(primary, 'profiles.json')
+    const original = JSON.stringify({
+      defaultProfile: profile,
+      roleOverrides: {
+        review: profile,
+        verification: { ...profile, reasoningEffort: 99 }
+      }
+    })
+    writeFileSync(file, original)
+    expect(() => readWorkerProfiles()).toThrow()
+    expect(() => updateWorkerProfiles({
+      defaultProfile: { ...profile, reasoningEffort: 'medium' }
+    })).toThrow()
+    expect(readFileSync(file, 'utf8')).toBe(original)
+    expect(JSON.parse(original).roleOverrides.review).toEqual(profile)
+  })
+
+  it('reads the primary template once so a transient second read cannot replace it with defaults', () => {
+    const primary = join(root, 'single-read')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
+    const profile = { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    mkdirSync(primary, { recursive: true })
+    const file = join(primary, 'profiles.json')
+    writeFileSync(file, JSON.stringify({ defaultProfile: profile, roleOverrides: {} }))
+    const actualRead = vi.mocked(readFileSync).getMockImplementation()!
+    let calls = 0
+    vi.mocked(readFileSync).mockImplementation(((path: Parameters<typeof readFileSync>[0], ...args: unknown[]) => {
+      if (String(path) === file && ++calls === 2) {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' })
+      }
+      return (actualRead as (...input: unknown[]) => unknown)(path, ...args)
+    }) as typeof readFileSync)
+    try {
+      expect(readWorkerProfiles().defaultProfile).toEqual(profile)
+      expect(calls).toBe(1)
+    } finally {
+      vi.mocked(readFileSync).mockImplementation(actualRead)
+    }
+  })
+
+  it('rolls back every target when writing the last template target fails', () => {
+    const primary = join(root, 'atomic-save')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
+    const profile = { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    const previous = JSON.stringify({ defaultProfile: { ...profile, reasoningEffort: 'low' } })
+    const dirs = [primary, ...hostDefaultProfileDataDirs()]
+    const targets = [...new Set(dirs)].map(dir => join(dir, 'profiles.json'))
+    for (const file of targets) {
+      mkdirSync(join(file, '..'), { recursive: true })
+      writeFileSync(file, previous)
+    }
+    const actualWrite = vi.mocked(writeFileSync).getMockImplementation()!
+    const last = targets[targets.length - 1]
+    vi.mocked(writeFileSync).mockImplementation(((path: Parameters<typeof writeFileSync>[0], ...args: unknown[]) => {
+      if (String(path).startsWith(last)) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      }
+      return (actualWrite as (...input: unknown[]) => unknown)(path, ...args)
+    }) as typeof writeFileSync)
+    try {
+      let error: NodeJS.ErrnoException | undefined
+      try {
+        updateWorkerProfiles({ defaultProfile: profile })
+      } catch (caught) {
+        error = caught as NodeJS.ErrnoException
+      }
+      expect(error?.code).toBe('EACCES')
+      for (const file of targets) {
+        expect(readFileSync(file, 'utf8')).toBe(previous)
+      }
+    } finally {
+      vi.mocked(writeFileSync).mockImplementation(actualWrite)
+    }
+  })
+
+  it('restores earlier targets when a later rename fails during template save', () => {
+    const primary = join(root, 'atomic-rename')
+    vi.stubEnv('WORKSTREAM_DATA_DIR', primary)
+    const profile = { provider: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    const previous = JSON.stringify({ defaultProfile: { ...profile, reasoningEffort: 'low' } })
+    const targets = [...new Set([primary, ...hostDefaultProfileDataDirs()])]
+      .map(dir => join(dir, 'profiles.json'))
+    for (const file of targets) {
+      mkdirSync(join(file, '..'), { recursive: true })
+      writeFileSync(file, previous)
+    }
+    const actualRename = vi.mocked(renameSync).getMockImplementation()!
+    const last = targets[targets.length - 1]
+    let renames = 0
+    vi.mocked(renameSync).mockImplementation(((from: Parameters<typeof renameSync>[0], to: Parameters<typeof renameSync>[1]) => {
+      renames++
+      if (String(to) === last) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      }
+      return actualRename(from, to)
+    }) as typeof renameSync)
+    try {
+      expect(() => updateWorkerProfiles({ defaultProfile: profile })).toThrow('EACCES')
+      expect(renames).toBe(targets.length)
+      for (const file of targets) {
+        expect(readFileSync(file, 'utf8')).toBe(previous)
+      }
+    } finally {
+      vi.mocked(renameSync).mockImplementation(actualRename)
     }
   })
 

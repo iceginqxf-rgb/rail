@@ -87,7 +87,8 @@ describe('agent-dispatch helpers', () => {
       })
 
       expect(script).toContain('#!/bin/bash')
-      expect(script).toContain('PATH="$HOME/.rail/bin:')
+      expect(script).not.toContain('$HOME/.rail/bin')
+      expect(script).toContain('export PATH="$HOME/.local/bin:')
       expect(script).toContain('pbcopy < "$PROMPT_FILE"')
       expect(script).toContain('Cmd+V')
       expect(script).toContain('\n"$AGENT_BIN"\n')
@@ -107,6 +108,7 @@ describe('agent-dispatch helpers', () => {
       expect(installScript).toContain('#!/bin/bash')
       expect(installScript).toContain(spec.installCommand)
       expect(installScript).toContain('cd "$HOME"')
+      expect(installScript).not.toContain('$HOME/.rail/bin')
       expect(installScript).not.toContain('PROMPT_FILE')
       expect(installScript).not.toContain('worktrees')
       expect(installScript).not.toMatch(/\$\{[^}]+,,\}/)

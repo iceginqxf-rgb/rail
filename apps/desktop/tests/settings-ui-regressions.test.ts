@@ -249,6 +249,34 @@ describe('Worker template model resolution', () => {
     }
   )
 
+  it.each([true, false])(
+    'resolves a native template to the only available desktop CLI and roles (loadedAtMount=%s)', async loadedAtMount => {
+      const clis = [
+        { provider: 'codex', label: 'Codex', available: false, suggestedModels: ['gpt-5-codex'] },
+        { provider: 'droid', label: 'Droid', available: true, suggestedModels: ['droid-model'] }
+      ]
+      const renderer = renderStatefulWorkerProfileSection({
+        ...baseState,
+        workerProfiles: {
+          defaultProfile: { provider: 'antigravity', model: 'inherit', reasoningEffort: 'high' },
+          roleOverrides: {
+            review: { provider: 'antigravity', model: 'inherit', reasoningEffort: 'high' }
+          }
+        },
+        workerClis: loadedAtMount ? clis : null
+      })
+      renderer.render()
+      renderer.state.workerClis = clis
+      const patch = await renderer.save() as {
+        defaultProfile: { provider: string; model: string }
+        roleOverrides: Record<string, { provider: string; model: string } | null>
+      }
+      expect(patch).toBeDefined()
+      expect(patch.defaultProfile).toMatchObject({ provider: 'droid', model: 'droid-model' })
+      expect(patch.roleOverrides.review).toMatchObject({ provider: 'droid', model: 'droid-model' })
+    }
+  )
+
   it('refuses to persist an unresolved inherit model when the CLI list never arrives', async () => {
     const renderer = renderStatefulWorkerProfileSection({
       ...baseState,

@@ -195,6 +195,8 @@ describe('M5.3 settings state mapping and prompts', () => {
     const localHome = join(root, 'installed-home')
     const appDir = join(root, 'installed-apps')
     mkdirSync(join(localHome, '.claude'), { recursive: true })
+    expect(isHostInstalled('claude-code', { homeDir: localHome, appDirs: [] })).toBe(false)
+    write(join(localHome, '.claude/plugins/installed_plugins.json'), '{}')
     mkdirSync(join(appDir, 'Codex.app'), { recursive: true })
     expect(isHostInstalled('claude-code', { homeDir: localHome, appDirs: [] })).toBe(true)
     expect(isHostInstalled('codex', { homeDir: localHome, appDirs: [appDir] })).toBe(true)

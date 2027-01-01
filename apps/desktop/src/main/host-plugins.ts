@@ -41,9 +41,16 @@ const HOST_HOME_MARKERS: Record<OrchestratorHost, string[]> = {
     '.gemini/antigravity-ide',
     '.gemini/config/plugins/harness-workstream'
   ],
-  'claude-code': ['.claude', '.claude.json'],
+  // `.claude` and `.config/harness-workstream/grok-bot` also hold Rail's synced
+  // global template, so use files/directories only a real host install creates.
+  'claude-code': [
+    '.claude.json',
+    '.claude/settings.json',
+    '.claude/plugins/installed_plugins.json',
+    '.claude/plugins/known_marketplaces.json'
+  ],
   codex: ['.codex'],
-  'grok-bot': ['.grok', '.config/harness-workstream/grok-bot', '.config/grok']
+  'grok-bot': ['.grok', '.config/grok']
 }
 
 const HOST_APP_MARKERS: Record<OrchestratorHost, string[]> = {

@@ -37,7 +37,7 @@ export function WorkerProfileSection() {
   const profileReady =
     workerProfiles !== null && workerProfilesLoaded !== false && !workerProfilesError
   const clis = workerClis ?? fallbackClis()
-  const [provider, setProvider] = useState<WorkerCliId>('codex')
+  const [provider, setProvider] = useState<WorkerProfileSelection['provider']>('codex')
   const [model, setModel] = useState('inherit')
   const [effort, setEffort] = useState<ReasoningEffort>('high')
   const [serviceTier, setServiceTier] = useState<CodexServiceTier | undefined>(undefined)
@@ -47,9 +47,25 @@ export function WorkerProfileSection() {
 
   useEffect(() => {
     if (!workerProfiles) return
-    const loadedClis = workerClis ?? fallbackClis()
     if (workerProfiles !== syncedProfile) {
       const defaultProfile = workerProfiles.defaultProfile
+      if (workerClis === null) {
+        // Keep the raw template until CLI detection reveals which providers exist.
+        const rawRoles: Partial<Record<WorkerRoleKey, WorkerProfileSelection>> = {}
+        for (const role of workerRoleKeys) {
+          const item = workerProfiles.roleOverrides?.[role]
+          if (item) rawRoles[role] = { ...item }
+        }
+        setProvider(defaultProfile.provider)
+        setModel(defaultProfile.model)
+        setEffort(defaultProfile.reasoningEffort)
+        setServiceTier(defaultProfile.serviceTier)
+        setRoleDrafts(rawRoles)
+        setSyncedProfile(workerProfiles)
+        setSyncedClis(workerClis)
+        return
+      }
+      const loadedClis = workerClis
       const nextProvider = normalizeDesktopProvider(defaultProfile.provider, loadedClis)
       const cli = loadedClis.find(item => item.provider === nextProvider)
       const candidateModel = defaultProfile.provider === nextProvider
@@ -126,7 +142,7 @@ export function WorkerProfileSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workerProfiles, workerClis, syncedProfile, syncedClis])
 
-  const cliFor = (id: WorkerCliId): WorkerCli | undefined =>
+  const cliFor = (id: WorkerProfileSelection['provider']): WorkerCli | undefined =>
     clis.find(item => item.provider === id)
 
   const modelOptions = useMemo(() => {
@@ -188,7 +204,8 @@ export function WorkerProfileSection() {
   const save = async () => {
     if (!profileReady) return
     const loadedClis = workerClis ?? fallbackClis()
-    const defaultCli = loadedClis.find(item => item.provider === provider)
+    const providerId = normalizeDesktopProvider(provider, workerClis)
+    const defaultCli = loadedClis.find(item => item.provider === providerId)
     const defaultModel = resolveWorkerModel(defaultCli, model)
     if (!defaultModel.resolved) {
       showToast(t('settings.workerProfileModelUnavailable'), 'waiting')
@@ -201,7 +218,7 @@ export function WorkerProfileSection() {
         if (workerProfiles?.roleOverrides?.[role]) roleChanges[role] = null
         continue
       }
-      const roleProvider = normalizeDesktopProvider(draft.provider, loadedClis)
+      const roleProvider = normalizeDesktopProvider(draft.provider, workerClis)
       const roleCli = loadedClis.find(item => item.provider === roleProvider)
       const roleModel = resolveWorkerModel(roleCli, draft.model)
       if (!roleModel.resolved) {
@@ -219,10 +236,10 @@ export function WorkerProfileSection() {
     try {
       await saveWorkerProfiles(buildGlobalWorkerProfilePatch(
         {
-          provider,
+          provider: providerId,
           model: defaultModel.model,
           reasoningEffort: resolveWorkerEffort(defaultCli, defaultModel.model, effort),
-          serviceTier: normalizeServiceTier(provider, serviceTier)
+          serviceTier: normalizeServiceTier(providerId, serviceTier)
         },
         roleChanges
       ))

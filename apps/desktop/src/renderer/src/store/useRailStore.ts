@@ -1203,7 +1203,11 @@ export const useRailStore = create<RailState>((set, get) => ({
     }),
 
   setCreateProjectOpen: (createProjectOpen) => set({ createProjectOpen }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  // Reopening settings starts a fresh CLI detection round, so drop the previous
+  // cache instead of resolving the Worker template against stale availability.
+  setSettingsOpen: (settingsOpen) => set(
+    settingsOpen ? { settingsOpen, workerClis: null } : { settingsOpen }
+  ),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
 
   refreshWorkers: async (install) => {

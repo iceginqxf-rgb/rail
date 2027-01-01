@@ -317,6 +317,74 @@ describe('Worker template model resolution', () => {
     }
   )
 
+  it('waits for the current CLI detection round instead of resolving from stale cache', async () => {
+    const cached = [
+      { provider: 'codex', available: true, label: 'Codex', suggestedModels: ['gpt-5-codex'] },
+      { provider: 'droid', available: false, label: 'Droid', suggestedModels: ['droid-model'] }
+    ]
+    const fresh = cached.map(cli => ({ ...cli, available: !cli.available }))
+    const template = {
+      defaultProfile: { provider: 'antigravity', model: 'flash', reasoningEffort: 'medium' },
+      roleOverrides: {
+        review: { provider: 'antigravity', model: 'pro', reasoningEffort: 'high' }
+      }
+    }
+    for (const workerClis of [null, cached]) {
+      const renderer = renderStatefulWorkerProfileSection({
+        ...baseState,
+        workerProfiles: template,
+        workerClis,
+        workerBusy: true
+      })
+      renderer.render()
+      expect(renderer.saveButton()?.props?.disabled).toBe(true)
+      expect(await renderer.save()).toBeUndefined()
+      renderer.state.workerClis = fresh
+      renderer.state.workerBusy = false
+      const patch = await renderer.save() as {
+        defaultProfile: { provider: string; model: string }
+        roleOverrides: Record<string, { provider: string; model: string }>
+      }
+      expect(patch?.defaultProfile).toMatchObject({ provider: 'droid', model: 'droid-model' })
+      expect(patch?.roleOverrides.review).toMatchObject({ provider: 'droid', model: 'droid-model' })
+    }
+  })
+
+  it('keeps a manual default edit and resolves untouched roles after detection', async () => {
+    const cached = [
+      { provider: 'codex', available: true, label: 'Codex', suggestedModels: ['gpt-5-codex'] },
+      { provider: 'droid', available: false, label: 'Droid', suggestedModels: ['droid-model'] }
+    ]
+    const fresh = cached.map(cli => ({ ...cli, available: !cli.available }))
+    const renderer = renderStatefulWorkerProfileSection({
+      ...baseState,
+      workerProfiles: {
+        defaultProfile: { provider: 'antigravity', model: 'flash', reasoningEffort: 'medium' },
+        roleOverrides: {
+          review: { provider: 'antigravity', model: 'pro', reasoningEffort: 'high' },
+          research: { provider: 'antigravity', model: 'pro', reasoningEffort: 'high' }
+        }
+      },
+      workerClis: cached,
+      workerBusy: true
+    })
+    const tree = renderer.render()
+    const defaultCliSelect = findNodes(tree, node => node.type === 'select')[0]
+    expect(defaultCliSelect?.props?.value).toBe('antigravity')
+    ;(defaultCliSelect!.props!.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'codex' }
+    })
+    renderer.state.workerClis = fresh
+    renderer.state.workerBusy = false
+    const patch = await renderer.save() as {
+      defaultProfile: { provider: string }
+      roleOverrides: Record<string, { provider: string; model: string }>
+    }
+    expect(patch.defaultProfile.provider).toBe('codex')
+    expect(patch.roleOverrides.review).toMatchObject({ provider: 'droid', model: 'droid-model' })
+    expect(patch.roleOverrides.research).toMatchObject({ provider: 'droid', model: 'droid-model' })
+  })
+
   it('disables saving an unresolved native template before CLI detection completes', async () => {
     const renderer = renderStatefulWorkerProfileSection({
       ...baseState,
@@ -433,6 +501,24 @@ describe('Host plugin manual update guidance', () => {
     const text = renderText(tree)
     expect(text).toContain('settings.hostManualUpdate')
     expect(text).not.toContain('settings.hostActionUpdate')
+    const buttons = findNodes(tree, node => node.type === 'button')
+    expect(buttons.some(button => renderText(button).includes('settings.hostCopyPrompt'))).toBe(true)
+  })
+
+  it('hides the invalid Repair action for terminal Claude states and shows manual guidance', () => {
+    const tree = renderHostPluginsSection({
+      ...baseHost,
+      id: 'claude-code',
+      displayName: 'Claude Code',
+      brand: 'claude',
+      updateMode: 'managed',
+      installState: 'broken',
+      state: 'repair',
+      detail: 'missing_files'
+    })
+    const text = renderText(tree)
+    expect(text).not.toContain('settings.hostActionRepair')
+    expect(text).toContain('settings.hostManualRepair')
     const buttons = findNodes(tree, node => node.type === 'button')
     expect(buttons.some(button => renderText(button).includes('settings.hostCopyPrompt'))).toBe(true)
   })

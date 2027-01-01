@@ -70,7 +70,26 @@ export function canSyncHostPlugin(id: OrchestratorHost): boolean {
 
 export function canRunHostSync(status: HostPluginStatus): boolean {
   const state = status.state ?? hostPluginState(status)
-  return canSyncHostPlugin(status.id) && status.updateMode !== 'manual' && state !== 'latest'
+  if (!canSyncHostPlugin(status.id) || status.updateMode === 'manual' || state === 'latest') {
+    return false
+  }
+  if (state !== 'repair') return true
+  // Claude Code only installs a missing plugin or updates a verified version.
+  // Other repair states are terminal in checkClaude and must not offer a no-op action.
+  if (status.id === 'claude-code') return false
+  if (status.detail === 'unsafe_link' || status.detail === 'io_error' ||
+    status.detail === 'invalid_installation' || status.detail === 'marketplace_conflict' ||
+    status.detail === 'install_failed' || status.detail === 'claude_unavailable' ||
+    status.detail === 'node_unavailable' || status.detail === 'missing_files') {
+    return status.id === 'codex' && status.detail === 'missing_files'
+  }
+  if (status.id === 'antigravity' && status.detail === 'wrong_target') {
+    return status.symlinkCount > 0
+  }
+  if (status.id === 'antigravity' && status.detail === 'invalid_manifest') {
+    return status.sourceVersion !== null
+  }
+  return false
 }
 
 // This module also runs in the renderer. Accept literal absolute paths only.

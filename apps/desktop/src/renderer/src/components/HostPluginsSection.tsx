@@ -22,6 +22,7 @@ function HostRow({ host }: { host: HostPluginStatus }) {
   const state = host.state ?? hostPluginState(host)
   const writable = canRunHostSync(host)
   const manual = host.updateMode === 'manual' && state !== 'latest'
+  const manualRepair = !writable && !manual && state === 'repair'
   const busy = hostPluginBusy === host.id
   const actionLabel = state === 'installable'
     ? t('settings.hostActionInstall')
@@ -89,6 +90,11 @@ function HostRow({ host }: { host: HostPluginStatus }) {
       {manual && (
         <p className="basis-full text-[length:var(--fs-xs)] text-[var(--text-secondary)]">
           {t('settings.hostManualUpdate')}
+        </p>
+      )}
+      {manualRepair && (
+        <p className="basis-full text-[length:var(--fs-xs)] text-[var(--text-secondary)]">
+          {t('settings.hostManualRepair')}
         </p>
       )}
     </li>

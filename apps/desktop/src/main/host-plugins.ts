@@ -16,6 +16,38 @@ import {
 
 const plugin = 'harness-workstream'
 const versionPattern = /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/
+
+/** Compare numeric semantic versions, ignoring build metadata and honoring prereleases. */
+export function compareVersions(left: string, right: string): number {
+  const parse = (value: string) => {
+    const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value)
+    return match
+      ? { core: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] }
+      : null
+  }
+  const a = parse(left)
+  const b = parse(right)
+  if (!a || !b) return left.localeCompare(right, 'en', { numeric: true })
+  for (let index = 0; index < 3; index++) {
+    if (a.core[index] !== b.core[index]) return a.core[index] < b.core[index] ? -1 : 1
+  }
+  if (!a.pre || !b.pre) return a.pre ? -1 : b.pre ? 1 : 0
+  const leftParts = a.pre.split('.')
+  const rightParts = b.pre.split('.')
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index++) {
+    const x = leftParts[index]
+    const y = rightParts[index]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const xNumeric = /^\d+$/.test(x)
+    const yNumeric = /^\d+$/.test(y)
+    if (xNumeric && yNumeric) return Number(x) < Number(y) ? -1 : 1
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
 const skill = 'skills/workstream/SKILL.md'
 const server = 'mcp/server.mjs'
 const claudeFiles = [
@@ -49,12 +81,9 @@ const HOST_HOME_MARKERS: Record<OrchestratorHost, string[]> = {
   ],
   // Claude Code is checked against its resolved CLAUDE_CONFIG_DIR and CLI below.
   'claude-code': [],
-  // `.claude` and `.config/harness-workstream/grok-bot` also hold Rail's synced
-  // global template, so use files/directories only a real host install creates.
-  // An empty `.codex` directory is not evidence of a Codex Desktop install.
+  // `.codex/config.toml` and `auth.json` are shared with the Codex CLI Worker.
+  // Only Codex Desktop app bundles or its plugin directories prove a desktop host.
   codex: [
-    '.codex/config.toml',
-    '.codex/auth.json',
     '.codex/plugins/installed_plugins.json',
     '.codex/plugins/cache'
   ],
@@ -197,9 +226,9 @@ async function safeConfigParent(configDir: string, ...parts: string[]) {
 }
 
 async function cachedVersion(root: string, version: string) {
-  if (!await entry(root) || await entry(join(root, version))) return version
+  if (!await entry(root)) return version
   const versions = (await readdir(root)).filter(name => /^\d+\.\d+\.\d+/.test(name))
-  return versions.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0] ?? version
+  return versions.sort((a, b) => compareVersions(b, a))[0] ?? version
 }
 
 async function checkCodexPackage(root: string, version: string): Promise<Reason> {
@@ -305,9 +334,9 @@ export class HostPluginManager {
       status.detail = await this.checks[id](status, sync, status.sourceVersion)
       if (status.detail === 'ready') status.installState = 'synced'
       if (status.detail === 'missing') status.installState = 'not_installed'
-      if (status.detail === 'version_mismatch' ||
-        (status.detail === 'wrong_target' && status.installedVersion && status.sourceVersion &&
-          status.installedVersion !== status.sourceVersion)) {
+      const installedBehind = !!status.installedVersion && !!status.sourceVersion &&
+        compareVersions(status.installedVersion, status.sourceVersion) < 0
+      if (status.detail === 'version_mismatch' || (status.detail === 'wrong_target' && installedBehind)) {
         status.installState = 'outdated'
       }
       if (id === 'antigravity') {
@@ -364,7 +393,7 @@ export class HostPluginManager {
       status.missingFile = missing
       return 'missing_files'
     }
-    return status.installedVersion === status.sourceVersion ? 'ready' : 'version_mismatch'
+    return compareVersions(status.installedVersion, sourceVersion) >= 0 ? 'ready' : 'version_mismatch'
   }
 
   private async syncClaude(status: HostPluginStatus, version: string, update: boolean): Promise<Reason> {
@@ -438,7 +467,7 @@ export class HostPluginManager {
   }
 
   private readonly checks: Record<OrchestratorHost, Check> = {
-    antigravity: async (status, sync) => {
+    antigravity: async (status, sync, version) => {
       const parts = ['.gemini', 'config', 'plugins']
       const target = join(this.home, ...parts, plugin)
       status.targetPath = target
@@ -449,16 +478,31 @@ export class HostPluginManager {
       if (current && !current.isSymbolicLink() && !current.isDirectory()) return 'wrong_target'
       status.symlinkCount = current?.isSymbolicLink() ? 1 : 0
       if (!current && !sync) return 'missing'
-      if (await firstMissingFile(this.hosts, ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'])) {
-        return 'missing_files'
+      const required = ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']
+      const existingActual = current ? await realpath(target).catch(() => null) : null
+      const existingVersion = existingActual
+        ? await manifestVersion(join(existingActual, HOST_REGISTRY.antigravity.installEntry))
+        : null
+      // Never replace a complete installation that is at least as new as the bundle.
+      if (existingActual && existingVersion && status.sourceVersion &&
+        compareVersions(existingVersion, status.sourceVersion) > 0) {
+        status.installedVersion = existingVersion
+        const missing = await firstMissingFile(existingActual, required)
+        if (missing) {
+          status.missingFile = missing
+          return 'missing_files'
+        }
+        return 'ready'
       }
+      if (await firstMissingFile(this.hosts, required)) return 'missing_files'
       const source = await realpath(this.hosts)
       if (sync && !current) {
         await mkdir(dirname(target), { recursive: true })
         await symlink(source, target, 'dir')
         status.symlinkCount = 1
       } else if (sync && current?.isSymbolicLink() &&
-        await realpath(target).catch(() => null) !== source) {
+        existingActual !== source && !(existingVersion && status.sourceVersion &&
+          compareVersions(existingVersion, status.sourceVersion) === 0)) {
         await mkdir(dirname(target), { recursive: true })
         const temp = await mkdtemp(join(dirname(target), '.link-'))
         try {
@@ -473,12 +517,10 @@ export class HostPluginManager {
       if (!actual) return 'wrong_target'
       status.installedVersion = await manifestVersion(join(actual, HOST_REGISTRY.antigravity.installEntry))
       if (!status.installedVersion) return 'invalid_manifest'
-      if (status.installedVersion !== status.sourceVersion) return 'version_mismatch'
+      if (compareVersions(status.installedVersion, version) < 0) return 'version_mismatch'
       // A valid dev checkout symlink or a different standard install directory is
       // complete by version and content, not by matching the packaged app path.
-      const missing = await firstMissingFile(actual, [
-        'mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html'
-      ])
+      const missing = await firstMissingFile(actual, required)
       if (missing) {
         status.missingFile = missing
         return 'missing_files'
@@ -514,7 +556,9 @@ export class HostPluginManager {
         status.updateMode = 'manual'
         probeCache = actualCache
       }
-      const selected = sync ? version : await cachedVersion(probeCache, version)
+      const existing = await cachedVersion(probeCache, version)
+      const keepNewer = !!existing && compareVersions(existing, version) > 0
+      const selected = sync && !keepNewer ? version : existing
       const target = join(probeCache, selected)
       status.targetPath = join(cache, selected)
       const targetInfo = await entry(target)
@@ -535,7 +579,7 @@ export class HostPluginManager {
         status.symlinkCount = nestedLinks
         return 'unsafe_link'
       }
-      if (sync) {
+      if (sync && !keepNewer) {
         status.symlinkCount = await countLinks(source)
         if (status.symlinkCount) return 'unsafe_link'
         const result = await refreshCache(source, target, version)
@@ -546,10 +590,10 @@ export class HostPluginManager {
       if (!status.installedVersion) return 'invalid_manifest'
       const result = await checkCodexPackage(probePath, status.installedVersion)
       if (result !== 'ready') return result
-      return selected === version && status.installedVersion === version ? 'ready' : 'version_mismatch'
+      return compareVersions(status.installedVersion, version) >= 0 ? 'ready' : 'version_mismatch'
     },
 
-    'grok-bot': async status => {
+    'grok-bot': async (status, _sync, version) => {
       const root = status.targetPath
       const runtime = join(root, 'runtime')
       status.targetPath = runtime
@@ -559,7 +603,7 @@ export class HostPluginManager {
       status.installedVersion = await manifestVersion(join(runtime, 'package.json'))
       if (!status.installedVersion) return 'invalid_manifest'
       if (await firstMissingFile(root, runtimeFiles)) return 'missing_files'
-      if (status.installedVersion !== status.sourceVersion) return 'version_mismatch'
+      if (compareVersions(status.installedVersion, version) < 0) return 'version_mismatch'
       const nodeBinaryPath = await findNode(this.options.nodeBinaryPath)
       if (!nodeBinaryPath) return 'node_unavailable'
       const connectorJson = buildGrokBotConnectorConfig({ nodeBinaryPath, serverEntryPath: join(root, server) })

@@ -53,14 +53,17 @@ function resolveTemplateSelection(
 export function WorkerProfileSection() {
   const { t } = useI18n()
   const {
-    workerClis, workerProfiles, workerProfileBusy,
+    workerClis, workerBusy, workerProfiles, workerProfileBusy,
     workerProfilesLoaded, workerProfilesError,
     saveWorkerProfiles, showToast
   } = useRailStore()
 
   const profileReady =
     workerProfiles !== null && workerProfilesLoaded !== false && !workerProfilesError
-  const clis = workerClis ?? fallbackClis()
+  // A refresh round must finish before cached CLI availability can shape the template.
+  const clisForResolution = workerBusy ? null : workerClis
+  const clisPending = clisForResolution === null
+  const clis = clisForResolution ?? fallbackClis()
   const [provider, setProvider] = useState<WorkerProfileSelection['provider']>('codex')
   const [model, setModel] = useState('inherit')
   const [effort, setEffort] = useState<ReasoningEffort>('high')
@@ -68,7 +71,7 @@ export function WorkerProfileSection() {
   const [roleDrafts, setRoleDrafts] = useState<Partial<Record<WorkerRoleKey, WorkerProfileSelection>>>({})
   const [syncedProfile, setSyncedProfile] = useState<typeof workerProfiles>(null)
   const [syncedClis, setSyncedClis] = useState<typeof workerClis>(null)
-  const templateNeedsCliResolution = workerClis === null && (
+  const templateNeedsCliResolution = clisPending && (
     !workerProviders.includes(provider as WorkerCliId) ||
     workerRoleKeys.some(role => {
       const draft = roleDrafts[role]
@@ -80,8 +83,8 @@ export function WorkerProfileSection() {
     if (!workerProfiles) return
     if (workerProfiles !== syncedProfile) {
       const defaultProfile = workerProfiles.defaultProfile
-      if (workerClis === null) {
-        // Keep the raw template until CLI detection reveals which providers exist.
+      if (!clisForResolution) {
+        // Keep the raw template until this round of CLI detection reveals what exists.
         const rawRoles: Partial<Record<WorkerRoleKey, WorkerProfileSelection>> = {}
         for (const role of workerRoleKeys) {
           const item = workerProfiles.roleOverrides?.[role]
@@ -93,10 +96,10 @@ export function WorkerProfileSection() {
         setServiceTier(defaultProfile.serviceTier)
         setRoleDrafts(rawRoles)
         setSyncedProfile(workerProfiles)
-        setSyncedClis(workerClis)
+        setSyncedClis(null)
         return
       }
-      const nextDefault = resolveTemplateSelection(defaultProfile, workerClis)
+      const nextDefault = resolveTemplateSelection(defaultProfile, clisForResolution)
       setProvider(nextDefault.provider)
       setModel(nextDefault.model)
       setEffort(nextDefault.reasoningEffort)
@@ -105,23 +108,22 @@ export function WorkerProfileSection() {
       for (const role of workerRoleKeys) {
         const item = workerProfiles.roleOverrides?.[role]
         if (!item) continue
-        roles[role] = resolveTemplateSelection(item, workerClis)
+        roles[role] = resolveTemplateSelection(item, clisForResolution)
       }
       setRoleDrafts(roles)
       setSyncedProfile(workerProfiles)
-      setSyncedClis(workerClis)
+      setSyncedClis(clisForResolution)
       return
     }
-    if (workerClis === syncedClis) return
-    setSyncedClis(workerClis)
-    if (!workerClis) return
+    if (!clisForResolution || clisForResolution === syncedClis) return
+    setSyncedClis(clisForResolution)
 
     const nextDefault = resolveTemplateSelection({
       provider,
       model,
       reasoningEffort: effort,
       ...(serviceTier ? { serviceTier } : {})
-    }, workerClis)
+    }, clisForResolution)
     setProvider(nextDefault.provider)
     setModel(nextDefault.model)
     setEffort(nextDefault.reasoningEffort)
@@ -131,13 +133,13 @@ export function WorkerProfileSection() {
       for (const role of workerRoleKeys) {
         const draft = prev[role]
         if (!draft) continue
-        next[role] = resolveTemplateSelection(draft, workerClis)
+        next[role] = resolveTemplateSelection(draft, clisForResolution)
       }
       return next
     })
-    // Reconcile unresolved models only when the CLI list changes.
+    // Reconcile unresolved models once this round's CLI list is ready.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workerProfiles, workerClis, syncedProfile, syncedClis])
+  }, [workerProfiles, workerClis, workerBusy, syncedProfile, syncedClis])
 
   const cliFor = (id: WorkerProfileSelection['provider']): WorkerCli | undefined =>
     clis.find(item => item.provider === id)
@@ -204,8 +206,8 @@ export function WorkerProfileSection() {
       showToast(t('settings.workerProfileModelUnavailable'), 'waiting')
       return
     }
-    const loadedClis = workerClis ?? fallbackClis()
-    const providerId = normalizeDesktopProvider(provider, workerClis)
+    const loadedClis = clisForResolution ?? fallbackClis()
+    const providerId = normalizeDesktopProvider(provider, clisForResolution)
     const defaultCli = loadedClis.find(item => item.provider === providerId)
     const defaultModel = resolveWorkerModel(defaultCli, model)
     if (!defaultModel.resolved) {
@@ -219,7 +221,7 @@ export function WorkerProfileSection() {
         if (workerProfiles?.roleOverrides?.[role]) roleChanges[role] = null
         continue
       }
-      const roleProvider = normalizeDesktopProvider(draft.provider, workerClis)
+      const roleProvider = normalizeDesktopProvider(draft.provider, clisForResolution)
       const roleCli = loadedClis.find(item => item.provider === roleProvider)
       const roleModel = resolveWorkerModel(roleCli, draft.model)
       if (!roleModel.resolved) {

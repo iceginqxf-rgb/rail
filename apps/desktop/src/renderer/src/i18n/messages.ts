@@ -1141,6 +1141,10 @@ export const MESSAGES = {
     zh: '该标准安装目录受写保护，Rail 不会原地覆盖；请手动更新，或复制提示词按指引处理。',
     en: 'This standard installation is write-protected, so Rail will not overwrite it. Update it manually or copy the prompt for guidance.'
   },
+  'settings.hostManualRepair': {
+    zh: '该异常无法由 Rail 自动修复，请复制配置提示词并按手动指引处理。',
+    en: 'Rail cannot repair this state automatically. Copy the setup prompt and follow its manual steps.'
+  },
   'settings.hostGrokCopyUnavailable': {
     zh: 'Grok Bot 连接器尚未验证通过，请先安装或修复后再复制配置提示词',
     en: 'Grok Bot connector is not verified. Install or repair it before copying the setup prompt.'

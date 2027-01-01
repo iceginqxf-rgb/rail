@@ -181,7 +181,14 @@ export function WorkstreamViews({ root, boardId, view }: { root: string; boardId
   const setWorkstreamStatusFilters = useRailStore(s => s.setWorkstreamStatusFilters)
   const bridge = useMemo(() => new ElectronIpcBridge(root, boardId), [root, boardId])
   const statusSelection = useMemo(() => workstreamStatusSelections(filters), [filters])
-  const controlledStatusKeys = useMemo(() => statusSelection.map(s => s.key), [statusSelection])
+  const controlledStatusKeys = useMemo(
+    () => statusSelection.filter(s => s.operator !== 'is_not').map(s => s.key),
+    [statusSelection]
+  )
+  const controlledExcludedStatusKeys = useMemo(
+    () => statusSelection.filter(s => s.operator === 'is_not').map(s => s.key),
+    [statusSelection]
+  )
   if (view === 'overview' || view === 'activity') return <BriefView root={root} boardId={boardId} activity={view === 'activity'} />
   return (
     <div className="rail-workstream min-h-0 h-full" data-theme={theme}>
@@ -190,6 +197,7 @@ export function WorkstreamViews({ root, boardId, view }: { root: string; boardId
         key={revision} bridge={bridge} embeddedTab={view} onNavigate={select}
         confirmReviewedHead={(number, oid) => window.confirm(t('drawer.confirmReviewedHead', { number, oid }))}
         controlledStatusKeys={controlledStatusKeys}
+        controlledExcludedStatusKeys={controlledExcludedStatusKeys}
         onControlledStatusesChange={(selection) => setWorkstreamStatusFilters(selection)}
       />
     </div>

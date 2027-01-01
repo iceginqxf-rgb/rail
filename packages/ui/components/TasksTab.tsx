@@ -24,20 +24,20 @@ import { extractPrNumber, formatShortDate } from '../utils/format';
 import { labelledColumns } from '../utils/task-columns';
 import {
   UNASSIGNED_AGENT_ID,
+  buildTaskStatusSelection,
   computeAgentCounts,
   computeStatusCounts,
   countActiveFilters,
   filterAndSortTasks,
   getTaskAgentIds,
   listFilterableAgents,
+  toggleTaskStatusFilter,
   type TaskSortDirection,
   type TaskSortField,
+  type TaskStatusSelection,
 } from '../utils/task-filter';
 
-export interface TaskStatusFilterSelection {
-  key: TaskStatus;
-  label: string;
-}
+export type TaskStatusFilterSelection = TaskStatusSelection;
 
 interface TasksTabProps {
   snapshot: WorkstreamSnapshot;
@@ -46,6 +46,7 @@ interface TasksTabProps {
   onOpenAgentSession: (worker: WorkerRunMeta) => void;
   githubSyncing?: boolean;
   controlledStatusKeys?: readonly TaskStatus[];
+  controlledExcludedStatusKeys?: readonly TaskStatus[];
   onControlledStatusesChange?: (selection: TaskStatusFilterSelection[]) => void;
 }
 
@@ -88,6 +89,7 @@ export function TasksTab({
   onOpenAgentSession,
   githubSyncing,
   controlledStatusKeys,
+  controlledExcludedStatusKeys,
   onControlledStatusesChange,
 }: TasksTabProps) {
   const { t, rawLocale } = useI18n();
@@ -105,7 +107,8 @@ export function TasksTab({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [showAllEntities, setShowAllEntities] = useState<Record<string, boolean>>({});
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const isStatusControlled = controlledStatusKeys !== undefined;
+  const isStatusControlled =
+    controlledStatusKeys !== undefined || controlledExcludedStatusKeys !== undefined;
   const columns = useMemo(
     () => labelledColumns(snapshot, t),
     [snapshot.state, snapshot.tasks, t]
@@ -115,14 +118,14 @@ export function TasksTab({
     const known = new Set(columns.map(col => col.key));
     return source.filter(key => known.has(key));
   }, [columns, controlledStatusKeys, isStatusControlled, localSelectedStatuses]);
-  const emitStatuses = (next: TaskStatus[]) => {
+  const excludedStatuses = useMemo(() => {
+    const source = isStatusControlled ? controlledExcludedStatusKeys ?? [] : [];
+    const known = new Set(columns.map(col => col.key));
+    return source.filter(key => known.has(key));
+  }, [columns, controlledExcludedStatusKeys, isStatusControlled]);
+  const emitStatuses = (next: TaskStatus[], nextExcluded: TaskStatus[] = excludedStatuses) => {
     if (isStatusControlled) {
-      onControlledStatusesChange?.(
-        next.map(key => ({
-          key,
-          label: columns.find(col => col.key === key)?.label ?? key,
-        }))
-      );
+      onControlledStatusesChange?.(buildTaskStatusSelection(columns, next, nextExcluded));
     } else {
       setLocalSelectedStatuses(next);
     }
@@ -169,12 +172,13 @@ export function TasksTab({
   const filterState = useMemo(
     () => ({
       statuses: selectedStatuses,
+      excludedStatuses,
       agentIds: selectedAgentIds,
       sortField,
       sortDirection,
       query,
     }),
-    [selectedStatuses, selectedAgentIds, sortField, sortDirection, query]
+    [selectedStatuses, excludedStatuses, selectedAgentIds, sortField, sortDirection, query]
   );
 
   const filteredTasks = useMemo(
@@ -183,8 +187,13 @@ export function TasksTab({
   );
 
   const activeFilterCount = useMemo(
-    () => countActiveFilters({ statuses: selectedStatuses, agentIds: selectedAgentIds }),
-    [selectedStatuses, selectedAgentIds]
+    () =>
+      countActiveFilters({
+        statuses: selectedStatuses,
+        excludedStatuses,
+        agentIds: selectedAgentIds,
+      }),
+    [selectedStatuses, excludedStatuses, selectedAgentIds]
   );
 
   const statusCounts = useMemo(
@@ -201,9 +210,10 @@ export function TasksTab({
     () =>
       computeAgentCounts(snapshot.tasks, workersByTask, {
         statuses: selectedStatuses,
+        excludedStatuses,
         query,
       }),
-    [snapshot.tasks, workersByTask, selectedStatuses, query]
+    [snapshot.tasks, workersByTask, selectedStatuses, excludedStatuses, query]
   );
 
   const filterableAgents = useMemo(
@@ -250,10 +260,8 @@ export function TasksTab({
   }, [showFilter, filterView]);
 
   const toggleStatus = (st: TaskStatus) => {
-    const next = selectedStatuses.includes(st)
-      ? selectedStatuses.filter((s) => s !== st)
-      : [...selectedStatuses, st];
-    emitStatuses(next);
+    const next = toggleTaskStatusFilter(selectedStatuses, excludedStatuses, st);
+    emitStatuses(next.selected, next.excluded);
   };
 
   const toggleAgent = (id: string) => {
@@ -263,7 +271,7 @@ export function TasksTab({
   };
 
   const clearFilters = () => {
-    emitStatuses([]);
+    emitStatuses([], []);
     setSelectedAgentIds([]);
   };
 
@@ -332,7 +340,8 @@ export function TasksTab({
               <>
                 <div className="ws-filter-section-label">{t('tasks.filterSection.status')}</div>
                 {statusRowsVisible.map(({ key: st, label }) => {
-                  const checked = selectedStatuses.includes(st);
+                  const checked =
+                    selectedStatuses.includes(st) || excludedStatuses.includes(st);
                   return (
                     <button
                       key={st}

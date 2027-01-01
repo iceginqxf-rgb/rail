@@ -45,7 +45,10 @@ export function matchesBoard(project: BoardRef, board: LocalBoard): boolean {
 }
 
 // An organization can own a board that Rail reads through a personal account.
-export function boardAccountLogin(board: LocalBoard, projects: RailProject[]): string | undefined {
+export function boardAccountLogin(
+  board: LocalBoard,
+  projects: readonly Partial<Pick<RailProject, 'id' | 'number' | 'accountLogin' | 'url'>>[]
+): string | undefined {
   const cached = projects.find(p => board.id ? p.id === board.id :
     board.number > 0 && board.number === p.number && !!board.owner &&
     boardOwner(p)?.toLowerCase() === board.owner.toLowerCase())

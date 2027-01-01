@@ -14,7 +14,7 @@ import {
   X
 } from 'lucide-react'
 import { compressHomePath, normalizeRepoKey } from '../../../shared/agent-dispatch'
-import { boardOwner } from '../../../shared/project-navigation'
+import { boardAccountLogin, boardOwner } from '../../../shared/project-navigation'
 import {
   getProjectMilestones,
   isCompletedStatus,
@@ -160,6 +160,10 @@ export function ProjectPropertiesPanel({
 
   const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
   const accRepos = repos.filter((r) => r.accountLogin === project.accountLogin)
+  const hostBoard = workspace?.hostBoard ?? workspace?.board
+  const resolvedHostLogin = hostBoard
+    ? boardAccountLogin(hostBoard, snapshot?.projects ?? []) ?? workspace?.hostBoard?.accountLogin ?? workspace?.board?.accountLogin ?? null
+    : null
   const boundLocalPath = project.defaultRepoNameWithOwner
     ? snapshot?.repoLocalPaths?.[normalizeRepoKey(project.defaultRepoNameWithOwner)] ?? null
     : null
@@ -170,7 +174,7 @@ export function ProjectPropertiesPanel({
         workspace,
         projects: snapshot?.projects ?? [],
         taskSource: brief?.state?.taskSource,
-        login: account?.login ?? workspace?.hostBoard?.accountLogin ?? null,
+        login: account?.login ?? resolvedHostLogin,
         avatarUrl: account?.avatarUrl ?? null,
         localUsername: osUsername,
         platform: typeof window !== 'undefined' ? window.rail?.platform : '',
@@ -183,6 +187,7 @@ export function ProjectPropertiesPanel({
       brief?.state?.taskSource,
       account?.login,
       account?.avatarUrl,
+      resolvedHostLogin,
       osUsername,
       boundLocalPath
     ]

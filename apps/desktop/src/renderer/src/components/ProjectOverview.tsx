@@ -17,7 +17,7 @@ import {
   resolveHostAutoSyncState,
   type WorkerProfileLike
 } from '../../../shared/project-views'
-import { loadProjectOverviewData } from '../../../shared/project-workspace'
+import { loadProjectOverviewData, subscribeProjectData } from '../../../shared/project-workspace'
 import type { RailIssue, RailProject, WorkstreamProject } from '../../../shared/types'
 import { isRetryableUserError, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -70,48 +70,24 @@ export function ProjectOverview({
       return
     }
     const api = window.rail.workstream
-    let request = 0
-    const load = async (): Promise<void> => {
-      const id = ++request
-      try {
-        const data = await loadProjectOverviewData(api, root, boardId)
-        if (id !== request) return
+    const clear = (): void => {
+      setBrief(null)
+      setProfile(null)
+      setAutoSyncOnTaskUpdate(null)
+    }
+    return subscribeProjectData({
+      api,
+      root,
+      boardId,
+      load: () => loadProjectOverviewData(api, root, boardId),
+      onData: (data) => {
         setBrief(data.brief)
         setProfile(data.profile)
         setAutoSyncOnTaskUpdate(data.autoSyncOnTaskUpdate)
-      } catch {
-        if (id === request) {
-          setBrief(null)
-          setProfile(null)
-          setAutoSyncOnTaskUpdate(null)
-        }
-      }
-    }
-    const unsubscribe = api.onUpdated((event) => {
-      if (event.scope === 'project' && event.workspaceRoot === root && event.boardId === boardId) {
-        void load()
-      }
+      },
+      onError: clear,
+      onWatchError: clear
     })
-    let disposed = false
-    void api
-      .watchProject(root, boardId)
-      .then(() => {
-        if (!disposed) void load()
-      })
-      .catch(() => {
-        if (!disposed) {
-          setBrief(null)
-          setProfile(null)
-          setAutoSyncOnTaskUpdate(null)
-          void load()
-        }
-      })
-    return () => {
-      disposed = true
-      request++
-      unsubscribe()
-      void api.watchProject(null)
-    }
   }, [root, boardId, localRevision])
 
   const wfStatus = githubProjectId ? workflowSyncByProjectId[githubProjectId] ?? null : null

@@ -1414,12 +1414,19 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   jumpToStatusFilter: (statusName, statusKey) => {
-    const next = statusJumpState(statusName, statusKey)
-    set({
-      activeTab: next.activeTab,
-      filters: next.filters,
-      filterMenuOpen: next.filterMenuOpen,
-      selectedIssueItemId: next.selectedIssueItemId
+    set((s) => {
+      const next = statusJumpState(statusName, statusKey, s.completedWindow)
+      const completedWindow = next.completedWindow ?? s.completedWindow
+      if (completedWindow !== s.completedWindow) {
+        saveDisplayPrefs({ ...s, completedWindow })
+      }
+      return {
+        activeTab: next.activeTab,
+        filters: next.filters,
+        filterMenuOpen: next.filterMenuOpen,
+        selectedIssueItemId: next.selectedIssueItemId,
+        ...(completedWindow !== s.completedWindow ? { completedWindow } : {})
+      }
     })
   },
 

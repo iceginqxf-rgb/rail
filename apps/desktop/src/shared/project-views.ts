@@ -1,5 +1,10 @@
 import { isCompletedStatus, normalizeStatusKey } from './helpers'
-import type { IssueFilterCondition } from './issue-filters'
+import { boardAccountLogin } from './project-navigation'
+import type {
+  CompletedIssuesWindow,
+  FilterOperator,
+  IssueFilterCondition
+} from './issue-filters'
 import type {
   LocalBoard,
   ProjectFieldOption,
@@ -161,9 +166,13 @@ export function localWorkspaceProject(
       ? cached.number
       : 0
   const number = boardNumber || cachedNumber || 0
+  const accountLogin =
+    (board ? boardAccountLogin(board, projects)?.trim() : undefined) ||
+    cached?.accountLogin?.trim() ||
+    ''
   return {
     id: workspace.workspaceRoot,
-    accountLogin: '',
+    accountLogin,
     number,
     title: workspace.name,
     shortDescription: '',
@@ -618,20 +627,30 @@ export interface StatusJumpState {
   filters: IssueFilterCondition[]
   filterMenuOpen: false
   selectedIssueItemId: null
+  completedWindow?: CompletedIssuesWindow
 }
 
-export function statusJumpState(statusName: string, statusKey?: string): StatusJumpState {
+export function statusJumpState(
+  statusName: string,
+  statusKey?: string,
+  completedWindow?: CompletedIssuesWindow
+): StatusJumpState {
+  const completed = isCompletedStatus(statusName) || isCompletedStatus(statusKey ?? '')
+  const nextCompletedWindow =
+    completed && completedWindow && completedWindow !== 'all' ? 'all' : completedWindow
   return {
     activeTab: 'tasks',
     filters: [statusFilterCondition(statusName, statusKey)],
     filterMenuOpen: false,
-    selectedIssueItemId: null
+    selectedIssueItemId: null,
+    ...(nextCompletedWindow !== undefined ? { completedWindow: nextCompletedWindow } : {})
   }
 }
 
 export interface WorkstreamStatusSelection {
   key: string
   label: string
+  operator?: FilterOperator
 }
 
 // Workstream task filters use canonical column keys (including gh:project:option), while the
@@ -642,12 +661,16 @@ export function workstreamStatusSelections(
   const out: WorkstreamStatusSelection[] = []
   const seen = new Set<string>()
   for (const filter of filters) {
-    if (filter.field !== 'status' || filter.operator !== 'is') continue
+    if (filter.field !== 'status') continue
     const label = (filter.label ?? filter.value).trim()
     const key = stableStatusKey(filter)
-    if (!key || seen.has(key)) continue
-    seen.add(key)
-    out.push({ key, label: label || key })
+    if (!key || seen.has(`${filter.operator}:${key}`)) continue
+    seen.add(`${filter.operator}:${key}`)
+    out.push({
+      key,
+      label: label || key,
+      ...(filter.operator === 'is_not' ? { operator: 'is_not' as const } : {})
+    })
   }
   return out
 }
@@ -659,18 +682,22 @@ export function withWorkstreamStatusFilters(
   const previous = filters.filter((filter) => filter.field === 'status')
   const others = filters.filter((filter) => filter.field !== 'status')
   const usedIds = new Set<string>()
-  const status = selection.map(({ key, label }, index) => {
+  const status = selection.map(({ key, label, operator }, index) => {
     const normalizedLabel = label.trim() || key
-    const existing = previous.find((filter) => stableStatusKey(filter) === key)
+    const desiredOperator = operator === 'is_not' ? 'is_not' : 'is'
+    const existing =
+      previous.find(
+        (filter) => stableStatusKey(filter) === key && filter.operator === desiredOperator
+      ) ?? previous.find((filter) => stableStatusKey(filter) === key)
     let condition: IssueFilterCondition = existing
       ? {
           ...existing,
-          operator: 'is',
+          operator: desiredOperator,
           value: key,
           label: normalizedLabel,
           statusKey: key
         }
-      : statusFilterCondition(normalizedLabel, key)
+      : { ...statusFilterCondition(normalizedLabel, key), operator: desiredOperator }
     if (usedIds.has(condition.id)) {
       condition = { ...condition, id: `${condition.id}_${index}` }
     }

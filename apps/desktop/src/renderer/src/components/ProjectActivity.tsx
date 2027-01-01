@@ -16,8 +16,10 @@ import type {
 } from '../../../shared/types'
 import {
   loadProjectActivityData,
+  subscribeProjectData,
   type NativeTaskRow
 } from '../../../shared/project-workspace'
+import { boardAccountLogin } from '../../../shared/project-navigation'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { AccountAvatar, PlatformIcon } from './AccountAvatar'
@@ -59,45 +61,22 @@ export function ProjectActivity({
       return
     }
     const api = window.rail.workstream
-    let request = 0
-    const load = async (): Promise<void> => {
-      const id = ++request
-      try {
-        const data = await loadProjectActivityData(api, root, boardId)
-        if (id !== request) return
+    const clear = (): void => {
+      setBrief(null)
+      setNativeTasks([])
+    }
+    return subscribeProjectData({
+      api,
+      root,
+      boardId,
+      load: () => loadProjectActivityData(api, root, boardId),
+      onData: (data) => {
         setBrief(data.brief)
         setNativeTasks(data.tasks)
-      } catch {
-        if (id === request) {
-          setBrief(null)
-          setNativeTasks([])
-        }
-      }
-    }
-    const unsubscribe = api.onUpdated((event) => {
-      if (event.scope === 'project' && event.workspaceRoot === root && event.boardId === boardId) {
-        void load()
-      }
+      },
+      onError: clear,
+      onWatchError: clear
     })
-    let disposed = false
-    void api
-      .watchProject(root, boardId)
-      .then(() => {
-        if (!disposed) void load()
-      })
-      .catch(() => {
-        if (!disposed) {
-          setBrief(null)
-          setNativeTasks([])
-          void load()
-        }
-      })
-    return () => {
-      disposed = true
-      request++
-      unsubscribe()
-      void api.watchProject(null)
-    }
   }, [root, boardId, localRevision])
 
   const mode = resolveProjectViewMode({
@@ -110,8 +89,10 @@ export function ProjectActivity({
     if (mode === 'private' && !osUsername) void loadOsIdentity()
   }, [mode, osUsername, loadOsIdentity])
 
+  const hostBoard = workspace?.hostBoard ?? workspace?.board
   const githubLogin =
     project.accountLogin ||
+    (hostBoard ? boardAccountLogin(hostBoard, snapshot?.projects ?? []) : undefined) ||
     workspace?.hostBoard?.accountLogin ||
     workspace?.board?.accountLogin ||
     ''

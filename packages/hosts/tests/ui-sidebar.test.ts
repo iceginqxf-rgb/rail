@@ -105,6 +105,31 @@ it('applies controlled external status keys to embedded task rows', () => {
   }));
   assert.match(all, /Shipped/);
   assert.match(all, /Layout/);
+
+  const withoutDone = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'zh-CN',
+    children: createElement(TasksTab, {
+      snapshot: list, onOpenAgentSession: noop, onOpenExternal: noop, onOpenFile: noop,
+      controlledStatusKeys: [],
+      controlledExcludedStatusKeys: ['done'],
+      onControlledStatusesChange: noop,
+    }),
+  }));
+  assert.match(withoutDone, /Layout/);
+  assert.doesNotMatch(withoutDone, /Shipped/);
+  assert.doesNotMatch(withoutDone, /TASK-75/);
+
+  const cleared = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'zh-CN',
+    children: createElement(TasksTab, {
+      snapshot: list, onOpenAgentSession: noop, onOpenExternal: noop, onOpenFile: noop,
+      controlledStatusKeys: [],
+      controlledExcludedStatusKeys: [],
+      onControlledStatusesChange: noop,
+    }),
+  }));
+  assert.match(cleared, /Shipped/);
+  assert.match(cleared, /Layout/);
 });
 
 it('批次显隐优先保留同任务未归档的运行或失败锚点', () => {

@@ -344,6 +344,33 @@ describe('M5.4 activity progress and status-filter jump', () => {
     ])
     expect(workstreamStatusSelections(remainingStatus)).toEqual([{ key: 'gh:P:Q', label: 'QA' }])
     expect(withWorkstreamStatusFilters(remainingStatus, [])).toEqual([priority])
+
+    const negative = withWorkstreamStatusFilters([priority], [
+      { key: 'done', label: 'Done', operator: 'is_not' },
+      { key: 'gh:P:Q', label: 'QA' }
+    ])
+    expect(negative.filter((filter) => filter.field === 'status')).toMatchObject([
+      { field: 'status', operator: 'is_not', value: 'done', label: 'Done', statusKey: 'done' },
+      { field: 'status', operator: 'is', value: 'gh:P:Q', label: 'QA', statusKey: 'gh:P:Q' }
+    ])
+    expect(workstreamStatusSelections(negative)).toEqual([
+      { key: 'done', label: 'Done', operator: 'is_not' },
+      { key: 'gh:P:Q', label: 'QA' }
+    ])
+    expect(withWorkstreamStatusFilters(negative, workstreamStatusSelections(negative))).toEqual(negative)
+    expect(workstreamStatusSelections(withWorkstreamStatusFilters(negative, [
+      { key: 'gh:P:Q', label: 'QA' }
+    ]))).toEqual([{ key: 'gh:P:Q', label: 'QA' }])
+    expect(withWorkstreamStatusFilters(negative, [])).toEqual([priority])
+  })
+
+  it('reveals completed statuses when Activity jumps from a hidden completed window', () => {
+    expect(statusJumpState('Done', 'done', 'hide')).toMatchObject({ completedWindow: 'all' })
+    expect(statusJumpState('Canceled', 'canceled', 'hide')).toMatchObject({ completedWindow: 'all' })
+    expect(statusJumpState('已完成', 'done', 'hide')).toMatchObject({ completedWindow: 'all' })
+    expect(statusJumpState('Todo', 'todo', 'hide').completedWindow).toBe('hide')
+    expect(statusJumpState('Todo', 'todo', 'all').completedWindow).toBe('all')
+    expect(statusJumpState('Done', 'done').completedWindow).toBeUndefined()
   })
 
   it.each([
@@ -541,6 +568,7 @@ describe('M5.4 identity, local-first properties and relocation candidates', () =
     const local = localWorkspaceProject(workspace)
     expect(local.url).toBe(derivedUrl)
     expect(local.number).toBe(4)
+    expect(local.accountLogin).toBe('octocat')
     expect(
       buildOverviewConfigModel({
         project: local,
@@ -564,6 +592,25 @@ describe('M5.4 identity, local-first properties and relocation candidates', () =
       accountLogin: 'octocat'
     })
     expect(localWorkspaceProject(workspace, [cached]).url).toBe(cached.url)
+    const matchedWorkspace = localWorkspace({
+      workspaceRoot: '/tmp/matched-host-project',
+      name: 'Matched Host',
+      hostBoard: {
+        id: 'PVT_host',
+        number: 4,
+        repo: 'org/demo',
+        owner: 'org'
+      }
+    })
+    expect(localWorkspaceProject(matchedWorkspace, [cached]).accountLogin).toBe('octocat')
+    expect(
+      buildProjectPropertiesModel({
+        project: localWorkspaceProject(matchedWorkspace, [cached]),
+        workspace: matchedWorkspace,
+        projects: [cached],
+        taskSource: 'github_project'
+      }).lead
+    ).toMatchObject({ login: 'octocat', display: '@octocat' })
     expect(
       buildOverviewConfigModel({
         project: localWorkspaceProject(workspace),
@@ -708,15 +755,20 @@ describe('M5.4 view source invariants', () => {
     const views = readSource('../src/renderer/src/components/WorkstreamViews.tsx')
     expect(views).toContain('workstreamStatusSelections(filters)')
     expect(views).toContain('controlledStatusKeys={controlledStatusKeys}')
+    expect(views).toContain('controlledExcludedStatusKeys={controlledExcludedStatusKeys}')
     expect(views).toContain('onControlledStatusesChange')
     expect(views).toContain('setWorkstreamStatusFilters')
     const uiApp = readSource('../../../packages/ui/App.tsx')
     expect(uiApp).toContain('controlledStatusKeys')
+    expect(uiApp).toContain('controlledExcludedStatusKeys')
     expect(uiApp).toContain('onControlledStatusesChange')
     const tasks = readSource('../../../packages/ui/components/TasksTab.tsx')
     expect(tasks).toContain('controlledStatusKeys')
+    expect(tasks).toContain('controlledExcludedStatusKeys')
     expect(tasks).toContain('onControlledStatusesChange')
-    expect(tasks).toContain('emitStatuses([])')
+    expect(tasks).toContain('buildTaskStatusSelection')
+    expect(tasks).toContain('toggleTaskStatusFilter')
+    expect(tasks).toContain('emitStatuses([], [])')
   })
 
   it('keeps the sticky task group header opaque and above rows', () => {
@@ -733,8 +785,8 @@ describe('M5.4 view source invariants', () => {
     expect(overview).toContain('buildOverviewConfigModel')
     expect(overview).toContain('t(config.modeLabelKey)')
     expect(overview).toContain('overview.workerLabel')
-    expect(overview).toContain('onUpdated')
-    expect(overview).toContain('watchProject')
+    expect(overview).toContain('subscribeProjectData')
+    expect(overview).toContain('loadProjectOverviewData')
     expect(overview).toContain('localRevision')
     expect(overview).not.toContain('overview.writeUpdate')
     expect(overview).not.toContain('common.noPriority')
@@ -743,8 +795,8 @@ describe('M5.4 view source invariants', () => {
     const activity = readSource('../src/renderer/src/components/ProjectActivity.tsx')
     expect(activity).toContain('activity.workDistribution')
     expect(activity).toContain('jumpToStatusFilter')
-    expect(activity).toContain('onUpdated')
-    expect(activity).toContain('watchProject')
+    expect(activity).toContain('subscribeProjectData')
+    expect(activity).toContain('loadProjectActivityData')
     expect(activity).toContain('localRevision')
     expect(activity).toContain('AccountAvatar')
     expect(activity).toContain('PlatformIcon')

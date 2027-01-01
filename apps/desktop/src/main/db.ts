@@ -471,6 +471,11 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
+  deleteSetting(key: string): void {
+    this.db.run('DELETE FROM settings WHERE key = ?', [key])
+    this.schedulePersist()
+  }
+
   getAppSettings(resolvedTheme: 'light' | 'dark' = 'dark'): RailSnapshot['settings'] {
     const rawTheme = this.getSetting('theme', 'system')
     const theme: ThemePreference =
@@ -1659,6 +1664,18 @@ export class RailDatabase {
 
   removeLocalWorkstreamProject(workspaceRoot: string): void {
     this.db.run('DELETE FROM local_workstream_projects WHERE workspace_root = ?', [workspaceRoot])
+    this.schedulePersist()
+  }
+
+  restoreLocalWorkstreamProjects(projects: LocalWorkstreamProject[]): void {
+    this.db.run('DELETE FROM local_workstream_projects')
+    for (const project of projects) {
+      this.db.run(
+        `INSERT INTO local_workstream_projects(workspace_root, name, added_at, last_opened_at)
+         VALUES (?, ?, ?, ?)`,
+        [project.workspaceRoot, project.name, project.addedAt, project.lastOpenedAt]
+      )
+    }
     this.schedulePersist()
   }
 

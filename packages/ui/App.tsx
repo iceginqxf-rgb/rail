@@ -81,6 +81,7 @@ export function App({
   onNavigate,
   confirmReviewedHead,
   controlledStatusKeys,
+  controlledExcludedStatusKeys,
   onControlledStatusesChange,
 }: {
   confirmReviewedHead?: (number: number, oid: string) => boolean;
@@ -88,7 +89,10 @@ export function App({
   embeddedTab?: BuiltinTabKey;
   onNavigate?: (tab: 'tasks') => void;
   controlledStatusKeys?: readonly string[];
-  onControlledStatusesChange?: (selection: Array<{ key: string; label: string }>) => void;
+  controlledExcludedStatusKeys?: readonly string[];
+  onControlledStatusesChange?: (
+    selection: Array<{ key: string; label: string; operator?: 'is' | 'is_not' }>
+  ) => void;
 }) {
   const bridge = useMemo(() => providedBridge ?? createMcpAppBridge(), [providedBridge]);
   useEffect(() => {
@@ -1293,6 +1297,7 @@ export function App({
             onOpenAgentSession={openAgentSession}
             githubSyncing={Boolean(snapshot.state.githubProject.syncing)}
             controlledStatusKeys={controlledStatusKeys as readonly TaskStatus[] | undefined}
+            controlledExcludedStatusKeys={controlledExcludedStatusKeys as readonly TaskStatus[] | undefined}
             onControlledStatusesChange={onControlledStatusesChange}
           />
         ) : activeTab.id === 'agents' ? (

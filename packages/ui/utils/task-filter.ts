@@ -10,6 +10,7 @@ export const STATUS_FILTER_ORDER = STANDARD_STATUSES;
 
 export interface TaskFilterState {
   statuses: TaskStatus[];
+  excludedStatuses?: TaskStatus[];
   agentIds: string[];
   sortField: TaskSortField;
   sortDirection: TaskSortDirection;
@@ -89,15 +90,17 @@ export function computeStatusCounts(
 export function computeAgentCounts(
   tasks: TaskRecord[],
   workersByTask: Map<string, WorkerRunMeta[]>,
-  opts: { statuses: TaskStatus[]; query: string }
+  opts: { statuses: TaskStatus[]; excludedStatuses?: TaskStatus[]; query: string }
 ): { unassigned: number; byWorkerId: Record<string, number> } {
   const q = opts.query.trim().toLowerCase();
   const statuses = opts.statuses;
+  const excludedStatuses = opts.excludedStatuses ?? [];
   const workerTotals = new Map<string, number>();
   let unassigned = 0;
 
   for (const task of tasks) {
     if (statuses.length > 0 && !statuses.includes(task.status)) continue;
+    if (excludedStatuses.includes(task.status)) continue;
     if (!taskMatchesText(task, q)) continue;
 
     const agentIds = getTaskAgentIds(task, workersByTask);
@@ -163,10 +166,12 @@ export function filterAndSortTasks(
   state: TaskFilterState
 ): TaskRecord[] {
   const q = state.query.trim().toLowerCase();
+  const excludedStatuses = state.excludedStatuses ?? [];
   const filtered = tasks.filter((t) => {
     if (state.statuses.length > 0 && !state.statuses.includes(t.status)) {
       return false;
     }
+    if (excludedStatuses.includes(t.status)) return false;
     if (!taskMatchesText(t, q)) return false;
     return taskMatchesAgents(state.agentIds, t, workersByTask);
   });
@@ -183,7 +188,42 @@ export function filterAndSortTasks(
 
 export function countActiveFilters(opts: {
   statuses: TaskStatus[];
+  excludedStatuses?: TaskStatus[];
   agentIds: string[];
 }): number {
-  return opts.statuses.length + opts.agentIds.length;
+  return opts.statuses.length + (opts.excludedStatuses?.length ?? 0) + opts.agentIds.length;
+}
+
+export interface TaskStatusSelection {
+  key: TaskStatus;
+  label: string;
+  operator?: 'is' | 'is_not';
+}
+
+export function buildTaskStatusSelection(
+  columns: readonly { key: TaskStatus; label: string }[],
+  selected: readonly TaskStatus[],
+  excluded: readonly TaskStatus[]
+): TaskStatusSelection[] {
+  const labelFor = (key: TaskStatus) => columns.find((col) => col.key === key)?.label ?? key;
+  return [
+    ...selected.map((key) => ({ key, label: labelFor(key) })),
+    ...excluded.map((key) => ({ key, label: labelFor(key), operator: 'is_not' as const })),
+  ];
+}
+
+export function toggleTaskStatusFilter(
+  selected: readonly TaskStatus[],
+  excluded: readonly TaskStatus[],
+  status: TaskStatus
+): { selected: TaskStatus[]; excluded: TaskStatus[] } {
+  if (excluded.includes(status)) {
+    return { selected: [...selected], excluded: excluded.filter((key) => key !== status) };
+  }
+  return {
+    selected: selected.includes(status)
+      ? selected.filter((key) => key !== status)
+      : [...selected, status],
+    excluded: [...excluded],
+  };
 }

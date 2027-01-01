@@ -152,6 +152,7 @@ body,
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   font-size: var(--fs-base);
+  font-weight: 500;
 }
 
 input,
@@ -166,7 +167,7 @@ button {
 input::placeholder,
 textarea::placeholder {
   color: var(--text-muted);
-  font-weight: 400;
+  font-weight: 500;
   opacity: 1;
 }
 
@@ -375,4 +376,43 @@ textarea::placeholder {
   [data-agent-pill="list"] .agent-pill-corner-dot {
     display: inline-flex;
   }
+}
+
+/* M5.4 Views: Medium body baseline (500), stronger hierarchy for controls,
+   numeric values, pills and headings. The embedded Workstream UI keeps its
+   own scoped typography. */
+.rail-workstream {
+  font-weight: 500;
+}
+
+#root :where(:not(.rail-workstream *)):where(.font-thin, .font-extralight, .font-light, .font-normal) {
+  font-weight: 500;
+}
+
+#root :where(:not(.rail-workstream *))::placeholder {
+  font-weight: 500;
+}
+
+#root :where(:not(.rail-workstream *)):where(button, [role="button"], label, th) {
+  font-weight: 600;
+}
+
+#root :where(:not(.rail-workstream *)):where([class*="rounded-full"]) {
+  font-weight: 600;
+}
+
+#root :where(:not(.rail-workstream *)):where(.tabular-nums) {
+  font-weight: 600;
+}
+
+#root :where(:not(.rail-workstream *)):where(h1, h2, h3, strong, b) {
+  font-weight: 700;
+}
+
+#root :where(:not(.rail-workstream *)):where(h4, h5, h6) {
+  font-weight: 600;
+}
+
+#root :where(:not(.rail-workstream *)):where(.font-bold, .font-extrabold, .font-black) {
+  font-weight: 700;
 }

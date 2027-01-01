@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
-  Box,
   ExternalLink,
   GitPullRequest,
   Inbox,
@@ -18,11 +17,13 @@ import { useRailStore, type NavMode } from '../store/useRailStore'
 import { DisplayPopover } from './DisplayPopover'
 import { FilterBar } from './FilterBar'
 import { FilterMenu } from './FilterMenu'
+import { ProjectIcon } from './ProjectIcon'
 
 interface Props {
   project: RailProject | null
   activeNav: NavMode
   workspaceName?: string
+  workspaceRoot?: string
   shared: boolean
   width: number
   compact: boolean
@@ -35,7 +36,7 @@ interface Props {
 export function ProjectHeader({
   project,
   activeNav,
-  workspaceName, shared, width,
+  workspaceName, workspaceRoot, shared, width,
   compact,
   canShowInspector = true,
   issues,
@@ -51,7 +52,8 @@ export function ProjectHeader({
     showRightPanel,
     setShowRightPanel,
     openCreateIssueModal,
-    toggleFavorite
+    toggleFavorite,
+    projectIcons
   } = useRailStore(
     useShallow((s) => ({
       favorites: s.snapshot?.settings.favoriteProjectIds,
@@ -62,7 +64,8 @@ export function ProjectHeader({
       showRightPanel: s.showRightPanel,
       setShowRightPanel: s.setShowRightPanel,
       openCreateIssueModal: s.openCreateIssueModal,
-      toggleFavorite: s.toggleFavorite
+      toggleFavorite: s.toggleFavorite,
+      projectIcons: s.projectIcons
     }))
   )
 
@@ -111,9 +114,9 @@ export function ProjectHeader({
                 </>
               )}
               <span className="inline-flex items-center gap-1.5 min-w-0">
-                <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
+                <ProjectIcon id={projectIcons[project.id]} size={14} className="text-[#E5A00D] shrink-0" />
                 <span
-                  className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate"
+                  className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[length:var(--fs-ui)] font-semibold text-[var(--text-primary)] truncate"
                   title={`${project.accountLogin} · ${project.title}`}
                 >
                   {project.title}
@@ -132,7 +135,14 @@ export function ProjectHeader({
               </button>
             </>
           ) : workspaceName ? (
-            <span className="font-semibold truncate text-[length:var(--fs-ui)]">{workspaceName}</span>
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <ProjectIcon
+                id={workspaceRoot ? projectIcons[workspaceRoot] : undefined}
+                size={14}
+                className="text-[#E5A00D] shrink-0"
+              />
+              <span className="font-semibold truncate text-[length:var(--fs-ui)]">{workspaceName}</span>
+            </span>
           ) : activeNav === 'pull_requests' ? (
             <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)]">
               <GitPullRequest className="w-3.5 h-3.5 text-[var(--text-primary)]" />
@@ -230,7 +240,7 @@ export function ProjectHeader({
             </>
           )}
 
-          {activeNav === 'project' && project && canShowInspector && (
+          {((activeNav === 'project' && project) || (activeNav === 'local' && workspaceName)) && canShowInspector && (
             <button
               onClick={() => setShowRightPanel(!showRightPanel)}
               className={`inline-flex items-center justify-center w-[28px] h-[28px] rounded-full transition-colors ${

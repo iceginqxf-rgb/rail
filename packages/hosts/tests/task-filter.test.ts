@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {
   UNASSIGNED_AGENT_ID,
   STATUS_FILTER_ORDER,
+  buildTaskStatusSelection,
   computeAgentCounts,
   computeStatusCounts,
   countActiveFilters,
   filterAndSortTasks,
   getTaskAgentIds,
   listFilterableAgents,
+  toggleTaskStatusFilter,
   type TaskFilterState,
 } from '../../ui/utils/task-filter';
 import type { TaskRecord, WorkerRunMeta } from '../../ui/types';
@@ -98,6 +100,46 @@ describe('filterAndSortTasks - status multi-select', () => {
       state({ statuses: ['todo', 'done'] })
     );
     assert.deepEqual(out.map((t) => t.id).sort(), ['TASK-1', 'TASK-3']);
+  });
+
+  it('excluded statuses filter tasks, agent counts and active filter counts', () => {
+    const out = filterAndSortTasks(tasks, emptyWorkersByTask(), state({ excludedStatuses: ['done'] }));
+    assert.deepEqual(out.map((t) => t.id).sort(), ['TASK-1', 'TASK-2', 'TASK-4']);
+    const wbt = new Map<string, WorkerRunMeta[]>([
+      ['TASK-1', [worker({ workerId: 'w-a', taskId: 'TASK-1' })]],
+      ['TASK-3', [worker({ workerId: 'w-a', taskId: 'TASK-3' })]],
+    ]);
+    const counts = computeAgentCounts(tasks, wbt, { statuses: [], excludedStatuses: ['done'], query: '' });
+    assert.equal(counts.byWorkerId['w-a'], 1);
+    assert.equal(countActiveFilters({ statuses: ['todo'], excludedStatuses: ['done'], agentIds: [] }), 2);
+  });
+});
+
+describe('controlled status filter selection', () => {
+  const columns = [
+    { key: 'todo' as const, label: 'Todo' },
+    { key: 'done' as const, label: 'Done' },
+  ];
+
+  it('keeps is_not operators and clears only the excluded status when toggled', () => {
+    const selected = buildTaskStatusSelection(columns, ['todo'], ['done']);
+    assert.deepEqual(selected, [
+      { key: 'todo', label: 'Todo' },
+      { key: 'done', label: 'Done', operator: 'is_not' },
+    ]);
+    assert.deepEqual(toggleTaskStatusFilter(['todo'], ['done'], 'done'), {
+      selected: ['todo'],
+      excluded: [],
+    });
+    assert.deepEqual(toggleTaskStatusFilter(['todo'], ['done'], 'todo'), {
+      selected: [],
+      excluded: ['done'],
+    });
+    assert.deepEqual(toggleTaskStatusFilter(['todo'], [], 'done'), {
+      selected: ['todo', 'done'],
+      excluded: [],
+    });
+    assert.deepEqual(buildTaskStatusSelection(columns, [], []), []);
   });
 });
 

@@ -1126,6 +1126,63 @@ export const MESSAGES = {
     en: 'Submission outcome unconfirmed. Please check GitHub first.'
   },
 
+  // M5.4 Views
+  'projectIcon.cube': { zh: '立方体', en: 'Cube' },
+  'projectIcon.terminal': { zh: '终端', en: 'Terminal' },
+  'projectIcon.branch': { zh: '分支', en: 'Branch' },
+  'projectIcon.rocket': { zh: '火箭', en: 'Rocket' },
+  'projectIcon.layers': { zh: '图层', en: 'Layers' },
+  'projectIcon.compass': { zh: '指南针', en: 'Compass' },
+  'projectIcon.chip': { zh: '芯片', en: 'Chip' },
+  'projectIcon.star': { zh: '星标', en: 'Star' },
+  'projectIcon.file': { zh: '文档', en: 'Document' },
+  'projectIcon.bolt': { zh: '闪电', en: 'Bolt' },
+  'projectIcon.shield': { zh: '盾牌', en: 'Shield' },
+  'projectIcon.gear': { zh: '齿轮', en: 'Gear' },
+  'overview.changeIcon': { zh: '更换项目图标', en: 'Change project icon' },
+  'overview.taskSource': { zh: '任务源', en: 'Task source' },
+  'overview.modeGitHub': { zh: 'GitHub 模式', en: 'GitHub mode' },
+  'overview.modePrivate': { zh: '私有模式', en: 'Private mode' },
+  'overview.hostLabel': { zh: '当前编排宿主', en: 'Orchestrator host' },
+  'overview.hostUnmanaged': { zh: '未接管', en: 'Unmanaged' },
+  'overview.workerLabel': { zh: '默认 Worker CLI 与模型', en: 'Default Worker CLI & model' },
+  'overview.workerUnset': { zh: '未配置 Worker', en: 'No Worker configured' },
+  'overview.boardLink': { zh: 'GitHub 看板', en: 'GitHub board' },
+  'overview.autoSyncOff': { zh: '自动同步未开启', en: 'Auto-sync off' },
+  'activity.workDistribution': { zh: '任务分布', en: 'Where the work is' },
+  'activity.totalTasks': { zh: '共 {total} 个任务', en: '{total} tasks total' },
+  'activity.progressSummary': {
+    zh: '已完成 {done} / {total}',
+    en: '{done} of {total} done'
+  },
+  'activity.openTasksForStatus': {
+    zh: '查看「{status}」任务',
+    en: 'View {status} tasks'
+  },
+  'activity.noTasks': { zh: '暂无任务', en: 'No tasks yet' },
+  'activity.noRecent': { zh: '暂无最近任务动态', en: 'No recent task activity' },
+  'activity.localUser': { zh: '本机用户', en: 'Local user' },
+  'properties.taskSource': { zh: '任务源', en: 'Task source' },
+  'properties.openDir': { zh: '打开目录', en: 'Open folder' },
+  'properties.relocateDir': { zh: '重新定位本地目录', en: 'Relocate local folder' },
+  'properties.relocateScanning': {
+    zh: '正在扫描本机候选目录…',
+    en: 'Scanning local candidate folders…'
+  },
+  'properties.relocateCandidates': {
+    zh: '选择扫描到的目录',
+    en: 'Choose a detected folder'
+  },
+  'properties.relocateNoCandidates': {
+    zh: '未自动找到匹配目录，可手动选择',
+    en: 'No matching folder found automatically; choose one manually'
+  },
+  'properties.relocateManual': { zh: '手动选择目录…', en: 'Choose folder manually…' },
+  'properties.relocateCurrentHint': {
+    zh: '当前路径：{path}',
+    en: 'Current path: {path}'
+  },
+
   // M5.3 Settings
   'settings.state.installable': { zh: '可安装', en: 'Installable' },
   'settings.state.updatable': { zh: '可更新', en: 'Update available' },

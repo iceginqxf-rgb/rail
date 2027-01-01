@@ -20,6 +20,7 @@ import type {
   InstallAgentCliInput,
   InstallAgentCliResult,
   IssueActivityPayload,
+  LocalCandidateScanInput,
   LocalRepoValidation,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
@@ -157,6 +158,12 @@ export interface RailApi {
     action: 'finder' | 'terminal',
     terminalApp?: DispatchTerminalId
   ) => Promise<boolean>
+  // M5.4 Views
+  getOsUsername: () => Promise<string>
+  getProjectIcons: () => Promise<Record<string, string>>
+  setProjectIcon: (projectKey: string, iconId: string) => Promise<Record<string, string>>
+  scanLocalCandidates: (input: LocalCandidateScanInput) => Promise<string[]>
+  openLocalDirectory: (path: string) => Promise<boolean>
   // M5.3 Settings
   startGhWebLogin: () => Promise<GhWebLoginStartResult>
   getGhWebLoginStatus: (sessionId: string) => Promise<GhWebLoginStatus>
@@ -174,6 +181,7 @@ const api: RailApi = {
     createPrivate: (path, title, description) => ipcRenderer.invoke('rail:create-private', path, title, description),
     recoveries: () => ipcRenderer.invoke('rail:recoveries'),
     repair: (path, replacement, repo) => ipcRenderer.invoke('rail:repair', path, replacement, repo),
+    relocate: (input) => ipcRenderer.invoke('rail:relocate-workspace', input),
     callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),
     getProjectBrief: (root, boardId) => ipcRenderer.invoke('rail:workstream-brief', root, boardId),
     getGlobalInbox: () => ipcRenderer.invoke('rail:workstream-inbox'),
@@ -277,6 +285,13 @@ const api: RailApi = {
   },
   openWorktreePath: (worktreePath, action, terminalApp) =>
     ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp),
+  // M5.4 Views
+  getOsUsername: () => ipcRenderer.invoke('rail:get-os-username'),
+  getProjectIcons: () => ipcRenderer.invoke('rail:get-project-icons'),
+  setProjectIcon: (projectKey, iconId) =>
+    ipcRenderer.invoke('rail:set-project-icon', projectKey, iconId),
+  scanLocalCandidates: (input) => ipcRenderer.invoke('rail:scan-local-candidates', input),
+  openLocalDirectory: (path) => ipcRenderer.invoke('rail:open-local-directory', path),
   // M5.3 Settings
   startGhWebLogin: () => ipcRenderer.invoke('rail:gh-web-login'),
   getGhWebLoginStatus: (sessionId) => ipcRenderer.invoke('rail:gh-web-login-status', sessionId),

@@ -1,37 +1,47 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import type { WorkstreamBrief } from '@rail/core/brief'
 import {
-  Box,
-  Calendar,
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FolderGit2,
   FolderOpen,
   KeyRound,
+  Lock,
+  MapPin,
   Plus,
   RefreshCw,
   X
 } from 'lucide-react'
 import { compressHomePath, normalizeRepoKey } from '../../../shared/agent-dispatch'
+import { boardAccountLogin, boardOwner } from '../../../shared/project-navigation'
 import {
   getProjectMilestones,
   isCompletedStatus,
   isMilestoneCompleted,
   normalizeStatusKey
 } from '../../../shared/helpers'
+import {
+  buildProjectPropertiesModel,
+  buildRelocationCandidates,
+  recoveryCandidatesFor
+} from '../../../shared/project-views'
 import type {
   IssueAssignee,
   IssueLabel,
+  LocalBoard,
   ProjectFieldOption,
   RailIssue,
   RailProject,
-  RepoSummary
+  RepoSummary,
+  WorkstreamProject
 } from '../../../shared/types'
 import { isRetryableUserError, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
+import { AccountAvatar, PlatformIcon } from './AccountAvatar'
 import {
   formatShortDate,
   MiniProgressRing,
-  PriorityBadge,
   StatusIcon,
   UnassignedAvatar
 } from './StatusIcons'
@@ -51,17 +61,22 @@ function parseJsonArray<T>(raw: string): T[] {
 
 export function ProjectPropertiesPanel({
   project,
+  workspace = null,
+  boardId,
+  githubProjectId = project.id,
   issues,
   repos
 }: {
   project: RailProject
+  workspace?: WorkstreamProject | null
+  boardId?: string
+  githubProjectId?: string | null
   issues: RailIssue[]
   statusOptions: ProjectFieldOption[]
   repos: RepoSummary[]
 }): React.ReactElement {
   const {
     snapshot,
-    projectUpdates,
     setProjectDefaultRepo,
     setActiveTab,
     addFilter,
@@ -72,9 +87,12 @@ export function ProjectPropertiesPanel({
     workflowSyncErrorByProjectId,
     checkProjectWorkflowSync,
     setupProjectWorkflowSync,
-    pickAndBindLocalRepo,
     setRepoLocalPath,
-    showToast
+    showToast,
+    recoveries,
+    osUsername,
+    loadOsIdentity,
+    relocateWorkspace
   } = useRailStore()
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
@@ -82,25 +100,56 @@ export function ProjectPropertiesPanel({
   const [milestonesExpanded, setMilestonesExpanded] = useState(false)
   const [showCustomPat, setShowCustomPat] = useState(false)
   const [customPat, setCustomPat] = useState('')
+  const [brief, setBrief] = useState<WorkstreamBrief | null>(null)
+  const [relocateOpen, setRelocateOpen] = useState(false)
+  const [relocateLoading, setRelocateLoading] = useState(false)
+  const [relocateCandidates, setRelocateCandidates] = useState<string[]>([])
+  const [relocateBusyPath, setRelocateBusyPath] = useState<string | null>(null)
   const { t, resolvedLanguage: lang } = useI18n()
+  const root = workspace?.workspaceRoot ?? null
 
   useEffect(() => {
     setMilestonesExpanded(false)
+    setRelocateOpen(false)
+    setRelocateCandidates([])
   }, [project.id])
 
-  const wfStatus = workflowSyncByProjectId[project.id] ?? null
-  const wfBusy = workflowSyncBusyByProjectId[project.id]
+  useEffect(() => {
+    if (!root) {
+      setBrief(null)
+      return
+    }
+    let alive = true
+    void window.rail.workstream
+      .getProjectBrief(root, boardId)
+      .then((value) => {
+        if (alive) setBrief(value)
+      })
+      .catch(() => {
+        if (alive) setBrief(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [root, boardId])
+
+  const wfStatus = githubProjectId ? workflowSyncByProjectId[githubProjectId] ?? null : null
+  const wfBusy = githubProjectId ? workflowSyncBusyByProjectId[githubProjectId] : undefined
   const wfChecking = wfBusy === 'checking' && !wfStatus
   const wfSettingUp = wfBusy === 'setting_up'
-  const wfError = workflowSyncErrorByProjectId[project.id] ?? null
+  const wfError = githubProjectId ? workflowSyncErrorByProjectId[githubProjectId] ?? null : null
 
   useEffect(() => {
-    void checkProjectWorkflowSync(project.id, { expectedRepo: project.defaultRepoNameWithOwner })
-  }, [project.id, project.defaultRepoNameWithOwner, checkProjectWorkflowSync])
+    if (!githubProjectId) return
+    void checkProjectWorkflowSync(githubProjectId, {
+      expectedRepo: project.defaultRepoNameWithOwner
+    })
+  }, [githubProjectId, project.defaultRepoNameWithOwner, checkProjectWorkflowSync])
 
   const handleSetupWorkflow = async (overridePat?: string): Promise<void> => {
+    if (!githubProjectId) return
     const res = await setupProjectWorkflowSync({
-      projectId: project.id,
+      projectId: githubProjectId,
       customSecretToken: overridePat?.trim() || undefined
     })
     if (res && overridePat?.trim()) {
@@ -109,12 +158,185 @@ export function ProjectPropertiesPanel({
     }
   }
 
-  const account = snapshot?.accounts.find((a) => a.login === project.accountLogin)
-  const accRepos = repos.filter((r) => r.accountLogin === project.accountLogin)
-  const updates = projectUpdates[project.id] ?? []
+  const hostBoard = workspace?.hostBoard ?? workspace?.board
+  const resolvedHostLogin = hostBoard
+    ? boardAccountLogin(hostBoard, snapshot?.projects ?? [], snapshot?.accounts ?? []) ??
+      workspace?.hostBoard?.accountLogin ??
+      workspace?.board?.accountLogin ??
+      null
+    : null
+  const resolvedLogin = project.accountLogin || resolvedHostLogin || ''
+  const account = snapshot?.accounts.find(
+    (a) => a.login.toLowerCase() === resolvedLogin.toLowerCase()
+  )
+  const accRepos = repos.filter((r) => r.accountLogin === resolvedLogin)
   const boundLocalPath = project.defaultRepoNameWithOwner
     ? snapshot?.repoLocalPaths?.[normalizeRepoKey(project.defaultRepoNameWithOwner)] ?? null
     : null
+  const propertiesModel = useMemo(
+    () =>
+      buildProjectPropertiesModel({
+        project,
+        workspace,
+        projects: snapshot?.projects ?? [],
+        knownAccounts: snapshot?.accounts ?? [],
+        taskSource: brief?.state?.taskSource,
+        login: account?.login ?? resolvedHostLogin,
+        avatarUrl: account?.avatarUrl ?? null,
+        localUsername: osUsername,
+        platform: typeof window !== 'undefined' ? window.rail?.platform : '',
+        localPath: workspace?.workspaceRoot ?? boundLocalPath ?? null
+      }),
+    [
+      project,
+      workspace,
+      snapshot?.projects,
+      snapshot?.accounts,
+      brief?.state?.taskSource,
+      account?.login,
+      account?.avatarUrl,
+      resolvedHostLogin,
+      osUsername,
+      boundLocalPath
+    ]
+  )
+
+  useEffect(() => {
+    if (propertiesModel.mode === 'private' && !osUsername) void loadOsIdentity()
+  }, [propertiesModel.mode, osUsername, loadOsIdentity])
+
+  const expectedBoard = useMemo<LocalBoard | null>(() => {
+    const repo = propertiesModel.repoNameWithOwner
+    if (!repo) return null
+    const board = workspace?.hostBoard ?? workspace?.board
+    if (board?.repo && normalizeRepoKey(board.repo) === normalizeRepoKey(repo)) {
+      return {
+        id: board.id,
+        number: board.number,
+        ...(board.owner ? { owner: board.owner } : {}),
+        repo
+      }
+    }
+    if (project.number > 0) {
+      const owner = boardOwner(project)
+      return {
+        id: project.id,
+        number: project.number,
+        ...(owner ? { owner } : {}),
+        repo
+      }
+    }
+    return { id: '', number: 0, repo }
+  }, [propertiesModel.repoNameWithOwner, workspace?.hostBoard, workspace?.board, project])
+
+  const scanRelocateCandidates = async (): Promise<string[]> => {
+    const repo = propertiesModel.repoNameWithOwner
+    const recoveryPaths = recoveryCandidatesFor(recoveries, {
+      repo,
+      path: propertiesModel.localPath,
+      title: project.title,
+      board: expectedBoard
+    })
+    let scanned: string[] = []
+    try {
+      scanned = await window.rail.scanLocalCandidates({
+        name: project.title,
+        repo,
+        currentPath: propertiesModel.localPath,
+        boardId: expectedBoard?.id || null,
+        boardNumber: expectedBoard?.number || null,
+        boardOwner: expectedBoard?.owner || null
+      })
+    } catch {
+      scanned = []
+    }
+    return buildRelocationCandidates({
+      currentPath: propertiesModel.localPath,
+      candidates: recoveryPaths,
+      scanned
+    })
+  }
+
+  const toggleRelocate = async (): Promise<void> => {
+    if (relocateOpen) {
+      setRelocateOpen(false)
+      return
+    }
+    setRelocateOpen(true)
+    setRelocateLoading(true)
+    try {
+      setRelocateCandidates(await scanRelocateCandidates())
+    } finally {
+      setRelocateLoading(false)
+    }
+  }
+
+  const applyCandidate = async (candidate: string): Promise<void> => {
+    setRelocateBusyPath(candidate)
+    try {
+      if (propertiesModel.showRepo && propertiesModel.repoNameWithOwner) {
+        const res = await relocateWorkspace({
+          currentPath: propertiesModel.localPath,
+          replacement: candidate,
+          repo: propertiesModel.repoNameWithOwner,
+          title: project.title,
+          board: expectedBoard
+        })
+        showToast(t('toast.repoBound', { path: compressHomePath(res.root) }))
+        setRelocateOpen(false)
+      } else if (propertiesModel.localPath) {
+        await relocateWorkspace({
+          currentPath: propertiesModel.localPath,
+          replacement: candidate,
+          title: project.title
+        })
+        setRelocateOpen(false)
+      }
+    } catch {
+      showToast(t('workspace.error'), 'waiting')
+    } finally {
+      setRelocateBusyPath(null)
+    }
+  }
+
+  const pickManualDirectory = async (): Promise<void> => {
+    if (propertiesModel.showRepo && propertiesModel.repoNameWithOwner) {
+      try {
+        const picked = await window.rail.pickLocalRepoDir(propertiesModel.repoNameWithOwner)
+        if (picked.canceled || !picked.path) return
+        if (!picked.validation?.valid || picked.validation.remoteMatches === false) {
+          showToast(t('workspace.error'), 'waiting')
+          return
+        }
+        const res = await relocateWorkspace({
+          currentPath: propertiesModel.localPath,
+          replacement: picked.validation.repoRoot ?? picked.path,
+          repo: propertiesModel.repoNameWithOwner,
+          title: project.title,
+          board: expectedBoard
+        })
+        showToast(t('toast.repoBound', { path: compressHomePath(res.root) }))
+        setRelocateOpen(false)
+      } catch {
+        showToast(t('workspace.error'), 'waiting')
+      }
+      return
+    }
+    try {
+      const picked = await window.rail.pickLocalRepoDir()
+      if (picked.canceled || !picked.path) return
+      if (propertiesModel.localPath) {
+        await relocateWorkspace({
+          currentPath: propertiesModel.localPath,
+          replacement: picked.path,
+          title: project.title
+        })
+      }
+      setRelocateOpen(false)
+    } catch {
+      showToast(t('workspace.error'), 'waiting')
+    }
+  }
 
   const stats = useMemo(() => {
     const scope = issues.length
@@ -265,147 +487,203 @@ export function ProjectPropertiesPanel({
         {!collapsedSections.properties && (
           <div className="space-y-2.5 text-[length:var(--fs-ui)]">
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
-                {t('properties.status')}
+              <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)] font-medium">
+                {t('properties.taskSource')}
               </span>
               <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                <StatusIcon statusName={project.closed ? 'Done' : 'In Progress'} size={13} />
-                <span>{project.closed ? t('properties.completed') : t('properties.inProgress')}</span>
+                {propertiesModel.showRepo ? (
+                  <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                )}
+                <span>{t(propertiesModel.taskSourceKey)}</span>
               </span>
             </div>
 
             <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
-                {t('properties.priority')}
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                <PriorityBadge priorityName={null} showLabel={false} subtleWhenEmpty={false} />
-                <span>{t('common.noPriority')}</span>
-              </span>
-            </div>
-
-            <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
+              <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)] font-medium">
                 {t('properties.lead')}
               </span>
               <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)] min-w-0">
-                {account?.avatarUrl && (
-                  <img src={account.avatarUrl} alt="" className="w-4 h-4 rounded-full shrink-0" />
+                {propertiesModel.lead.kind === 'github' && propertiesModel.lead.login ? (
+                  <>
+                    <AccountAvatar
+                      login={propertiesModel.lead.login}
+                      avatarUrl={propertiesModel.lead.avatarUrl ?? ''}
+                    />
+                    <span className="truncate">@{propertiesModel.lead.login}</span>
+                  </>
+                ) : (
+                  <>
+                    <PlatformIcon />
+                    <span className="truncate">
+                      {propertiesModel.lead.username || t('activity.localUser')}
+                    </span>
+                  </>
                 )}
-                <span className="truncate">{project.accountLogin}</span>
               </span>
             </div>
 
-            <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
-                {t('properties.dates')}
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)] tabular-nums">
-                <Calendar className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                <span>{formatShortDate(project.updatedAt, lang) || t('common.today')}</span>
-              </span>
-            </div>
-
-            <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
-                {t('properties.repo')}
-              </span>
-              <select
-                value={project.defaultRepoId ?? ''}
-                onChange={(e) => {
-                  const r = accRepos.find((item) => item.id === e.target.value)
-                  void setProjectDefaultRepo(project.id, r?.id ?? null, r?.nameWithOwner ?? null)
-                }}
-                className="w-full h-[26px] -ml-1.5 px-1.5 rounded-md bg-transparent hover:bg-[var(--bg-hover)] border border-transparent hover:border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] focus:outline-none truncate transition-colors"
-                title={t('properties.repoTooltip')}
-              >
-                <option value="">{t('properties.unboundRepo')}</option>
-                {accRepos.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.nameWithOwner}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {project.defaultRepoNameWithOwner && (
+            {propertiesModel.showRepo && (
               <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-                <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
-                  {t('properties.localDir')}
+                <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)] font-medium">
+                  {t('properties.repo')}
                 </span>
-                <div className="flex items-center gap-1 min-w-0">
-                  {boundLocalPath ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!project.defaultRepoNameWithOwner) return
-                          void pickAndBindLocalRepo(project.defaultRepoNameWithOwner).then((res) => {
-                            if (!res.canceled && res.validation?.repoRoot) {
-                              showToast(
-                                t('toast.repoBound', {
-                                  path: compressHomePath(res.validation.repoRoot)
-                                })
-                              )
-                            }
-                          })
-                        }}
-                        className="flex-1 min-w-0 h-[24px] px-2 -ml-1 rounded-md hover:bg-[var(--bg-hover)] text-left text-[length:var(--fs-meta)] font-mono text-[var(--text-primary)] truncate transition-colors"
-                        title={`${boundLocalPath} (${t('properties.changeLocalDir')})`}
-                      >
-                        {boundLocalPath}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!project.defaultRepoNameWithOwner) return
-                          void setRepoLocalPath(project.defaultRepoNameWithOwner, null)
-                        }}
-                        className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
-                        title={t('properties.clearLocalDir')}
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {accRepos.length > 0 && githubProjectId ? (
+                    <select
+                      value={project.defaultRepoId ?? ''}
+                      onChange={(e) => {
+                        const r = accRepos.find((item) => item.id === e.target.value)
+                        void setProjectDefaultRepo(project.id, r?.id ?? null, r?.nameWithOwner ?? null)
+                      }}
+                      className="flex-1 min-w-0 h-[26px] -ml-1.5 px-1.5 rounded-md bg-transparent hover:bg-[var(--bg-hover)] border border-transparent hover:border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] focus:outline-none truncate transition-colors"
+                      title={t('properties.repoTooltip')}
+                    >
+                      <option value="">{t('properties.unboundRepo')}</option>
+                      {accRepos.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.nameWithOwner}
+                        </option>
+                      ))}
+                    </select>
                   ) : (
+                    <span className="truncate text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)]">
+                      {propertiesModel.repoNameWithOwner ?? t('properties.unboundRepo')}
+                    </span>
+                  )}
+                  {propertiesModel.githubUrl && (
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!project.defaultRepoNameWithOwner) return
-                        void pickAndBindLocalRepo(project.defaultRepoNameWithOwner).then((res) => {
-                          if (!res.canceled && res.validation?.repoRoot) {
-                            showToast(
-                              t('toast.repoBound', {
-                                path: compressHomePath(res.validation.repoRoot)
-                              })
-                            )
-                          }
-                        })
-                      }}
-                      className="inline-flex items-center gap-1.5 h-[24px] px-2 -ml-1 rounded-md hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      onClick={() => void window.rail.openExternal(propertiesModel.githubUrl!)}
+                      className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0 tabular-nums"
+                      title={t('overview.boardLink')}
                     >
-                      <FolderOpen className="w-3 h-3 text-[var(--text-muted)]" />
-                      <span>{t('properties.bindLocalDir')}</span>
+                      <span>#{project.number}</span>
+                      <ExternalLink className="w-3 h-3" />
                     </button>
                   )}
                 </div>
               </div>
             )}
 
-            <div className="grid grid-cols-[82px_1fr] items-center gap-2">
-              <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
-                {t('properties.github')}
-              </span>
-              <button
-                onClick={() => void window.rail.openExternal(project.url)}
-                className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums w-fit"
-              >
-                <span>#{project.number}</span>
-                <ExternalLink className="w-3 h-3" />
-              </button>
-            </div>
+            {(propertiesModel.localPath ||
+              project.defaultRepoNameWithOwner ||
+              propertiesModel.repoNameWithOwner) && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-[82px_1fr] items-start gap-2">
+                  <span className="pt-0.5 text-[var(--text-muted)] text-[length:var(--fs-sm)] font-medium">
+                    {t('properties.localDir')}
+                  </span>
+                  <div className="min-w-0 space-y-1.5">
+                    {propertiesModel.localPath ? (
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span
+                          className="flex-1 min-w-0 text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] truncate"
+                          title={propertiesModel.localPath}
+                        >
+                          {compressHomePath(propertiesModel.localPath)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!propertiesModel.localPath) return
+                            void window.rail.openLocalDirectory(propertiesModel.localPath).then((ok) => {
+                              if (!ok) showToast(t('workspace.error'), 'waiting')
+                            })
+                          }}
+                          className="inline-flex items-center gap-1 h-[24px] px-2 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] shrink-0 transition-colors"
+                          title={t('properties.openDir')}
+                        >
+                          <FolderOpen className="w-3 h-3 text-[var(--text-muted)]" />
+                          <span>{t('properties.openDir')}</span>
+                        </button>
+                        {propertiesModel.showRepo && project.defaultRepoNameWithOwner && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!project.defaultRepoNameWithOwner) return
+                              void setRepoLocalPath(project.defaultRepoNameWithOwner, null)
+                            }}
+                            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+                            title={t('properties.clearLocalDir')}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div />
+                    )}
 
-            {project.defaultRepoNameWithOwner && (
+                    {propertiesModel.canRelocate ? (
+                      <button
+                        type="button"
+                        onClick={() => void toggleRelocate()}
+                        aria-expanded={relocateOpen}
+                        className="inline-flex items-center gap-1.5 px-1.5 -ml-1.5 h-[24px] rounded-md hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        <MapPin className="w-3 h-3 text-[var(--text-muted)]" />
+                        <span>{t('properties.relocateDir')}</span>
+                      </button>
+                    ) : propertiesModel.showRepo && project.defaultRepoNameWithOwner ? (
+                      <button
+                        type="button"
+                        onClick={() => void pickManualDirectory()}
+                        className="inline-flex items-center gap-1.5 px-1.5 -ml-1.5 h-[24px] rounded-md hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        <FolderOpen className="w-3 h-3 text-[var(--text-muted)]" />
+                        <span>{t('properties.bindLocalDir')}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {relocateOpen && (
+                  <div className="ml-[90px] p-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
+                    {relocateLoading ? (
+                      <div className="text-[length:var(--fs-meta)] text-[var(--text-muted)]">
+                        {t('properties.relocateScanning')}
+                      </div>
+                    ) : relocateCandidates.length > 0 ? (
+                      <>
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                          {t('properties.relocateCandidates')}
+                        </div>
+                        {relocateCandidates.map((candidate) => (
+                          <button
+                            key={candidate}
+                            type="button"
+                            disabled={relocateBusyPath !== null}
+                            onClick={() => void applyCandidate(candidate)}
+                            className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] disabled:opacity-45 transition-colors"
+                            title={candidate}
+                          >
+                            <FolderGit2 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                            <span className="truncate">{compressHomePath(candidate)}</span>
+                          </button>
+                        ))}
+                      </>
+                    ) : (
+                      <div className="text-[length:var(--fs-meta)] text-[var(--text-muted)] leading-snug">
+                        {t('properties.relocateNoCandidates')}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={relocateBusyPath !== null}
+                      onClick={() => void pickManualDirectory()}
+                      className="inline-flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45 transition-colors"
+                    >
+                      <FolderOpen className="w-3 h-3 text-[var(--text-muted)]" />
+                      <span>{t('properties.relocateManual')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {propertiesModel.showRepo && githubProjectId && project.defaultRepoNameWithOwner && (
               <div className="space-y-2">
                 <div className="grid grid-cols-[82px_1fr] items-center gap-2">
                   <span className="text-[var(--text-muted)] text-[length:var(--fs-sm)]">
@@ -512,7 +790,7 @@ export function ProjectPropertiesPanel({
                           if (wfError.context === 'workflow_setup') {
                             void handleSetupWorkflow(customPat)
                           } else {
-                            void checkProjectWorkflowSync(project.id, {
+                            void checkProjectWorkflowSync(githubProjectId, {
                               expectedRepo: project.defaultRepoNameWithOwner,
                               force: true
                             })
@@ -532,6 +810,8 @@ export function ProjectPropertiesPanel({
         )}
       </section>
 
+      {propertiesModel.showRepo && (
+        <>
       {/* Card 2: Milestones */}
       <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-2.5">
         <div className="flex items-center justify-between">
@@ -541,7 +821,7 @@ export function ProjectPropertiesPanel({
           >
             <span>{t('properties.milestones')}</span>
             {milestones.length > 0 && (
-              <span className="text-[length:var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums">
+              <span className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums">
                 {milestones.length}
               </span>
             )}
@@ -879,14 +1159,7 @@ export function ProjectPropertiesPanel({
 
         {!collapsedSections.activity && (
           <div className="space-y-2">
-            {updates[0] ? (
-              <button
-                onClick={() => setActiveTab('activity')}
-                className="w-full text-left text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] hover:text-[var(--accent-text)] line-clamp-2 transition-colors"
-              >
-                {updates[0].body}
-              </button>
-            ) : latestIssue ? (
+            {latestIssue ? (
               <button
                 onClick={() => selectIssue(latestIssue.projectItemId)}
                 className="w-full flex items-center gap-2 text-left text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] hover:text-[var(--accent-text)] transition-colors"
@@ -896,22 +1169,30 @@ export function ProjectPropertiesPanel({
                   #{latestIssue.number} {latestIssue.title}
                 </span>
               </button>
-            ) : null}
+            ) : (
+              <div className="text-[length:var(--fs-meta)] text-[var(--text-muted)]">
+                {t('activity.noRecent')}
+              </div>
+            )}
 
-            <div className="flex items-center gap-2 text-[length:var(--fs-sm)] text-[var(--text-secondary)]">
-              <Box className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
-              <span className="truncate">
-                <span className="font-medium text-[var(--text-primary)]">
-                  {project.accountLogin}
-                </span>{' '}
-                {t('properties.createdVerb', {
-                  date: formatShortDate(project.updatedAt, lang) || t('common.today')
-                })}
-              </span>
-            </div>
+            {propertiesModel.showRepo && project.accountLogin && (
+              <div className="flex items-center gap-2 text-[length:var(--fs-sm)] text-[var(--text-secondary)]">
+                <FolderGit2 className="w-3.5 h-3.5 text-[#E5A00D] shrink-0" />
+                <span className="truncate">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {project.accountLogin}
+                  </span>{' '}
+                  {t('properties.createdVerb', {
+                    date: formatShortDate(project.updatedAt, lang) || t('common.today')
+                  })}
+                </span>
+              </div>
+            )}
           </div>
         )}
       </section>
+        </>
+      )}
     </aside>
   )
 }

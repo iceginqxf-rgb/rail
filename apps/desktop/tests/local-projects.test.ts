@@ -1,15 +1,22 @@
 import { GitHubProjectSync } from '@rail/core/github/github-sync'
+import * as storage from '@rail/core/storage'
 import { WorkstreamStore } from '@rail/core/storage'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GH_EXEC_ENV } from '../src/main/gh-auth'
 import { RailDatabase } from '../src/main/db'
 import { hasLocalBinding, inspectDirectory, recoveryCandidates, registryDirs } from '../src/main/local-projects'
+import { migrateStoredProjectIcon } from '../src/main/project-icons'
 import { WorkstreamBridge, WorkstreamWatcher } from '../src/main/workstream-bridge'
 import { currentHostEntry, hostEntry, initialBoardChoice, retainedWorkspace, sidebarProjects } from '../src/shared/project-navigation'
+
+vi.mock('@rail/core/storage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@rail/core/storage')>()
+  return { ...actual, relocateKnownProject: vi.fn() }
+})
 
 describe('local project discovery and recovery', () => {
   const desktopPath = GH_EXEC_ENV.PATH
@@ -21,6 +28,8 @@ describe('local project discovery and recovery', () => {
   beforeEach(async () => {
     dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'rail-local-')))
     vi.stubEnv('WORKSTREAM_DATA_DIR', join(dir, 'rail'))
+    const actualStorage = await vi.importActual<typeof import('@rail/core/storage')>('@rail/core/storage')
+    vi.mocked(storage.relocateKnownProject).mockImplementation(actualStorage.relocateKnownProject)
     db = new RailDatabase(join(dir, 'rail.db'))
     await db.init()
     registries = [
@@ -964,5 +973,624 @@ esac
     expect(bridge.getProjectBrief(moved, 'P').state.taskSource).toBe('github_project')
     expect(await bridge.recoveries()).toEqual([])
     expect(db.getRepoLocalPath('org/demo')).toBe(moved)
+  })
+
+  it('relocates an open private project through an automatic candidate and a manual directory', async () => {
+    const old = join(dir, 'private-open')
+    mkdirSync(old)
+    await bridge.createPrivate(old, 'Demo')
+    const store = new WorkstreamStore({ workspaceRoot: old })
+    const task = store.createTask({ title: 'Keep private task' })
+    const registry = join(registries[0], 'projects.json')
+    writeFileSync(registry, JSON.stringify([{ workspaceRoot: old, title: 'Demo' }]))
+
+    const candidate = join(dir, 'private-candidate')
+    cpSync(old, candidate, { recursive: true })
+
+    const candidates = await recoveryCandidates(
+      { path: old, name: 'Demo' },
+      [old, candidate],
+      dir
+    )
+    expect(candidates).toContain(candidate)
+
+    await bridge.relocate({ currentPath: old, replacement: candidate, title: 'Demo' })
+    expect((await inspectDirectory(candidate)).initialized).toBe(true)
+    expect(JSON.parse(readFileSync(join(candidate, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: candidate, title: 'Demo' })
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([candidate])
+    expect(bridge.listLocalProjects().map(project => project.workspaceRoot)).toContain(candidate)
+    expect(bridge.listLocalProjects().some(project => project.workspaceRoot === old)).toBe(false)
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual([
+      expect.objectContaining({ workspaceRoot: candidate })
+    ])
+
+    const manual = join(dir, 'private-manual')
+    mkdirSync(manual)
+    await bridge.relocate({ currentPath: candidate, replacement: manual, title: 'Demo' })
+    expect(JSON.parse(readFileSync(join(manual, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: manual })
+    expect(new WorkstreamStore({ workspaceRoot: manual }).listTasks().tasks.map(t => t.title))
+      .toContain('Keep private task')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([manual])
+    expect(bridge.listLocalProjects().some(project => project.workspaceRoot === candidate)).toBe(false)
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual([
+      expect.objectContaining({ workspaceRoot: manual })
+    ])
+    expect(new WorkstreamStore({ workspaceRoot: manual }).readTask(task.id)?.title)
+      .toBe('Keep private task')
+  })
+
+  it('git-excludes copied .workstream data in the relocated checkout', async () => {
+    const old = checkout('git-private-source', 'org/private')
+    await bridge.createPrivate(old, 'Git Private')
+    new WorkstreamStore({ workspaceRoot: old }).createTask({ title: 'Private task' })
+    const target = checkout('git-private-target', 'org/private')
+    await bridge.relocate({ currentPath: old, replacement: target, title: 'Git Private' })
+    expect(readFileSync(join(target, '.git/info/exclude'), 'utf8'))
+      .toMatch(/^\.workstream\/$/m)
+    expect(execFileSync('git', ['-C', target, 'status', '--porcelain'], { encoding: 'utf8' }))
+      .toBe('')
+    expect(existsSync(join(target, '.workstream/state.json'))).toBe(true)
+  })
+
+  it('migrates stored project icon keys across database reopen', async () => {
+    const dbPath = join(dir, 'project-icons.db')
+    const oldPath = join(dir, 'icon-old')
+    const newPath = join(dir, 'icon-new')
+    const first = new RailDatabase(dbPath)
+    await first.init()
+    first.setSetting('projectIcons', JSON.stringify({ [oldPath]: 'rocket', PVT_keep: 'star' }))
+    migrateStoredProjectIcon(first, oldPath, newPath)
+    first.close()
+
+    const reopened = new RailDatabase(dbPath)
+    await reopened.init()
+    expect(JSON.parse(reopened.getSetting('projectIcons', '{}'))).toEqual({
+      [newPath]: 'rocket',
+      PVT_keep: 'star'
+    })
+    reopened.close()
+  })
+
+  it('scopes automatic relocation candidates to the repository and board identity', async () => {
+    const good = checkout('good-board', 'org/demo')
+    state(good, { taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'org', repo: 'demo', projectOwner: 'org', projectId: 'P1', projectNumber: 1
+    } })
+    const otherBoard = checkout('other-board', 'org/demo')
+    state(otherBoard, { taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'org', repo: 'demo', projectOwner: 'org', projectId: 'P2', projectNumber: 2
+    } })
+    checkout('same-name-other-repo', 'other/demo')
+    const missing = { path: join(dir, 'demo'), name: 'Demo', repo: 'org/demo' }
+    const conflicts: string[] = []
+    const candidates = await recoveryCandidates(
+      missing,
+      [],
+      dir,
+      { id: 'P1', number: 1, owner: 'org', repo: 'org/demo' },
+      () => { conflicts.push('conflict') }
+    )
+    expect(candidates).toContain(good)
+    expect(candidates).not.toContain(otherBoard)
+    expect(candidates.some(path => path.includes('same-name-other-repo'))).toBe(false)
+    expect(conflicts).toContain('conflict')
+  })
+
+  it('rejects a private relocation into a directory owned by another project', async () => {
+    const old = join(dir, 'private-source')
+    const other = join(dir, 'private-other')
+    mkdirSync(old)
+    mkdirSync(other)
+    await bridge.createPrivate(old, 'Source')
+    await bridge.createPrivate(other, 'Other')
+    const otherState = join(other, '.workstream/state.json')
+    const before = readFileSync(otherState, 'utf8')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: other,
+      title: 'Source'
+    })).rejects.toThrow('Target belongs to another project')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot).sort())
+      .toEqual([old, other].sort())
+    expect(readFileSync(otherState, 'utf8')).toBe(before)
+
+    const sameTitle = join(dir, 'private-same-title')
+    mkdirSync(sameTitle)
+    await bridge.createPrivate(sameTitle, 'Source')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: sameTitle,
+      title: 'Source'
+    })).rejects.toThrow('Target belongs to another project')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot).sort())
+      .toEqual([old, other, sameTitle].sort())
+  })
+
+  it('rejects same-name different-repository and same-repo different-board relocation without writes', async () => {
+    const old = checkout('demo', 'org/demo')
+    const board = {
+      enabled: true,
+      owner: 'org',
+      repo: 'demo',
+      projectId: 'P1',
+      projectNumber: 1,
+      projectOwner: 'org'
+    }
+    state(old, { title: 'Demo', taskSource: 'github_project', githubProject: board })
+    db.setRepoLocalPath('org/demo', old)
+    bridge.listLocalProjects()
+    const registry = join(registries[0], 'projects.json')
+    const originalRegistry = JSON.stringify([{ workspaceRoot: old, title: 'Demo' }])
+    writeFileSync(registry, originalRegistry)
+    const expectedBoard = { id: 'P1', number: 1, owner: 'org', repo: 'org/demo' }
+
+    const otherRepo = checkout('other-demo', 'other/demo')
+    const otherTargetState = join(otherRepo, '.workstream/state.json')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: otherRepo,
+      repo: 'org/demo',
+      title: 'Demo',
+      board: expectedBoard
+    })).rejects.toThrow('Repository mismatch')
+    expect(db.getRepoLocalPath('org/demo')).toBe(old)
+    expect(readFileSync(registry, 'utf8')).toBe(originalRegistry)
+    expect(existsSync(otherTargetState)).toBe(false)
+
+    const otherBoard = checkout('demo-board-2', 'org/demo')
+    state(otherBoard, {
+      title: 'Demo',
+      taskSource: 'github_project',
+      githubProject: { ...board, projectId: 'P2', projectNumber: 2 }
+    })
+    const otherBoardState = join(otherBoard, '.workstream/state.json')
+    const beforeBoard = readFileSync(otherBoardState, 'utf8')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: otherBoard,
+      repo: 'org/demo',
+      title: 'Demo',
+      board: expectedBoard
+    })).rejects.toThrow('Board mismatch')
+    expect(db.getRepoLocalPath('org/demo')).toBe(old)
+    expect(readFileSync(registry, 'utf8')).toBe(originalRegistry)
+    expect(readFileSync(otherBoardState, 'utf8')).toBe(beforeBoard)
+
+    const goodTarget = checkout('demo-relocated', 'org/demo')
+    state(goodTarget, { title: 'Demo', taskSource: 'github_project', githubProject: board })
+    await bridge.relocate({
+      currentPath: old,
+      replacement: goodTarget,
+      repo: 'org/demo',
+      title: 'Demo',
+      board: expectedBoard
+    })
+    expect(db.getRepoLocalPath('org/demo')).toBe(goodTarget)
+    expect((await inspectDirectory(goodTarget)).binding).toMatchObject({
+      id: 'P1',
+      number: 1,
+      repo: 'org/demo'
+    })
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual([
+      expect.objectContaining({ workspaceRoot: goodTarget })
+    ])
+    expect(bridge.listLocalProjects().some(project => project.workspaceRoot === old)).toBe(false)
+  })
+
+  it('rejects and skips a same-title host-only project during relocation and scanning', async () => {
+    const old = join(dir, 'host-source')
+    mkdirSync(old)
+    await bridge.createPrivate(old, 'Source')
+    const hostTarget = join(dir, 'host-only-target')
+    mkdirSync(hostTarget)
+    state(hostTarget, { title: 'Source', taskSource: 'native' })
+    const hostState = readFileSync(join(hostTarget, '.workstream/state.json'), 'utf8')
+    const registry = join(registries[0], 'projects.json')
+    const hostRegistry = JSON.stringify([{ workspaceRoot: hostTarget, title: 'Source' }])
+    writeFileSync(registry, hostRegistry)
+    expect(bridge.registeredWorkspaceRoots()).toContain(hostTarget)
+
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: hostTarget,
+      title: 'Source'
+    })).rejects.toThrow('Target belongs to another project')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([old])
+    expect(readFileSync(registry, 'utf8')).toBe(hostRegistry)
+    expect(readFileSync(join(hostTarget, '.workstream/state.json'), 'utf8')).toBe(hostState)
+
+    rmSync(old, { recursive: true })
+    const recoveries = await bridge.recoveries()
+    expect(recoveries.find(entry => entry.path === old)?.candidates ?? []).not.toContain(hostTarget)
+  })
+
+  it('relocates into an empty .workstream directory without losing source tasks', async () => {
+    const old = join(dir, 'empty-source')
+    mkdirSync(old)
+    await bridge.createPrivate(old, 'Demo')
+    const source = new WorkstreamStore({ workspaceRoot: old })
+    const task = source.createTask({ title: 'Keep task across empty target' })
+    const target = join(dir, 'empty-target')
+    mkdirSync(join(target, '.workstream'), { recursive: true })
+
+    await bridge.relocate({ currentPath: old, replacement: target, title: 'Demo' })
+    expect(JSON.parse(readFileSync(join(target, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: target, initialized: true, title: 'Demo' })
+    const restored = new WorkstreamStore({ workspaceRoot: target })
+    expect(restored.listTasks().tasks.map(item => item.title)).toContain('Keep task across empty target')
+    expect(restored.readTask(task.id)?.title).toBe('Keep task across empty target')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([target])
+    expect(bridge.listLocalProjects().some(project => project.workspaceRoot === old)).toBe(false)
+
+    const invalid = join(dir, 'non-empty-invalid')
+    mkdirSync(join(invalid, '.workstream'), { recursive: true })
+    writeFileSync(join(invalid, '.workstream/sentinel.txt'), 'unrelated')
+    await expect(bridge.relocate({
+      currentPath: target,
+      replacement: invalid,
+      title: 'Demo'
+    })).rejects.toThrow('Unreadable Workstream state')
+    expect(readFileSync(join(invalid, '.workstream/sentinel.txt'), 'utf8')).toBe('unrelated')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([target])
+  })
+
+  it('aborts relocation when the source checkout cannot be inspected on a non-main branch', async () => {
+    const old = checkout('feature-source', 'org/demo')
+    state(old, {
+      title: 'Demo',
+      taskSource: 'github_project',
+      githubProject: {
+        enabled: true,
+        owner: 'org',
+        repo: 'demo',
+        projectId: 'P1',
+        projectNumber: 1,
+        projectOwner: 'org'
+      }
+    })
+    db.setRepoLocalPath('org/demo', old)
+    const sourceStore = new WorkstreamStore({ workspaceRoot: old })
+    const task = sourceStore.createTask({ title: 'Keep branch task' })
+    const registry = join(registries[0], 'projects.json')
+    writeFileSync(registry, JSON.stringify([{ workspaceRoot: old, title: 'Demo' }]))
+    const pluginRegistry = join(dir, 'rail', 'projects.json')
+    const beforeState = readFileSync(join(old, '.workstream/state.json'), 'utf8')
+    const beforeTask = readFileSync(join(old, '.workstream/tasks', task.id, 'task.json'), 'utf8')
+    const beforeRegistry = readFileSync(registry, 'utf8')
+    const beforePluginRegistry = existsSync(pluginRegistry)
+      ? readFileSync(pluginRegistry, 'utf8')
+      : null
+    execFileSync('git', ['-C', old, 'symbolic-ref', 'HEAD', 'refs/heads/topic'])
+    const target = join(dir, 'feature-target')
+    mkdirSync(target)
+
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: target,
+      repo: 'org/demo',
+      title: 'Demo',
+      board: { id: 'P1', number: 1, owner: 'org', repo: 'org/demo' }
+    })).rejects.toThrow(/Expected main checkout/)
+    expect(readFileSync(join(old, '.workstream/state.json'), 'utf8')).toBe(beforeState)
+    expect(readFileSync(join(old, '.workstream/tasks', task.id, 'task.json'), 'utf8')).toBe(beforeTask)
+    expect(readFileSync(registry, 'utf8')).toBe(beforeRegistry)
+    expect(existsSync(pluginRegistry) ? readFileSync(pluginRegistry, 'utf8') : null)
+      .toBe(beforePluginRegistry)
+    expect(db.getRepoLocalPath('org/demo')).toBe(old)
+    expect(existsSync(join(target, '.workstream'))).toBe(false)
+  })
+
+  it('rejects stale target task copies before writing state or host registrations', async () => {
+    const old = join(dir, 'stale-source')
+    mkdirSync(old)
+    await bridge.createPrivate(old, 'Demo')
+    const sourceStore = new WorkstreamStore({ workspaceRoot: old })
+    const task = sourceStore.createTask({ title: 'Base title' })
+    const staleEdited = join(dir, 'stale-edited')
+    cpSync(old, staleEdited, { recursive: true })
+    sourceStore.updateTask(task.id, { title: 'Fresh title', status: 'done' })
+    const staleNew = join(dir, 'stale-new')
+    cpSync(old, staleNew, { recursive: true })
+    sourceStore.createTask({ title: 'Newer task' })
+
+    const registry = join(registries[0], 'projects.json')
+    writeFileSync(registry, JSON.stringify([{ workspaceRoot: old, title: 'Demo' }]))
+    const pluginRegistry = join(dir, 'rail', 'projects.json')
+    const beforeSourceState = readFileSync(join(old, '.workstream/state.json'), 'utf8')
+    const beforeRegistry = readFileSync(registry, 'utf8')
+    const beforePluginRegistry = existsSync(pluginRegistry)
+      ? readFileSync(pluginRegistry, 'utf8')
+      : null
+    const beforeLocal = db.listLocalWorkstreamProjects()
+
+    for (const target of [staleEdited, staleNew]) {
+      const beforeTargetState = readFileSync(join(target, '.workstream/state.json'), 'utf8')
+      await expect(bridge.relocate({
+        currentPath: old,
+        replacement: target,
+        title: 'Demo'
+      })).rejects.toThrow(/task content conflict/)
+      expect(readFileSync(join(target, '.workstream/state.json'), 'utf8')).toBe(beforeTargetState)
+      expect(readFileSync(join(old, '.workstream/state.json'), 'utf8')).toBe(beforeSourceState)
+      expect(readFileSync(registry, 'utf8')).toBe(beforeRegistry)
+      expect(existsSync(pluginRegistry) ? readFileSync(pluginRegistry, 'utf8') : null)
+        .toBe(beforePluginRegistry)
+      expect(db.listLocalWorkstreamProjects()).toEqual(beforeLocal)
+    }
+
+    const latest = new WorkstreamStore({ workspaceRoot: old })
+    expect(latest.readTask(task.id)?.title).toBe('Fresh title')
+    expect(latest.listTasks().tasks.map((item) => item.title)).toContain('Newer task')
+  })
+
+  it('refuses a relocation whose source does not match the selected workspace identity', async () => {
+    const a = join(dir, 'workspace-a')
+    const b = join(dir, 'workspace-b')
+    mkdirSync(a)
+    mkdirSync(b)
+    await bridge.createPrivate(a, 'Local root-A')
+    await bridge.createPrivate(b, 'Local root-B')
+    const target = join(dir, 'workspace-b-moved')
+    mkdirSync(target)
+
+    await expect(bridge.relocate({
+      currentPath: a,
+      replacement: target,
+      title: 'Local root-B'
+    })).rejects.toThrow('Source belongs to another project')
+    expect(db.listLocalWorkstreamProjects().map((entry) => entry.workspaceRoot).sort())
+      .toEqual([a, b].sort())
+    expect(existsSync(join(target, '.workstream'))).toBe(false)
+
+    await bridge.relocate({
+      currentPath: b,
+      replacement: target,
+      title: 'Local root-B'
+    })
+    expect(JSON.parse(readFileSync(join(target, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: target, title: 'Local root-B' })
+    expect(db.listLocalWorkstreamProjects().map((entry) => entry.workspaceRoot).sort())
+      .toEqual([a, target].sort())
+  })
+
+  it('allows a registered shared workspace to relocate with its local alias', async () => {
+    const root = join(dir, 'shared-alias')
+    mkdirSync(root)
+    state(root, { title: 'Host', taskSource: 'native' })
+    db.upsertLocalWorkstreamProject(root, 'Local')
+    const registry = join(registries[0], 'projects.json')
+    writeFileSync(registry, JSON.stringify([{ workspaceRoot: root, title: 'Host' }]))
+
+    const wrongTarget = join(dir, 'shared-alias-wrong')
+    mkdirSync(wrongTarget)
+    await expect(bridge.relocate({
+      currentPath: root,
+      replacement: wrongTarget,
+      title: 'Other'
+    })).rejects.toThrow('Source belongs to another project')
+    expect(existsSync(join(wrongTarget, '.workstream'))).toBe(false)
+
+    const target = join(dir, 'shared-alias-target')
+    mkdirSync(target)
+    await bridge.relocate({ currentPath: root, replacement: target, title: 'Local' })
+    expect(JSON.parse(readFileSync(join(target, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: target, title: 'Host' })
+    expect(db.listLocalWorkstreamProjects()).toMatchObject([
+      { workspaceRoot: target, name: 'Local' }
+    ])
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual([
+      expect.objectContaining({ workspaceRoot: target })
+    ])
+  })
+
+  it('rejects a dual-source relocation using another project title without an explicit board', async () => {
+    const old = checkout('dual-source', 'org/demo')
+    state(old, {
+      title: 'Dual Source',
+      taskSource: 'github_project',
+      githubProject: {
+        enabled: true,
+        owner: 'org',
+        repo: 'demo',
+        projectId: 'P1',
+        projectNumber: 1,
+        projectOwner: 'org'
+      }
+    })
+    db.upsertLocalWorkstreamProject(old, 'Dual Source')
+    const target = join(dir, 'dual-source-target')
+    mkdirSync(target)
+
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: target,
+      title: 'Other project'
+    })).rejects.toThrow('Source belongs to another project')
+    expect(existsSync(join(target, '.workstream'))).toBe(false)
+
+    await bridge.relocate({ currentPath: old, replacement: target, title: 'Dual Source' })
+    expect(JSON.parse(readFileSync(join(target, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: target, title: 'Dual Source' })
+  })
+
+  it('rejects target task source and plan conflicts before writing', async () => {
+    const old = join(dir, 'conflict-source')
+    mkdirSync(old)
+    await bridge.createPrivate(old, 'Demo')
+    const sourceStore = new WorkstreamStore({ workspaceRoot: old })
+    const task = sourceStore.createTask({ title: 'Shared task' })
+    const sourceStatePath = join(old, '.workstream/state.json')
+    const sourceTaskPath = sourceStore.taskJsonPath(task.id)
+    const sourcePlanPath = sourceStore.taskPlanPath(task.id)
+    const beforeSourceState = readFileSync(sourceStatePath, 'utf8')
+    const beforeSourceTask = readFileSync(sourceTaskPath, 'utf8')
+    const beforeSourcePlan = readFileSync(sourcePlanPath, 'utf8')
+    const registry = join(registries[0], 'projects.json')
+    writeFileSync(registry, JSON.stringify([{ workspaceRoot: old, title: 'Demo' }]))
+    const beforeRegistry = readFileSync(registry, 'utf8')
+    const beforeLocal = db.listLocalWorkstreamProjects()
+
+    const planTarget = join(dir, 'conflict-plan-target')
+    cpSync(old, planTarget, { recursive: true })
+    writeFileSync(
+      join(planTarget, '.workstream/tasks', task.id, 'plan.md'),
+      beforeSourcePlan + '\nChanged target plan'
+    )
+    const beforePlanState = readFileSync(join(planTarget, '.workstream/state.json'), 'utf8')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: planTarget,
+      title: 'Demo'
+    })).rejects.toThrow(/task content conflict/)
+    expect(readFileSync(join(planTarget, '.workstream/state.json'), 'utf8')).toBe(beforePlanState)
+    expect(readFileSync(join(planTarget, '.workstream/tasks', task.id, 'plan.md'), 'utf8'))
+      .toBe(beforeSourcePlan + '\nChanged target plan')
+    expect(readFileSync(sourceStatePath, 'utf8')).toBe(beforeSourceState)
+    expect(readFileSync(sourceTaskPath, 'utf8')).toBe(beforeSourceTask)
+    expect(readFileSync(sourcePlanPath, 'utf8')).toBe(beforeSourcePlan)
+    expect(readFileSync(registry, 'utf8')).toBe(beforeRegistry)
+    expect(db.listLocalWorkstreamProjects()).toEqual(beforeLocal)
+
+    const sourceTarget = join(dir, 'conflict-source-target')
+    cpSync(old, sourceTarget, { recursive: true })
+    const targetTaskPath = join(sourceTarget, '.workstream/tasks', task.id, 'task.json')
+    const targetTask = JSON.parse(readFileSync(targetTaskPath, 'utf8'))
+    targetTask.taskSource = 'github_project'
+    writeFileSync(targetTaskPath, JSON.stringify(targetTask, null, 2))
+    const beforeSourceTargetState = readFileSync(join(sourceTarget, '.workstream/state.json'), 'utf8')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: sourceTarget,
+      title: 'Demo'
+    })).rejects.toThrow(/task content conflict/)
+    expect(readFileSync(join(sourceTarget, '.workstream/state.json'), 'utf8')).toBe(beforeSourceTargetState)
+    expect(JSON.parse(readFileSync(targetTaskPath, 'utf8')).taskSource).toBe('github_project')
+    expect(readFileSync(registry, 'utf8')).toBe(beforeRegistry)
+    expect(db.listLocalWorkstreamProjects()).toEqual(beforeLocal)
+
+    const legacy = join(dir, 'conflict-legacy')
+    mkdirSync(legacy)
+    await bridge.createPrivate(legacy, 'Legacy')
+    const legacyStore = new WorkstreamStore({ workspaceRoot: legacy })
+    const legacyTask = legacyStore.createTask({ title: 'Legacy task' })
+    const legacyTaskPath = legacyStore.taskJsonPath(legacyTask.id)
+    const legacyRecord = JSON.parse(readFileSync(legacyTaskPath, 'utf8'))
+    delete legacyRecord.taskSource
+    writeFileSync(legacyTaskPath, JSON.stringify(legacyRecord, null, 2))
+    const legacyTarget = join(dir, 'conflict-legacy-target')
+    cpSync(legacy, legacyTarget, { recursive: true })
+    const legacyTargetStatePath = join(legacyTarget, '.workstream/state.json')
+    const legacyTargetState = JSON.parse(readFileSync(legacyTargetStatePath, 'utf8'))
+    legacyTargetState.taskSource = 'github_project'
+    writeFileSync(legacyTargetStatePath, JSON.stringify(legacyTargetState, null, 2))
+    const beforeLegacyTargetState = readFileSync(legacyTargetStatePath, 'utf8')
+    const beforeLegacyLocal = db.listLocalWorkstreamProjects()
+    await expect(bridge.relocate({
+      currentPath: legacy,
+      replacement: legacyTarget,
+      title: 'Legacy'
+    })).rejects.toThrow(/task content conflict/)
+    expect(readFileSync(legacyTargetStatePath, 'utf8')).toBe(beforeLegacyTargetState)
+    expect(readFileSync(legacyTaskPath, 'utf8')).toContain('"Legacy task"')
+    expect(readFileSync(registry, 'utf8')).toBe(beforeRegistry)
+    expect(db.listLocalWorkstreamProjects()).toEqual(beforeLegacyLocal)
+  })
+
+  it('rolls back target data, database bindings, local registrations and host registries when registration fails', async () => {
+    const old = checkout('rollback-source', 'org/demo')
+    state(old, {
+      title: 'Demo',
+      taskSource: 'github_project',
+      githubProject: {
+        enabled: true,
+        owner: 'org',
+        repo: 'demo',
+        projectOwner: 'org',
+        projectId: 'P1',
+        projectNumber: 1
+      }
+    })
+    const sourceStore = new WorkstreamStore({ workspaceRoot: old })
+    const task = sourceStore.createTask({ title: 'Keep rollback task' })
+    writeFileSync(sourceStore.taskPlanPath(task.id), '# Rollback plan\n')
+    db.setRepoLocalPath('org/demo', old)
+    db.upsertLocalWorkstreamProject(old, 'Local Demo')
+    const hiddenPathKey = 'hiddenLocal:' + old
+    const hiddenTargetKey = 'hiddenLocal:' + join(dir, 'rollback-target')
+    const identityPathKey = 'workspaceIdentity:' + old
+    const identityRepoKey = 'workspaceIdentity:' + JSON.stringify([old, 'org/demo'])
+    db.setSetting(hiddenPathKey, '1')
+    db.setSetting(hiddenTargetKey, '1')
+    db.setSetting(identityPathKey, JSON.stringify({ name: 'Demo', native: true, active: false }))
+    db.setSetting(identityRepoKey, JSON.stringify({
+      name: 'Demo',
+      native: true,
+      active: true,
+      board: { id: 'P1', number: 1, owner: 'org', repo: 'org/demo' }
+    }))
+
+    const target = checkout('rollback-target', 'org/demo')
+    const targetExclude = join(target, '.git/info/exclude')
+    const beforeTargetExclude = readFileSync(targetExclude, 'utf8')
+    const registry = join(registries[0], 'projects.json')
+    const secondRegistry = join(registries[1], 'projects.json')
+    writeFileSync(registry, JSON.stringify([{ workspaceRoot: old, title: 'Demo' }]))
+    writeFileSync(secondRegistry, JSON.stringify([{ workspaceRoot: old, title: 'Demo' }]))
+    const sourceState = readFileSync(join(old, '.workstream/state.json'), 'utf8')
+    const sourceTask = readFileSync(sourceStore.taskJsonPath(task.id), 'utf8')
+    const sourcePlan = readFileSync(sourceStore.taskPlanPath(task.id), 'utf8')
+    const registryDirsToCheck = [...new Set([...registries, join(dir, 'rail')])]
+    const registryFiles = ['projects.json', 'active-orchestrators.json', 'conversation-workspaces.json']
+    const beforeRegistries = new Map(
+      registryDirsToCheck.flatMap((directory) => registryFiles.map((name) => {
+        const file = join(directory, name)
+        return [file, existsSync(file) ? readFileSync(file, 'utf8') : null]
+      }))
+    )
+    const beforeBindings = db.listRepoLocalPaths()
+    const beforeLocal = db.listLocalWorkstreamProjects()
+    const beforeSettings = new Map(
+      [hiddenPathKey, hiddenTargetKey, identityPathKey, identityRepoKey]
+        .map((key) => [key, db.getSetting(key, '\u0000missing')])
+    )
+
+    const actualStorage = await vi.importActual<typeof import('@rail/core/storage')>('@rail/core/storage')
+    const relocateMock = vi.mocked(storage.relocateKnownProject)
+    let successfulWrites = 0
+    relocateMock.mockImplementation((pluginDataDir, oldRoot, workspaceRoot, title) => {
+      const file = join(pluginDataDir, 'projects.json')
+      const exists = existsSync(file)
+      if (exists && successfulWrites >= 1) throw new Error('registry write failed')
+      actualStorage.relocateKnownProject(pluginDataDir, oldRoot, workspaceRoot, title)
+      if (exists) successfulWrites += 1
+    })
+    try {
+      await expect(bridge.relocate({
+        currentPath: old,
+        replacement: target,
+        repo: 'org/demo',
+        title: 'Demo'
+      })).rejects.toThrow('registry write failed')
+    } finally {
+      relocateMock.mockImplementation(actualStorage.relocateKnownProject)
+    }
+
+    expect(readFileSync(join(old, '.workstream/state.json'), 'utf8')).toBe(sourceState)
+    expect(readFileSync(sourceStore.taskJsonPath(task.id), 'utf8')).toBe(sourceTask)
+    expect(readFileSync(sourceStore.taskPlanPath(task.id), 'utf8')).toBe(sourcePlan)
+    expect(existsSync(join(target, '.workstream'))).toBe(false)
+    expect(readFileSync(targetExclude, 'utf8')).toBe(beforeTargetExclude)
+    expect(db.getRepoLocalPath('org/demo')).toBe(old)
+    expect(db.listRepoLocalPaths()).toEqual(beforeBindings)
+    expect(db.listLocalWorkstreamProjects()).toEqual(beforeLocal)
+    for (const [key, value] of beforeSettings) {
+      expect(db.getSetting(key, '\u0000missing')).toBe(value)
+    }
+    for (const [file, content] of beforeRegistries) {
+      expect(existsSync(file) ? readFileSync(file, 'utf8') : null).toBe(content)
+    }
+    expect(bridge.listLocalProjects().some((project) => project.workspaceRoot === target)).toBe(false)
   })
 })

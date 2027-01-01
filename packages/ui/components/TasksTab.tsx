@@ -24,15 +24,20 @@ import { extractPrNumber, formatShortDate } from '../utils/format';
 import { labelledColumns } from '../utils/task-columns';
 import {
   UNASSIGNED_AGENT_ID,
+  buildTaskStatusSelection,
   computeAgentCounts,
   computeStatusCounts,
   countActiveFilters,
   filterAndSortTasks,
   getTaskAgentIds,
   listFilterableAgents,
+  toggleTaskStatusFilter,
   type TaskSortDirection,
   type TaskSortField,
+  type TaskStatusSelection,
 } from '../utils/task-filter';
+
+export type TaskStatusFilterSelection = TaskStatusSelection;
 
 interface TasksTabProps {
   snapshot: WorkstreamSnapshot;
@@ -40,6 +45,9 @@ interface TasksTabProps {
   onOpenExternal: (url: string) => void;
   onOpenAgentSession: (worker: WorkerRunMeta) => void;
   githubSyncing?: boolean;
+  controlledStatusKeys?: readonly TaskStatus[];
+  controlledExcludedStatusKeys?: readonly TaskStatus[];
+  onControlledStatusesChange?: (selection: TaskStatusFilterSelection[]) => void;
 }
 
 type FilterView = 'root' | 'agent' | 'ordering';
@@ -80,6 +88,9 @@ export function TasksTab({
   onOpenExternal,
   onOpenAgentSession,
   githubSyncing,
+  controlledStatusKeys,
+  controlledExcludedStatusKeys,
+  onControlledStatusesChange,
 }: TasksTabProps) {
   const { t, rawLocale } = useI18n();
   const taskLabel = taskLabels(snapshot.tasks, snapshot.state.githubProject);
@@ -89,17 +100,36 @@ export function TasksTab({
   const [filterView, setFilterView] = useState<FilterView>('root');
   const [filterSearch, setFilterSearch] = useState('');
   const [agentSearch, setAgentSearch] = useState('');
-  const [selectedStatuses, setSelectedStatuses] = useState<TaskStatus[]>([]);
+  const [localSelectedStatuses, setLocalSelectedStatuses] = useState<TaskStatus[]>([]);
   const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>([]);
   const [sortField, setSortField] = useState<TaskSortField>('updatedAt');
   const [sortDirection, setSortDirection] = useState<TaskSortDirection>('desc');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [showAllEntities, setShowAllEntities] = useState<Record<string, boolean>>({});
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const isStatusControlled =
+    controlledStatusKeys !== undefined || controlledExcludedStatusKeys !== undefined;
   const columns = useMemo(
     () => labelledColumns(snapshot, t),
     [snapshot.state, snapshot.tasks, t]
   );
+  const selectedStatuses = useMemo(() => {
+    const source = isStatusControlled ? controlledStatusKeys ?? [] : localSelectedStatuses;
+    const known = new Set(columns.map(col => col.key));
+    return source.filter(key => known.has(key));
+  }, [columns, controlledStatusKeys, isStatusControlled, localSelectedStatuses]);
+  const excludedStatuses = useMemo(() => {
+    const source = isStatusControlled ? controlledExcludedStatusKeys ?? [] : [];
+    const known = new Set(columns.map(col => col.key));
+    return source.filter(key => known.has(key));
+  }, [columns, controlledExcludedStatusKeys, isStatusControlled]);
+  const emitStatuses = (next: TaskStatus[], nextExcluded: TaskStatus[] = excludedStatuses) => {
+    if (isStatusControlled) {
+      onControlledStatusesChange?.(buildTaskStatusSelection(columns, next, nextExcluded));
+    } else {
+      setLocalSelectedStatuses(next);
+    }
+  };
   const groups = [
     { key: 'waiting', label: t('tasks.group.waiting'), statusIcon: 'in_review' as const, waiting: true },
     ...columns.map(col => ({ ...col, statusIcon: col.key, waiting: false })),
@@ -109,11 +139,12 @@ export function TasksTab({
     return task.githubStatusPending ? `${label} · ${t('tasks.status.pending')}` : label;
   };
   useEffect(() => {
-    setSelectedStatuses(prev => {
+    if (isStatusControlled) return;
+    setLocalSelectedStatuses(prev => {
       const valid = prev.filter(key => columns.some(col => col.key === key));
       return valid.length === prev.length ? prev : valid;
     });
-  }, [columns]);
+  }, [columns, isStatusControlled]);
 
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -141,12 +172,13 @@ export function TasksTab({
   const filterState = useMemo(
     () => ({
       statuses: selectedStatuses,
+      excludedStatuses,
       agentIds: selectedAgentIds,
       sortField,
       sortDirection,
       query,
     }),
-    [selectedStatuses, selectedAgentIds, sortField, sortDirection, query]
+    [selectedStatuses, excludedStatuses, selectedAgentIds, sortField, sortDirection, query]
   );
 
   const filteredTasks = useMemo(
@@ -155,8 +187,13 @@ export function TasksTab({
   );
 
   const activeFilterCount = useMemo(
-    () => countActiveFilters({ statuses: selectedStatuses, agentIds: selectedAgentIds }),
-    [selectedStatuses, selectedAgentIds]
+    () =>
+      countActiveFilters({
+        statuses: selectedStatuses,
+        excludedStatuses,
+        agentIds: selectedAgentIds,
+      }),
+    [selectedStatuses, excludedStatuses, selectedAgentIds]
   );
 
   const statusCounts = useMemo(
@@ -173,9 +210,10 @@ export function TasksTab({
     () =>
       computeAgentCounts(snapshot.tasks, workersByTask, {
         statuses: selectedStatuses,
+        excludedStatuses,
         query,
       }),
-    [snapshot.tasks, workersByTask, selectedStatuses, query]
+    [snapshot.tasks, workersByTask, selectedStatuses, excludedStatuses, query]
   );
 
   const filterableAgents = useMemo(
@@ -222,9 +260,8 @@ export function TasksTab({
   }, [showFilter, filterView]);
 
   const toggleStatus = (st: TaskStatus) => {
-    setSelectedStatuses((prev) =>
-      prev.includes(st) ? prev.filter((s) => s !== st) : [...prev, st]
-    );
+    const next = toggleTaskStatusFilter(selectedStatuses, excludedStatuses, st);
+    emitStatuses(next.selected, next.excluded);
   };
 
   const toggleAgent = (id: string) => {
@@ -234,7 +271,7 @@ export function TasksTab({
   };
 
   const clearFilters = () => {
-    setSelectedStatuses([]);
+    emitStatuses([], []);
     setSelectedAgentIds([]);
   };
 
@@ -303,7 +340,8 @@ export function TasksTab({
               <>
                 <div className="ws-filter-section-label">{t('tasks.filterSection.status')}</div>
                 {statusRowsVisible.map(({ key: st, label }) => {
-                  const checked = selectedStatuses.includes(st);
+                  const checked =
+                    selectedStatuses.includes(st) || excludedStatuses.includes(st);
                   return (
                     <button
                       key={st}

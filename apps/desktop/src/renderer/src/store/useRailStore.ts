@@ -1,5 +1,11 @@
 import { currentHostEntry, retainedWorkspace } from '../../../shared/project-navigation'
 import { isPullRequestHeadOid } from '../../../shared/helpers'
+import {
+  migrateProjectIconKey,
+  statusJumpState,
+  withWorkstreamStatusFilters,
+  type WorkstreamStatusSelection
+} from '../../../shared/project-views'
 import type { WorkflowSyncErrorContext } from '../../../shared/error-messages'
 import { create } from 'zustand'
 import { makeWorktreeKey } from '../../../shared/agent-dispatch'
@@ -31,6 +37,8 @@ import type {
   InstallAgentCliInput,
   InstallAgentCliResult,
   IssueActivityPayload,
+  LocalRelocationInput,
+  LocalRelocationResult,
   LocalRepoValidation,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
@@ -450,6 +458,16 @@ interface RailState {
     action: 'finder' | 'terminal',
     terminalApp?: DispatchTerminalId
   ) => Promise<boolean>
+
+  // M5.4 Views
+  projectIcons: Record<string, string>
+  osUsername: string
+  loadProjectIcons: () => Promise<void>
+  loadOsIdentity: () => Promise<void>
+  setProjectIcon: (projectKey: string, iconId: string) => Promise<void>
+  jumpToStatusFilter: (statusName: string, statusKey?: string, containsClosed?: boolean) => void
+  setWorkstreamStatusFilters: (selection: WorkstreamStatusSelection[]) => void
+  relocateWorkspace: (input: LocalRelocationInput) => Promise<LocalRelocationResult>
   // M5.3 Settings
   workerProfiles: WorkerProfilesConfig | null
   workerProfileBusy: boolean
@@ -502,6 +520,9 @@ export const useRailStore = create<RailState>((set, get) => ({
   workspaces: [],
   globalInbox: { totalPending: 0, items: [] },
   localRevision: 0,
+  // M5.4 Views
+  projectIcons: {},
+  osUsername: '',
   refreshLocal: async () => {
     const request = ++localRequest
     try {
@@ -1282,12 +1303,31 @@ export const useRailStore = create<RailState>((set, get) => ({
     if (picked.canceled || !picked.path) {
       return { canceled: true }
     }
-    if (!picked.validation?.valid) {
-      return { canceled: false, validation: picked.validation }
+    const failedValidation = (
+      validation: LocalRepoValidation | undefined
+    ): LocalRepoValidation | undefined =>
+      validation
+        ? {
+            ...validation,
+            valid: false,
+            repoRoot: null,
+            error: validation.error ??
+              (validation.remoteMatches === false ? 'Repository does not match' : undefined)
+          }
+        : validation
+    if (!picked.validation?.valid || picked.validation.remoteMatches === false) {
+      return {
+        canceled: false,
+        validation: failedValidation(picked.validation)
+      }
     }
     const res = await window.rail.setRepoLocalPath(repoNameWithOwner, picked.path)
     get().setSnapshot(res.snapshot)
-    return { canceled: false, validation: res.validation ?? picked.validation }
+    const validation = res.validation ?? picked.validation
+    if (validation && (!validation.valid || validation.remoteMatches === false)) {
+      return { canceled: false, validation: failedValidation(validation) }
+    }
+    return { canceled: false, validation }
   },
 
   setRepoLocalPath: async (repoNameWithOwner, localPath) => {
@@ -1359,6 +1399,74 @@ export const useRailStore = create<RailState>((set, get) => ({
 
   openWorktreePath: async (worktreePath, action, terminalApp) => {
     return await window.rail.openWorktreePath(worktreePath, action, terminalApp)
+  },
+
+  // M5.4 Views
+  loadProjectIcons: async () => {
+    try {
+      const projectIcons = await window.rail.getProjectIcons()
+      set({ projectIcons })
+    } catch {
+      // Keep existing icons if the IPC read fails.
+    }
+  },
+
+  loadOsIdentity: async () => {
+    try {
+      const osUsername = await window.rail.getOsUsername()
+      set({ osUsername })
+    } catch {
+      set({ osUsername: '' })
+    }
+  },
+
+  setProjectIcon: async (projectKey, iconId) => {
+    const previous = get().projectIcons
+    set({ projectIcons: { ...previous, [projectKey]: iconId } })
+    try {
+      const next = await window.rail.setProjectIcon(projectKey, iconId)
+      set({ projectIcons: next })
+    } catch {
+      set({ projectIcons: previous })
+    }
+  },
+
+  jumpToStatusFilter: (statusName, statusKey, containsClosed) => {
+    set((s) => {
+      const next = statusJumpState(statusName, statusKey, s.completedWindow, containsClosed === true)
+      const completedWindow = next.completedWindow ?? s.completedWindow
+      if (completedWindow !== s.completedWindow) {
+        saveDisplayPrefs({ ...s, completedWindow })
+      }
+      return {
+        activeTab: next.activeTab,
+        filters: next.filters,
+        filterMenuOpen: next.filterMenuOpen,
+        selectedIssueItemId: next.selectedIssueItemId,
+        ...(completedWindow !== s.completedWindow ? { completedWindow } : {})
+      }
+    })
+  },
+
+  setWorkstreamStatusFilters: (selection) => {
+    set((s) => ({ filters: withWorkstreamStatusFilters(s.filters, selection) }))
+  },
+
+  relocateWorkspace: async (input) => {
+    const res = await window.rail.workstream.relocate(input)
+    const oldPath = input.currentPath?.trim()
+    if (oldPath && oldPath !== res.root) {
+      const icons = get().projectIcons
+      const migrated = migrateProjectIconKey(icons, oldPath, res.root)
+      if (migrated !== icons) set({ projectIcons: migrated })
+    }
+    if (oldPath && get().activeNav === 'local' && get().localRoot === oldPath) {
+      set({ localRoot: res.root })
+    }
+    get().setSnapshot(res.snapshot)
+    await get().refreshLocal()
+    await get().loadProjectIcons()
+    return res
   },
 
   // M5.3 Settings

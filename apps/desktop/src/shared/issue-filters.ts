@@ -31,6 +31,8 @@ export interface IssueFilterCondition {
   label?: string
   color?: string
   avatarUrl?: string
+  /** Canonical Workstream TaskStatus key when this condition came from a shared status jump. */
+  statusKey?: string
 }
 
 const DAY_MS = 86_400_000
@@ -72,6 +74,51 @@ export function isWithinCompletedWindow(
   return Math.max(0, nowMs - ts) <= COMPLETED_WINDOW_MS[window]
 }
 
+function projectStatusOptionId(key: string): string | null {
+  if (!key.trim().toLowerCase().startsWith('gh:')) return null
+  const rest = key.trim().slice(3)
+  const separator = rest.indexOf(':')
+  if (separator < 0) return null
+  try {
+    return decodeURIComponent(rest.slice(separator + 1))
+  } catch {
+    return null
+  }
+}
+
+function matchesStatusOption(
+  issue: RailIssue,
+  optionId: string,
+  fallbackLabel: string | undefined
+): boolean {
+  if (optionId === '') return !issue.statusOptionId
+  if (issue.statusOptionId) return issue.statusOptionId === optionId
+  const label = fallbackLabel?.trim() ?? ''
+  return Boolean(label && (issue.statusName || '').trim().toLowerCase() === label.toLowerCase())
+}
+
+function matchesStatusCondition(issue: RailIssue, cond: IssueFilterCondition): boolean {
+  const val = cond.value.trim()
+  const explicit = cond.statusKey?.trim()
+  if (explicit) {
+    const optionId = projectStatusOptionId(explicit)
+    if (optionId !== null) {
+      return matchesStatusOption(issue, optionId, cond.label)
+    }
+    const targetKey = normalizeStatusKey(explicit)
+    const issueKey = normalizeStatusKey(issue.statusName || 'Todo')
+    if (issueKey === targetKey) return true
+  }
+  const valueOptionId = projectStatusOptionId(val)
+  if (valueOptionId !== null) {
+    return matchesStatusOption(issue, valueOptionId, cond.label)
+  }
+  if (issue.statusOptionId && issue.statusOptionId === val) return true
+  const targetKey = normalizeStatusKey(val)
+  const issueKey = normalizeStatusKey(issue.statusName || 'Todo')
+  return issueKey === targetKey || (issue.statusName || '').toLowerCase() === val.toLowerCase()
+}
+
 function matchesPositiveCondition(
   issue: RailIssue,
   cond: IssueFilterCondition,
@@ -79,11 +126,8 @@ function matchesPositiveCondition(
 ): boolean {
   const val = cond.value
   switch (cond.field) {
-    case 'status': {
-      const targetKey = normalizeStatusKey(val)
-      const issueKey = normalizeStatusKey(issue.statusName || 'Todo')
-      return issueKey === targetKey || (issue.statusName || '').toLowerCase() === val.toLowerCase()
-    }
+    case 'status':
+      return matchesStatusCondition(issue, cond)
 
     case 'priority': {
       const targetKey = normalizePriorityKey(val === '__none__' ? null : val)

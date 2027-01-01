@@ -1,8 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir, userInfo } from 'node:os'
+import { basename, join } from 'node:path'
 import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
 import type {
   ActiveSyncContext,
@@ -16,6 +16,9 @@ import type {
   DockState,
   FontSizePreference,
   InstallAgentCliInput,
+  LocalBoard,
+  LocalCandidateScanInput,
+  LocalRelocationInput,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
   RemoveWorktreeInput,
@@ -30,7 +33,9 @@ import type {
 import type { IssueReadTrigger } from '../shared/sync-policy'
 import { resolveHostsDir, settingsHandlers, workerTools } from './settings-ipc'
 import { HostPluginManager } from './host-plugins'
-import { inspectDirectory } from './local-projects'
+import { inspectDirectory, recoveryCandidates } from './local-projects'
+import { migrateStoredProjectIcon } from './project-icons'
+import { isProjectIconId, parseProjectIcons } from '../shared/project-views'
 import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
@@ -195,6 +200,14 @@ function registerIpc(): void {
   ipcMain.handle('rail:repair', async (_e, path, replacement, repo) => {
     await workstream.repair(path, replacement, repo)
     return syncEngine.getSnapshot()
+  })
+  ipcMain.handle('rail:relocate-workspace', async (_e, raw: LocalRelocationInput) => {
+    const input = raw && typeof raw === 'object' ? raw : { replacement: '' }
+    const root = await workstream.relocate(input)
+    const oldPath = typeof input.currentPath === 'string' ? input.currentPath.trim() : ''
+    if (oldPath && oldPath !== root) migrateStoredProjectIcon(db, oldPath, root)
+    syncEngine.notifyAppearanceChanged()
+    return { root, snapshot: syncEngine.getSnapshot() }
   })
   ipcMain.handle('rail:workstream-list', () => workstream.listLocalProjects())
   ipcMain.handle('rail:workstream-add', (_e, root, name) => workstream.addLocalProject(root, name))
@@ -550,8 +563,17 @@ function registerIpc(): void {
         return { snapshot: syncEngine.getSnapshot() }
       }
       const validation = validateLocalGitRepo(localPath, repoNameWithOwner)
-      if (!validation.valid || !validation.repoRoot) {
-        return { snapshot: syncEngine.getSnapshot(), validation }
+      if (!validation.valid || !validation.repoRoot || validation.remoteMatches === false) {
+        return {
+          snapshot: syncEngine.getSnapshot(),
+          validation: {
+            ...validation,
+            valid: false,
+            repoRoot: null,
+            error: validation.error ??
+              (validation.valid && validation.remoteMatches === false ? 'Repository does not match' : undefined)
+          }
+        }
       }
       db.setRepoLocalPath(repoNameWithOwner, validation.repoRoot)
       workstream.refreshProjects()
@@ -646,6 +668,80 @@ function registerIpc(): void {
       return true
     }
   )
+
+  // M5.4 Views
+  ipcMain.handle('rail:get-os-username', () => {
+    try {
+      return userInfo().username
+    } catch {
+      return ''
+    }
+  })
+
+  ipcMain.handle('rail:get-project-icons', () =>
+    parseProjectIcons(db.getSetting('projectIcons', ''))
+  )
+
+  ipcMain.handle('rail:set-project-icon', (_e, projectKey: string, iconId: string) => {
+    if (typeof projectKey !== 'string' || !projectKey.trim() || projectKey.length > 1024) {
+      throw new Error('Invalid project key')
+    }
+    if (!isProjectIconId(iconId)) throw new Error('Invalid project icon')
+    const next = { ...parseProjectIcons(db.getSetting('projectIcons', '')), [projectKey]: iconId }
+    db.setSetting('projectIcons', JSON.stringify(next))
+    return next
+  })
+
+  ipcMain.handle('rail:scan-local-candidates', async (_e, raw: LocalCandidateScanInput) => {
+    const input = raw && typeof raw === 'object' ? raw : {}
+    const repo = typeof input.repo === 'string' ? input.repo.trim().toLowerCase() : ''
+    const currentPath = typeof input.currentPath === 'string' ? input.currentPath.trim() : ''
+    const name = typeof input.name === 'string' && input.name.trim()
+      ? input.name.trim()
+      : basename(currentPath || repo.split('/')[1] || 'project')
+    const fallbackPath = currentPath || join(homedir(), basename(repo || name))
+    const boardId = typeof input.boardId === 'string' ? input.boardId.trim() : ''
+    const boardOwner = typeof input.boardOwner === 'string' ? input.boardOwner.trim() : ''
+    const boardNumber = typeof input.boardNumber === 'number' &&
+      Number.isSafeInteger(input.boardNumber) && input.boardNumber > 0
+      ? input.boardNumber
+      : 0
+    const expectedBoard: LocalBoard | undefined = repo && (boardId || boardNumber || boardOwner)
+      ? {
+          id: boardId,
+          number: boardNumber,
+          ...(boardOwner ? { owner: boardOwner } : {}),
+          repo
+        }
+      : undefined
+    const known = Array.from(new Set([
+      ...workstream.registeredWorkspaceRoots(),
+      ...Object.values(db.listRepoLocalPaths()),
+      ...db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)
+    ]))
+    try {
+      const candidates = await recoveryCandidates(
+        { path: fallbackPath, name, ...(repo ? { repo } : {}) },
+        known,
+        homedir(),
+        expectedBoard
+      )
+      return candidates.filter(path => path !== currentPath).slice(0, 8)
+    } catch {
+      return []
+    }
+  })
+
+  ipcMain.handle('rail:open-local-directory', async (_e, targetPath: string) => {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) return false
+    try {
+      if (!statSync(targetPath).isDirectory()) return false
+    } catch {
+      return false
+    }
+    const error = await shell.openPath(targetPath)
+    return error === ''
+  })
 }
 
 void app.whenReady().then(async () => {

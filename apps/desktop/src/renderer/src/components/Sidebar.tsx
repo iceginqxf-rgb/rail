@@ -1,6 +1,5 @@
 import React, { useState } from 'react'
 import {
-  Box,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -21,6 +20,7 @@ import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n } from '../i18n
 import { useRailStore } from '../store/useRailStore'
 import { AccountAvatar, PlatformIcon } from './AccountAvatar'
 import { RailLogo } from './RailLogo'
+import { ProjectIcon } from './ProjectIcon'
 
 const PROJECT_COLORS = ['#E5A00D', '#3E63DD', '#22A06B', '#E5484D', '#4B6E9B', '#F76B15']
 
@@ -61,7 +61,8 @@ export function Sidebar({
     setSettingsOpen,
     setCommandPaletteOpen,
     toggleAlwaysOnTop,
-    toggleCompactWidth
+    toggleCompactWidth,
+    projectIcons
   } = useRailStore()
 
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({})
@@ -100,7 +101,12 @@ export function Sidebar({
         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'}`}>
         <button className="flex items-center gap-2 min-w-0 flex-1 px-2 h-8 text-[length:var(--fs-base)] font-medium"
           title={w.workspaceRoot} onClick={() => { selectLocal(w.workspaceRoot, 'tasks', boardId); closeIfOverlay() }}>
-          <Box className="w-3.5 h-3.5 shrink-0" style={{ color: projectBadgeColor(w.workspaceRoot) }} />
+          <ProjectIcon
+            id={projectIcons[w.workspaceRoot]}
+            size={14}
+            className="shrink-0"
+            style={{ color: projectBadgeColor(w.workspaceRoot) }}
+          />
           <span className={active
             ? 'truncate px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)]'
             : 'truncate'}>{w.name}</span>
@@ -190,7 +196,7 @@ export function Sidebar({
               />
               <span className="truncate">{t('sidebar.inbox')}</span>
             </span>
-            <span className="text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
+            <span className="text-[length:var(--fs-meta)] font-medium tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
               {globalInbox.totalPending}
             </span>
           </button>
@@ -216,7 +222,7 @@ export function Sidebar({
               />
               <span className="truncate">{t('sidebar.pullRequests')}</span>
             </span>
-            <span className="text-[length:var(--fs-meta)] font-normal tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
+            <span className="text-[length:var(--fs-meta)] font-medium tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
               {openPrCount}
             </span>
           </button>
@@ -345,8 +351,10 @@ export function Sidebar({
                               }`}
                             >
                               <span className="flex items-center gap-2 min-w-0">
-                                <Box
-                                  className="w-3.5 h-3.5 shrink-0"
+                                <ProjectIcon
+                                  id={projectIcons[proj.id]}
+                                  size={14}
+                                  className="shrink-0"
                                   style={{ color: badgeColor }}
                                 />
                                 {settings.favoriteProjectIds.includes(proj.id) && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
@@ -359,7 +367,7 @@ export function Sidebar({
                                 )}
                               </span>
                               <span
-                                className="text-[length:var(--fs-meta)] font-normal text-[var(--text-muted)] tabular-nums pl-2 shrink-0"
+                                className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums pl-2 shrink-0"
                                 title={neverLoaded ? t('sidebar.boardNotLoaded') : undefined}
                               >
                                 {neverLoaded ? '–' : proj.itemCount}

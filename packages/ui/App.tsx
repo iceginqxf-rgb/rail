@@ -24,6 +24,7 @@ import type {
   PendingQuestionSet,
   PullRequestSummary,
   ReasoningEffort,
+  TaskStatus,
   WorkerProfileSelection,
   WorkerProvider,
   WorkerRunMeta,
@@ -74,11 +75,24 @@ async function sendOrThrow(bridge: UiHostBridge, text: string) {
   if (!await bridge.sendToOrchestrator(text)) throw new Error('Message refused');
 }
 
-export function App({ bridge: providedBridge, embeddedTab, onNavigate, confirmReviewedHead }: {
+export function App({
+  bridge: providedBridge,
+  embeddedTab,
+  onNavigate,
+  confirmReviewedHead,
+  controlledStatusKeys,
+  controlledExcludedStatusKeys,
+  onControlledStatusesChange,
+}: {
   confirmReviewedHead?: (number: number, oid: string) => boolean;
   bridge?: UiHostBridge;
   embeddedTab?: BuiltinTabKey;
   onNavigate?: (tab: 'tasks') => void;
+  controlledStatusKeys?: readonly string[];
+  controlledExcludedStatusKeys?: readonly string[];
+  onControlledStatusesChange?: (
+    selection: Array<{ key: string; label: string; operator?: 'is' | 'is_not' }>
+  ) => void;
 }) {
   const bridge = useMemo(() => providedBridge ?? createMcpAppBridge(), [providedBridge]);
   useEffect(() => {
@@ -1282,6 +1296,9 @@ export function App({ bridge: providedBridge, embeddedTab, onNavigate, confirmRe
             onOpenExternal={handleOpenExternal}
             onOpenAgentSession={openAgentSession}
             githubSyncing={Boolean(snapshot.state.githubProject.syncing)}
+            controlledStatusKeys={controlledStatusKeys as readonly TaskStatus[] | undefined}
+            controlledExcludedStatusKeys={controlledExcludedStatusKeys as readonly TaskStatus[] | undefined}
+            onControlledStatusesChange={onControlledStatusesChange}
           />
         ) : activeTab.id === 'agents' ? (
           <AgentsTab

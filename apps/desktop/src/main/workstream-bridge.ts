@@ -1,31 +1,48 @@
 import { lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, join, relative, resolve, sep } from 'node:path'
+import { GitHubProjectSync } from '@rail/core/github/github-sync'
 import { createProjectTools } from '@rail/core/app-tools'
 import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
 import { DATA_DIR } from '@rail/core/data-dir'
-import { INBOX_FILES, isDisallowedWorkspaceRoot, readLocalBoardBinding, readLocalInbox, WorkstreamStore } from '@rail/core/storage'
+import { inferRecordTaskSource, inferStateTaskSource, INBOX_FILES, readLocalInbox, relocateKnownProject, WorkstreamStore } from '@rail/core/storage'
 import type { UiToolResult } from '@rail/ui/bridge/types'
-import type { GlobalInbox, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
+import { GH_EXEC_ENV } from './gh-auth'
+import { ReadGate } from './read-gate'
+import { MANUAL_REFRESH_COOLDOWN_MS } from '../shared/sync-policy'
+import { boardConfig, publishBoardTasks } from './workstream-board'
+import type { GlobalInbox, LocalBoard, PathRecovery, ProjectDirectory, RailProject, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
 import { normalizeRepoKey } from '../shared/agent-dispatch'
-import { workspaceForBoard } from '../shared/project-navigation'
+import { boardAccountLogin, boardOwner, hostEntry, matchesBoard, uniqueCachedBoard, workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
-
-function projectRoot(path: string): string {
-  if (typeof path !== 'string' || !isAbsolute(path) || isDisallowedWorkspaceRoot(path)) {
-    throw new Error('Invalid workspace root')
-  }
-  const root = realpathSync.native(path)
-  const data = lstatSync(join(root, DATA_DIR), { throwIfNoEntry: false })
-  if (!statSync(root).isDirectory() || (data && !data.isDirectory())) {
-    throw new Error('Invalid Workstream directory')
-  }
-  return root
-}
+import { boardIdentity, inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryBindingMatches, recoveryCandidates, recoveryDirectories, registryDirs } from './local-projects'
 
 function localFile(root: string, path: string): string {
   const file = realpathSync.native(resolve(root, path))
   if (!file.startsWith(root + sep) || !statSync(file).isFile()) throw new Error('Invalid project file')
+  return file
+}
+
+// Task plans, task-specific shared files and worker output follow the selected entry.
+// Project-wide documents and the two inbox queues are shared across entries.
+function visibleFile(root: string, file: string, boardId?: string): boolean {
+  const [folder, id] = file.replaceAll('\\', '/').split('/')
+  if (!id || !/^[\w.-]+$/.test(id) || id === '..' || id === '.') return true
+  let record
+  if (folder === 'tasks' || folder === 'shared') record = taskRecord(root, id)
+  else if (folder === 'runs' || folder === 'handoffs') {
+    try {
+      const meta = join(root, DATA_DIR, 'runs', id.replace(/\.json$/, ''), 'meta.json')
+      if (lstatSync(meta).isFile()) record = JSON.parse(readFileSync(meta, 'utf8'))
+    } catch { /* a run can be removed during notification */ }
+  }
+  if (!record) return true
+  const source = record.taskSource ?? inferRecordTaskSource(record, inferStateTaskSource(localState(root) ?? {}))
+  return source === (boardId ? 'github_project' : 'native')
+}
+
+function checkFile(root: string, file: string, boardId?: string): string {
+  if (!visibleFile(root, relative(join(root, DATA_DIR), file), boardId)) throw new Error('File belongs to another task source')
   return file
 }
 
@@ -40,7 +57,7 @@ export class WorkstreamWatcher {
 
   constructor(private readonly emit: (event: WorkstreamUpdate) => void, private readonly delay = 150) {}
 
-  private subscribe(workspaceRoot: string, scope: WorkstreamUpdate['scope']): Subscription | undefined {
+  private subscribe(workspaceRoot: string, scope: WorkstreamUpdate['scope'], boardId?: string): Subscription | undefined {
     let timer: ReturnType<typeof setTimeout> | undefined
     let watcher: FSWatcher | undefined
     const close = () => {
@@ -51,7 +68,7 @@ export class WorkstreamWatcher {
     const notify = () => {
       clearTimeout(timer)
       timer = setTimeout(() => {
-        this.emit({ workspaceRoot, scope, changedAt: new Date().toISOString() })
+        this.emit({ workspaceRoot, scope, ...(boardId && { boardId }), changedAt: new Date().toISOString() })
       }, this.delay)
     }
     const replace = (next: FSWatcher) => {
@@ -68,9 +85,12 @@ export class WorkstreamWatcher {
       const dir = join(root, DATA_DIR)
       const attach = () => {
         if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false
-        const data = watch(dir, { recursive: scope === 'project', persistent: false }, (_, file) => {
+        const data = watch(dir, { recursive: true, persistent: false }, (_, file) => {
           if (watcher !== data) return
-          if (file && scope === 'global_inbox' && file !== 'state.json' && !INBOX_FILES.includes(file)) return
+          file = file?.replaceAll('\\', '/') ?? null
+          const task = file?.match(/^tasks\/([^/]+)\/task\.json$/)
+          if (file && scope === 'global_inbox' && !task && file !== 'state.json' && !INBOX_FILES.includes(file)) return
+          if (scope === 'project' && file && !visibleFile(root, file, boardId)) return
           if (file && /^(worktrees|locks)(\/|$)/.test(file)) return
           notify()
         })
@@ -100,9 +120,9 @@ export class WorkstreamWatcher {
     }
   }
 
-  watchProject(root: string | null): void {
+  watchProject(root: string | null, boardId?: string): void {
     this.active?.close()
-    this.active = root ? this.subscribe(root, 'project') : undefined
+    this.active = root ? this.subscribe(root, 'project', boardId) : undefined
   }
 
   watchInbox(roots: string[]): void {
@@ -130,28 +150,62 @@ export class WorkstreamWatcher {
   }
 }
 
+interface RecoveryIdentity {
+  name: string
+  native: boolean
+  board?: LocalBoard
+  autoSyncOnTaskUpdate?: boolean
+  active: boolean
+}
+
+function identityKey(path: string, repo?: string): string {
+  return 'workspaceIdentity:' + (repo ? JSON.stringify([path, repo.toLowerCase()]) : path)
+}
+
 export class WorkstreamBridge {
-  private readonly tools = new Map<string, ReturnType<typeof createProjectTools>>()
+  private readonly hostReads = new ReadGate<void>()
+  private readonly tools = new Map<string, Map<string, ReturnType<typeof createProjectTools>>>()
   private readonly watcher: WorkstreamWatcher
   private active: string | null = null
 
-  constructor(private readonly db: RailDatabase, emit: (event: WorkstreamUpdate) => void) {
+  private known = new Map<string, string>()
+
+  constructor(private readonly db: RailDatabase, emit: (event: WorkstreamUpdate) => void,
+    private readonly registries = registryDirs,
+    private readonly chooseAccount?: (target: string, logins: string[]) => string | undefined) {
     this.watcher = new WorkstreamWatcher(emit)
+    this.known = knownRoots(this.registries())
     this.refreshProjects()
   }
 
   listLocalProjects(): WorkstreamProject[] {
+    this.known = knownRoots(this.registries())
+    this.refreshProjects()
     const paths = this.db.listRepoLocalPaths()
     return this.registeredProjects(paths).map(project => this.withBoard(project, paths))
   }
 
   private withBoard(project: WorkstreamProject, paths: Record<string, string>): WorkstreamProject {
     try {
-      const board = readLocalBoardBinding(project.workspaceRoot)
-      if (!board) return project
-      // The registered path can be an alias of the canonical root (e.g. macOS temp directories).
-      const path = paths[normalizeRepoKey(board.repo)]
-      if (path && projectRoot(path) === project.workspaceRoot) return { ...project, board: { ...board, path } }
+      const fallback = Object.keys(paths).find(repo => paths[repo] === project.workspaceRoot)
+      const { state, native, hostBoard, active } = localSources(project.workspaceRoot, fallback)
+      const name = project.source === 'github' && typeof state?.title === 'string' ? state.title : project.name
+      // Keep the last confirmed identity even when the checkout later disappears.
+      if (state) {
+        const identity: RecoveryIdentity = { name, native, board: hostBoard, active: !!active,
+          autoSyncOnTaskUpdate: (state.githubProject ?? state.rail)?.autoSyncOnTaskUpdate }
+        const value = JSON.stringify(identity)
+        for (const repo of hostBoard?.repo ? [undefined, hostBoard.repo] : [undefined]) {
+          const key = identityKey(project.workspaceRoot, repo)
+          if (this.db.getSetting(key, '') !== value) this.db.setSetting(key, value)
+        }
+      }
+      if (hostBoard) hostBoard.accountLogin = this.db.getSetting(hostEntry(hostBoard), '') || undefined
+      project = { ...project, name, hostBoard,
+        native: !this.hidden(project.workspaceRoot) && (native || (project.source === 'local' && !project.known)) }
+      if (!active) return project
+      const path = paths[normalizeRepoKey(active.repo)]
+      if (path && projectRoot(path) === project.workspaceRoot) return { ...project, board: { ...active, path } }
     } catch {
       // An unreadable state file must never replace the remote board.
     }
@@ -172,6 +226,17 @@ export class WorkstreamBridge {
     for (const [name, workspaceRoot] of Object.entries(paths)) {
       add({ workspaceRoot, name, source: 'github' })
     }
+    for (const [path, name] of this.known) {
+      try {
+        const workspaceRoot = projectRoot(path)
+        if (projects.has(workspaceRoot)) continue
+        const state = localState(workspaceRoot)
+        if (state && (!this.hidden(workspaceRoot) || localSources(workspaceRoot).hostBoard)) projects.set(workspaceRoot, {
+          workspaceRoot, source: 'local', known: true, addedAt: '', lastOpenedAt: '',
+          name: typeof state.title === 'string' && state.title.trim() || name
+        })
+      } catch { /* unavailable roots are handled by path recovery */ }
+    }
     return [...projects.values()]
   }
 
@@ -182,8 +247,10 @@ export class WorkstreamBridge {
     if (!project) throw new Error('Unregistered workspace')
     // Recheck on IPC as a checkout may have been rebound since the last renderer snapshot.
     if (boardId !== undefined) {
+      const scoped = this.withBoard(project, paths)
+      if (scoped.hostBoard && boardId === hostEntry(scoped.hostBoard)) return scoped
       const board = this.db.listProjects().find(p => p.id === boardId)
-      if (!board || !workspaceForBoard(board, paths, [this.withBoard(project, paths)])) {
+      if (!board || !workspaceForBoard(board, paths, [scoped])) {
         throw new Error('Workspace board changed')
       }
     }
@@ -197,14 +264,208 @@ export class WorkstreamBridge {
     this.watcher.watchInbox(roots)
   }
 
+  private hidden(path: string): boolean {
+    return this.db.getSetting('hiddenLocal:' + path, '') === '1'
+  }
+
+  private identity(path: string, repo?: string): RecoveryIdentity | undefined {
+    const saved = this.db.getSetting(identityKey(path, repo), '') ||
+      (repo && this.db.getSetting(identityKey(path), ''))
+    if (!saved) return
+    try { return JSON.parse(saved) } catch { return undefined }
+  }
+
+  private missing(): Omit<PathRecovery, 'candidates'>[] {
+    const missing: Omit<PathRecovery, 'candidates'>[] = []
+    const roots = new Map(this.known)
+    for (const p of this.db.listLocalWorkstreamProjects()) roots.set(p.workspaceRoot, p.name)
+    for (const [path, name] of roots) {
+      if (this.hidden(path)) continue
+      try {
+        const root = projectRoot(path)
+        if (this.known.has(path) && !localState(root)) missing.push({ path, name })
+      } catch { missing.push({ path, name }) }
+    }
+    for (const [repo, path] of Object.entries(this.db.listRepoLocalPaths())) {
+      const previous = missing.find(p => p.path === path && !p.repo)
+      if (previous) {
+        previous.repo = repo
+        continue
+      }
+      try {
+        const root = projectRoot(path)
+        // A legacy Git checkout alone has no Workstream entry until the user confirms it.
+        if (!localState(root) || (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }) &&
+            localSources(root).hostBoard?.repo.toLowerCase() !== repo)) throw new Error('Missing checkout')
+      } catch {
+        missing.push({ path, name: this.identity(path, repo)?.name ?? repo, repo })
+      }
+    }
+    for (const entry of missing) {
+      entry.repo ??= this.identity(entry.path)?.board?.repo.toLowerCase() || undefined
+    }
+    return missing
+  }
+
+  private recoveryTarget({ path, repo }: Pick<PathRecovery, 'path' | 'repo'>) {
+    const prior = this.identity(path, repo)?.board
+    // Historical tasks identify a source, but not necessarily the board it came from.
+    const reliable = prior && (prior.id?.trim() ||
+      (prior.owner?.trim() && Number.isSafeInteger(prior.number) && prior.number > 0))
+    const saved = reliable ? { ...prior, repo: prior.repo || repo || '' } : undefined
+    const projects = this.db.listProjects()
+    // Reject a path-only legacy identity or a board whose cached repository has since changed.
+    const cachedRepo = saved && projects.find(p => saved.id ? p.id === saved.id :
+      p.number === saved.number && boardOwner(p)?.toLowerCase() === saved.owner?.toLowerCase()
+    )?.defaultRepoNameWithOwner
+    if (repo && [prior?.repo, cachedRepo].some(name => name && name.toLowerCase() !== repo)) {
+      return { board: undefined, cached: undefined, unresolved: true }
+    }
+    const cached = saved ? projects.find(p => !p.closed && matchesBoard(p, saved))
+      : repo ? uniqueCachedBoard(projects, repo, prior?.number) : undefined
+    // Without a cache, only an unchanged numbered record carrying its old root proves a move.
+    const moved = cached === undefined && repo && prior?.number ? { ...prior, repo, originalRoot: path } : undefined
+    const board = saved ?? (cached && repo ? {
+      id: cached.id, number: cached.number, owner: boardOwner(cached), repo, fromCache: true
+    } : moved)
+    return { board, cached, unresolved: !!(repo || prior) && !board }
+  }
+
+  // Upgrades can have a cached board but no previous checkout. Scan once for all such repos.
+  private unmappedBoards(paths = this.db.listRepoLocalPaths()) {
+    return this.db.listProjects().filter(p => !p.closed && p.defaultRepoNameWithOwner &&
+      !paths[p.defaultRepoNameWithOwner.toLowerCase()])
+  }
+
+  private firstBoard(directory: ProjectDirectory, projects: RailProject[]) {
+    const { binding, repo } = directory
+    if (!repo || (directory.initialized && !binding)) return
+    const candidates = binding?.id || binding?.owner ? projects.filter(p => matchesBoard(p, binding)) : projects
+    const board = uniqueCachedBoard(candidates, repo, binding?.number)
+    if (board) return { path: '', repo, name: board.title, cached: board }
+  }
+
+  async recoveries(): Promise<PathRecovery[]> {
+    const paths = this.db.listRepoLocalPaths()
+    const known = this.registeredProjects(paths).map(project => {
+      if (!this.identity(project.workspaceRoot)) this.withBoard(project, paths)
+      return project.workspaceRoot
+    })
+    const result: PathRecovery[] = []
+    for (const entry of this.missing()) {
+      const { board, unresolved } = this.recoveryTarget(entry)
+      if (unresolved) entry.bindingConflict = true
+      const candidates = unresolved ? [] : await recoveryCandidates(entry, known, undefined, board,
+        () => { entry.bindingConflict = true })
+      result.push({ ...entry, candidates })
+    }
+    const unmapped = this.unmappedBoards(paths)
+    if (unmapped.length) {
+      for await (const directory of recoveryDirectories(known)) {
+        const match = this.firstBoard(directory, unmapped)
+        if (!match) continue
+        const { repo } = match
+        let entry = result.find(e => e.repo === repo)
+        if (entry?.path) continue
+        if (!entry) {
+          entry = { path: '', repo, name: repo, candidates: [] }
+          result.push(entry)
+        }
+        if (entry.candidates.length < 5) entry.candidates.push(directory.root)
+      }
+    }
+    return result
+  }
+
+  async repair(path: string, replacement: string, repo?: string): Promise<void> {
+    const directory = await inspectDirectory(replacement)
+    const first = path === '' ? this.firstBoard(directory, this.unmappedBoards()) : undefined
+    const entries = first ? [first] : this.missing().filter(p => p.path === path)
+    const old = !repo && entries.length === 1 ? entries[0] : entries.find(p => p.repo === repo?.toLowerCase())
+    repo = old?.repo
+    if (!old || (directory.root === path && (!repo || directory.initialized))) throw new Error('Stale or mismatched path')
+    const root = directory.root
+    const local = this.db.listLocalWorkstreamProjects().find(p => p.workspaceRoot === path)
+    const previous = this.identity(path, repo)
+    const { board: saved, cached: board, unresolved } = first
+      ? { board: undefined, cached: first.cached, unresolved: false } : this.recoveryTarget(old)
+    if (unresolved || !recoveryBindingMatches(directory, saved)) throw new Error('Rebind required')
+    if (repo && (directory.binding?.repo.toLowerCase() ?? directory.repo) !== repo) throw new Error('Stale or mismatched path')
+    const title = previous?.name ?? local?.name ?? old.name
+    const existing = localState(root)
+    const freshClone = !lstatSync(join(root, DATA_DIR), { throwIfNoEntry: false })
+    const store = this.openStore(root)
+    if (!existing) {
+      // Never replace unreadable state or guess between unrelated cached boards.
+      if (store.isInitialized()) throw new Error('Rebind required')
+      if (repo) {
+        const config = board
+          ? boardConfig(board, this.db.listProjectFields(), repo, board.accountLogin)
+          : saved?.number && saved.repo.toLowerCase() === repo
+            ? { enabled: true, owner: repo.split('/')[0], repo: repo.split('/')[1], projectOwner: saved.owner,
+                projectId: saved.id || undefined, projectNumber: saved.number, autoSyncOnTaskUpdate: true }
+            : undefined
+        if (!config) throw new Error('Rebind required')
+        config.autoSyncOnTaskUpdate = previous?.autoSyncOnTaskUpdate ?? config.autoSyncOnTaskUpdate
+        store.bindGitHubProject(config, title === repo && board ? board.title : title)
+        if (previous?.native) {
+          store.saveState({ hasNativeSource: true, taskSource: previous.active ? 'github_project' : 'native',
+            githubProject: { ...config, enabled: previous.active } })
+        }
+      } else if (previous?.native || local) {
+        store.initializeProject(title)
+      } else throw new Error('Rebind required')
+    } else {
+      if (repo && !directory.binding) throw new Error('Rebind required')
+      store.saveState({})
+    }
+
+    const restored = store.getState()
+    const boundRepo = repo || directory.binding?.repo.toLowerCase()
+    const registeredPath = boundRepo && this.db.getRepoLocalPath(boundRepo)
+    if (boundRepo && (!registeredPath || registeredPath === path || registeredPath === root)) {
+      this.db.setRepoLocalPath(boundRepo, root)
+      // A moved workspace can contain newer tasks and columns than the desktop cache.
+      if (freshClone && board) publishBoardTasks(this.db, board)
+    }
+    if (local || !boundRepo) this.addLocalProject(root, local?.name ?? restored.title ?? title)
+    if (path && path !== root && repo) this.db.setSetting(identityKey(path, repo), '')
+    const lastRepo = this.identity(path)?.board?.repo?.toLowerCase()
+    if (path && path !== root && (!lastRepo || lastRepo === boundRepo)) {
+      for (const registry of this.registries()) {
+        relocateKnownProject(registry, path, root, restored.title || title)
+      }
+      this.removeLocalProject(path)
+      this.db.setSetting(identityKey(path), '')
+    }
+    this.known = knownRoots(this.registries())
+    this.refreshProjects()
+  }
+
+  async createPrivate(path: string, title: string, description?: string): Promise<WorkstreamProject> {
+    const { root, initialized } = await inspectDirectory(path)
+    if (!title.trim()) throw new Error('Invalid name')
+    const store = this.openStore(root)
+    if (!initialized) {
+      if (store.isInitialized()) throw new Error('Unreadable Workstream state')
+      store.initializeProject(title.trim())
+    }
+    // Adding the private entry is independent of the host's selected source and remote settings.
+    store.saveState({ hasNativeSource: true,
+      ...(description !== undefined && { description: description.trim() || undefined }) })
+    return this.addLocalProject(root, title)
+  }
+
   addLocalProject(path: string, name?: string): WorkstreamProject & { source: 'local' } {
     const root = projectRoot(path)
+    if (this.hidden(root)) this.db.setSetting('hiddenLocal:' + root, '')
     const project = this.db.upsertLocalWorkstreamProject(root, name?.trim() || basename(root))
     this.refreshProjects()
     return { ...project, source: 'local' }
   }
 
   removeLocalProject(root: string): void {
+    this.db.setSetting('hiddenLocal:' + root, '1')
     this.db.removeLocalWorkstreamProject(root)
     this.refreshProjects()
   }
@@ -214,8 +475,14 @@ export class WorkstreamBridge {
     for (const { workspaceRoot, name: projectName } of this.registeredProjects()) {
       try {
         const inbox = readLocalInbox(workspaceRoot)
-        for (const q of inbox.pendingQuestions) items.push({ ...q, workspaceRoot, projectName, kind: 'question' })
-        for (const a of inbox.attentionItems) items.push({ ...a, workspaceRoot, projectName, kind: 'attention' })
+        if (!inbox.pendingQuestions.length && !inbox.attentionItems.length) continue
+        const { hostBoard, current } = localSources(workspaceRoot)
+        const target = (id?: string | null) => {
+          const source = (id && taskRecord(workspaceRoot, id)?.taskSource) || current
+          return source === 'github_project' && hostBoard ? hostEntry(hostBoard) : undefined
+        }
+        for (const q of inbox.pendingQuestions) items.push({ ...q, boardId: target(q.taskId), workspaceRoot, projectName, kind: 'question' })
+        for (const a of inbox.attentionItems) items.push({ ...a, boardId: target(a.taskId), workspaceRoot, projectName, kind: 'attention' })
       } catch {
         // The directory may disappear between discovery and reading.
       }
@@ -224,8 +491,8 @@ export class WorkstreamBridge {
     return { totalPending: items.length, items }
   }
 
-  private openStore(workspaceRoot: string): WorkstreamStore {
-    return new WorkstreamStore({ workspaceRoot, createIfMissing: false, followProjectHost: true })
+  private openStore(workspaceRoot: string, sourceView?: 'native' | 'github_project'): WorkstreamStore {
+    return new WorkstreamStore({ workspaceRoot, sourceView, createIfMissing: false, followProjectHost: true })
   }
 
   getProjectBrief(path: string, boardId?: string): WorkstreamBrief {
@@ -235,12 +502,42 @@ export class WorkstreamBridge {
     } catch {
       return buildWorkstreamBrief(undefined, false, typeof path === 'string' ? path : '')
     }
-    const store = this.openStore(workspaceRoot)
-    return buildWorkstreamBrief(store, this.tools.get(workspaceRoot)?.isSyncing())
+    const store = this.openStore(workspaceRoot, boardId ? 'github_project' : 'native')
+    return buildWorkstreamBrief(store, this.tools.get(workspaceRoot)?.get(boardId ?? '')?.isSyncing())
   }
 
-  resolveLocalPath(path: string, file: string): string {
-    return localFile(this.registered(path).workspaceRoot, file)
+  resolveLocalPath(path: string, file: string, boardId?: string): string {
+    const root = this.registered(path, boardId).workspaceRoot
+    return checkFile(root, localFile(root, file), boardId)
+  }
+
+  private boardLogin(board: LocalBoard): string {
+    const key = hostEntry(board)
+    const mapped = boardAccountLogin(board, this.db.listProjects()) || this.db.getSetting(key, '')
+    const owner = board.owner || board.repo.split('/')[0]
+    const account = this.db.boardAccount(mapped || owner)
+    if (account) {
+      if (!account.enabled || account.retryAt) throw new Error('GitHub account disabled or paused')
+      return account.login
+    }
+    if (mapped) throw new Error('GitHub account no longer registered')
+    const available = this.db.listAccounts().filter(a => a.enabled && !this.db.boardAccount(a.login)?.retryAt)
+      .map(a => a.login)
+    if (!available.length) throw new Error('No enabled GitHub account available')
+    const login = available.length === 1 ? available[0] : this.chooseAccount?.(owner, available)
+    if (!login || !available.includes(login)) throw new Error('Select a GitHub authentication account')
+    this.db.setSetting(key, login)
+    return login
+  }
+
+  // Project tools outlive a single refresh. Recheck the login on every request, including retries.
+  private authentication(root: string) {
+    return (owner?: string) => {
+      const state = localState(root)
+      const board = state && boardIdentity(state)
+      const login = this.boardLogin(board ?? { id: '', number: 0, repo: '', owner })
+      return { login, token: this.db.getPatToken(login), path: GH_EXEC_ENV.PATH }
+    }
   }
 
   async callTool(path: string, name: string, args: Record<string, unknown>, boardId?: string): Promise<UiToolResult> {
@@ -250,19 +547,50 @@ export class WorkstreamBridge {
         throw new Error('Missing or invalid reviewed commit')
       }
       if (args.workspaceRoot !== undefined && args.workspaceRoot !== root) throw new Error('Workspace mismatch')
+      if (name === 'app_refresh_github_tasks') {
+        // Host-only entries have no desktop catalog. A refresh is a pull, never a push.
+        const active = localSources(root).active
+        if (!active || hostEntry(active) !== boardId) throw new Error('Inactive GitHub Project binding')
+        this.boardLogin(active)
+        const key = JSON.stringify([root, boardId])
+        if (!this.hostReads.isFresh(key, MANUAL_REFRESH_COOLDOWN_MS)) {
+          await this.hostReads.read(key, async () => {
+            this.boardLogin(active)
+            const sync = new GitHubProjectSync(this.openStore(root), this.authentication(root))
+            const items = await sync.pullFromProject()
+            const { errors } = sync.applyRemoteItems(items)
+            if (errors.length) throw new Error(errors[0].error)
+          })
+        }
+        return { structuredContent: {} }
+      }
+      if (name === 'app_trigger_github_sync' || name === 'app_list_github_projects' || name === 'app_bind_github_project') {
+        const board = localSources(root).hostBoard
+        if (board) this.boardLogin(board)
+        else {
+          const repo = (await inspectDirectory(root)).repo
+          if (repo) this.boardLogin({ id: '', number: 0, repo: '', owner: repo.split('/')[0] })
+        }
+      }
       if (name === 'app_read_file') {
         const input = args.path ?? args.relativePath
         if (typeof input !== 'string') throw new Error('Expected a shared file path')
         const shared = join(root, DATA_DIR, 'shared')
-        const file = localFile(shared, input)
+        const file = checkFile(root, localFile(shared, input), boardId)
         if (statSync(file).size > 1024 * 1024) throw new Error('Shared file exceeds 1 MiB')
         const content = readFileSync(file, 'utf8')
         return { text: content, structuredContent: { path: file, content } }
       }
-      let tools = this.tools.get(root)
+      // Binding changes and their first sync follow the real state, never the initiating tab.
+      const binding = name === 'app_bind_github_project' || name === 'app_unbind_github_project'
+      const key = binding ? 'binding' : boardId ?? ''
+      const sources = this.tools.get(root) ?? new Map<string, ReturnType<typeof createProjectTools>>()
+      let tools = sources.get(key)
       if (!tools) {
-        tools = createProjectTools(this.openStore(root))
-        this.tools.set(root, tools)
+        tools = createProjectTools(this.openStore(root, binding ? undefined : boardId ? 'github_project' : 'native'),
+          this.authentication(root))
+        sources.set(key, tools)
+        this.tools.set(root, sources)
       }
       const result = await tools.callTool(name, args)
       if (name === 'app_init_workstream' && !result.isError) this.watcher.projectInitialized(root)
@@ -272,11 +600,11 @@ export class WorkstreamBridge {
     }
   }
 
-  watchProject(path: string | null): void {
-    const project = path === null ? null : this.registered(path)
-    if (project?.source === 'local') this.db.upsertLocalWorkstreamProject(project.workspaceRoot, project.name)
+  watchProject(path: string | null, boardId?: string): void {
+    const project = path === null ? null : this.registered(path, boardId)
+    if (project?.source === 'local' && !project.known) this.db.upsertLocalWorkstreamProject(project.workspaceRoot, project.name)
     this.active = project?.workspaceRoot ?? null
-    this.watcher.watchProject(this.active)
+    this.watcher.watchProject(this.active, boardId)
   }
 
   dispose(): void {

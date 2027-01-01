@@ -6,7 +6,7 @@ import {
   Columns2,
   GitPullRequest,
   Inbox,
-  Folder,
+  FolderSearch,
   X,
   Pin,
   Plus,
@@ -15,10 +15,11 @@ import {
   SquarePen,
   Star
 } from 'lucide-react'
-import { workspaceForBoard } from '../../../shared/project-navigation'
+import type { PathRecovery, WorkstreamProject } from '../../../shared/types'
+import { hostEntry, sidebarProjects } from '../../../shared/project-navigation'
 import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
-import { AccountSyncButton } from './AccountSyncButton'
+import { AccountAvatar, PlatformIcon } from './AccountAvatar'
 import { RailLogo } from './RailLogo'
 
 const PROJECT_COLORS = ['#E5A00D', '#3E63DD', '#22A06B', '#E5484D', '#4B6E9B', '#F76B15']
@@ -51,8 +52,11 @@ export function Sidebar({
     workspaces,
     globalInbox,
     localRoot,
+    localBoardId,
     selectLocal,
     refreshLocal,
+    recoveries,
+    setSnapshot,
     showToast,
     setSettingsOpen,
     setCommandPaletteOpen,
@@ -71,22 +75,44 @@ export function Sidebar({
 
   const { accounts, projects, syncStatus, settings } = snapshot
   const enabledAccounts = accounts.filter((a) => a.enabled)
-  const openProjects = projects.filter((p) => !p.closed)
-  const enabled = new Set(enabledAccounts.map(a => a.login))
-  const bound = new Set(openProjects.filter(p => enabled.has(p.accountLogin))
-    .map(p => workspaceForBoard(p, snapshot.repoLocalPaths, workspaces)))
-  const local = workspaces.filter(w => w.source === 'local' || !bound.has(w))
-  const addLocal = async () => {
+  const { local, hosts, boards } = sidebarProjects(workspaces, projects, snapshot.repoLocalPaths,
+    enabledAccounts.map(a => a.login), accounts.filter(a => !a.enabled).map(a => a.login))
+  const groups = [
+    ...enabledAccounts,
+    ...[...hosts.keys()].filter(login => !enabledAccounts.some(a => a.login === login))
+      .map(login => ({ login, avatarUrl: '', syncError: null }))
+  ]
+  const repair = async (entry: PathRecovery, path?: string) => {
     try {
-      const { path } = await window.rail.pickLocalRepoDir()
-      if (!path) return
-      const workspace = await window.rail.workstream.addLocalProject(path)
+      const replacement = path ?? (await window.rail.pickLocalRepoDir()).path
+      if (!replacement) return
+      setSnapshot(await window.rail.workstream.repair(entry.path, replacement, entry.repo))
       await refreshLocal()
-      selectLocal(workspace.workspaceRoot)
-      closeIfOverlay()
-    } catch {
-      showToast(t('workspace.error'), 'waiting')
+    } catch (error) {
+      showToast(t(String(error).includes('Rebind required') ? 'workspace.rebindRequired' : 'workspace.repairError'), 'waiting')
     }
+  }
+  const workspaceRow = (w: WorkstreamProject, boardId?: string) => {
+    const active = activeNav === 'local' && localRoot === w.workspaceRoot && boardId === localBoardId
+    return (
+      <div key={w.workspaceRoot} className={`group flex items-center rounded-[6px] ${active
+        ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'}`}>
+        <button className="flex items-center gap-2 min-w-0 flex-1 px-2 h-8 text-[length:var(--fs-base)] font-medium"
+          title={w.workspaceRoot} onClick={() => { selectLocal(w.workspaceRoot, 'tasks', boardId); closeIfOverlay() }}>
+          <Box className="w-3.5 h-3.5 shrink-0" style={{ color: projectBadgeColor(w.workspaceRoot) }} />
+          <span className={active
+            ? 'truncate px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)]'
+            : 'truncate'}>{w.name}</span>
+        </button>
+        {!boardId && w.source === 'local' && <button title={t('workspace.remove')}
+          className="p-1 opacity-0 group-hover:opacity-100 focus:opacity-100"
+          onClick={() => void window.rail.workstream.removeLocalProject(w.workspaceRoot)
+            .then(refreshLocal).catch(() => showToast(t('workspace.error'), 'waiting'))}>
+          <X className="w-3.5 h-3.5" />
+        </button>}
+      </div>
+    )
   }
   const openPrCount = (snapshot.pullRequests ?? []).filter((pr) => pr.state === 'OPEN').length
 
@@ -215,43 +241,44 @@ export function Sidebar({
             </button>
           </div>
 
-          <div>
-            <div className="flex items-center gap-2 h-8 px-2 font-semibold text-[length:var(--fs-ui)]">
-              <Folder className="w-4 h-4" />
-              {t('workspace.local')}
-              <button className="ml-auto p-1 rounded hover:bg-[var(--bg-hover)]"
-                title={t('workspace.add')} onClick={() => void addLocal()}>
-                <Plus className="w-4 h-4" />
+          {recoveries.map(entry => (
+            <div key={JSON.stringify([entry.path, entry.repo])} className="px-2 space-y-1 text-[length:var(--fs-meta)]">
+              <div className="truncate text-[var(--text-muted)]" title={entry.path}>
+                {t('workspace.missing', { name: entry.name })}
+              </div>
+              {entry.bindingConflict && <p className="text-[var(--text-muted)]">{t('workspace.rebindRequired')}</p>}
+              {entry.candidates.map(path => (
+                <button key={path} title={path} onClick={() => void repair(entry, path)}
+                  className="block text-left w-full break-all rounded-md px-2 py-1 text-[var(--accent-text)] hover:bg-[var(--bg-hover)]">
+                  {t('workspace.confirm', { path })}
+                </button>
+              ))}
+              <button className="flex items-center gap-1 text-[var(--accent-text)]" onClick={() => void repair(entry)}>
+                <FolderSearch size={14} />{t('createProject.choose')}
               </button>
             </div>
-            {!local.length && <button className="ml-6 py-1 text-[length:var(--fs-sm)] text-[var(--accent-text)]"
-              onClick={() => void addLocal()}>{t('workspace.add')}</button>}
-            {local.map(w => (
-              <div key={w.workspaceRoot} className={`group flex items-center ml-4 rounded-md hover:bg-[var(--bg-hover)] ${localRoot === w.workspaceRoot ? 'bg-[var(--bg-active-nav)]' : ''}`}>
-                <button className="flex items-center gap-2 min-w-0 flex-1 px-2 h-8 text-[length:var(--fs-base)]"
-                  title={w.workspaceRoot} onClick={() => { selectLocal(w.workspaceRoot); closeIfOverlay() }}>
-                  <Box className="w-3.5 h-3.5 shrink-0" style={{ color: projectBadgeColor(w.workspaceRoot) }} />
-                  <span className="truncate">{w.name}</span>
-                </button>
-                {w.source === 'local' && <button title={t('workspace.remove')}
-                  className="p-1 opacity-0 group-hover:opacity-100 focus:opacity-100"
-                  onClick={() => void window.rail.workstream.removeLocalProject(w.workspaceRoot)
-                    .then(refreshLocal).catch(() => showToast(t('workspace.error'), 'waiting'))}>
-                  <X className="w-3.5 h-3.5" />
-                </button>}
-              </div>
-            ))}
+          ))}
+          <div>
+            <button aria-expanded={!collapsedAccounts[':local']}
+              onClick={() => setCollapsedAccounts(prev => ({ ...prev, ':local': !prev[':local'] }))}
+              className="w-full h-8 flex items-center gap-2 pl-2 rounded-[6px] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]">
+              {collapsedAccounts[':local'] ? <ChevronRight size={14} className="text-[var(--text-muted)]" />
+                : <ChevronDown size={14} className="text-[var(--text-muted)]" />}
+              <PlatformIcon />
+              <span className="text-[calc(var(--fs-base)+1px)] font-semibold">{t('workspace.local')}</span>
+            </button>
+            {!collapsedAccounts[':local'] && <div className="mt-1.5 space-y-1 pl-4">
+              {local.map(w => workspaceRow(w))}
+              {!local.length && <div className="px-2 py-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
+                {t('workspace.noPrivate')}
+              </div>}
+            </div>}
           </div>
 
-          {enabledAccounts.length === 0 && (
-            <div className="px-2 py-2 text-[length:var(--fs-meta)] text-[var(--text-muted)] leading-relaxed">
-              {t('sidebar.noEnabledAccountHint')}
-            </div>
-          )}
-
           <div className="space-y-4">
-            {enabledAccounts.map((acc) => {
-              const accProjects = openProjects.filter((p) => p.accountLogin === acc.login)
+            {groups.map((acc) => {
+              const hosted = hosts.get(acc.login) ?? []
+              const accProjects = boards.filter((p) => p.accountLogin === acc.login)
                 .sort((a, b) => Number(settings.favoriteProjectIds.includes(b.id)) - Number(settings.favoriteProjectIds.includes(a.id)))
               const isCollapsed = Boolean(collapsedAccounts[acc.login])
               const rateLimit = syncStatus.rateLimits.find((r) => r.login === acc.login)
@@ -270,15 +297,7 @@ export function Sidebar({
                       ) : (
                         <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                       )}
-                      {acc.avatarUrl ? (
-                        <img
-                          src={acc.avatarUrl}
-                          alt={acc.login}
-                          className="w-[18px] h-[18px] rounded-[4px] bg-[var(--bg-elevated)] ring-1 ring-[var(--border-subtle)] shrink-0"
-                        />
-                      ) : (
-                        <span className="w-[18px] h-[18px] rounded-[4px] bg-[var(--accent-soft)] ring-1 ring-[var(--border-subtle)] shrink-0" />
-                      )}
+                      <AccountAvatar login={acc.login} avatarUrl={acc.avatarUrl} />
                       <span className="text-[calc(var(--fs-base)+1px)] font-semibold text-[var(--text-primary)] truncate">
                         {acc.login}
                       </span>
@@ -298,12 +317,12 @@ export function Sidebar({
                         />
                       )
                     )}
-                    <AccountSyncButton login={acc.login} />
                   </div>
 
                   {!isCollapsed && (
                     <div className="mt-1.5 space-y-1 pl-4">
-                      {accProjects.length === 0 ? (
+                      {hosted.map(w => workspaceRow(w, hostEntry(w.hostBoard!)))}
+                      {!hosted.length && accProjects.length === 0 ? (
                         <div className="px-2 py-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
                           {t('sidebar.noActiveProjects')}
                         </div>

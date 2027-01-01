@@ -5,6 +5,7 @@ import {
   type CommitAttributionSignal
 } from '../shared/agent-sessions'
 import { UncertainGitHubWriteError, isUncertainWriteError } from '../shared/error-messages'
+import { STANDARD_STATUSES, STATUS_TO_GITHUB } from '@rail/core/task-status'
 import { isRateLimitMessage, isSecondaryRateLimit } from '../shared/sync-policy'
 import { readGraphQLUsage, reportGraphQLUsage, withRateLimitSelection } from './api-usage'
 import type {
@@ -12,6 +13,8 @@ import type {
   IssueBlockerRef,
   ProjectField,
   ProjectFieldOption,
+  ProjectChoice,
+  RepositoryProjects,
   PullRequestClosingIssueRef,
   PullRequestMergeMethod,
   RailComment,
@@ -236,71 +239,92 @@ export interface SyncedProjectData {
   fields: ProjectField[]
 }
 
-export async function fetchViewerProjects(token: string): Promise<SyncedProjectData[]> {
+export async function fetchRepositoryProjects(
+  token: string, accountLogin: string, repo: string
+): Promise<RepositoryProjects> {
+  const [owner, name] = repo.split('/')
   const data = await graphqlRequest<{
-    viewer: {
-      projectsV2: {
+    repository: {
+      id: string; nameWithOwner: string; isPrivate: boolean
+      owner: { id: string; login: string; __typename: string; viewerIsAMember?: boolean; viewerCanAdminister?: boolean }
+      projectsV2: { nodes: Array<{
+        id: string; number: number; title: string; url: string; closed: boolean
+      } | null> }
+    }
+  }>(token, `query RailRepositoryProjects($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      id nameWithOwner isPrivate
+      owner { id login __typename ... on Organization { viewerIsAMember viewerCanAdminister } }
+      projectsV2(first: 100) { nodes { id number title url closed } }
+    }
+  }`, { owner, name })
+  const { projectsV2, owner: target, ...repository } = data.repository
+  // GitHub enforces the organization's project policy and token permissions on the mutation.
+  const eligible = target?.login.toLowerCase() === owner.toLowerCase() &&
+    (target.__typename === 'Organization'
+      ? target.viewerIsAMember || target.viewerCanAdminister
+      : target.__typename === 'User' && target.login.toLowerCase() === accountLogin.toLowerCase())
+  return {
+    projectOwnerId: eligible ? target.id : null,
+    repo: { ...repository, accountLogin },
+    boards: projectsV2.nodes.filter((b): b is NonNullable<typeof b> => !!b && !b.closed)
+  }
+}
+
+export async function linkRepository(token: string, projectId: string, repositoryId: string): Promise<void> {
+  const data = await graphqlRequest<{
+    linkProjectV2ToRepository: { repository: { id: string } | null } | null
+  }>(token, `mutation RailLinkRepository($projectId: ID!, $repositoryId: ID!) {
+    linkProjectV2ToRepository(input: { projectId: $projectId, repositoryId: $repositoryId }) {
+      repository { id }
+    }
+  }`, { projectId, repositoryId })
+  if (data.linkProjectV2ToRepository?.repository?.id !== repositoryId) throw new Error('Repository link not confirmed')
+}
+
+export async function fetchBoundProjects(token: string, ids: string[]): Promise<SyncedProjectData[]> {
+  if (!ids.length) return []
+  const data = await graphqlRequest<{
+    nodes: Array<{
+      id: string
+      number: number
+      title: string
+      shortDescription: string | null
+      url: string
+      closed: boolean
+      updatedAt: string
+      fields: {
         nodes: Array<{
-          id: string
-          number: number
-          title: string
-          shortDescription: string | null
-          url: string
-          closed: boolean
-          updatedAt: string
-          fields: {
-            nodes: Array<{
-              id?: string
-              name?: string
-              dataType?: string
-              options?: ProjectFieldOption[]
-            } | null>
-          }
+          id?: string
+          name?: string
+          dataType?: string
+          options?: ProjectFieldOption[]
         } | null>
       }
-    }
+    } | null>
   }>(
     token,
-    `query RailProjects {
-      viewer {
-        projectsV2(first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
-          nodes {
-            id
-            number
-            title
-            shortDescription
-            url
-            closed
-            updatedAt
-            fields(first: 30) {
-              nodes {
-                ... on ProjectV2FieldCommon {
-                  id
-                  name
-                  dataType
-                }
-                ... on ProjectV2SingleSelectField {
-                  id
-                  name
-                  dataType
-                  options {
-                    id
-                    name
-                    color
-                    description
-                  }
-                }
+    `query RailProjects($ids: [ID!]!) {
+      nodes(ids: $ids) {
+        ... on ProjectV2 {
+          id number title shortDescription url closed updatedAt
+          fields(first: 30) {
+            nodes {
+              ... on ProjectV2FieldCommon { id name dataType }
+              ... on ProjectV2SingleSelectField {
+                id name dataType options { id name color description }
               }
             }
           }
         }
       }
-    }`
+    }`,
+    { ids }
   )
 
   const projects: SyncedProjectData[] = []
-  for (const node of data.viewer.projectsV2.nodes) {
-    if (!node) continue
+  for (const node of data.nodes) {
+    if (!node || !ids.includes(node.id)) continue
     const fields: ProjectField[] = []
     let statusFieldId: string | null = null
     let priorityFieldId: string | null = null
@@ -993,18 +1017,18 @@ export async function fetchViewerRepos(
 export async function createProject(
   token: string,
   ownerId: string,
-  title: string,
-  shortDescription?: string
-): Promise<{ id: string; number: number; title: string; url: string }> {
+  title: string
+): Promise<ProjectChoice> {
   const created = await graphqlRequest<{
     createProjectV2: {
-      projectV2: { id: string; number: number; title: string; url: string }
+      projectV2: ProjectChoice
     }
   }>(
     token,
     `mutation RailCreateProject($ownerId: ID!, $title: String!) {
       createProjectV2(input: { ownerId: $ownerId, title: $title }) {
         projectV2 {
+          field(name: "Status") { ... on ProjectV2SingleSelectField { id } }
           id
           number
           title
@@ -1015,58 +1039,56 @@ export async function createProject(
     { ownerId, title }
   )
 
-  const project = created.createProjectV2.projectV2
+  return created.createProjectV2.projectV2
+}
 
-  if (shortDescription?.trim()) {
-    await graphqlRequest(
-      token,
-      `mutation($projectId: ID!, $shortDescription: String!) {
-        updateProjectV2(input: { projectId: $projectId, shortDescription: $shortDescription }) {
-          projectV2 { id }
-        }
-      }`,
-      { projectId: project.id, shortDescription: shortDescription.trim() }
-    )
+// Only configure a brand-new empty board. Never replace a template's or existing board's options.
+export async function configureNewProject(
+  token: string, projectId: string, fieldId: string | undefined, description?: string
+): Promise<void> {
+  const variables: Record<string, string> = { projectId }
+  const params = ['$projectId: ID!']
+  const steps: string[] = []
+  if (description?.trim()) {
+    params.push('$description: String!')
+    variables.description = description.trim()
+    steps.push(`updateProjectV2(input: { projectId: $projectId, shortDescription: $description }) {
+      projectV2 { id }
+    }`)
   }
-
-  // Add a standard Priority single-select field so newly created projects match Linear priorities
-  await graphqlRequest(
-    token,
-    `mutation($projectId: ID!) {
-      createProjectV2Field(input: {
-        projectId: $projectId,
-        dataType: SINGLE_SELECT,
-        name: "Priority",
-        singleSelectOptions: [
-          { name: "P0", color: RED, description: "Urgent" },
-          { name: "P1", color: ORANGE, description: "High" },
-          { name: "P2", color: YELLOW, description: "Medium" },
-          { name: "P3", color: GRAY, description: "Low" }
-        ]
-      }) {
-        projectV2Field {
-          ... on ProjectV2FieldCommon { id }
-        }
-      }
-    }`,
-    { projectId: project.id }
-  ).catch(() => {
-    // Ignore if field already exists or permission restricted
-  })
-
-  return project
+  if (fieldId) {
+    const colors = {
+      backlog: 'GRAY', todo: 'BLUE', in_progress: 'YELLOW', in_review: 'GREEN',
+      staging: 'ORANGE', done: 'PURPLE', canceled: 'RED'
+    }
+    const columns = STANDARD_STATUSES.map(key =>
+      `{ name: "${STATUS_TO_GITHUB[key]}", color: ${colors[key]}, description: "${STATUS_TO_GITHUB[key]}" }`)
+    params.push('$fieldId: ID!')
+    variables.fieldId = fieldId
+    steps.push(`updateProjectV2Field(input: { fieldId: $fieldId, singleSelectOptions: [
+      ${columns.join('\n')}
+    ] }) { projectV2Field { ... on ProjectV2SingleSelectField { id } } }
+    createProjectV2Field(input: { projectId: $projectId, dataType: SINGLE_SELECT,
+      name: "Priority", singleSelectOptions: [
+        { name: "P0", color: RED, description: "Urgent" }
+        { name: "P1", color: ORANGE, description: "High" }
+        { name: "P2", color: YELLOW, description: "Medium" }
+        { name: "P3", color: GRAY, description: "Low" }
+      ] }) { projectV2Field { ... on ProjectV2FieldCommon { id } } }`)
+  }
+  if (steps.length) await graphqlRequest(token,
+    `mutation RailConfigureBoard(${params.join(', ')}) { ${steps.join(' ')} }`, variables)
 }
 
 export async function copyProjectFromTemplate(
   token: string,
   ownerId: string,
   templateProjectId: string,
-  title: string,
-  shortDescription?: string
-): Promise<{ id: string; number: number; title: string; url: string }> {
+  title: string
+): Promise<ProjectChoice> {
   const copied = await graphqlRequest<{
     copyProjectV2: {
-      projectV2: { id: string; number: number; title: string; url: string }
+      projectV2: ProjectChoice
     }
   }>(
     token,
@@ -1088,20 +1110,7 @@ export async function copyProjectFromTemplate(
     { ownerId, projectId: templateProjectId, title }
   )
 
-  const project = copied.copyProjectV2.projectV2
-  if (shortDescription?.trim()) {
-    await graphqlRequest(
-      token,
-      `mutation($projectId: ID!, $shortDescription: String!) {
-        updateProjectV2(input: { projectId: $projectId, shortDescription: $shortDescription }) {
-          projectV2 { id }
-        }
-      }`,
-      { projectId: project.id, shortDescription: shortDescription.trim() }
-    )
-  }
-
-  return project
+  return copied.copyProjectV2.projectV2
 }
 
 export async function createPrivateRepository(

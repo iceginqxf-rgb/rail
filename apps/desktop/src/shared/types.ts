@@ -429,17 +429,62 @@ export interface RepoSummary {
   updatedAt?: string
 }
 
+export interface LocalBoard {
+  accountLogin?: string
+  id: string
+  number: number
+  repo: string
+  owner?: string
+}
+
+export interface ProjectDirectory {
+  initialized: boolean
+  description?: string
+  binding?: LocalBoard
+  root: string
+  name: string
+  repo: string | null
+}
+
+export interface ProjectChoice {
+  id: string
+  title: string
+  number: number
+  url: string
+  field?: { id: string }
+}
+
+export interface RepositoryProjects {
+  projectOwnerId: string | null
+  repo: RepoSummary
+  boards: ProjectChoice[]
+}
+
+export interface PathRecovery {
+  bindingConflict?: boolean
+  path: string
+  name: string
+  repo?: string
+  candidates: string[]
+}
+
 export interface CreateProjectInput {
+  workspaceRoot: string
   accountLogin: string
   title: string
   description?: string
-  useTemplate: boolean
-  templateProjectId?: string
-  defaultRepoMode: 'existing' | 'create_private' | 'none'
-  existingRepoId?: string
-  existingRepoName?: string
+  repo: string
   newRepoName?: string
-  installSyncWorkflow?: boolean
+  boardId?: string
+  useTemplate: boolean
+  installSyncWorkflow: boolean
+}
+
+export interface ProjectResult {
+  projectId: string
+  url: string
+  workflowFailed?: boolean
+  setupFailed?: boolean
 }
 
 export interface ProjectWorkflowSyncStatus {
@@ -701,9 +746,14 @@ export interface LocalWorkstreamProject {
 export type WorkstreamProject = (
   | (LocalWorkstreamProject & { source: 'local' })
   | { workspaceRoot: string; name: string; source: 'github' }
-) & { board?: { id: string; number: number; repo: string; path: string } }
+) & {
+  known?: boolean
+  native?: boolean
+  hostBoard?: LocalBoard
+  board?: LocalBoard & { path: string }
+}
 
-export type GlobalInboxItem = { workspaceRoot: string; projectName: string } & (
+export type GlobalInboxItem = { boardId?: string; workspaceRoot: string; projectName: string } & (
   | ({ kind: 'question' } & import('@rail/core/types').PendingQuestionSet)
   | ({ kind: 'attention' } & import('@rail/core/types').AttentionItem)
 )
@@ -714,6 +764,7 @@ export interface GlobalInbox {
 }
 
 export interface WorkstreamUpdate {
+  boardId?: string
   workspaceRoot: string
   scope: 'project' | 'global_inbox'
   changedAt: string
@@ -723,10 +774,14 @@ export interface WorkstreamApi {
   callTool(root: string, name: string, args: Record<string, unknown>, boardId?: string): Promise<import('@rail/ui/bridge/types').UiToolResult>
   getProjectBrief(root: string, boardId?: string): Promise<import('@rail/core/brief').WorkstreamBrief>
   getGlobalInbox(): Promise<GlobalInbox>
+  inspectDirectory(path: string): Promise<ProjectDirectory>
+  createPrivate(path: string, title: string, description?: string): Promise<WorkstreamProject>
+  recoveries(): Promise<PathRecovery[]>
+  repair(path: string, replacement: string, repo?: string): Promise<RailSnapshot>
   listLocalProjects(): Promise<WorkstreamProject[]>
   addLocalProject(root: string, name?: string): Promise<WorkstreamProject & { source: 'local' }>
   removeLocalProject(root: string): Promise<void>
-  watchProject(root: string | null): Promise<void>
-  openLocalPath(root: string, path: string): Promise<boolean>
+  watchProject(root: string | null, boardId?: string): Promise<void>
+  openLocalPath(root: string, path: string, boardId?: string): Promise<boolean>
   onUpdated(callback: (event: WorkstreamUpdate) => void): () => void
 }

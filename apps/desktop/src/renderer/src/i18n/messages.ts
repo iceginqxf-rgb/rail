@@ -71,14 +71,14 @@ export const MESSAGES = {
   'sidebar.projects': { zh: '项目', en: 'Projects' },
   'sidebar.newProject': { zh: '新建', en: 'New' },
   'sidebar.newProjectTooltip': {
-    zh: '新建项目并同步到 GitHub',
-    en: 'Create a Project and sync to GitHub'
+    zh: '新建私有或 GitHub 项目',
+    en: 'Create a private or GitHub project'
   },
   'sidebar.noEnabledAccountHint': {
     zh: '未检测到启用账号，请在左下角设置中检查 gh 登录或添加 PAT。',
     en: 'No active account found. Check gh CLI login or add a PAT in Settings.'
   },
-  'sidebar.noActiveProjects': { zh: '同步此账号以加载项目', en: 'Sync this account to load projects' },
+  'sidebar.noActiveProjects': { zh: '暂无本地绑定的看板', en: 'No locally linked boards' },
   'sidebar.settings': { zh: '设置', en: 'Settings' },
   'sidebar.searchTooltip': { zh: '全局搜索与命令 (⌘K)', en: 'Search & commands (⌘K)' },
   'sidebar.newIssueTooltip': { zh: '新建任务 (C)', en: 'New Issue (C)' },
@@ -443,10 +443,56 @@ export const MESSAGES = {
   'createIssue.submit': { zh: '创建任务', en: 'Create Issue' },
 
   // Create Project Modal
-  'createProject.title': {
-    zh: '新建项目（同步到 GitHub）',
-    en: 'New Project (Sync to GitHub)'
+  'workspace.noPrivate': { zh: '暂无私有项目', en: 'No private projects' },
+  'workspace.missing': { zh: '{name} 路径失效', en: 'Missing path for {name}' },
+  'workspace.confirm': { zh: '确认使用 {path}', en: 'Use {path}' },
+  'workspace.chooseAccount': {
+    zh: '请选择访问 {owner} 看板的 GitHub 账号',
+    en: 'Choose a GitHub account to access projects owned by {owner}'
   },
+  'workspace.hostRefreshFailed': {
+    zh: '无法读取已绑定的 GitHub 看板，请检查所有者、看板编号和账号权限。',
+    en: 'Cannot read the linked GitHub project. Check the owner, project number and account permissions.'
+  },
+  'workspace.rebindRequired': {
+    zh: '无法确认原项目绑定。请通过「新建」选择此目录并重新关联看板。',
+    en: 'Cannot confirm the previous binding. Use New to select this folder and link the board again.'
+  },
+  'workspace.repairError': { zh: '目录不可用或仓库不匹配，请重新选择。', en: 'Folder unavailable or repository mismatch. Choose again.' },
+  'createProject.title': { zh: '新建项目', en: 'New project' },
+  'createProject.github': { zh: 'GitHub', en: 'GitHub' },
+  'createProject.private': { zh: '私有', en: 'Private' },
+  'createProject.main': { zh: '本地 main 目录（必选）', en: 'Local main folder (required)' },
+  'createProject.choose': { zh: '选择目录', en: 'Choose folder' },
+  'createProject.invalid': { zh: '请选择 main 分支的主目录，勿选子目录或关联工作树。', en: 'Choose the primary checkout on main. Subfolders and linked worktrees are unavailable.' },
+  'createProject.noOrigin': { zh: '未找到 GitHub origin，请选择已关联仓库的主目录。', en: 'No GitHub origin. Choose a linked checkout.' },
+  'createProject.scanError': { zh: '无法读取仓库或看板，请检查账号权限或重选目录。', en: 'Cannot load repository or boards. Check access or choose the folder again.' },
+  'createProject.unreadable': {
+    zh: '无法读取 .workstream/state.json，请先修复文件再接入。',
+    en: 'Cannot read .workstream/state.json. Repair the file before connecting.'
+  },
+  'createProject.chooseBoard': { zh: '请选择看板或新建', en: 'Choose a board or create one' },
+  'createProject.missingBoard': {
+    zh: '未找到原绑定看板。请检查账号和仓库，或明确选择其他看板或新建看板以替换原绑定。',
+    en: 'The linked board was not found. Check the account and repository, or choose another board or create one to replace the link.'
+  },
+  'createProject.existingWorkspace': {
+    zh: '已检测到现有 Workstream，确认后直接接入。', en: 'Existing Workstream detected. Confirm to connect this workspace.'
+  },
+  'createProject.creationDenied': {
+    zh: '当前账号无法为此仓库的所有者创建看板，请选择已有看板或更换账号。',
+    en: 'This account cannot create a project for the repository owner. Select an existing project or switch accounts.'
+  },
+  'createProject.linkFailed': {
+    zh: '看板已创建，但未能确认仓库关联。未保存本地绑定，请先在 GitHub 检查关联状态。',
+    en: 'Project created, but repository linking was not confirmed. No local binding was saved. Check the link on GitHub.'
+  },
+  'createProject.privateError': { zh: '无法创建私有项目，请检查目录权限及当前 Workstream 任务源。', en: 'Check folder permissions and the active Workstream task source.' },
+  'createProject.scanning': { zh: '正在查找关联看板…', en: 'Looking for linked boards…' },
+  'createProject.board': { zh: 'GitHub Projects v2 看板', en: 'GitHub Projects v2 board' },
+  'createProject.defaultBoard': { zh: '新建默认看板', en: 'Create a default board' },
+  'createProject.bind': { zh: '关联看板', en: 'Link board' },
+  'createProject.partial': { zh: '已保存本地绑定。请在 GitHub 检查看板字段与仓库关联，并在项目属性中检查同步工作流。', en: 'Local binding saved. Check the board fields and repository link on GitHub and the workflow in project properties.' },
   'createProject.account': { zh: '归属 GitHub 账号', en: 'GitHub account' },
   'createProject.name': { zh: '项目名称', en: 'Project name' },
   'createProject.namePlaceholder': {
@@ -459,12 +505,12 @@ export const MESSAGES = {
     en: 'One-line project goal...'
   },
   'createProject.cloneTemplate': {
-    zh: '从 6 列模板克隆',
-    en: 'Clone 6-column template (copyProjectV2)'
+    zh: '从账号模板克隆',
+    en: 'Clone account template'
   },
   'createProject.cloneTemplateYes': {
-    zh: '将完整继承模板的 Backlog / Todo / In Progress / In Review / Done / Canceled 状态列与字段。',
-    en: 'Inherits Backlog / Todo / In Progress / In Review / Done / Canceled columns and fields.'
+    zh: '将完整继承模板的 Backlog / Todo / In Progress / In Review / Staging / Done / Canceled 状态列与字段。',
+    en: 'Inherits Backlog / Todo / In Progress / In Review / Staging / Done / Canceled columns and fields.'
   },
   'createProject.cloneTemplateNo': {
     zh: '当前账号尚未在设置中指定模板项目，将先使用标准模式创建。',
@@ -474,6 +520,9 @@ export const MESSAGES = {
     zh: '默认承载任务的仓库（GitHub 任务需归属到仓库下）',
     en: 'Default repository for issues (GitHub issues belong to a repo)'
   },
+  'createProject.repository': { zh: 'GitHub 仓库', en: 'GitHub repository' },
+  'createProject.newRepoName': { zh: '新私有仓库名称', en: 'New private repository name' },
+  'createProject.keepRemote': { zh: '仅绑定任务仓库，不更改本地 Git 远程地址或推送代码。', en: 'Links the issue repository without changing Git remotes or pushing code.' },
   'createProject.repoExisting': { zh: '绑定已有仓库', en: 'Existing repo' },
   'createProject.repoCreatePrivate': { zh: '自动建私有库', en: 'Create private repo' },
   'createProject.repoNone': { zh: '暂不绑定', en: 'None for now' },

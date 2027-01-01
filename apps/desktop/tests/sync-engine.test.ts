@@ -1,4 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { GitHubProjectSync } from '@rail/core/github/github-sync'
+import { listKnownProjects, WorkstreamStore } from '@rail/core/storage'
+import { STANDARD_STATUSES, STATUS_TO_GITHUB } from '@rail/core/task-status'
+import { publishBoardTasks } from '../src/main/workstream-board'
+import { WorkstreamBridge } from '../src/main/workstream-bridge'
+import { hostEntry, sidebarProjects, workspaceForBoard } from '../src/shared/project-navigation'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -134,7 +141,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
   let nextItemsErrorByProject: Record<string, { status: number; body: string; headers?: Record<string, string> } | null>
 
   beforeEach(async () => {
-    tmpDir = mkdtempSync(join(tmpdir(), 'rail-sync-engine-'))
+    tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'rail-sync-engine-')))
+    vi.stubEnv('WORKSTREAM_DATA_DIR', join(tmpDir, 'registry'))
     db = new RailDatabase(join(tmpDir, 'rail.db'))
     await db.init()
 
@@ -180,10 +188,15 @@ describe('RailSyncEngine unified on-demand sync', () => {
         }
         const query = parsed.query ?? ''
 
-        if (query.includes('projectsV2(first: 50')) {
+        if (query.includes('mutation RailLinkRepository')) {
+          return Response.json({ data: { linkProjectV2ToRepository: { repository: { id: parsed.variables?.repositoryId } } } })
+        }
+
+        if (query.includes('query RailProjects(')) {
           calls.push({ kind: 'projects' })
           return new Response(
-            JSON.stringify({ data: { viewer: { projectsV2: { nodes: remoteProjects } } } }),
+            JSON.stringify({ data: { nodes: remoteProjects.filter(p =>
+              (parsed.variables?.ids as string[]).includes(p.id)) } }),
             { status: 200, headers: { 'content-type': 'application/json' } }
           )
         }
@@ -256,15 +269,403 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
     )
 
+    for (const project of remoteProjects) bindLocal(project)
     engine = new RailSyncEngine(db, () => 'dark')
   })
+
+  function bindLocal(p: ReturnType<typeof makeRemoteProject>, login = 'alice') {
+    const repo = login + '/' + (p.id === 'PVT_A' ? 'demo' : p.id.toLowerCase())
+    const root = join(tmpDir, p.id)
+    mkdirSync(join(root, '.workstream'), { recursive: true })
+    writeFileSync(join(root, '.workstream', 'state.json'), JSON.stringify({
+      taskSource: 'github_project', githubProject: {
+        enabled: true, owner: login, repo: repo.split('/')[1], projectNumber: p.number, projectId: p.id
+      }
+    }))
+    db.replaceAccountProjects(login, [{ ...p, url: p.url.replace('/alice/', '/' + login + '/'), fields: [], statusFieldId: null, priorityFieldId: null }], 'upsert')
+    db.setProjectDefaultRepo(p.id, 'R_1', repo)
+    db.setRepoLocalPath(repo, root)
+  }
 
   afterEach(() => {
     engine.stopBackgroundSync()
     db.close()
     rmSync(tmpDir, { recursive: true, force: true })
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
+  })
+
+  it.each(['disabled', 'paused'])('prevents %s desktop accounts from refreshing via an organization host alias', async mode => {
+    const root = join(tmpDir, 'PVT_A')
+    const project = db.listProjects().find(p => p.id === 'PVT_A')!
+    db.replaceAccountProjects('alice', [{ ...project, url: 'https://github.com/orgs/team/projects/1', fields: [] }], 'upsert')
+    const store = new WorkstreamStore({ workspaceRoot: root })
+    store.saveState({ githubProject: { ...store.getState().githubProject, projectOwner: 'team' } })
+    const bridge = new WorkstreamBridge(db, () => {}, () => [])
+    const run = vi.spyOn(GitHubProjectSync.prototype, 'pullFromProject').mockResolvedValue([])
+    try {
+      const entries = bridge.listLocalProjects()
+      const key = hostEntry(entries.find(w => w.workspaceRoot === root)!.hostBoard!)
+      if (mode === 'disabled') db.setAccountEnabled('alice', false)
+      else db.setAccountPausedUntil('alice', nowMs + 60_000)
+      const groups = sidebarProjects(entries, db.listProjects(), db.listRepoLocalPaths(),
+        mode === 'disabled' ? [] : ['alice'], mode === 'disabled' ? ['alice'] : [])
+      expect(groups.hosts.size).toBe(0)
+      expect(groups.boards.some(p => p.id === 'PVT_A')).toBe(mode !== 'disabled')
+      expect((await engine.syncProject('PVT_A', { force: true })).status)
+        .toBe(mode === 'disabled' ? 'error' : 'rate_limited')
+      expect((await engine.syncAccount('alice')).status).toBe(mode === 'disabled' ? 'error' : 'rate_limited')
+      await engine.syncAccountCatalog('alice')
+      expect((await bridge.callTool(root, 'app_refresh_github_tasks', {}, key)).isError).toBe(true)
+      expect(run).not.toHaveBeenCalled()
+      expect(globalThis.fetch).not.toHaveBeenCalled()
+    } finally { bridge.dispose() }
+  })
+
+  it('limits startup, poll, focus and explicit refresh to locally bound IDs', async () => {
+    db.setProjectDefaultRepo('PVT_C', 'R_1', 'alice/demo')
+    remoteProjects.push(makeRemoteProject('REMOTE_ONLY', 10, '2026-12-09T00:00:00Z'))
+    db.upsertAccount({ login: 'other', source: 'pat', patToken: 'other' })
+    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' })
+    await engine.start()
+    for (const trigger of ['focus', 'poll'] as const) {
+      nowMs += 60 * 60_000
+      await engine.refreshCurrentView(trigger)
+    }
+    await engine.syncAccount('alice')
+    await engine.syncProject('PVT_C')
+    expect(calls.some(c => c.projectId === 'PVT_C')).toBe(false)
+    const requests = vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(requests.every(r => !r.query.includes('projectsV2('))).toBe(true)
+    const reads = requests.filter(r => r.query.includes('query RailProjects('))
+    expect(reads.length).toBeGreaterThan(0)
+    for (const read of reads) expect(read.variables.ids.sort()).toEqual(['PVT_A', 'PVT_B'])
+    expect(db.listProjects().map(p => p.id).sort()).toEqual(['PVT_A', 'PVT_B', 'PVT_C'])
+  })
+
+  it.each([true, false])('scans one repository and saves the selected or newly created board (existing=%s)', async existing => {
+    const inner = globalThis.fetch
+    const queries: string[] = []
+    const board = makeRemoteProject('PVT_NEW', 4, '2026-12-09T00:00:00Z')
+    const card = makeRemoteItem(board.id, 17, 'Existing issue', { repo: 'alice/new', statusName: 'Todo' })
+    card.status!.optionId = 'OPT_TODO_PVT_NEW'
+    if (existing) remoteItemsByProject[board.id] = [card]
+    remoteProjects.push(board)
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const { query, variables } = JSON.parse(String(init.body))
+      queries.push(query)
+      if (query.includes('query RailRepositoryProjects')) {
+        expect(variables).toEqual({ owner: 'alice', name: 'new' })
+        return Response.json({ data: { repository: {
+          nameWithOwner: 'alice/new', id: 'R_new', isPrivate: true,
+          owner: { id: 'U_alice', login: 'alice', __typename: 'User' },
+          projectsV2: { nodes: [existing ? board : null, { ...board, closed: true }] }
+        } } })
+      }
+      if (query.includes('mutation RailCreateProject')) {
+        return Response.json({ data: { createProjectV2: { projectV2: { ...board, field: { id: 'STATUS' } } } } })
+      }
+      return inner(url, init)
+    })
+    const options = await engine.projectOptions('alice', 'alice/new')
+    expect(options.boards.length).toBe(existing ? 1 : 0)
+    const workflow = vi.spyOn(engine, 'setupProjectWorkflowSync').mockRejectedValue(new Error('Workflow unavailable'))
+    const create = () => engine.createProjectReverse({
+      workspaceRoot: tmpDir, repo: 'alice/new', accountLogin: 'alice', title: 'Board',
+      boardId: options.boards[0]?.id, installSyncWorkflow: !existing, useTemplate: false
+    })
+    const result = await Promise.all([create(), create()])
+    expect(result[0].projectId).toBe('PVT_NEW')
+    expect(workflow).toHaveBeenCalledTimes(existing ? 0 : 1)
+    if (!existing) {
+      expect(workflow).toHaveBeenCalledWith({ projectId: 'PVT_NEW' })
+      expect(result[0].workflowFailed).toBe(true)
+    }
+    expect(queries.filter(q => q.includes('query RailRepositoryProjects'))).toHaveLength(1)
+    expect(queries.filter(q => q.includes('mutation RailCreateProject'))).toHaveLength(existing ? 0 : 1)
+    expect(queries.filter(q => q.includes('mutation RailLinkRepository'))).toHaveLength(existing ? 0 : 1)
+    const setup = queries.filter(q => q.includes('mutation RailConfigureBoard'))
+    expect(setup).toHaveLength(existing ? 0 : 1)
+    if (!existing) {
+      const names = [...setup[0].split('createProjectV2Field')[0].matchAll(/name: "([^"]+)"/g)].map(m => m[1])
+      expect(names).toEqual(STANDARD_STATUSES.map(key => STATUS_TO_GITHUB[key]))
+    }
+    const state = new WorkstreamStore({ workspaceRoot: tmpDir, createIfMissing: false }).getState()
+    expect(state).toMatchObject({ initialized: true, taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'alice', repo: 'new', projectNumber: 4, projectId: board.id, projectTitle: board.title,
+      statusFieldId: 'FLD_STATUS_PVT_NEW', statusOptions: { Todo: 'OPT_TODO_PVT_NEW' }
+    } })
+    expect(listKnownProjects(join(tmpDir, 'registry')).map(p => p.workspaceRoot)).toContain(tmpDir)
+    const bridge = new WorkstreamBridge(db, () => {}, () => [join(tmpDir, 'registry')])
+    try {
+      const cached = db.listProjects().find(p => p.id === board.id)!
+      expect(workspaceForBoard(cached, db.listRepoLocalPaths(), bridge.listLocalProjects())?.workspaceRoot).toBe(tmpDir)
+      expect(bridge.getProjectBrief(tmpDir, board.id).state.taskSource).toBe('github_project')
+      const assertVisible = async (titles: string[]) => {
+        const snapshot = await bridge.callTool(tmpDir, 'app_get_snapshot', {}, board.id)
+        expect(snapshot.isError).toBeFalsy()
+        const tasks = snapshot.structuredContent?.tasks as Array<{ title: string; taskSource: string }>
+        expect(tasks.map(t => t.title).sort()).toEqual([...titles].sort())
+        expect(tasks.every(t => t.taskSource === 'github_project')).toBe(true)
+        const brief = bridge.getProjectBrief(tmpDir, board.id)
+        expect(brief.board.totalTasks).toBe(titles.length)
+        expect(brief.activeTasks.map(t => t.title).sort()).toEqual([...titles].sort())
+        expect(db.listProjects().find(p => p.id === board.id)?.itemCount).toBe(titles.length)
+      }
+      await assertVisible(existing ? ['Existing issue'] : [])
+      engine.setActiveContext({ activeNav: 'project', projectId: board.id }, { triggerImmediateSync: false })
+      card.content.title = 'Updated issue'
+      card.content.updatedAt = '2026-12-10T00:00:00Z'
+      remoteItemsByProject[board.id] = [card, makeRemoteItem(board.id, 18, 'Another issue', { repo: 'alice/new' })]
+      nowMs += MANUAL_REFRESH_COOLDOWN_MS + 1
+      expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+      await assertVisible(['Updated issue', 'Another issue'])
+      expect(calls.filter(c => c.kind === 'items' && c.projectId === board.id)).toHaveLength(2)
+      expect((await bridge.callTool(tmpDir, 'app_get_snapshot', {})).structuredContent?.tasks).toEqual([])
+    } finally { bridge.dispose() }
+    expect(db.getRepoLocalPath('alice/new')).toBe(tmpDir)
+    expect(db.listProjects().find(p => p.id === board.id)).toMatchObject({
+      defaultRepoNameWithOwner: 'alice/new', statusFieldId: 'FLD_STATUS_PVT_NEW'
+    })
+    expect(db.listProjects()).toHaveLength(4)
+  })
+
+  it('keeps the host auto-sync preference when linking the same board again', async () => {
+    const workspaceRoot = join(tmpDir, 'PVT_A')
+    const store = new WorkstreamStore({ workspaceRoot })
+    store.saveState({ githubProject: { ...store.getState().githubProject, autoSyncOnTaskUpdate: false } })
+    vi.spyOn(engine, 'projectOptions').mockResolvedValue({
+      repo: { ...remoteRepos[0], accountLogin: 'alice' }, boards: [remoteProjects[0]], projectOwnerId: 'U_alice'
+    })
+    await engine.createProjectReverse({ workspaceRoot, repo: 'alice/demo', accountLogin: 'alice', title: 'Demo',
+      boardId: 'PVT_A', installSyncWorkflow: false, useTemplate: false })
+    expect(store.getState().githubProject).toMatchObject({
+      projectId: 'PVT_A', enabled: true, autoSyncOnTaskUpdate: false, statusFieldId: 'FLD_STATUS_PVT_A'
+    })
+  })
+
+  it.each(['link', 'create', 'repository'])('refuses malformed state before any GitHub request (%s)', async action => {
+    const file = join(tmpDir, '.workstream/state.json')
+    mkdirSync(join(tmpDir, '.workstream'), { recursive: true })
+    writeFileSync(file, '{"initialized":true,')
+    await expect(engine.createProjectReverse({
+      workspaceRoot: tmpDir, repo: 'alice/new', accountLogin: 'alice', title: 'Board',
+      newRepoName: action === 'repository' ? 'new' : undefined,
+      boardId: action === 'link' ? 'P1' : undefined, useTemplate: false, installSyncWorkflow: true
+    })).rejects.toThrow('Unreadable Workstream state')
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+    expect(readFileSync(file, 'utf8')).toBe('{"initialized":true,')
+    expect(db.getRepoLocalPath('alice/new')).toBeFalsy()
+  })
+
+  it('does not import a queued card or restore its removed option into the new catalog', async () => {
+    const root = join(tmpDir, 'PVT_A')
+    const store = new WorkstreamStore({ workspaceRoot: root })
+    expect((await engine.syncProject('PVT_A')).status).toBe('refreshed')
+    const project = db.listProjects().find(p => p.id === 'PVT_A')!
+    const before = store.listTasks().tasks
+    expect(before).toHaveLength(1)
+    db.optimisticUpdateIssueStatus('PVTI_PVT_A_1', 'removed', 'Done', 'CLOSED', 'COMPLETED')
+    publishBoardTasks(db, project, { id: 'S', name: 'Status', projectId: project.id, dataType: 'SINGLE_SELECT',
+      options: [{ id: 'new', name: 'Done' }] })
+    expect(store.getState().githubProject.statusOptions).toEqual({ Done: 'new' })
+    expect(store.listTasks().tasks).toEqual(before)
+    expect(db.listIssues().find(i => i.projectId === project.id)).toMatchObject({
+      pendingSync: true, statusOptionId: 'removed'
+    })
+  })
+
+  it.each(['rename', 'recreate'])('replaces the full status catalog on manual refresh (%s)', async change => {
+    const root = join(tmpDir, 'PVT_A')
+    const store = new WorkstreamStore({ workspaceRoot: root })
+    const field = remoteProjects[0].fields.nodes[0]
+    const card = remoteItemsByProject.PVT_A[0]
+    const old = { ...field.options[0], id: 'old', name: change === 'rename' ? 'Review' : 'Done' }
+    field.options = [old, { ...old, id: 'deleted', name: 'Unused' }]
+    card.status = { optionId: old.id, name: old.name }
+    const inner = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const response = await inner(url, init)
+      const { query } = JSON.parse(String(init.body))
+      if (!query.includes('node(id: $projectId)')) return response
+      expect(query).toContain('options { id name')
+      const payload = await response.json()
+      payload.data.node.fields = { nodes: [field] }
+      return Response.json(payload)
+    })
+    expect((await engine.syncProject('PVT_A')).status).toBe('refreshed')
+    expect(store.getState().githubProject.statusOptions).toEqual({ [old.name]: 'old', Unused: 'deleted' })
+    const done = { ...old, name: 'Done', id: change === 'rename' ? 'old' : 'new' }
+    field.options = [done, { ...old, id: 'empty', name: 'Staging' }]
+    card.status = { optionId: done.id, name: 'Done' }
+    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS + 1
+    expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+    expect(store.getState().githubProject.statusOptions).toEqual({ Done: done.id, Staging: 'empty' })
+    expect(store.getState().githubProject.statusColumns).toEqual([{ id: done.id, name: 'Done' }, { id: 'empty', name: 'Staging' }])
+    expect(store.listTasks().tasks).toMatchObject([{ status: 'done', githubStatusOptionId: done.id }])
+    const bridge = new WorkstreamBridge(db, () => {})
+    try {
+      expect(bridge.getProjectBrief(root, 'PVT_A').board).toMatchObject({ doneTasksTotal: 1, activeTasksTotal: 0 })
+    } finally { bridge.dispose() }
+  })
+
+  it.each(['success', 'denied', 'forbidden', 'error', 'null', 'wrong repository'])(
+    'creates under the organization and publishes only after a confirmed repository link (%s)', async outcome => {
+      const inner = globalThis.fetch
+      const board = { ...makeRemoteProject('ORG_BOARD', 5, '2026-12-09T00:00:00Z'),
+        url: 'https://github.com/orgs/team/projects/5' }
+      remoteProjects.push(board)
+      const requests: string[] = []
+      const store = new WorkstreamStore({ workspaceRoot: tmpDir })
+      store.initializeProject('Before')
+      const before = store.getState()
+      const workflow = vi.spyOn(engine, 'setupProjectWorkflowSync').mockRejectedValue(new Error('Unavailable'))
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const { query, variables } = JSON.parse(String(init.body))
+        requests.push(query)
+        if (query.includes('query RailRepositoryProjects')) {
+          expect(query).toContain('viewerIsAMember')
+          expect(variables).toEqual({ owner: 'team', name: 'demo' })
+          return Response.json({ data: { repository: {
+            id: 'R_team', nameWithOwner: 'team/demo', isPrivate: false, projectsV2: { nodes: [] },
+            owner: { id: 'ORG_ID', login: 'team', __typename: 'Organization', viewerIsAMember: outcome !== 'denied' }
+          } } })
+        }
+        if (query.includes('mutation RailCreateProject')) {
+          expect(variables.ownerId).toBe('ORG_ID')
+          if (outcome === 'forbidden') return Response.json({ errors: [{ message: 'Creation forbidden' }] })
+          return Response.json({ data: { createProjectV2: { projectV2: { ...board, field: { id: 'S' } } } } })
+        }
+        if (query.includes('mutation RailLinkRepository')) {
+          expect(variables).toEqual({ projectId: board.id, repositoryId: 'R_team' })
+          if (outcome === 'error') return Response.json({ errors: [{ message: 'Link failed' }] })
+          if (outcome === 'null') return Response.json({ data: { linkProjectV2ToRepository: null } })
+          if (outcome === 'wrong repository') {
+            return Response.json({ data: { linkProjectV2ToRepository: { repository: { id: 'OTHER' } } } })
+          }
+        }
+        return inner(url, init)
+      })
+      const create = engine.createProjectReverse({ workspaceRoot: tmpDir, repo: 'team/demo', accountLogin: 'alice',
+        title: 'Board', useTemplate: false, installSyncWorkflow: true })
+      if (outcome === 'success') {
+        expect((await create).projectId).toBe(board.id)
+        expect(store.getState().githubProject).toMatchObject({ projectId: board.id, owner: 'team', projectOwner: 'team' })
+        expect(workflow).toHaveBeenCalledWith({ projectId: board.id })
+        expect(db.getRepoLocalPath('team/demo')).toBe(tmpDir)
+      } else {
+        await expect(create).rejects.toThrow(outcome === 'denied' ? 'Project creation not permitted'
+          : outcome === 'forbidden' ? 'Creation forbidden' : 'Repository link not confirmed')
+        expect(requests.some(q => /RailConfigureBoard|RailProjects\(/.test(q))).toBe(false)
+        expect(workflow).not.toHaveBeenCalled()
+        expect(store.getState()).toEqual(before)
+        expect(db.listProjects().some(p => p.id === board.id)).toBe(false)
+        expect(db.getRepoLocalPath('team/demo')).toBeFalsy()
+      }
+      expect(requests.filter(q => q.includes('mutation RailCreateProject'))).toHaveLength(outcome === 'denied' ? 0 : 1)
+      expect(requests.filter(q => q.includes('mutation RailLinkRepository')))
+        .toHaveLength(['denied', 'forbidden'].includes(outcome) ? 0 : 1)
+    })
+
+  it('keeps the newer workspace task and columns when reconnecting a moved checkout', async () => {
+    const path = join(tmpDir, 'PVT_A')
+    const moved = join(tmpDir, 'moved')
+    const store = new WorkstreamStore({ workspaceRoot: path })
+    const bridge = new WorkstreamBridge(db, () => {}, () => [])
+    try {
+      expect((await engine.syncProject('PVT_A')).status).toBe('refreshed')
+      bridge.listLocalProjects()
+      const task = store.listTasks().tasks[0]
+      const columns = [{ id: 'latest', name: 'Done' }, { id: 'unused', name: 'Waiting' }]
+      store.saveState({ githubProject: { ...store.getState().githubProject, statusColumns: columns } })
+      new GitHubProjectSync(store).applyRemoteItems([{ itemId: 'PVTI_PVT_A_1', repo: 'alice/demo',
+        number: 1, title: 'Host finished', statusName: 'Done', statusOptionId: 'latest' }])
+      expect(store.readTask(task.id)).toMatchObject({ title: 'Host finished', status: 'done' })
+      const before = readFileSync(store.taskJsonPath(task.id), 'utf8')
+      renameSync(path, moved)
+      await bridge.repair(path, moved, 'alice/demo')
+      const restored = new WorkstreamStore({ workspaceRoot: moved })
+      expect(readFileSync(restored.taskJsonPath(task.id), 'utf8')).toBe(before)
+      expect(restored.getState().githubProject.statusColumns).toEqual(columns)
+      expect(bridge.getProjectBrief(moved, 'PVT_A').board.doneTasksTotal).toBe(1)
+    } finally { bridge.dispose() }
+  })
+
+  it('imports P0 through P3 consistently from the desktop cache', () => {
+    const project = db.listProjects().find(p => p.id === 'PVT_A')!
+    db.replaceProjectIssues(project.id, [0, 1, 2, 3].map(n => ({
+      ...makeStoredIssue(), issueId: 'I' + n, projectItemId: 'ITEM' + n, priorityName: 'P' + n,
+      number: n + 1, url: 'https://github.com/alice/demo/issues/' + (n + 1)
+    })))
+    publishBoardTasks(db, project)
+    const store = new WorkstreamStore({ workspaceRoot: join(tmpDir, project.id) })
+    const tasks = store.listTasks().tasks.sort((a, b) => a.githubIssue!.number - b.githubIssue!.number)
+    expect(tasks.map(t => t.priority)).toEqual(['Urgent', 'High', 'Medium', 'Low'])
+  })
+
+  it('opens cached cards from a matching fresh clone without another GitHub request', async () => {
+    const path = join(tmpDir, 'PVT_A')
+    const clone = join(tmpDir, 'clone')
+    const registry = join(tmpDir, 'registry')
+    const store = new WorkstreamStore({ workspaceRoot: path, pluginDataDir: registry })
+    store.initializeProject('Lost checkout')
+    const bridge = new WorkstreamBridge(db, () => {}, () => [registry])
+    try {
+      bridge.listLocalProjects()
+      expect((await engine.syncProject('PVT_A')).status).toBe('refreshed')
+      rmSync(path, { recursive: true })
+      execFileSync('git', ['init', '-q', '-b', 'main', clone])
+      execFileSync('git', ['-C', clone, 'remote', 'add', 'origin', 'git@github.com:alice/demo.git'])
+      calls = []
+      await bridge.repair(path, clone, 'alice/demo')
+      const board = db.listProjects().find(p => p.id === 'PVT_A')!
+      expect(workspaceForBoard(board, db.listRepoLocalPaths(), bridge.listLocalProjects())?.workspaceRoot).toBe(clone)
+      expect(bridge.getProjectBrief(clone, board.id).activeTasks.map(t => t.title)).toEqual(['Alpha task'])
+      expect((await bridge.callTool(clone, 'app_get_snapshot', {}, board.id)).structuredContent)
+        .toMatchObject({ tasks: [{ title: 'Alpha task', taskSource: 'github_project' }] })
+      expect(await bridge.recoveries()).toEqual([])
+      expect(calls).toEqual([])
+    } finally { bridge.dispose() }
+  })
+
+  it('creates a private GitHub repository for an unlinked directory and publishes the binding to hosts', async () => {
+    const inner = globalThis.fetch
+    const board = makeRemoteProject('PVT_FRESH', 7, '2026-12-09T00:00:00Z')
+    remoteProjects.push(board)
+    const writes: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const { query, variables } = JSON.parse(String(init.body))
+      if (query.includes('mutation RailCreateRepository')) {
+        writes.push(variables.name)
+        return Response.json({ data: { createRepository: { repository: {
+          id: 'R_new', nameWithOwner: 'alice/fresh', isPrivate: true
+        } } } })
+      }
+      if (query.includes('mutation RailCreateProject')) {
+        writes.push(variables.title)
+        return Response.json({ data: { createProjectV2: { projectV2: { ...board, field: { id: 'S' } } } } })
+      }
+      return inner(url, init)
+    })
+    expect((await engine.projectRepositories('alice')).map(r => r.nameWithOwner)).toEqual(['alice/demo', 'alice/dormant'])
+    const store = new WorkstreamStore({ workspaceRoot: tmpDir })
+    store.initializeProject('Existing title')
+    const privateTask = store.createTask({ title: 'Still private' })
+    const create = () => engine.createProjectReverse({
+      workspaceRoot: tmpDir, repo: 'alice/fresh', newRepoName: 'fresh', accountLogin: 'alice',
+      title: 'New board', useTemplate: false, installSyncWorkflow: false
+    })
+    await Promise.all([create(), create()])
+    expect(writes).toEqual(['fresh', 'New board'])
+    expect(store.getState()).toMatchObject({
+      title: 'Existing title', taskSource: 'github_project',
+      githubProject: { enabled: true, owner: 'alice', repo: 'fresh', projectId: board.id }
+    })
+    expect(store.listTasks().tasks).toEqual([])
+    expect(store.readTask(privateTask.id)?.taskSource).toBe('native')
+    expect(db.getRepoLocalPath('alice/fresh')).toBe(tmpDir)
   })
 
   it('single project: deduplicates concurrent refreshes, enforces 10s manual cooldown, and respects focus cooldown', async () => {
@@ -356,6 +757,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
   it('pull_requests view runs 1 repo probe and refreshes only changed, unsynced, or open-PR repos', async () => {
     engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
     await engine.syncStartup()
+    db.setProjectDefaultRepo('PVT_B', null, null)
+    db.setProjectDefaultRepo('PVT_C', null, null)
     // Seed cached PR state for both repos so neither is "never synced"
     db.replaceRepoPullRequests('alice', 'alice/demo', [])
     db.replaceRepoPullRequests('alice', 'alice/dormant', [])
@@ -654,7 +1057,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
       const focused = relaunched.refreshCurrentView('focus')
       relaunched.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
       await Promise.all([launch, focused, relaunched.refreshCurrentView('focus')])
-      // The last one looks for boards made while Rail was closed.
+      // The last read updates metadata for locally bound boards.
       expect(calls.map((c) => c.kind)).toEqual(['viewer', 'items', 'prs', 'projects'])
       relaunched.stopBackgroundSync()
     })
@@ -839,8 +1242,9 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
     }
 
-    function addBoardOnGitHub(id: string): void {
+    function addBoundBoard(id: string): void {
       remoteProjects = [makeRemoteProject(id, 9, '2026-12-09T00:00:00Z'), ...remoteProjects]
+      bindLocal(remoteProjects[0])
       remoteItemsByProject[id] = [makeRemoteItem(id, 1, `${id} task`)]
     }
 
@@ -861,7 +1265,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
 
       it('loads new boards and boards that changed, and leaves the others and closed ones alone', async () => {
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         remoteProjects = remoteProjects.map((p) => (p.id === 'PVT_B' ? { ...p, updatedAt: '2026-12-09T00:00:00Z' } : p))
         remoteProjects.push(makeRemoteProject('PVT_OLD', 8, '2026-12-09T00:00:00Z', true))
         await engine.syncAccount('alice')
@@ -907,7 +1311,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
       it('keeps the inbox offline until the account is explicitly synced', async () => {
         engine.setActiveContext({ activeNav: 'inbox', projectId: null })
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         await engine.refreshCurrentView('focus')
         expect(calls).toEqual([])
         await engine.syncAccount('alice')
@@ -916,7 +1320,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
       it('reads only the list when little quota is left, and says what it skipped', async () => {
         setRemaining(500)
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         expect(await engine.syncAccount('alice')).toEqual({ status: 'refreshed', boardsSkipped: 1 })
         expect(calls).toEqual([{ kind: 'projects' }])
         expect(titles()).toContain('PVT_NEW')
@@ -928,8 +1332,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
 
       it('stops reading boards once the first ones used up what was left', async () => {
-        addBoardOnGitHub('PVT_N1')
-        addBoardOnGitHub('PVT_N2')
+        addBoundBoard('PVT_N1')
+        addBoundBoard('PVT_N2')
         const inner = globalThis.fetch
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
           const res = await inner(url, init)
@@ -958,7 +1362,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
       it('can be tried again at once after a failure, and carries on with the other boards', async () => {
         nextItemsErrorByProject.PVT_A = { status: 500, body: 'Server hiccup' }
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         expect(await engine.syncAccount('alice')).toEqual({ status: 'error' })
         expect(boards()).toEqual(['PVT_A', 'PVT_NEW'])
         expect(accountState()).toMatchObject({ syncing: false, readyAt: null })
@@ -992,6 +1396,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
       it('treats two accounts apart: own list, own progress, own wait', async () => {
         db.upsertAccount({ login: 'bob', nodeId: 'U_bob', avatarUrl: '', source: 'pat', patToken: 'pat_bob', enabled: true })
+        bindLocal(makeRemoteProject('PVT_BOB', 1, '2026-12-09T00:00:00Z'), 'bob')
         const inner = globalThis.fetch
         const lists: string[] = []
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -1000,10 +1405,10 @@ describe('RailSyncEngine unified on-demand sync', () => {
           if (isBob && query.includes('repositories(first: 100')) {
             return Response.json({ data: { viewer: { repositories: { nodes: [] } } } })
           }
-          if (!query.includes('projectsV2(first: 50')) return await inner(url, init)
+          if (!query.includes('query RailProjects(')) return await inner(url, init)
           lists.push(isBob ? 'bob' : 'alice')
           return isBob
-            ? Response.json({ data: { viewer: { projectsV2: { nodes: [makeRemoteProject('PVT_BOB', 1, '2026-12-09T00:00:00Z')] } } } })
+            ? Response.json({ data: { nodes: [makeRemoteProject('PVT_BOB', 1, '2026-12-09T00:00:00Z')] } })
             : await inner(url, init)
         })
         const both = Promise.all([engine.syncAccount('alice'), engine.syncAccount('bob')])
@@ -1021,8 +1426,8 @@ describe('RailSyncEngine unified on-demand sync', () => {
     })
 
     describe('found while a project is on screen', () => {
-      it('looks for new boards on the timer, but not on every round', async () => {
-        addBoardOnGitHub('PVT_NEW')
+      it('updates local board metadata on the timer without importing unrelated remote projects', async () => {
+        addBoundBoard('PVT_NEW')
         remoteProjects = remoteProjects.map((p) => (p.id === 'PVT_B' ? { ...p, updatedAt: '2026-12-09T00:00:00Z' } : p))
         nowMs += POLL_INTERVAL_MS
         await engine.refreshCurrentView('poll')
@@ -1031,7 +1436,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
         nowMs += CATALOG_POLL_MIN_AGE_MS
         calls = []
         await engine.refreshCurrentView('poll')
-        // Only the catalog is loaded until the new board is opened.
+        // Metadata only. Cards wait until the newly bound board is opened.
         expect(calls.filter((c) => c.kind !== 'prs')).toEqual([
           { kind: 'items', projectId: 'PVT_A' },
           { kind: 'projects' }
@@ -1043,7 +1448,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
       })
 
       it('does not discover boards from the global PR page', async () => {
-        addBoardOnGitHub('PVT_NEW')
+        remoteProjects.push(makeRemoteProject('PVT_NEW', 9, '2026-12-09T00:00:00Z'))
         engine.setActiveContext({ activeNav: 'pull_requests', projectId: null }, { triggerImmediateSync: false })
         nowMs += CATALOG_FOCUS_MIN_AGE_MS
         await engine.refreshCurrentView('focus')
@@ -1053,7 +1458,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
       it('looks less often below half of the quota, for the list alone, and not at all below a fifth', async () => {
         setRemaining(2000)
         await engine.refreshCurrentView('manual')
-        addBoardOnGitHub('PVT_NEW')
+        addBoundBoard('PVT_NEW')
         nowMs += CATALOG_SAVING_MIN_AGE_MS - MANUAL_REFRESH_COOLDOWN_MS - 1_000
         calls = []
         await engine.refreshCurrentView('focus')
@@ -1268,6 +1673,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     it('one repository that cannot be read does not hold back the others on the PR page', async () => {
       db.replaceRepoPullRequests('alice', 'alice/demo', [])
+      db.setProjectDefaultRepo('PVT_B', null, null)
       db.setProjectDefaultRepo('PVT_C', 'R_2', 'alice/dormant')
       db.replaceRepoPullRequests('alice', 'alice/dormant', [])
       for (const repo of remoteRepos) repo.updatedAt = '2026-12-09T05:00:00Z'
@@ -1320,6 +1726,7 @@ describe('RailSyncEngine unified on-demand sync', () => {
 
     it('still sees which repositories changed after a refresh of the PR page was cut short', async () => {
       db.replaceRepoPullRequests('alice', 'alice/demo', [])
+      db.setProjectDefaultRepo('PVT_B', null, null)
       db.setProjectDefaultRepo('PVT_C', 'R_2', 'alice/dormant')
       db.replaceRepoPullRequests('alice', 'alice/dormant', [])
       remoteRepos[1].updatedAt = '2026-12-09T05:00:00Z'

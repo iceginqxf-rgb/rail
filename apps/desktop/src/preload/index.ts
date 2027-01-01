@@ -5,6 +5,9 @@ import type {
   BatchCleanupWorktreesResult,
   CreateIssueInput,
   CreateProjectInput,
+  ProjectResult,
+  RepositoryProjects,
+  RepoSummary,
   DispatchEnvironment,
   DispatchIssueInput,
   DispatchIssueResult,
@@ -46,6 +49,10 @@ import { settingsApi, type HostPluginsApi, type WorkerClisApi } from '../shared/
 import type { IssueReadTrigger } from '../shared/sync-policy'
 
 export interface RailApi {
+  platform: string
+  projectAccounts(): Promise<RailSnapshot>
+  projectRepositories(login: string): Promise<RepoSummary[]>
+  projectOptions(login: string, root: string, repo: string): Promise<RepositoryProjects>
   hostPlugins: HostPluginsApi
   workerClis: WorkerClisApi
   workstream: WorkstreamApi
@@ -81,7 +88,7 @@ export interface RailApi {
   ) => Promise<{ comment: RailComment; snapshot: RailSnapshot }>
   createProject: (
     input: CreateProjectInput
-  ) => Promise<{ projectId: string; url: string; snapshot: RailSnapshot }>
+  ) => Promise<ProjectResult & { snapshot: RailSnapshot }>
   setAccountEnabled: (login: string, enabled: boolean) => Promise<RailSnapshot>
   setAccountTemplate: (login: string, projectId: string | null) => Promise<RailSnapshot>
   setProjectDefaultRepo: (
@@ -157,16 +164,24 @@ export interface RailApi {
 }
 
 const api: RailApi = {
+  platform: process.platform,
+  projectAccounts: () => ipcRenderer.invoke('rail:project-accounts'),
+  projectRepositories: login => ipcRenderer.invoke('rail:project-repositories', login),
+  projectOptions: (login, root, repo) => ipcRenderer.invoke('rail:project-options', login, root, repo),
   ...settingsApi((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   workstream: {
+    inspectDirectory: path => ipcRenderer.invoke('rail:inspect-directory', path),
+    createPrivate: (path, title, description) => ipcRenderer.invoke('rail:create-private', path, title, description),
+    recoveries: () => ipcRenderer.invoke('rail:recoveries'),
+    repair: (path, replacement, repo) => ipcRenderer.invoke('rail:repair', path, replacement, repo),
     callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),
     getProjectBrief: (root, boardId) => ipcRenderer.invoke('rail:workstream-brief', root, boardId),
     getGlobalInbox: () => ipcRenderer.invoke('rail:workstream-inbox'),
     listLocalProjects: () => ipcRenderer.invoke('rail:workstream-list'),
     addLocalProject: (root, name) => ipcRenderer.invoke('rail:workstream-add', root, name),
     removeLocalProject: (root) => ipcRenderer.invoke('rail:workstream-remove', root),
-    watchProject: (root) => ipcRenderer.invoke('rail:workstream-watch', root),
-    openLocalPath: (root, file) => ipcRenderer.invoke('rail:workstream-open', root, file),
+    watchProject: (root, boardId) => ipcRenderer.invoke('rail:workstream-watch', root, boardId),
+    openLocalPath: (root, file, boardId) => ipcRenderer.invoke('rail:workstream-open', root, file, boardId),
     onUpdated: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, update: WorkstreamUpdate) => callback(update)
       ipcRenderer.on('rail:workstream-updated', listener)

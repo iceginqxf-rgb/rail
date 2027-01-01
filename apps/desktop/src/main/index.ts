@@ -28,6 +28,8 @@ import type {
 import type { IssueReadTrigger } from '../shared/sync-policy'
 import { resolveHostsDir, settingsHandlers, workerTools } from './settings-ipc'
 import { HostPluginManager } from './host-plugins'
+import { inspectDirectory } from './local-projects'
+import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
 import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
@@ -162,12 +164,19 @@ function registerIpc(): void {
   ipcMain.handle('rail:workstream-call-tool', (_e, root, name, args, boardId) => workstream.callTool(root, name, args, boardId))
   ipcMain.handle('rail:workstream-brief', (_e, root, boardId) => workstream.getProjectBrief(root, boardId))
   ipcMain.handle('rail:workstream-inbox', () => workstream.getGlobalInbox())
+  ipcMain.handle('rail:inspect-directory', (_e, path) => inspectDirectory(path))
+  ipcMain.handle('rail:create-private', (_e, path, title, description) => workstream.createPrivate(path, title, description))
+  ipcMain.handle('rail:recoveries', () => workstream.recoveries())
+  ipcMain.handle('rail:repair', async (_e, path, replacement, repo) => {
+    await workstream.repair(path, replacement, repo)
+    return syncEngine.getSnapshot()
+  })
   ipcMain.handle('rail:workstream-list', () => workstream.listLocalProjects())
   ipcMain.handle('rail:workstream-add', (_e, root, name) => workstream.addLocalProject(root, name))
   ipcMain.handle('rail:workstream-remove', (_e, root) => workstream.removeLocalProject(root))
-  ipcMain.handle('rail:workstream-watch', (_e, root) => workstream.watchProject(root))
-  ipcMain.handle('rail:workstream-open', async (_e, root, file) => {
-    const path = workstream.resolveLocalPath(root, file)
+  ipcMain.handle('rail:workstream-watch', (_e, root, boardId) => workstream.watchProject(root, boardId))
+  ipcMain.handle('rail:workstream-open', async (_e, root, file, boardId) => {
+    const path = workstream.resolveLocalPath(root, file, boardId)
     return (await shell.openPath(path)) === ''
   })
 
@@ -256,8 +265,20 @@ function registerIpc(): void {
     return { comment, snapshot: syncEngine.getSnapshot() }
   })
 
+  ipcMain.handle('rail:project-accounts', async () => {
+    await syncEngine.scanConfiguredAccounts()
+    return syncEngine.getSnapshot()
+  })
+  ipcMain.handle('rail:project-repositories', (_e, login: string) => syncEngine.projectRepositories(login))
+  ipcMain.handle('rail:project-options', async (_e, login: string, path: string, repo: string) => {
+    await inspectDirectory(path)
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Invalid repository')
+    return syncEngine.projectOptions(login, repo)
+  })
   ipcMain.handle('rail:create-project', async (_e, input: CreateProjectInput) => {
-    const result = await syncEngine.createProjectReverse(input)
+    const { root } = await inspectDirectory(input.workspaceRoot)
+    const result = await syncEngine.createProjectReverse({ ...input, workspaceRoot: root })
+    workstream.listLocalProjects()
     return { ...result, snapshot: syncEngine.getSnapshot() }
   })
 
@@ -593,6 +614,13 @@ void app.whenReady().then(async () => {
   await db.init()
   workstream = new WorkstreamBridge(db, (event) => {
     getLiveWindow(mainWindow)?.webContents.send('rail:workstream-updated', event)
+  }, undefined, (owner, logins) => {
+    const lang = resolveLanguage('system', app.getLocale())
+    const choice = dialog.showMessageBoxSync({
+      message: translate(lang, 'workspace.chooseAccount', { owner }),
+      buttons: [...logins, translate(lang, 'common.cancel')], cancelId: logins.length
+    })
+    return logins[choice]
   })
 
   const initialTheme = db.getAppSettings().theme

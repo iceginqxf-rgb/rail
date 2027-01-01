@@ -1,3 +1,4 @@
+import { currentHostEntry, retainedWorkspace } from '../../../shared/project-navigation'
 import { isPullRequestHeadOid } from '../../../shared/helpers'
 import type { WorkflowSyncErrorContext } from '../../../shared/error-messages'
 import { create } from 'zustand'
@@ -16,6 +17,7 @@ import type {
   BatchCleanupWorktreesResult,
   CreateIssueInput,
   CreateProjectInput,
+  PathRecovery,
   DispatchEnvironment,
   DispatchIssueInput,
   DispatchIssueResult,
@@ -253,12 +255,14 @@ interface IssueActivityState {
 interface RailState {
   snapshot: RailSnapshot | null
   activeNav: NavMode
+  localBoardId?: string
   localRoot: string | null
+  recoveries: PathRecovery[]
   workspaces: WorkstreamProject[]
   globalInbox: GlobalInbox
   localRevision: number
   refreshLocal: () => Promise<void>
-  selectLocal: (root: string, tab?: ActiveTab) => void
+  selectLocal: (root: string, tab?: ActiveTab, boardId?: string) => void
   selectedProjectId: string | null
   selectedIssueItemId: string | null
   activeTab: ActiveTab
@@ -486,6 +490,7 @@ export const useRailStore = create<RailState>((set, get) => ({
   snapshot: null,
   activeNav: 'inbox',
   localRoot: null,
+  recoveries: [],
   workspaces: [],
   globalInbox: { totalPending: 0, items: [] },
   localRevision: 0,
@@ -497,7 +502,22 @@ export const useRailStore = create<RailState>((set, get) => ({
         window.rail.workstream.getGlobalInbox()
       ])
       if (request !== localRequest) return
-      set({ workspaces, globalInbox })
+      const current = get()
+      const project = current.activeNav === 'project'
+        ? current.snapshot?.projects.find(p => p.id === current.selectedProjectId) : undefined
+      const retained = project && current.snapshot
+        ? retainedWorkspace(project, current.snapshot.repoLocalPaths, current.workspaces, workspaces, current.snapshot.projects)
+        : undefined
+      // Publish both together. The changed entry key remounts WorkstreamViews and its file subscription.
+      const localBoardId = current.activeNav === 'local' && current.localBoardId
+        ? currentHostEntry(workspaces, current.localRoot) : current.localBoardId
+      set({ workspaces, globalInbox, localBoardId, ...retained })
+      if (retained) void window.rail.setActiveContext({
+        activeNav: retained.activeNav, projectId: retained.selectedProjectId
+      }, false)
+      void window.rail.workstream.recoveries().then(recoveries => {
+        if (request === localRequest) set({ recoveries })
+      }).catch(() => {})
       if (get().activeNav === 'local' && !workspaces.some(w => w.workspaceRoot === get().localRoot)) {
         get().setActiveNav('inbox')
       }
@@ -505,8 +525,8 @@ export const useRailStore = create<RailState>((set, get) => ({
       get().showToast(translate(resolveLanguage(get().language), 'workspace.error'), 'waiting')
     }
   },
-  selectLocal: (localRoot, activeTab = 'tasks') => {
-    set({ activeNav: 'local', localRoot, activeTab, selectedProjectId: null,
+  selectLocal: (localRoot, activeTab = 'tasks', localBoardId) => {
+    set({ activeNav: 'local', localRoot, localBoardId, activeTab, selectedProjectId: null,
       selectedIssueItemId: null, filters: [], filterMenuOpen: false })
     void window.rail.setActiveContext({ activeNav: 'local', projectId: null }, false)
   },
@@ -584,14 +604,25 @@ export const useRailStore = create<RailState>((set, get) => ({
   },
 
   refreshCurrentView: async () => {
-    const { activeNav } = get()
+    const { activeNav, localRoot, localBoardId, selectedProjectId } = get()
     if (activeNav === 'local' || activeNav === 'inbox') {
+      if (activeNav === 'local' && localRoot && localBoardId) {
+        const sync = await window.rail.workstream.callTool(localRoot, 'app_refresh_github_tasks', {}, localBoardId)
+        if (sync.isError) {
+          get().showToast(translate(resolveLanguage(get().language), 'workspace.hostRefreshFailed'), 'waiting')
+          return { status: 'error' }
+        }
+      }
       await get().refreshLocal()
       set(s => ({ localRevision: s.localRevision + 1 }))
       return { status: 'refreshed' }
     }
     const res = await window.rail.refreshCurrentView()
     get().setSnapshot(res.snapshot)
+    if (activeNav === 'project' && selectedProjectId === get().selectedProjectId && res.result.status === 'refreshed') {
+      await get().refreshLocal()
+      set(s => ({ localRevision: s.localRevision + 1 }))
+    }
     notifyRefreshGuard(res.result, get().language, get().showToast)
     return res.result
   },
@@ -623,6 +654,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       filterMenuOpen: false,
       selectedProjectId: null,
       localRoot: null,
+      localBoardId: undefined,
       activeTab: 'tasks'
     })
     void window.rail.setActiveContext(
@@ -637,6 +669,7 @@ export const useRailStore = create<RailState>((set, get) => ({
       selectedProjectId: projectId,
       activeTab: 'tasks',
       localRoot: null,
+      localBoardId: undefined,
       selectedIssueItemId: null,
       filters: [],
       filterMenuOpen: false
@@ -898,7 +931,11 @@ export const useRailStore = create<RailState>((set, get) => ({
   createProject: async (input) => {
     const res = await window.rail.createProject(input)
     get().setSnapshot(res.snapshot)
+    await get().refreshLocal()
     get().selectProject(res.projectId)
+    if (res.workflowFailed || res.setupFailed) {
+      get().showToast(translate(resolveLanguage(get().language), 'createProject.partial'), 'waiting')
+    }
     return { projectId: res.projectId, url: res.url }
   },
 

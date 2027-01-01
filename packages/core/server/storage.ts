@@ -336,6 +336,19 @@ export function registerKnownProject(
   }
 }
 
+/** Replace only an explicitly confirmed stale registration in its original host registry. */
+export function relocateKnownProject(pluginDataDir: string, oldRoot: string, workspaceRoot: string, title: string): void {
+  if (!fs.lstatSync(projectsRegistryPath(pluginDataDir), { throwIfNoEntry: false })?.isFile()) return;
+  const records = readProjectsRegistry(pluginDataDir);
+  const old = records.find(r => r?.workspaceRoot === oldRoot);
+  if (!old) return;
+  const next = records.filter(r => r?.workspaceRoot !== oldRoot);
+  if (!next.some(r => r?.workspaceRoot === workspaceRoot)) {
+    next.push({ ...old, workspaceRoot, title, lastOpenedAt: nowIso() });
+  }
+  writeProjectsRegistry(pluginDataDir, next);
+}
+
 export function listKnownProjects(pluginDataDir: string): KnownProjectSummary[] {
   const records = readProjectsRegistry(pluginDataDir);
   const out: KnownProjectSummary[] = [];
@@ -664,6 +677,7 @@ export class WorkstreamStore {
   readonly pluginDataDir: string;
   readonly createIfMissing: boolean;
   readonly followProjectHost: boolean;
+  private readonly sourceView?: TaskSource;
 
   constructor(options: {
     workspaceRoot?: string;
@@ -671,10 +685,13 @@ export class WorkstreamStore {
     createIfMissing?: boolean;
     /** A standalone control panel follows the project owner without claiming it. */
     followProjectHost?: boolean;
+    /** Desktop tabs can inspect either source without changing the orchestrator's selection. */
+    sourceView?: TaskSource;
   }) {
     this.pluginDataDir = options.pluginDataDir || pluginDataDir();
     this.createIfMissing = options.createIfMissing !== false;
     this.followProjectHost = options.followProjectHost === true;
+    this.sourceView = options.sourceView;
 
     if (options.workspaceRoot) {
       this.workspaceRoot = path.resolve(options.workspaceRoot);
@@ -760,6 +777,17 @@ export class WorkstreamStore {
   get profilesPath(): string { return path.join(this.workstreamDir, this.hostDescriptor.profilesFile); }
 
   getState(): WorkstreamState {
+    const state = this.storedState();
+    if (!this.sourceView || state.taskSource === this.sourceView) return state;
+    return {
+      ...state,
+      taskSource: this.sourceView,
+      // A historical view can edit its local records but must never resume remote sync.
+      githubProject: { ...state.githubProject, enabled: false, syncing: false },
+    };
+  }
+
+  private storedState(): WorkstreamState {
     const existing = readJsonSafe<WorkstreamState | null>(this.statePath, null);
     if (existing) return normalizeState(existing);
     return {
@@ -775,6 +803,31 @@ export class WorkstreamStore {
     };
   }
 
+  /** Both desktop and host bindings must reset item IDs when switching boards. */
+  bindGitHubProject(config: GitHubProjectConfig, title?: string): void {
+    if (this.sourceView) throw new Error('Binding requires the workspace store');
+    const initialize = !this.isInitialized();
+    if (initialize) this.ensureLayout();
+    let previousProjectId: string | undefined;
+    this.updateState(current => {
+      this.assertTaskSourceSwitchable();
+      previousProjectId = current.githubProject.projectId;
+      return {
+        ...(initialize && title ? { title } : {}),
+        active: true, initialized: true, taskSource: 'github_project', githubProject: config,
+      };
+    });
+    if (initialize) this.excludeWorkstreamDirFromGit();
+    if (!previousProjectId || previousProjectId === config.projectId) return;
+    for (const task of this.listAllTasks().tasks) {
+      if (task.taskSource !== 'github_project') continue;
+      const githubIssue = task.githubIssue ? {
+        ...task.githubIssue, projectItemId: undefined, lastSyncedAt: undefined,
+      } : null;
+      this.updateTask(task.id, { githubIssue, githubStatusPending: false, preserveUpdatedAt: true });
+    }
+  }
+
   saveState(partial: Partial<WorkstreamState>): WorkstreamState {
     return this.updateState(() => partial);
   }
@@ -783,8 +836,11 @@ export class WorkstreamStore {
   updateState(change: (current: Readonly<WorkstreamState>) => Partial<WorkstreamState> | null): WorkstreamState {
     ensureDir(this.workstreamDir);
     return withStateLock(this.statePath, () => {
-      const current = this.getState();
+      const current = this.sourceView ? this.storedState() : this.getState();
       const partial = change(current);
+      if (this.sourceView && current.taskSource !== this.sourceView && partial) {
+        throw new Error('Cannot change the shared binding from an inactive source');
+      }
       return partial ? this.writeState(current, partial) : current;
     });
   }
@@ -809,6 +865,8 @@ export class WorkstreamStore {
     const next: WorkstreamState = {
       ...current,
       ...partial,
+      ...(taskSource === 'github_project' && current.taskSource === 'native' && this.isInitialized()
+        ? { hasNativeSource: true } : {}),
       taskSource,
       githubProject,
       workspaceRoot: this.workspaceRoot,
@@ -1016,6 +1074,7 @@ export class WorkstreamStore {
 
   createTask(input: CreateTaskInput): TaskRecord {
     const taskSource = input.taskSource ?? this.getTaskSource();
+    if (this.sourceView && taskSource !== this.sourceView) throw new Error('Task belongs to another source');
     const id = input.id || this.newTaskId(taskSource, input.importedIssue);
     const tDir = this.taskDir(id);
     if (fs.existsSync(this.taskJsonPath(id))) {
@@ -1086,7 +1145,7 @@ export class WorkstreamStore {
     if (!fs.existsSync(file)) return null;
     const task = readJsonSafe<TaskRecord | null>(file, null);
     if (!task) return null;
-    return { ...task, taskSource: inferRecordTaskSource(task, this.getTaskSource()) };
+    return { ...task, taskSource: inferRecordTaskSource(task, this.storedState().taskSource) };
   }
 
   requireActiveTask(taskId: string): TaskRecord {
@@ -1118,7 +1177,7 @@ export class WorkstreamStore {
   }
 
   listAllTasks(statuses?: TaskStatus[]): { tasks: TaskRecord[]; unreadable: Array<{ id: string; reason: string }> } {
-    const active = this.getTaskSource();
+    const active = this.storedState().taskSource;
     const tasks: TaskRecord[] = [];
     const unreadable: Array<{ id: string; reason: string }> = [];
     if (!fs.existsSync(this.tasksDir)) return { tasks, unreadable };
@@ -1158,7 +1217,7 @@ export class WorkstreamStore {
   }
 
   private updateTaskLocked(taskId: string, input: UpdateTaskInput): TaskRecord {
-    const existing = this.readTask(taskId);
+    const existing = this.sourceView ? this.requireActiveTask(taskId) : this.readTask(taskId);
     if (!existing) throw new Error(`Task ${taskId} not found`);
 
     const fields = { ...existing.fields };
@@ -1359,7 +1418,7 @@ export class WorkstreamStore {
       path.join(this.workerRunDir(workerId), 'meta.json'),
       null
     );
-    return meta ? this.withTaskSource(meta, this.getTaskSource()) : null;
+    return meta ? this.withTaskSource(meta, this.storedState().taskSource) : null;
   }
 
   private withTaskSource(meta: WorkerRunMeta, active: TaskSource): WorkerRunMeta {
@@ -1400,7 +1459,7 @@ export class WorkstreamStore {
 
   listAllWorkers(): WorkerRunMeta[] {
     const active = this.getTaskSource();
-    const workers = this.readWorkerRecords(active);
+    const workers = this.readWorkerRecords(this.sourceView ? this.storedState().taskSource : active);
     reconcileWorkers(this, workers.filter(w => w.taskSource === active && w.status === 'running'));
     workers.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return workers;
@@ -1533,6 +1592,12 @@ export class WorkstreamStore {
     const sets = this.questionsForWrite();
     const target = sets.find(s => s.id === questionSetId);
     if (!target) throw new Error(`Question set ${questionSetId} not found`);
+    if (this.sourceView) {
+      if (target.taskId && this.readTask(target.taskId)) this.requireActiveTask(target.taskId);
+      if (target.owner && /^[\w-]+$/.test(target.owner) && this.readWorkerMeta(target.owner)) {
+        this.requireActiveWorker(target.owner);
+      }
+    }
     if (target.status !== 'pending' && target.status !== 'answered') {
       throw new Error(`Question set ${questionSetId} is ${target.status}`);
     }
@@ -1649,6 +1714,7 @@ export class WorkstreamStore {
     const items = this.listAttentionItems();
     const item = items.find((i) => i.id === id);
     if (!item) throw new Error(`Attention item ${id} not found`);
+    if (this.sourceView && item.taskId && this.readTask(item.taskId)) this.requireActiveTask(item.taskId);
     item.dismissed = true;
     writeJsonAtomic(this.attentionPath, items);
     return item;
@@ -1699,7 +1765,12 @@ export class WorkstreamStore {
       if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir)) {
         const full = path.join(dir, entry);
-        const st = fs.statSync(full);
+        const st = fs.lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+        if (this.sourceView && dir === this.sharedDir && st.isDirectory()) {
+          const task = this.readTask(entry);
+          if (task && task.taskSource !== this.sourceView) continue;
+        }
         if (st.isDirectory()) walk(full);
         else {
           files.push({

@@ -335,6 +335,10 @@ export function parseProjectListJson(raw: string): ListedProject[] {
   } catch {
     return [];
   }
+  return parseProjectNodes(parsed);
+}
+
+function parseProjectNodes(parsed: unknown): ListedProject[] {
   const list: unknown[] = Array.isArray(parsed)
     ? parsed
     : parsed && typeof parsed === 'object' && Array.isArray((parsed as { projects?: unknown[] }).projects)
@@ -529,6 +533,15 @@ function linkedPrTasks(tasks: TaskRecord[], repo: string, number: number, view: 
   return fallback ? [fallback] : [];
 }
 
+export function projectPriority(name?: string): TaskPriority | undefined {
+  switch (name) {
+    case 'P0': case 'Urgent': return 'Urgent';
+    case 'P1': case 'High': return 'High';
+    case 'P2': case 'Medium': return 'Medium';
+    case 'P3': case 'Low': return 'Low';
+  }
+}
+
 /**
  * Pure reconciliation between local task records and remote GitHub Projects v2 items.
  *
@@ -567,6 +580,7 @@ export function reconcileRemoteProjectItems(
     seen.add(issueKey);
     const [owner, repo] = repoName.split('/');
     const mappedStatus = statuses.read(item);
+    const priority = projectPriority(item.priorityName);
     // 只纠正仍在标准进行中或待审核列的 Issue。关闭未合并的 PR 不代表交付完成。
     const closed = item.state === 'CLOSED' && item.stateReason !== 'NOT_PLANNED' &&
       item.url?.endsWith(`/issues/${item.number}`) && statuses.byKey.get('done')?.writable;
@@ -584,8 +598,7 @@ export function reconcileRemoteProjectItems(
       result.creates.push({
         title: cleanTitle, notes: item.body || '', status: mappedStatus,
         ...(staleColumn ? { githubAutoDone: 'issue' as const } : {}),
-        priority: item.priorityName && ['Urgent', 'High', 'Medium', 'Low'].includes(item.priorityName)
-          ? item.priorityName as TaskPriority : undefined,
+        priority,
         githubIssue: { owner, repo, number: item.number, url: item.url, nodeId: item.issueNodeId,
           projectItemId: item.itemId, lastSyncedAt: new Date().toISOString() },
       });
@@ -614,10 +627,7 @@ export function reconcileRemoteProjectItems(
       patch.githubStatusPending = unpushedStatus;
     }
 
-    const prio = item.priorityName as TaskPriority | undefined;
-    if (prio && ['Urgent', 'High', 'Medium', 'Low'].includes(prio) && prio !== matched.priority) {
-      patch.priority = prio;
-    }
+    if (priority && priority !== matched.priority) patch.priority = priority;
 
     if (!matched.githubIssue && owner && repo && item.url) {
       patch.githubIssue = {
@@ -712,6 +722,19 @@ export function selectTasksNeedingPush(
   return needing;
 }
 
+export type GitHubAuthentication = (queryOwner?: string) => { login: string; token?: string | null; path?: string };
+
+// A preference follows the board, including legacy bindings that only stored its owner and number.
+export function projectAutoSync(
+  previous: GitHubProjectConfig | undefined, id: string, owner: string | undefined, number: number
+): boolean {
+  if (!previous) return true;
+  const priorOwner = previous.projectOwner || (previous.enabled || !previous.repo ? previous.owner : undefined);
+  const same = previous.projectId ? previous.projectId === id :
+    previous.projectNumber === number && owner && priorOwner?.toLowerCase() === owner.toLowerCase();
+  return same ? previous.autoSyncOnTaskUpdate ?? true : true;
+}
+
 export class GitHubProjectSync {
   private syncInFlight: Promise<{
     synced: number;
@@ -730,7 +753,7 @@ export class GitHubProjectSync {
     return result;
   }
 
-  constructor(private readonly store: WorkstreamStore) {}
+  constructor(private readonly store: WorkstreamStore, private readonly authenticate?: GitHubAuthentication) {}
 
   /** True while a sync run is in flight. */
   isSyncing(): boolean {
@@ -750,11 +773,10 @@ export class GitHubProjectSync {
     this.store.saveState({ githubProject: { ...current, ...status } });
   }
 
-  private async resolveScopedToken(owner?: string): Promise<string | null> {
-    const argsList = owner ? [['auth', 'token', '-u', owner], ['auth', 'token']] : [['auth', 'token']];
-    const env = { ...process.env };
-    delete env.GH_TOKEN;
-    delete env.GITHUB_TOKEN;
+  private async resolveScopedToken(env: NodeJS.ProcessEnv, owner?: string, login?: string): Promise<string | null> {
+    // A desktop account is explicit. A failed lookup must never fall through to another gh login.
+    const argsList = login !== undefined ? [['auth', 'token', '-u', login]]
+      : owner ? [['auth', 'token', '-u', owner], ['auth', 'token']] : [['auth', 'token']];
     for (const args of argsList) {
       try {
         const { stdout } = await execFileAsync('gh', args, { env, timeout: 10000 });
@@ -768,10 +790,14 @@ export class GitHubProjectSync {
   }
 
   private async runGhOnce(args: string[], owner?: string): Promise<string> {
-    const token = await this.resolveScopedToken(owner);
-    if (!token) throw new Error('GitHub authentication failed. Run gh auth login and retry.');
-    const env: NodeJS.ProcessEnv = { ...process.env, GH_TOKEN: token };
+    const account = this.authenticate?.(owner);
+    const env: NodeJS.ProcessEnv = { ...process.env, RAIL_GH_SHIM_BYPASS: '1' };
+    if (account?.path) env.PATH = account.path;
+    delete env.GH_TOKEN;
     delete env.GITHUB_TOKEN;
+    const token = account?.token || await this.resolveScopedToken(env, owner, account?.login);
+    if (!token) throw new Error('GitHub authentication failed. Run gh auth login and retry.');
+    env.GH_TOKEN = token;
     const { stdout } = await execFileAsync('gh', args, {
       env,
       cwd: this.store.workspaceRoot,
@@ -823,73 +849,44 @@ export class GitHubProjectSync {
     }
   }
 
-  /**
-   * List GitHub Projects v2 boards visible to `owner` (defaults to the detected
-   * repo owner). Uses scoped `GH_TOKEN` per call; never invokes `gh auth switch`.
-   */
-  async listRepoProjects(owner?: string): Promise<{
+  private async bindingRepo(binding: GitHubProjectConfig) {
+    if (binding.previousRepo && (!binding.enabled || !binding.owner || !binding.repo)) {
+      const match = /^([\w.-]+)\/([\w.-]+)$/.exec(binding.previousRepo);
+      return match ? { owner: match[1], repo: match[2] } : null;
+    }
+    if (binding.owner && binding.repo) return { owner: binding.owner, repo: binding.repo };
+    return this.detectRepo();
+  }
+
+  /** Embedded settings may only enumerate boards linked to this checkout. */
+  async listRepoProjects(): Promise<{
     owner: string | null;
     repo: string | null;
     projects: ListedProject[];
   }> {
-    const detected = await this.detectRepo();
-    const resolvedOwner: string | null = owner ?? detected?.owner ?? null;
-    const resolvedRepo: string | null = detected?.repo ?? null;
-    if (!resolvedOwner) return { owner: null, repo: resolvedRepo, projects: [] };
-
-    const fallbackUrl = (n: number) => `https://github.com/${resolvedOwner}?project=${n}`;
-
-    let ownerProjects: ListedProject[] = [];
+    const binding = this.store.getState().githubProject;
+    const detected = await this.bindingRepo(binding);
+    const owner = detected?.owner ?? null;
+    const repo = detected?.repo ?? null;
+    if (!owner || !repo) return { owner, repo, projects: [] };
+    const projectOwner = binding.projectOwner || binding.owner || owner;
+    const query = 'query RailRepositoryProjects($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { projectsV2(first: 100) { nodes { id number title url closed } } } }';
     try {
       const raw = await this.runGh(
-        ['project', 'list', '--owner', resolvedOwner, '--format', 'json', '--limit', '50'],
-        resolvedOwner
+        ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${repo}`], projectOwner
       );
-      ownerProjects = parseProjectListJson(raw).map((p) => ({ ...p, url: p.url || fallbackUrl(p.number) }));
+      const nodes = JSON.parse(raw).data?.repository?.projectsV2?.nodes;
+      // The embedded picker submits a number only. Exclude other owners' same-number boards.
+      const linked = Array.isArray(nodes) ? nodes.filter(node => {
+        const login = node?.url?.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//i)?.[1];
+        if (login && login.toLowerCase() !== projectOwner.toLowerCase()) return false;
+        return !binding.projectId || node?.id === binding.projectId ||
+          (binding.projectNumber && node?.number !== binding.projectNumber);
+      }) : [];
+      return { owner, repo, projects: parseProjectNodes(linked) };
     } catch {
-      ownerProjects = [];
+      return { owner, repo, projects: [] };
     }
-
-    // Projects linked directly to this repository are the most likely binding
-    // target, so pin them ahead of the owner-wide list. Any GraphQL failure
-    // (older gh, missing scope, repo without projects) must not empty the list.
-    let pinned: ListedProject[] = [];
-    if (resolvedRepo) {
-      try {
-        const query =
-          'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { projectsV2(first: 20) { nodes { number title url closed } } } }';
-        const raw = await this.runGh(
-          ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${resolvedOwner}`, '-f', `name=${resolvedRepo}`],
-          resolvedOwner
-        );
-        const parsed = JSON.parse(raw) as {
-          data?: {
-            repository?: {
-              projectsV2?: { nodes?: Array<{ number?: unknown; title?: unknown; url?: unknown; closed?: unknown }> };
-            } | null;
-          };
-        };
-        const nodes = parsed.data?.repository?.projectsV2?.nodes ?? [];
-        const seen = new Set<number>();
-        for (const node of nodes) {
-          if (!node || typeof node.number !== 'number' || typeof node.title !== 'string' || !node.title) continue;
-          if (node.closed === true || seen.has(node.number)) continue;
-          seen.add(node.number);
-          pinned.push({
-            number: node.number,
-            title: node.title,
-            url: typeof node.url === 'string' && node.url ? node.url : fallbackUrl(node.number),
-            closed: false,
-          });
-        }
-      } catch {
-        pinned = [];
-      }
-    }
-
-    const pinnedNumbers = new Set(pinned.map((p) => p.number));
-    const projects = [...pinned, ...ownerProjects.filter((p) => !pinnedNumbers.has(p.number))];
-    return { owner: resolvedOwner, repo: resolvedRepo, projects };
   }
 
   /**
@@ -908,10 +905,19 @@ export class GitHubProjectSync {
 
   private async pullSnapshot(): Promise<RemoteProjectItem[]> {
     const gh = this.store.getState().githubProject;
-    if (!this.isProjectSource() || !gh.enabled || !gh.owner || !gh.repo || !gh.projectNumber || !gh.projectId) {
-      return [];
+    if (!this.isProjectSource() || !gh.enabled) return [];
+    const owner = gh.projectOwner ?? gh.owner;
+    if (!owner || !gh.projectNumber) throw new Error('Missing GitHub Project owner or number');
+    // Host-created workspaces may only know the owner and project number.
+    let projectId = gh.projectId;
+    if (!projectId) {
+      const { project } = await this.fetchProject(owner, gh.projectNumber, root => `
+        query WorkstreamResolveProject($owner: String!, $number: Int!) {
+          ${root}(login: $owner) { projectV2(number: $number) { id } }
+        }`, {});
+      if (!project.id) throw new Error('Cannot resolve GitHub Project ID');
+      projectId = project.id;
     }
-    const owner = gh.owner;
     const allItems: RemoteProjectItem[] = [];
     let catalog: ReturnType<typeof readCatalog> | undefined;
     let cursor: string | undefined;
@@ -920,7 +926,7 @@ export class GitHubProjectSync {
       const { project: page } = await this.fetchProject(owner, gh.projectNumber, buildPullProjectItemsQuery, { cursor });
       const next = readCatalog(page);
       const items = page.items;
-      if (page.id !== gh.projectId || !Array.isArray(items?.nodes) ||
+      if (page.id !== projectId || !Array.isArray(items?.nodes) ||
           typeof items.pageInfo?.hasNextPage !== 'boolean' ||
           items.nodes.some(n => !n?.id || !('statusValue' in n) || !('content' in n)) ||
           (catalog && JSON.stringify(next) !== JSON.stringify(catalog))) {
@@ -940,16 +946,20 @@ export class GitHubProjectSync {
     } while (cursor);
 
     // Publish a new directory only after validating the entire snapshot.
-    const { read: validate } = statusResolver({ ...gh, ...catalog });
+    const { read: validate } = statusResolver({ ...gh, ...catalog, projectId });
     for (const item of allItems) if (item.number) validate(item);
-    this.assertBinding(gh);
-    this.store.saveState({ githubProject: { ...this.store.getState().githubProject, ...catalog } });
+    this.store.updateState(state => {
+      this.assertBinding(gh, state);
+      return { githubProject: { ...state.githubProject, ...catalog, projectId } };
+    });
     return allItems;
   }
 
-  private assertBinding(gh: GitHubProjectConfig) {
-    const current = this.store.getState().githubProject;
-    if (!this.isProjectSource() || !current.enabled || current.projectId !== gh.projectId ||
+  private assertBinding(gh: GitHubProjectConfig, state = this.store.getState()) {
+    const current = state.githubProject;
+    if (state.taskSource !== 'github_project' || !current.enabled || current.projectId !== gh.projectId ||
+        current.projectOwner !== gh.projectOwner || current.projectNumber !== gh.projectNumber ||
+        current.owner !== gh.owner || current.repo !== gh.repo ||
         current.statusFieldId !== gh.statusFieldId) throw new Error('GitHub Project binding changed');
   }
 
@@ -1035,14 +1045,20 @@ export class GitHubProjectSync {
   }): Promise<GitHubProjectConfig> {
     // Fail before any network call; saveState checks again when the source actually changes.
     this.store.assertTaskSourceSwitchable();
-    const detected = await this.detectRepo();
+    const binding = this.store.getState().githubProject;
+    const detected = await this.bindingRepo(binding);
     const owner = input.owner || detected?.owner;
     const repo = input.repo || detected?.repo;
     if (!owner || !repo) {
       throw new Error('Could not infer GitHub owner/repo from git remote origin. Pass owner and repo explicitly.');
     }
 
-    const { project } = await this.projectMetadata(owner, input.projectNumber);
+    const projectOwner = input.owner || binding.projectOwner || binding.owner || owner;
+    const { project } = await this.projectMetadata(projectOwner, input.projectNumber);
+    if (!input.owner && binding.projectId && binding.projectId !== project.id &&
+        (!binding.projectNumber || binding.projectNumber === input.projectNumber)) {
+      throw new Error('GitHub Project identity changed. Select the board explicitly to rebind.');
+    }
     const catalog = readCatalog(project);
     const priorityOptions: Partial<Record<TaskPriority, string>> = {};
     let priorityFieldId: string | undefined;
@@ -1052,7 +1068,8 @@ export class GitHubProjectSync {
       if (node.name.toLowerCase() === 'priority') {
         priorityFieldId = node.id;
         for (const opt of node.options || []) {
-          priorityOptions[opt.name as TaskPriority] = opt.id;
+          const priority = projectPriority(opt.name);
+          if (priority) priorityOptions[priority] = opt.id;
         }
       }
     }
@@ -1061,13 +1078,16 @@ export class GitHubProjectSync {
       enabled: true,
       owner,
       repo,
+      projectOwner,
+      previousRepo: undefined,
       projectNumber: input.projectNumber,
       projectId: project.id,
       projectTitle: project.title,
       ...catalog,
       priorityFieldId,
       priorityOptions,
-      autoSyncOnTaskUpdate: input.autoSyncOnTaskUpdate ?? true,
+      autoSyncOnTaskUpdate: input.autoSyncOnTaskUpdate ??
+        projectAutoSync(binding, project.id, projectOwner, input.projectNumber),
       lastSyncedAt: new Date().toISOString(),
       lastError: null,
       lastErrorCode: null,
@@ -1075,23 +1095,10 @@ export class GitHubProjectSync {
     };
 
     return this.enqueue(async () => {
-      this.store.assertTaskSourceSwitchable();
-      const previousProjectId = this.store.getState().githubProject.projectId;
-      this.store.saveState({ taskSource: 'github_project', githubProject: ghConfig });
-      if (previousProjectId && previousProjectId !== ghConfig.projectId) this.forgetProjectItems();
+      this.store.bindGitHubProject(ghConfig);
       this.invalidatePrCache();
       return ghConfig;
     });
-  }
-
-  /** Item IDs belong to one board. Dropping them makes the next push add each issue to the new one. */
-  private forgetProjectItems(): void {
-    for (const task of this.store.listTasks().tasks) {
-      const githubIssue = task.githubIssue ? {
-        ...task.githubIssue, projectItemId: undefined, lastSyncedAt: undefined,
-      } : null;
-      this.store.updateTask(task.id, { githubIssue, githubStatusPending: false, preserveUpdatedAt: true });
-    }
   }
 
   /**
@@ -1102,11 +1109,14 @@ export class GitHubProjectSync {
     this.store.assertTaskSourceSwitchable();
     return this.enqueue(async () => {
       this.store.assertTaskSourceSwitchable();
+      const { owner, repo, previousRepo, projectOwner } = this.store.getState().githubProject;
       const next = this.store.saveState({
         taskSource: 'native',
         githubProject: {
           ...this.store.getState().githubProject,
           enabled: false,
+          projectOwner: projectOwner || owner,
+          previousRepo: owner && repo ? `${owner}/${repo}` : previousRepo,
           owner: undefined,
           repo: undefined,
           lastError: null,
@@ -1164,7 +1174,7 @@ export class GitHubProjectSync {
     const stillPending = (current: TaskRecord) => current.githubIssue?.projectItemId === itemId &&
       current.githubAutoDone === task.githubAutoDone && current.githubStatusPending;
     return this.withGhRetries(async () => {
-      const { project, item } = await this.projectMetadata(owner, projectNumber, itemId);
+      const { project, item } = await this.projectMetadata(gh.projectOwner ?? owner, projectNumber, itemId);
       this.assertBinding(gh);
       const catalog = readCatalog(project);
       if (!item || project.id !== gh.projectId || catalog.statusFieldId !== gh.statusFieldId) {
@@ -1254,7 +1264,7 @@ export class GitHubProjectSync {
       const expected = task.githubStatusOptionId ?? statuses.byKey.get(task.status)?.optionId;
       let remoteStatus: TaskStatus | undefined;
       if (!afterPull) {
-        const metadata = await this.projectMetadata(gh.owner, gh.projectNumber, ref?.projectItemId).catch(error => {
+        const metadata = await this.projectMetadata(gh.projectOwner ?? gh.owner, gh.projectNumber, ref?.projectItemId).catch(error => {
           if (error instanceof MissingProjectItem) return null;
           throw error;
         });
@@ -1332,7 +1342,7 @@ export class GitHubProjectSync {
         const current = this.store.requireActiveTask(task.id);
         if (superseded(current)) return current;
         const itemJson = await this.runGh(
-          ['project', 'item-add', String(gh.projectNumber), '--owner', gh.owner, '--url', ref.url, '--format', 'json'],
+          ['project', 'item-add', String(gh.projectNumber), '--owner', gh.projectOwner ?? gh.owner, '--url', ref.url, '--format', 'json'],
           gh.owner
         );
         ref.projectItemId = (JSON.parse(itemJson) as { id?: string }).id;
@@ -1358,7 +1368,7 @@ export class GitHubProjectSync {
           // Retry the read/check/write as a unit. A lost response can mean
           // either our write or another board user's selection already won.
           restoredStatus = await this.withGhRetries(async () => {
-            const { project, item } = await this.projectMetadata(owner, projectNumber, itemId);
+            const { project, item } = await this.projectMetadata(gh.projectOwner ?? owner, projectNumber, itemId);
             this.assertBinding(gh);
             const catalog = readCatalog(project);
             if (!item || project.id !== gh.projectId || catalog.statusFieldId !== gh.statusFieldId) {
@@ -1443,6 +1453,52 @@ export class GitHubProjectSync {
     return this.syncInFlight;
   }
 
+  /** Apply a completed board read without a second fetch or any outbound writes. */
+  applyRemoteItems(remoteItems: RemoteProjectItem[], options?: { createOnly?: boolean }) {
+    if (!this.isProjectSource() || !this.store.getState().githubProject.enabled) {
+      throw new Error('Inactive GitHub Project binding');
+    }
+    const errors: Array<{ taskId: string; error: string }> = [];
+    let pulledCreated = 0;
+    let pulledUpdated = 0;
+    const { tasks } = this.store.listTasks();
+    const { updates, creates } = reconcileRemoteProjectItems(tasks, remoteItems, this.store.getState().githubProject);
+
+    // A creation receipt can fill a missing task, but cannot supersede a host edit.
+    for (const u of options?.createOnly ? [] : updates) {
+      try {
+        const updated = this.store.updateTask(u.taskId, u.patch);
+        pulledUpdated += 1;
+        if (u.patch.status && isTerminalStatus(updated.status)) this.store.archiveTerminalWorkersForTask(updated.id);
+      } catch (err) {
+        errors.push({ taskId: u.taskId, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
+    for (const c of creates) {
+      try {
+        const created = this.store.createTask({
+          importedIssue: c.githubIssue,
+          title: c.title,
+          notes: c.notes,
+          status: c.status,
+          priority: c.priority,
+          taskSource: 'github_project',
+          links: c.githubIssue?.url
+            ? [{ url: { url: c.githubIssue.url, label: `#${c.githubIssue.number}` } }]
+            : [],
+        });
+        if (c.githubAutoDone) {
+          this.store.updateTask(created.id, { githubStatusPending: true, githubAutoDone: c.githubAutoDone, preserveUpdatedAt: true });
+        }
+        pulledCreated += 1;
+      } catch (err) {
+        errors.push({ taskId: 'remote', error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return { pulledCreated, pulledUpdated, errors };
+  }
+
   private async runSyncAllTasks(): Promise<{
     synced: number;
     pulledCreated: number;
@@ -1458,46 +1514,16 @@ export class GitHubProjectSync {
     if (!this.isProjectSource()) return { synced: 0, pulledCreated, pulledUpdated, pushed, errors };
 
     let remoteItems: RemoteProjectItem[] = [];
-    const bound = Boolean(gh.enabled && gh.owner && gh.repo && gh.projectNumber && gh.projectId);
+    const bound = Boolean(gh.enabled && gh.owner && gh.projectNumber);
 
     // --- Pull: remote -> local ---
     if (bound) {
       try {
         remoteItems = await this.pullFromProject();
-        const { tasks } = this.store.listTasks();
-        const { updates, creates } = reconcileRemoteProjectItems(tasks, remoteItems, this.store.getState().githubProject);
-
-        for (const u of updates) {
-          try {
-            const updated = this.store.updateTask(u.taskId, u.patch);
-            pulledUpdated += 1;
-            if (u.patch.status && isTerminalStatus(updated.status)) this.store.archiveTerminalWorkersForTask(updated.id);
-          } catch (err) {
-            errors.push({ taskId: u.taskId, error: err instanceof Error ? err.message : String(err) });
-          }
-        }
-
-        for (const c of creates) {
-          try {
-            const created = this.store.createTask({
-              importedIssue: c.githubIssue,
-              title: c.title,
-              notes: c.notes,
-              status: c.status,
-              priority: c.priority,
-              taskSource: 'github_project',
-              links: c.githubIssue?.url
-                ? [{ url: { url: c.githubIssue.url, label: `#${c.githubIssue.number}` } }]
-                : [],
-            });
-            if (c.githubAutoDone) {
-              this.store.updateTask(created.id, { githubStatusPending: true, githubAutoDone: c.githubAutoDone, preserveUpdatedAt: true });
-            }
-            pulledCreated += 1;
-          } catch (err) {
-            errors.push({ taskId: 'remote', error: err instanceof Error ? err.message : String(err) });
-          }
-        }
+        const applied = this.applyRemoteItems(remoteItems);
+        pulledCreated = applied.pulledCreated;
+        pulledUpdated = applied.pulledUpdated;
+        errors.push(...applied.errors);
       } catch (err) {
         const classified = classifyGitHubError(err);
         this.saveSyncStatus({
@@ -1514,7 +1540,7 @@ export class GitHubProjectSync {
 
     // --- Push: local -> remote, incremental subset only ---
     const { tasks } = this.store.listTasks();
-    if (!bound || errors.length) return { synced: pulledCreated + pulledUpdated, pulledCreated, pulledUpdated, pushed, errors };
+    if (!bound || !gh.repo || errors.length) return { synced: pulledCreated + pulledUpdated, pulledCreated, pulledUpdated, pushed, errors };
     const needingPush = selectTasksNeedingPush(tasks, remoteItems, this.store.getState().githubProject);
     const itemIds = new Set(remoteItems.map(item => item.itemId));
     // The rest match the board. Stamp them so a later board edit is not mistaken for stale.

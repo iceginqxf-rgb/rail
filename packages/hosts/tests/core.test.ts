@@ -493,6 +493,18 @@ describe('reconcileRemoteProjectItems', () => {
     };
   }
 
+  it('maps P0 through P3 on both host import and subsequent updates', () => {
+    const priorities = ['Urgent', 'High', 'Medium', 'Low'] as const;
+    for (const [index, priority] of priorities.entries()) {
+      const issue = { ...ctx, number: 42, url: 'https://github.com/acme/widgets/issues/42' };
+      const remote = [{ ...issue, itemId: 'ITEM', repo: 'acme/widgets', title: 'Remote',
+        statusName: 'Todo', priorityName: 'P' + index }];
+      assert.equal(reconcileRemoteProjectItems([], remote, ctx).creates[0].priority, priority);
+      const task = makeTask({ githubIssue: issue, priority: priorities[(index + 1) % 4] });
+      assert.equal(reconcileRemoteProjectItems([task], remote, ctx).updates[0].patch.priority, priority);
+    }
+  });
+
   it('imports a brand-new remote issue as a create entry', () => {
     const remote: RemoteProjectItem[] = [
       {

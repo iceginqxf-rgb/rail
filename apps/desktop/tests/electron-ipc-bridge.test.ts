@@ -28,6 +28,19 @@ function setup(boardId?: string) {
 }
 
 describe('Electron IPC snapshot connection', () => {
+  it('subscribes to the selected source and ignores updates from the other source at the same root', async () => {
+    const { bridge, callTool, watchProject, push, listeners, off } = setup('PVT_A')
+    try {
+      await bridge.connect()
+      expect(watchProject).toHaveBeenCalledWith(root, 'PVT_A')
+      push()
+      expect(callTool).toHaveBeenCalledTimes(1)
+      listeners.forEach(listener => listener({ workspaceRoot: root, scope: 'project', boardId: 'PVT_A', changedAt: '' }))
+      expect(callTool).toHaveBeenCalledTimes(2)
+      expect(callTool).toHaveBeenLastCalledWith(root, 'app_get_snapshot', {}, 'PVT_A')
+    } finally { off() }
+  })
+
   it('keeps the board identity on snapshot and mutation requests', async () => {
     const { bridge, callTool, off } = setup('PVT_A')
     try {

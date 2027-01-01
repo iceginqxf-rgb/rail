@@ -5,7 +5,7 @@ import initSqlJs from 'sql.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import { RailSyncEngine } from '../src/main/sync-engine'
-import { FakeGitHub } from './fixtures/fake-github'
+import { bindDemoCheckout, FakeGitHub } from './fixtures/fake-github'
 
 /**
  * The fixture holds a board with three cards and five edits made offline: a status and a priority
@@ -33,6 +33,7 @@ describe('opening a database from Rail 0.3.4', () => {
     vi.stubGlobal('fetch', github.fetch)
     db = new RailDatabase(path)
     await db.init()
+    bindDemoCheckout(db, dir)
   })
 
   afterEach(() => {

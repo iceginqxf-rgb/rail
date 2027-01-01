@@ -112,83 +112,73 @@ describe('listRepoProjects', () => {
     return { ...result, calls };
   }
 
-  const objectShape = JSON.stringify({
-    projects: [
-      { number: 1, title: 'Team board', url: 'https://github.com/users/acme/projects/1', closed: false },
-      { number: 2, title: 'Repo board', url: 'https://github.com/users/acme/projects/2', closed: false },
-      { number: 9, title: 'Old board', url: 'https://github.com/users/acme/projects/9', closed: true },
-    ],
-    totalCount: 3,
-  });
-
-  it('lists projects from the real object shape and drops closed ones', async () => {
-    const result = await list((args) => {
-      if (args[0] === 'project') return objectShape;
-      return JSON.stringify({ data: { repository: { projectsV2: { nodes: [] } } } });
-    });
-    assert.equal(result.owner, 'acme');
-    assert.equal(result.repo, 'widget');
-    assert.deepEqual(
-      result.projects.map((p) => p.number),
-      [1, 2]
-    );
-  });
-
-  it('pins repository-linked projects first, deduped against the owner list', async () => {
-    const result = await list((args) => {
-      if (args[0] === 'project') return objectShape;
-      return JSON.stringify({
-        data: {
-          repository: {
-            projectsV2: {
-              nodes: [
-                { number: 2, title: 'Repo board', url: 'https://github.com/users/acme/projects/2', closed: false },
-                { number: 7, title: 'Only here', url: 'https://github.com/users/acme/projects/7', closed: false },
-                { number: 8, title: 'Linked but closed', url: 'https://github.com/users/acme/projects/8', closed: true },
-              ],
-            },
-          },
-        },
+  for (const origin of [null, { owner: 'other', repo: 'fork' }]) {
+    it(`reconnects the previous repository and board owner with ${origin ? 'a different' : 'no'} origin`, async () => {
+      await withTempDir(async dir => {
+        const store = new WorkstreamStore({ workspaceRoot: dir, pluginDataDir: path.join(dir, 'data') });
+        store.bindGitHubProject({ enabled: true, owner: 'repo-owner', repo: 'demo', projectOwner: 'team',
+          projectId: 'P1', projectNumber: 7, autoSyncOnTaskUpdate: true });
+        const sync = new GitHubProjectSync(store);
+        await sync.unbindProject();
+        const unbound = store.getState().githubProject;
+        assert.equal(unbound.previousRepo, 'repo-owner/demo');
+        assert.equal(unbound.projectOwner, 'team');
+        assert.equal(unbound.projectId, 'P1');
+        sync.detectRepo = async () => origin;
+        const calls: string[][] = [];
+        let id = 'P2';
+        (sync as unknown as { runGh(args: string[]): Promise<string> }).runGh = async args => {
+          calls.push(args);
+          if (args.join(' ').includes('repository(owner:')) {
+            return JSON.stringify({ data: { repository: { projectsV2: { nodes: [
+              { id: 'P2', number: 7, title: 'Fork', url: 'https://github.com/users/other/projects/7' },
+              { id: 'P1', number: 7, title: 'Original', url: 'https://github.com/orgs/team/projects/7' }
+            ] } } } });
+          }
+          return JSON.stringify({ data: { user: { projectV2: { id, title: 'Original',
+            statusField: { id: 'S', options: [{ id: 'T', name: 'Todo' }] } } } } });
+        };
+        const list = await sync.listRepoProjects();
+        assert.deepEqual([list.owner, list.repo, list.projects.map(p => p.title)], ['repo-owner', 'demo', ['Original']]);
+        assert.ok(calls[0].includes('owner=repo-owner') && calls[0].includes('name=demo'));
+        await assert.rejects(sync.bindProject({ projectNumber: 7 }), /identity changed/);
+        assert.deepEqual(store.getState().githubProject, unbound);
+        id = 'P1';
+        const restored = await sync.bindProject({ projectNumber: 7 });
+        assert.ok(calls.slice(1).every(args => args.includes('owner=team') && args.includes('number=7')));
+        assert.deepEqual([restored.owner, restored.repo, restored.projectOwner, restored.projectId, restored.previousRepo],
+          ['repo-owner', 'demo', 'team', 'P1', undefined]);
       });
     });
-    assert.deepEqual(
-      result.projects.map((p) => p.number),
-      [2, 7, 1]
-    );
+  }
+
+  it('queries only the linked boards of the detected repository and excludes closed boards', async () => {
+    const result = await list(() => JSON.stringify({ data: { repository: { projectsV2: { nodes: [
+      { number: 2, title: 'Repo board', closed: false },
+      { number: 7, title: 'Only here', closed: false },
+      { number: 8, title: 'Closed', closed: true },
+    ] } } } }));
+    assert.deepEqual(result.projects.map(p => p.number), [2, 7]);
+    assert.equal(result.calls.length, 1);
+    assert.match(result.calls[0], /^api graphql .*repository\(owner: .*owner=acme .*name=widget/);
   });
 
-  it('gracefully falls back to the owner list when the GraphQL query fails', async () => {
-    const result = await list((args) => {
-      if (args[0] === 'project') return objectShape;
-      throw Object.assign(new Error('Command failed: gh api graphql'), { stderr: 'GraphQL: boom' });
+  for (const [reason, handler] of [
+    ['GraphQL failure', () => { throw new Error('unavailable'); }],
+    ['malformed response', () => 'invalid json'],
+    ['missing repository', () => JSON.stringify({ data: { repository: null } })],
+    ['empty list', () => JSON.stringify({ data: { repository: { projectsV2: { nodes: [] } } } })],
+  ] as const) {
+    it(`never falls back to an account scan on ${reason}`, async () => {
+      const result = await list(handler);
+      assert.deepEqual(result.projects, []);
+      assert.equal(result.calls.length, 1);
+      assert.match(result.calls[0], /^api graphql /);
     });
-    assert.deepEqual(
-      result.projects.map((p) => p.number),
-      [1, 2]
-    );
-  });
-
-  it('never returns an empty list just because the repository has no projects', async () => {
-    const result = await list((args) => {
-      if (args[0] === 'project') return objectShape;
-      return JSON.stringify({ data: { repository: null } });
-    });
-    assert.deepEqual(
-      result.projects.map((p) => p.number),
-      [1, 2]
-    );
-  });
-
-  it('returns an empty project list when gh project list itself fails', async () => {
-    const result = await list(() => {
-      throw Object.assign(new Error('Command failed: gh project list'), { stderr: 'gh: auth required' });
-    });
-    assert.equal(result.projects.length, 0);
-    assert.equal(result.owner, 'acme');
-  });
+  }
 
   it('returns no owner when neither an argument nor a repo remote is available', async () => {
-    const result = await list(() => objectShape, null);
+    const result = await list(() => '', null);
     assert.equal(result.owner, null);
     assert.equal(result.projects.length, 0);
     assert.equal(result.calls.length, 0);

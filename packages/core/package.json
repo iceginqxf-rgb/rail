@@ -18,6 +18,7 @@
     "./task-label": "./dist/task-label.js",
     "./service-tier": "./dist/service-tier.js",
     "./question-answers": "./dist/question-answers.js",
+    "./github/github-sync": "./dist/github/github-sync.js",
     "./github/pr-approval": "./dist/github/pr-approval.js",
     "./data-dir": "./dist/data-dir.js",
     "./project-root": "./dist/project-root.js",

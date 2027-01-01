@@ -18,17 +18,26 @@ export function boardOwner(project: Pick<BoardRef, 'url' | 'accountLogin'>): str
   return project.url?.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//i)?.[1] ?? project.accountLogin
 }
 
+// A repository can link projects with equal numbers under different owners.
+export function uniqueCachedBoard(projects: RailProject[], repo: string, number?: number) {
+  const matches = projects.filter(p => !p.closed && p.defaultRepoNameWithOwner?.toLowerCase() === repo.toLowerCase() &&
+    (!number || p.number === number))
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 // null requires a deliberate choice. The empty string selects creation.
-export function initialBoardChoice(boards: ProjectChoice[], known?: LocalBoard): string | null {
+export function initialBoardChoice(boards: ProjectChoice[], known?: LocalBoard, projects: RailProject[] = []): string | null {
   if (!known) return boards[0]?.id ?? ''
-  return boards.find(b => known.id ? b.id === known.id :
+  const id = known.id || (!known.owner && known.number > 0 && known.repo
+    ? uniqueCachedBoard(projects, known.repo, known.number)?.id : undefined)
+  return boards.find(b => id ? b.id === id :
     known.owner && b.number === known.number && boardOwner(b)?.toLowerCase() === known.owner.toLowerCase()
   )?.id ?? null
 }
 
 export function matchesBoard(project: BoardRef, board: LocalBoard): boolean {
   const owner = boardOwner(project)
-  return !!project.defaultRepoNameWithOwner &&
+  return !!(board.id || board.owner) && !!project.defaultRepoNameWithOwner &&
     normalizeRepoKey(project.defaultRepoNameWithOwner) === normalizeRepoKey(board.repo) &&
     (board.number ? project.number === board.number : !!board.id) && (!board.id || board.id === project.id) &&
     (!board.owner || (owner ? board.owner.toLowerCase() === owner.toLowerCase() : !!board.id))
@@ -58,6 +67,23 @@ export function workspaceForBoard(
   const repo = normalizeRepoKey(project.defaultRepoNameWithOwner)
   return workspaces.find(w => w.board && w.board.path === paths[repo] &&
     matchesBoard(project, w.board))
+}
+
+// Keep the open tab on the same checkout when the host changes its task source.
+// A different board sharing the checkout must never inherit the previous selection.
+export function retainedWorkspace(
+  project: BoardRef, paths: Record<string, string>, previous: WorkstreamProject[], next: WorkstreamProject[]
+) {
+  if (workspaceForBoard(project, paths, next)) return
+  const prior = workspaceForBoard(project, paths, previous)
+  if (!prior) return
+  const retained = next.find(w => w.workspaceRoot === prior.workspaceRoot)
+  if (!retained) return
+  const board = retained.hostBoard
+  const same = board && (board.id ? board.id === project.id : matchesBoard(project, board))
+  if (!same && !retained.native && retained.source !== 'local') return
+  return { activeNav: 'local' as const, localRoot: retained.workspaceRoot,
+    localBoardId: same ? hostEntry(board) : undefined, selectedProjectId: null, selectedIssueItemId: null }
 }
 
 // Private tasks and a GitHub board can share one checkout. Keep both destinations,

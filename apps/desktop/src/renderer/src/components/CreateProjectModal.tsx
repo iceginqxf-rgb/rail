@@ -74,7 +74,7 @@ function ProjectForm(): React.ReactElement {
       void window.rail.projectOptions(current, directory.root, repo).then(data => {
         if (!active) return
         setOptions(data)
-        const choice = initialBoardChoice(data.boards, directory.binding)
+        const choice = initialBoardChoice(data.boards, directory.binding, useRailStore.getState().snapshot?.projects)
         setBoardId(choice)
         setWorkflow(choice === '')
       }).catch(() => { if (active) setError(t('createProject.scanError')) })

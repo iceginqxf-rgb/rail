@@ -600,11 +600,11 @@ export class RailDatabase {
 
   // Host-only projects can have no Rail account. A disabled account is an explicit opt-out.
   boardAccount(login: string) {
-    const row = this.queryOne<{ enabled: number; paused_until: number | null }>(
-      'SELECT enabled, paused_until FROM accounts WHERE login = ? COLLATE NOCASE', [login]
+    const row = this.queryOne<{ login: string; enabled: number; paused_until: number | null }>(
+      'SELECT login, enabled, paused_until FROM accounts WHERE login = ? COLLATE NOCASE', [login]
     )
     if (!row) return
-    return { enabled: row.enabled === 1, retryAt: row.paused_until && row.paused_until > Date.now() ? row.paused_until : null }
+    return { login: row.login, enabled: row.enabled === 1, retryAt: row.paused_until && row.paused_until > Date.now() ? row.paused_until : null }
   }
 
   listPausedAccounts(): Array<{ login: string; until: number }> {

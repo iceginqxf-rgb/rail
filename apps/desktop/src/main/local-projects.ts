@@ -44,7 +44,7 @@ export function localState(root: string): LocalState | undefined {
   }
 }
 
-function boardIdentity(state: LocalState, fallbackRepo?: string): LocalBoard | undefined {
+export function boardIdentity(state: LocalState, fallbackRepo?: string): LocalBoard | undefined {
   const config = state.githubProject ?? state.rail
   if (!config) return
   const { projectId, projectNumber, owner, repo } = config
@@ -52,12 +52,14 @@ function boardIdentity(state: LocalState, fallbackRepo?: string): LocalBoard | u
   const id = typeof projectId === 'string' ? projectId.trim() : ''
   const number = projectNumber ?? 0
   if ((!number && !id) || !Number.isSafeInteger(number) || number < 0) return
-  const projectOwner = config.projectOwner || owner
-  if (!fullName && (id || (projectOwner && number))) return { id, number, repo: '', owner: projectOwner }
-  if (!fullName || !/^[\w.-]+\/[\w.-]+$/.test(fullName)) return
+  // An active legacy host stores its board login in owner. A historical repository alone
+  // (including previousRepo, origin or a task's issue) is not evidence of board ownership.
+  const projectOwner = config.projectOwner?.trim() || (config.enabled || !repo ? owner?.trim() : undefined)
+  if (!fullName) return { id, number, repo: '', owner: projectOwner }
+  if (!/^[\w.-]+\/[\w.-]+$/.test(fullName)) return
   return {
     id, number, repo: fullName,
-    owner: projectOwner || fullName.split('/')[0]
+    owner: projectOwner
   }
 }
 
@@ -97,12 +99,13 @@ export function localSources(root: string, fallbackRepo?: string) {
   }
   // An imported card can belong to any repository on a numbered host board.
   const configured = state && boardIdentity(state)
-  const binding = configured ?? (state && boardIdentity(state, issueRepo || fallbackRepo))
+  const binding = configured?.repo || configured?.id || configured?.owner
+    ? configured : state && boardIdentity(state, fallbackRepo || issueRepo)
   const repo = githubProject?.owner && githubProject.repo
     ? `${githubProject.owner}/${githubProject.repo}` : githubProject?.previousRepo || issueRepo || fallbackRepo
   const hostBoard = binding ?? (github || githubProject?.projectId || githubProject?.projectNumber
     ? { id: githubProject?.projectId || '', number: githubProject?.projectNumber || 0, repo: repo ?? '',
-        owner: githubProject?.projectOwner || githubProject?.owner || repo?.split('/')[0] }
+        owner: githubProject?.projectOwner }
     : undefined)
   const active = state && current === 'github_project' && githubProject?.enabled === true && githubProject.owner
     ? configured : undefined

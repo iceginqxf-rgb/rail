@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { configuredGhLogins } from '../src/main/gh-auth'
-import { initialBoardChoice, projectTabs, workspaceForBoard } from '../src/shared/project-navigation'
+import { hostEntry, initialBoardChoice, projectTabs, retainedWorkspace, workspaceForBoard } from '../src/shared/project-navigation'
 import { MESSAGES } from '../src/renderer/src/i18n/core'
 import type { WorkstreamProject } from '../src/shared/types'
 
@@ -39,6 +39,23 @@ describe('project navigation', () => {
     expect(visible).toEqual(['tasks', 'agents', 'inbox'])
     expect(overflow).toEqual(['overview', 'activity', 'prs', 'files'])
     expect([...visible, ...overflow].sort()).toEqual([...views].sort())
+  })
+
+  it('retains the original checkout and source on host unbind, never a same-number replacement', () => {
+    const project = { id: 'P1', number: 7, accountLogin: 'alice', defaultRepoNameWithOwner: 'team/demo' }
+    const paths = { 'team/demo': 'original' }
+    const hostBoard = { id: 'P1', number: 7, owner: 'alice', repo: 'team/demo' }
+    const old: WorkstreamProject = { source: 'github', workspaceRoot: 'original', name: 'Demo',
+      hostBoard, board: { ...hostBoard, path: 'original' } }
+    const local = { ...old, native: true, board: undefined }
+    const next = (entry: WorkstreamProject) => retainedWorkspace(project, paths, [old], [entry])
+    expect(next(old)).toBeUndefined()
+    expect(next(local)).toEqual({ activeNav: 'local', selectedProjectId: null,
+      selectedIssueItemId: null, localRoot: 'original', localBoardId: hostEntry(hostBoard) })
+    expect(next({ ...local, workspaceRoot: 'other' })).toBeUndefined()
+    expect(next({ ...local, hostBoard: undefined })).toMatchObject({ localRoot: 'original', localBoardId: undefined })
+    expect(next({ ...local, hostBoard: { ...hostBoard, id: 'P2', owner: 'team' } }))
+      .toMatchObject({ localRoot: 'original', localBoardId: undefined })
   })
 
   it('requires the same board even for two projects sharing a default checkout', () => {

@@ -1,3 +1,4 @@
+import { retainedWorkspace } from '../../../shared/project-navigation'
 import { isPullRequestHeadOid } from '../../../shared/helpers'
 import type { WorkflowSyncErrorContext } from '../../../shared/error-messages'
 import { create } from 'zustand'
@@ -501,7 +502,14 @@ export const useRailStore = create<RailState>((set, get) => ({
         window.rail.workstream.getGlobalInbox()
       ])
       if (request !== localRequest) return
-      set({ workspaces, globalInbox })
+      const current = get()
+      const project = current.activeNav === 'project'
+        ? current.snapshot?.projects.find(p => p.id === current.selectedProjectId) : undefined
+      const retained = project && current.snapshot
+        ? retainedWorkspace(project, current.snapshot.repoLocalPaths, current.workspaces, workspaces) : undefined
+      // Publish both together. The changed entry key remounts WorkstreamViews and its file subscription.
+      set({ workspaces, globalInbox, ...retained })
+      if (retained) void window.rail.setActiveContext({ activeNav: 'local', projectId: null }, false)
       void window.rail.workstream.recoveries().then(recoveries => {
         if (request === localRequest) set({ recoveries })
       }).catch(() => {})

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { DATA_DIR, pluginDataDir } from './data-dir.js';
 import { approvalRepository, hasMergeAction } from './github/pr-approval.js';
-import { GitHubProjectSync } from './github/github-sync.js';
+import { GitHubProjectSync, type GitHubAuthentication } from './github/github-sync.js';
 import { compactSnapshot, compactTranscript, handoffSummary, jsonBytes, KiB, preview, workerSummary } from './mcp-frame.js';
 import { jsonResult } from './mcp-result.js';
 import { SELECT_PROJECT_HINT, type ProjectPicker } from './picker.js';
@@ -646,9 +646,9 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
 }
 
 /** A long-lived, in-process host controls one explicit project, without binding a conversation. */
-export function createProjectTools(store: WorkstreamStore) {
+export function createProjectTools(store: WorkstreamStore, authenticate?: GitHubAuthentication) {
   const root = store.workspaceRoot;
-  const runtime = { store, runner: new WorkerRunner(store), github: new GitHubProjectSync(store) };
+  const runtime = { store, runner: new WorkerRunner(store), github: new GitHubProjectSync(store, authenticate) };
   const tools = new Map<string, (args: Record<string, unknown>) => Promise<AppResult>>();
   const resolveRuntime = async () => runtime;
   const snapshot = () => buildSnapshot(runtime);

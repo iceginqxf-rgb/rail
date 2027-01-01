@@ -716,6 +716,8 @@ export function selectTasksNeedingPush(
   return needing;
 }
 
+export type GitHubAuthentication = (queryOwner?: string) => { login: string; token?: string | null };
+
 export class GitHubProjectSync {
   private syncInFlight: Promise<{
     synced: number;
@@ -734,7 +736,7 @@ export class GitHubProjectSync {
     return result;
   }
 
-  constructor(private readonly store: WorkstreamStore) {}
+  constructor(private readonly store: WorkstreamStore, private readonly authenticate?: GitHubAuthentication) {}
 
   /** True while a sync run is in flight. */
   isSyncing(): boolean {
@@ -755,7 +757,11 @@ export class GitHubProjectSync {
   }
 
   private async resolveScopedToken(owner?: string): Promise<string | null> {
-    const argsList = owner ? [['auth', 'token', '-u', owner], ['auth', 'token']] : [['auth', 'token']];
+    // A desktop account is explicit. A failed lookup must never fall through to another gh login.
+    const account = this.authenticate?.(owner);
+    if (account?.token) return account.token;
+    const argsList = account ? [['auth', 'token', '-u', account.login]]
+      : owner ? [['auth', 'token', '-u', owner], ['auth', 'token']] : [['auth', 'token']];
     const env: NodeJS.ProcessEnv = { ...process.env, RAIL_GH_SHIM_BYPASS: '1' };
     delete env.GH_TOKEN;
     delete env.GITHUB_TOKEN;

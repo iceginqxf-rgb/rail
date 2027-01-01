@@ -31,6 +31,8 @@ export interface IssueFilterCondition {
   label?: string
   color?: string
   avatarUrl?: string
+  /** Canonical Workstream TaskStatus key when this condition came from a shared status jump. */
+  statusKey?: string
 }
 
 const DAY_MS = 86_400_000

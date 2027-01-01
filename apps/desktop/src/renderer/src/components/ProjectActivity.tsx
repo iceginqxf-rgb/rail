@@ -209,7 +209,7 @@ export function ProjectActivity({
                   <button
                     key={segment.key}
                     type="button"
-                    onClick={() => jumpToStatusFilter(segment.label)}
+                    onClick={() => jumpToStatusFilter(segment.label, segment.key)}
                     aria-label={t('activity.openTasksForStatus', { status: segment.label })}
                     title={`${segment.label} · ${segment.count} (${segment.percent}%)`}
                     className="h-full min-w-0 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:opacity-80"
@@ -223,7 +223,7 @@ export function ProjectActivity({
                   <button
                     key={segment.key}
                     type="button"
-                    onClick={() => jumpToStatusFilter(segment.label)}
+                    onClick={() => jumpToStatusFilter(segment.label, segment.key)}
                     title={t('activity.openTasksForStatus', { status: segment.label })}
                     className="flex items-center gap-2 min-w-0 px-2.5 h-[34px] rounded-[8px] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left transition-colors"
                   >

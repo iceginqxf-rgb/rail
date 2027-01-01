@@ -181,6 +181,7 @@ const api: RailApi = {
     createPrivate: (path, title, description) => ipcRenderer.invoke('rail:create-private', path, title, description),
     recoveries: () => ipcRenderer.invoke('rail:recoveries'),
     repair: (path, replacement, repo) => ipcRenderer.invoke('rail:repair', path, replacement, repo),
+    relocate: (input) => ipcRenderer.invoke('rail:relocate-workspace', input),
     callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),
     getProjectBrief: (root, boardId) => ipcRenderer.invoke('rail:workstream-brief', root, boardId),
     getGlobalInbox: () => ipcRenderer.invoke('rail:workstream-inbox'),

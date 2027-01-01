@@ -1,6 +1,7 @@
 import { isCompletedStatus, normalizeStatusKey } from './helpers'
 import type { IssueFilterCondition } from './issue-filters'
 import type {
+  LocalBoard,
   ProjectFieldOption,
   ProjectViewMode,
   RailIssue,
@@ -457,15 +458,17 @@ export function buildActivityProgress(entries: ActivityStatusEntry[]): ActivityP
   }
 }
 
-export function statusFilterCondition(statusName: string): IssueFilterCondition {
+export function statusFilterCondition(statusName: string, statusKey?: string): IssueFilterCondition {
   const trimmed = statusName.trim()
   const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '_')
+  const key = statusKey?.trim()
   return {
     id: `flt_status_${slug || 'status'}`,
     field: 'status',
     operator: 'is',
     value: trimmed,
-    label: trimmed
+    label: trimmed,
+    ...(key ? { statusKey: key } : {})
   }
 }
 
@@ -476,13 +479,66 @@ export interface StatusJumpState {
   selectedIssueItemId: null
 }
 
-export function statusJumpState(statusName: string): StatusJumpState {
+export function statusJumpState(statusName: string, statusKey?: string): StatusJumpState {
   return {
     activeTab: 'tasks',
-    filters: [statusFilterCondition(statusName)],
+    filters: [statusFilterCondition(statusName, statusKey)],
     filterMenuOpen: false,
     selectedIssueItemId: null
   }
+}
+
+export interface WorkstreamStatusSelection {
+  key: string
+  label: string
+}
+
+// Workstream task filters use canonical column keys (including gh:project:option), while the
+// desktop chip label remains the human status name.
+export function workstreamStatusSelections(
+  filters: readonly IssueFilterCondition[]
+): WorkstreamStatusSelection[] {
+  const out: WorkstreamStatusSelection[] = []
+  const seen = new Set<string>()
+  for (const filter of filters) {
+    if (filter.field !== 'status' || filter.operator !== 'is') continue
+    const label = (filter.label ?? filter.value).trim()
+    const key = filter.statusKey?.trim() || normalizeStatusKey(filter.value)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push({ key, label: label || key })
+  }
+  return out
+}
+
+export function withWorkstreamStatusFilters(
+  filters: readonly IssueFilterCondition[],
+  selection: readonly WorkstreamStatusSelection[]
+): IssueFilterCondition[] {
+  const previous = filters.filter((filter) => filter.field === 'status')
+  const others = filters.filter((filter) => filter.field !== 'status')
+  const usedIds = new Set<string>()
+  const status = selection.map(({ key, label }, index) => {
+    const normalizedLabel = label.trim() || key
+    const existing = previous.find(
+      (filter) => (filter.statusKey?.trim() || normalizeStatusKey(filter.value)) === key
+    )
+    let condition: IssueFilterCondition = existing
+      ? {
+          ...existing,
+          operator: 'is',
+          value: normalizedLabel,
+          label: normalizedLabel,
+          statusKey: key
+        }
+      : statusFilterCondition(normalizedLabel, key)
+    if (usedIds.has(condition.id)) {
+      condition = { ...condition, id: `${condition.id}_${index}` }
+    }
+    usedIds.add(condition.id)
+    return condition
+  })
+  return [...status, ...others]
 }
 
 export interface ProjectPropertiesModel {
@@ -570,23 +626,59 @@ export interface RecoveryLike {
   path?: string
   name?: string
   repo?: string
+  board?: LocalBoard | null
+  bindingConflict?: boolean
   candidates: string[]
+}
+
+export function boardIdentityMatches(
+  expected: Pick<LocalBoard, 'id' | 'number' | 'owner' | 'repo'> | null | undefined,
+  actual: Pick<LocalBoard, 'id' | 'number' | 'owner' | 'repo'> | null | undefined
+): boolean {
+  if (!expected || !actual) return false
+  if (expected.repo && actual.repo.toLowerCase() !== expected.repo.toLowerCase()) return false
+  if (expected.id?.trim() && actual.id?.trim() !== expected.id.trim()) return false
+  if (expected.number > 0 && actual.number !== expected.number) return false
+  if (expected.owner?.trim() &&
+      actual.owner?.trim().toLowerCase() !== expected.owner.trim().toLowerCase()) return false
+  return true
 }
 
 export function recoveryCandidatesFor(
   recoveries: RecoveryLike[],
-  opts: { repo?: string | null; path?: string | null; title?: string | null }
+  opts: {
+    repo?: string | null
+    path?: string | null
+    title?: string | null
+    board?: Pick<LocalBoard, 'id' | 'number' | 'owner' | 'repo'> | null
+  }
 ): string[] {
   const repo = opts.repo?.trim().toLowerCase() ?? ''
   const path = opts.path?.trim() ?? ''
   const title = opts.title?.trim() ?? ''
+  const board = opts.board
+  const hasBoardIdentity = Boolean(board && (board.id?.trim() || board.number > 0 || board.owner?.trim()))
   const out: string[] = []
   for (const entry of recoveries) {
-    const matches =
-      (repo && entry.repo?.trim().toLowerCase() === repo) ||
-      (path && entry.path?.trim() === path) ||
-      (title && entry.name?.trim() === title)
-    if (matches) out.push(...entry.candidates)
+    if (entry.bindingConflict) continue
+    const entryRepo = entry.repo?.trim().toLowerCase() ?? ''
+    let matches = false
+    if (repo) {
+      // Never fall back to path or title for a repository project: a same-name
+      // directory from another repository is not evidence of this project.
+      matches = entryRepo === repo
+      if (matches && hasBoardIdentity) {
+        matches = Boolean(entry.board && boardIdentityMatches(board, entry.board))
+      }
+    } else if (path) {
+      matches = entry.path?.trim() === path && !entryRepo
+    } else if (title) {
+      matches = !entryRepo && entry.name?.trim() === title
+    }
+    if (!matches) continue
+    for (const candidate of entry.candidates) {
+      if (!out.includes(candidate)) out.push(candidate)
+    }
   }
   return out
 }

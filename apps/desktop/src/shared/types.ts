@@ -465,6 +465,7 @@ export interface PathRecovery {
   path: string
   name: string
   repo?: string
+  board?: LocalBoard
   candidates: string[]
 }
 
@@ -778,6 +779,7 @@ export interface WorkstreamApi {
   createPrivate(path: string, title: string, description?: string): Promise<WorkstreamProject>
   recoveries(): Promise<PathRecovery[]>
   repair(path: string, replacement: string, repo?: string): Promise<RailSnapshot>
+  relocate(input: LocalRelocationInput): Promise<LocalRelocationResult>
   listLocalProjects(): Promise<WorkstreamProject[]>
   addLocalProject(root: string, name?: string): Promise<WorkstreamProject & { source: 'local' }>
   removeLocalProject(root: string): Promise<void>
@@ -798,4 +800,20 @@ export interface LocalCandidateScanInput {
   name?: string
   repo?: string | null
   currentPath?: string | null
+  boardId?: string | null
+  boardNumber?: number | null
+  boardOwner?: string | null
+}
+
+export interface LocalRelocationInput {
+  currentPath?: string | null
+  replacement: string
+  repo?: string | null
+  title?: string | null
+  board?: LocalBoard | null
+}
+
+export interface LocalRelocationResult {
+  root: string
+  snapshot: RailSnapshot
 }

@@ -1,6 +1,10 @@
 import { currentHostEntry, retainedWorkspace } from '../../../shared/project-navigation'
 import { isPullRequestHeadOid } from '../../../shared/helpers'
-import { statusJumpState } from '../../../shared/project-views'
+import {
+  statusJumpState,
+  withWorkstreamStatusFilters,
+  type WorkstreamStatusSelection
+} from '../../../shared/project-views'
 import type { WorkflowSyncErrorContext } from '../../../shared/error-messages'
 import { create } from 'zustand'
 import { makeWorktreeKey } from '../../../shared/agent-dispatch'
@@ -31,6 +35,8 @@ import type {
   InstallAgentCliInput,
   InstallAgentCliResult,
   IssueActivityPayload,
+  LocalRelocationInput,
+  LocalRelocationResult,
   LocalRepoValidation,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
@@ -457,7 +463,9 @@ interface RailState {
   loadProjectIcons: () => Promise<void>
   loadOsIdentity: () => Promise<void>
   setProjectIcon: (projectKey: string, iconId: string) => Promise<void>
-  jumpToStatusFilter: (statusName: string) => void
+  jumpToStatusFilter: (statusName: string, statusKey?: string) => void
+  setWorkstreamStatusFilters: (selection: WorkstreamStatusSelection[]) => void
+  relocateWorkspace: (input: LocalRelocationInput) => Promise<LocalRelocationResult>
 }
 
 let localRequest = 0
@@ -1277,8 +1285,13 @@ export const useRailStore = create<RailState>((set, get) => ({
     if (picked.canceled || !picked.path) {
       return { canceled: true }
     }
-    if (!picked.validation?.valid) {
-      return { canceled: false, validation: picked.validation }
+    if (!picked.validation?.valid || picked.validation.remoteMatches === false) {
+      return {
+        canceled: false,
+        validation: picked.validation
+          ? { ...picked.validation, valid: false, error: picked.validation.error ?? 'Repository does not match' }
+          : picked.validation
+      }
     }
     const res = await window.rail.setRepoLocalPath(repoNameWithOwner, picked.path)
     get().setSnapshot(res.snapshot)
@@ -1386,13 +1399,28 @@ export const useRailStore = create<RailState>((set, get) => ({
     }
   },
 
-  jumpToStatusFilter: (statusName) => {
-    const next = statusJumpState(statusName)
+  jumpToStatusFilter: (statusName, statusKey) => {
+    const next = statusJumpState(statusName, statusKey)
     set({
       activeTab: next.activeTab,
       filters: next.filters,
       filterMenuOpen: next.filterMenuOpen,
       selectedIssueItemId: next.selectedIssueItemId
     })
+  },
+
+  setWorkstreamStatusFilters: (selection) => {
+    set((s) => ({ filters: withWorkstreamStatusFilters(s.filters, selection) }))
+  },
+
+  relocateWorkspace: async (input) => {
+    const res = await window.rail.workstream.relocate(input)
+    const oldPath = input.currentPath?.trim()
+    if (oldPath && get().activeNav === 'local' && get().localRoot === oldPath) {
+      set({ localRoot: res.root })
+    }
+    get().setSnapshot(res.snapshot)
+    await get().refreshLocal()
+    return res
   }
 }))

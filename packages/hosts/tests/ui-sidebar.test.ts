@@ -72,6 +72,41 @@ it('renders all project tasks once including waiting, missing and unset groups',
   assert.equal(getWaveState(snap).visible, false);
 });
 
+it('applies controlled external status keys to embedded task rows', () => {
+  const doneTask: TaskRecord = {
+    ...task,
+    id: 'TASK-75',
+    title: 'Shipped',
+    status: 'done',
+    updatedAt: '2026-12-29T12:00:00Z',
+    githubIssue: { ...task.githubIssue!, number: 152 },
+  };
+  const list = snapshot(worker);
+  list.tasks = [task, doneTask];
+  const doneOnly = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'zh-CN',
+    children: createElement(TasksTab, {
+      snapshot: list, onOpenAgentSession: noop, onOpenExternal: noop, onOpenFile: noop,
+      controlledStatusKeys: ['done'],
+      onControlledStatusesChange: noop,
+    }),
+  }));
+  assert.match(doneOnly, /Shipped/);
+  assert.doesNotMatch(doneOnly, />Layout</);
+  assert.doesNotMatch(doneOnly, /TASK-74/);
+
+  const all = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'zh-CN',
+    children: createElement(TasksTab, {
+      snapshot: list, onOpenAgentSession: noop, onOpenExternal: noop, onOpenFile: noop,
+      controlledStatusKeys: [],
+      onControlledStatusesChange: noop,
+    }),
+  }));
+  assert.match(all, /Shipped/);
+  assert.match(all, /Layout/);
+});
+
 it('批次显隐优先保留同任务未归档的运行或失败锚点', () => {
   const running = { ...worker, status: 'running' as const };
   const failed = { ...worker, status: 'failed' as const };

@@ -1,7 +1,7 @@
 import { GitHubProjectSync } from '@rail/core/github/github-sync'
 import { WorkstreamStore } from '@rail/core/storage'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -964,5 +964,177 @@ esac
     expect(bridge.getProjectBrief(moved, 'P').state.taskSource).toBe('github_project')
     expect(await bridge.recoveries()).toEqual([])
     expect(db.getRepoLocalPath('org/demo')).toBe(moved)
+  })
+
+  it('relocates an open private project through an automatic candidate and a manual directory', async () => {
+    const old = join(dir, 'private-open')
+    mkdirSync(old)
+    await bridge.createPrivate(old, 'Demo')
+    const store = new WorkstreamStore({ workspaceRoot: old })
+    const task = store.createTask({ title: 'Keep private task' })
+    const registry = join(registries[0], 'projects.json')
+    writeFileSync(registry, JSON.stringify([{ workspaceRoot: old, title: 'Demo' }]))
+
+    const candidate = join(dir, 'private-candidate')
+    cpSync(old, candidate, { recursive: true })
+
+    const candidates = await recoveryCandidates(
+      { path: old, name: 'Demo' },
+      [old, candidate],
+      dir
+    )
+    expect(candidates).toContain(candidate)
+
+    await bridge.relocate({ currentPath: old, replacement: candidate, title: 'Demo' })
+    expect((await inspectDirectory(candidate)).initialized).toBe(true)
+    expect(JSON.parse(readFileSync(join(candidate, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: candidate, title: 'Demo' })
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([candidate])
+    expect(bridge.listLocalProjects().map(project => project.workspaceRoot)).toContain(candidate)
+    expect(bridge.listLocalProjects().some(project => project.workspaceRoot === old)).toBe(false)
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual([
+      expect.objectContaining({ workspaceRoot: candidate })
+    ])
+
+    const manual = join(dir, 'private-manual')
+    mkdirSync(manual)
+    await bridge.relocate({ currentPath: candidate, replacement: manual, title: 'Demo' })
+    expect(JSON.parse(readFileSync(join(manual, '.workstream/state.json'), 'utf8')))
+      .toMatchObject({ workspaceRoot: manual })
+    expect(new WorkstreamStore({ workspaceRoot: manual }).listTasks().tasks.map(t => t.title))
+      .toContain('Keep private task')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)).toEqual([manual])
+    expect(bridge.listLocalProjects().some(project => project.workspaceRoot === candidate)).toBe(false)
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual([
+      expect.objectContaining({ workspaceRoot: manual })
+    ])
+    expect(new WorkstreamStore({ workspaceRoot: manual }).readTask(task.id)?.title)
+      .toBe('Keep private task')
+  })
+
+  it('scopes automatic relocation candidates to the repository and board identity', async () => {
+    const good = checkout('good-board', 'org/demo')
+    state(good, { taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'org', repo: 'demo', projectOwner: 'org', projectId: 'P1', projectNumber: 1
+    } })
+    const otherBoard = checkout('other-board', 'org/demo')
+    state(otherBoard, { taskSource: 'github_project', githubProject: {
+      enabled: true, owner: 'org', repo: 'demo', projectOwner: 'org', projectId: 'P2', projectNumber: 2
+    } })
+    checkout('same-name-other-repo', 'other/demo')
+    const missing = { path: join(dir, 'demo'), name: 'Demo', repo: 'org/demo' }
+    const conflicts: string[] = []
+    const candidates = await recoveryCandidates(
+      missing,
+      [],
+      dir,
+      { id: 'P1', number: 1, owner: 'org', repo: 'org/demo' },
+      () => { conflicts.push('conflict') }
+    )
+    expect(candidates).toContain(good)
+    expect(candidates).not.toContain(otherBoard)
+    expect(candidates.some(path => path.includes('same-name-other-repo'))).toBe(false)
+    expect(conflicts).toContain('conflict')
+  })
+
+  it('rejects a private relocation into a directory owned by another project', async () => {
+    const old = join(dir, 'private-source')
+    const other = join(dir, 'private-other')
+    mkdirSync(old)
+    mkdirSync(other)
+    await bridge.createPrivate(old, 'Source')
+    await bridge.createPrivate(other, 'Other')
+    const otherState = join(other, '.workstream/state.json')
+    const before = readFileSync(otherState, 'utf8')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: other,
+      title: 'Source'
+    })).rejects.toThrow('Target belongs to another project')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot).sort())
+      .toEqual([old, other].sort())
+    expect(readFileSync(otherState, 'utf8')).toBe(before)
+
+    const sameTitle = join(dir, 'private-same-title')
+    mkdirSync(sameTitle)
+    await bridge.createPrivate(sameTitle, 'Source')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: sameTitle,
+      title: 'Source'
+    })).rejects.toThrow('Target belongs to another project')
+    expect(db.listLocalWorkstreamProjects().map(project => project.workspaceRoot).sort())
+      .toEqual([old, other, sameTitle].sort())
+  })
+
+  it('rejects same-name different-repository and same-repo different-board relocation without writes', async () => {
+    const old = checkout('demo', 'org/demo')
+    const board = {
+      enabled: true,
+      owner: 'org',
+      repo: 'demo',
+      projectId: 'P1',
+      projectNumber: 1,
+      projectOwner: 'org'
+    }
+    state(old, { title: 'Demo', taskSource: 'github_project', githubProject: board })
+    db.setRepoLocalPath('org/demo', old)
+    bridge.listLocalProjects()
+    const registry = join(registries[0], 'projects.json')
+    const originalRegistry = JSON.stringify([{ workspaceRoot: old, title: 'Demo' }])
+    writeFileSync(registry, originalRegistry)
+    const expectedBoard = { id: 'P1', number: 1, owner: 'org', repo: 'org/demo' }
+
+    const otherRepo = checkout('other-demo', 'other/demo')
+    const otherTargetState = join(otherRepo, '.workstream/state.json')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: otherRepo,
+      repo: 'org/demo',
+      title: 'Demo',
+      board: expectedBoard
+    })).rejects.toThrow('Repository mismatch')
+    expect(db.getRepoLocalPath('org/demo')).toBe(old)
+    expect(readFileSync(registry, 'utf8')).toBe(originalRegistry)
+    expect(existsSync(otherTargetState)).toBe(false)
+
+    const otherBoard = checkout('demo-board-2', 'org/demo')
+    state(otherBoard, {
+      title: 'Demo',
+      taskSource: 'github_project',
+      githubProject: { ...board, projectId: 'P2', projectNumber: 2 }
+    })
+    const otherBoardState = join(otherBoard, '.workstream/state.json')
+    const beforeBoard = readFileSync(otherBoardState, 'utf8')
+    await expect(bridge.relocate({
+      currentPath: old,
+      replacement: otherBoard,
+      repo: 'org/demo',
+      title: 'Demo',
+      board: expectedBoard
+    })).rejects.toThrow('Board mismatch')
+    expect(db.getRepoLocalPath('org/demo')).toBe(old)
+    expect(readFileSync(registry, 'utf8')).toBe(originalRegistry)
+    expect(readFileSync(otherBoardState, 'utf8')).toBe(beforeBoard)
+
+    const goodTarget = checkout('demo-relocated', 'org/demo')
+    state(goodTarget, { title: 'Demo', taskSource: 'github_project', githubProject: board })
+    await bridge.relocate({
+      currentPath: old,
+      replacement: goodTarget,
+      repo: 'org/demo',
+      title: 'Demo',
+      board: expectedBoard
+    })
+    expect(db.getRepoLocalPath('org/demo')).toBe(goodTarget)
+    expect((await inspectDirectory(goodTarget)).binding).toMatchObject({
+      id: 'P1',
+      number: 1,
+      repo: 'org/demo'
+    })
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual([
+      expect.objectContaining({ workspaceRoot: goodTarget })
+    ])
+    expect(bridge.listLocalProjects().some(project => project.workspaceRoot === old)).toBe(false)
   })
 })

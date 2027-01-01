@@ -14,6 +14,7 @@ import {
   X
 } from 'lucide-react'
 import { compressHomePath, normalizeRepoKey } from '../../../shared/agent-dispatch'
+import { boardOwner } from '../../../shared/project-navigation'
 import {
   getProjectMilestones,
   isCompletedStatus,
@@ -28,6 +29,7 @@ import {
 import type {
   IssueAssignee,
   IssueLabel,
+  LocalBoard,
   ProjectFieldOption,
   RailIssue,
   RailProject,
@@ -85,13 +87,12 @@ export function ProjectPropertiesPanel({
     workflowSyncErrorByProjectId,
     checkProjectWorkflowSync,
     setupProjectWorkflowSync,
-    pickAndBindLocalRepo,
     setRepoLocalPath,
     showToast,
     recoveries,
     osUsername,
     loadOsIdentity,
-    refreshLocal
+    relocateWorkspace
   } = useRailStore()
 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('assignees')
@@ -181,18 +182,47 @@ export function ProjectPropertiesPanel({
     if (propertiesModel.mode === 'private' && !osUsername) void loadOsIdentity()
   }, [propertiesModel.mode, osUsername, loadOsIdentity])
 
+  const expectedBoard = useMemo<LocalBoard | null>(() => {
+    const repo = propertiesModel.repoNameWithOwner
+    if (!repo) return null
+    const board = workspace?.hostBoard ?? workspace?.board
+    if (board?.repo && normalizeRepoKey(board.repo) === normalizeRepoKey(repo)) {
+      return {
+        id: board.id,
+        number: board.number,
+        ...(board.owner ? { owner: board.owner } : {}),
+        repo
+      }
+    }
+    if (project.number > 0) {
+      const owner = boardOwner(project)
+      return {
+        id: project.id,
+        number: project.number,
+        ...(owner ? { owner } : {}),
+        repo
+      }
+    }
+    return { id: '', number: 0, repo }
+  }, [propertiesModel.repoNameWithOwner, workspace?.hostBoard, workspace?.board, project])
+
   const scanRelocateCandidates = async (): Promise<string[]> => {
+    const repo = propertiesModel.repoNameWithOwner
     const recoveryPaths = recoveryCandidatesFor(recoveries, {
-      repo: project.defaultRepoNameWithOwner,
+      repo,
       path: propertiesModel.localPath,
-      title: project.title
+      title: project.title,
+      board: expectedBoard
     })
     let scanned: string[] = []
     try {
       scanned = await window.rail.scanLocalCandidates({
         name: project.title,
-        repo: project.defaultRepoNameWithOwner,
-        currentPath: propertiesModel.localPath
+        repo,
+        currentPath: propertiesModel.localPath,
+        boardId: expectedBoard?.id || null,
+        boardNumber: expectedBoard?.number || null,
+        boardOwner: expectedBoard?.owner || null
       })
     } catch {
       scanned = []
@@ -221,19 +251,22 @@ export function ProjectPropertiesPanel({
   const applyCandidate = async (candidate: string): Promise<void> => {
     setRelocateBusyPath(candidate)
     try {
-      if (propertiesModel.showRepo && project.defaultRepoNameWithOwner) {
-        const validation = await setRepoLocalPath(project.defaultRepoNameWithOwner, candidate)
-        if (validation?.valid) {
-          showToast(
-            t('toast.repoBound', { path: compressHomePath(validation.repoRoot ?? candidate) })
-          )
-          setRelocateOpen(false)
-        } else {
-          showToast(t('workspace.error'), 'waiting')
-        }
+      if (propertiesModel.showRepo && propertiesModel.repoNameWithOwner) {
+        const res = await relocateWorkspace({
+          currentPath: propertiesModel.localPath,
+          replacement: candidate,
+          repo: propertiesModel.repoNameWithOwner,
+          title: project.title,
+          board: expectedBoard
+        })
+        showToast(t('toast.repoBound', { path: compressHomePath(res.root) }))
+        setRelocateOpen(false)
       } else if (propertiesModel.localPath) {
-        await window.rail.workstream.repair(propertiesModel.localPath, candidate, undefined)
-        await refreshLocal()
+        await relocateWorkspace({
+          currentPath: propertiesModel.localPath,
+          replacement: candidate,
+          title: project.title
+        })
         setRelocateOpen(false)
       }
     } catch {
@@ -244,16 +277,24 @@ export function ProjectPropertiesPanel({
   }
 
   const pickManualDirectory = async (): Promise<void> => {
-    if (propertiesModel.showRepo && project.defaultRepoNameWithOwner) {
-      const res = await pickAndBindLocalRepo(project.defaultRepoNameWithOwner)
-      if (!res.canceled && res.validation?.valid) {
-        showToast(
-          t('toast.repoBound', {
-            path: compressHomePath(res.validation.repoRoot ?? '')
-          })
-        )
+    if (propertiesModel.showRepo && propertiesModel.repoNameWithOwner) {
+      try {
+        const picked = await window.rail.pickLocalRepoDir(propertiesModel.repoNameWithOwner)
+        if (picked.canceled || !picked.path) return
+        if (!picked.validation?.valid || picked.validation.remoteMatches === false) {
+          showToast(t('workspace.error'), 'waiting')
+          return
+        }
+        const res = await relocateWorkspace({
+          currentPath: propertiesModel.localPath,
+          replacement: picked.validation.repoRoot ?? picked.path,
+          repo: propertiesModel.repoNameWithOwner,
+          title: project.title,
+          board: expectedBoard
+        })
+        showToast(t('toast.repoBound', { path: compressHomePath(res.root) }))
         setRelocateOpen(false)
-      } else if (!res.canceled) {
+      } catch {
         showToast(t('workspace.error'), 'waiting')
       }
       return
@@ -262,13 +303,12 @@ export function ProjectPropertiesPanel({
       const picked = await window.rail.pickLocalRepoDir()
       if (picked.canceled || !picked.path) return
       if (propertiesModel.localPath) {
-        await window.rail.workstream.repair(
-          propertiesModel.localPath,
-          picked.path,
-          project.defaultRepoNameWithOwner ?? undefined
-        )
+        await relocateWorkspace({
+          currentPath: propertiesModel.localPath,
+          replacement: picked.path,
+          title: project.title
+        })
       }
-      await refreshLocal()
       setRelocateOpen(false)
     } catch {
       showToast(t('workspace.error'), 'waiting')

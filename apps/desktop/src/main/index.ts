@@ -15,7 +15,9 @@ import type {
   DockState,
   FontSizePreference,
   InstallAgentCliInput,
+  LocalBoard,
   LocalCandidateScanInput,
+  LocalRelocationInput,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
   RemoveWorktreeInput,
@@ -173,6 +175,12 @@ function registerIpc(): void {
   ipcMain.handle('rail:repair', async (_e, path, replacement, repo) => {
     await workstream.repair(path, replacement, repo)
     return syncEngine.getSnapshot()
+  })
+  ipcMain.handle('rail:relocate-workspace', async (_e, raw: LocalRelocationInput) => {
+    const input = raw && typeof raw === 'object' ? raw : { replacement: '' }
+    const root = await workstream.relocate(input)
+    syncEngine.notifyAppearanceChanged()
+    return { root, snapshot: syncEngine.getSnapshot() }
   })
   ipcMain.handle('rail:workstream-list', () => workstream.listLocalProjects())
   ipcMain.handle('rail:workstream-add', (_e, root, name) => workstream.addLocalProject(root, name))
@@ -499,8 +507,13 @@ function registerIpc(): void {
         return { snapshot: syncEngine.getSnapshot() }
       }
       const validation = validateLocalGitRepo(localPath, repoNameWithOwner)
-      if (!validation.valid || !validation.repoRoot) {
-        return { snapshot: syncEngine.getSnapshot(), validation }
+      if (!validation.valid || !validation.repoRoot || validation.remoteMatches === false) {
+        return {
+          snapshot: syncEngine.getSnapshot(),
+          validation: validation.valid && validation.remoteMatches === false
+            ? { ...validation, valid: false, error: validation.error ?? 'Repository does not match' }
+            : validation
+        }
       }
       db.setRepoLocalPath(repoNameWithOwner, validation.repoRoot)
       workstream.refreshProjects()
@@ -641,6 +654,20 @@ function registerIpc(): void {
       ? input.name.trim()
       : basename(currentPath || repo.split('/')[1] || 'project')
     const fallbackPath = currentPath || join(homedir(), basename(repo || name))
+    const boardId = typeof input.boardId === 'string' ? input.boardId.trim() : ''
+    const boardOwner = typeof input.boardOwner === 'string' ? input.boardOwner.trim() : ''
+    const boardNumber = typeof input.boardNumber === 'number' &&
+      Number.isSafeInteger(input.boardNumber) && input.boardNumber > 0
+      ? input.boardNumber
+      : 0
+    const expectedBoard: LocalBoard | undefined = repo && (boardId || boardNumber || boardOwner)
+      ? {
+          id: boardId,
+          number: boardNumber,
+          ...(boardOwner ? { owner: boardOwner } : {}),
+          repo
+        }
+      : undefined
     const known = Array.from(new Set([
       ...Object.values(db.listRepoLocalPaths()),
       ...db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)
@@ -649,7 +676,8 @@ function registerIpc(): void {
       const candidates = await recoveryCandidates(
         { path: fallbackPath, name, ...(repo ? { repo } : {}) },
         known,
-        homedir()
+        homedir(),
+        expectedBoard
       )
       return candidates.filter(path => path !== currentPath).slice(0, 8)
     } catch {

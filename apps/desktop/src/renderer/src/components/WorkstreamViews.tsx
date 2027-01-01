@@ -3,6 +3,7 @@ import { ChevronRight, Inbox } from 'lucide-react'
 import type { WorkstreamBrief } from '@rail/core/brief'
 import { App as WorkstreamApp } from '@rail/ui/App'
 import styles from '@rail/ui/styles.css?inline'
+import { workstreamStatusSelections } from '../../../shared/project-views'
 import type { RailProject } from '../../../shared/types'
 import type { ProjectView } from '../../../shared/project-navigation'
 import { ElectronIpcBridge } from '../bridge/electron-ipc-bridge'
@@ -176,7 +177,11 @@ export function WorkstreamViews({ root, boardId, view }: { root: string; boardId
   const theme = useRailStore(s => s.snapshot?.settings.resolvedTheme)
   const select = useRailStore(s => s.setActiveTab)
   const revision = useRailStore(s => s.localRevision)
+  const filters = useRailStore(s => s.filters)
+  const setWorkstreamStatusFilters = useRailStore(s => s.setWorkstreamStatusFilters)
   const bridge = useMemo(() => new ElectronIpcBridge(root, boardId), [root, boardId])
+  const statusSelection = useMemo(() => workstreamStatusSelections(filters), [filters])
+  const controlledStatusKeys = useMemo(() => statusSelection.map(s => s.key), [statusSelection])
   if (view === 'overview' || view === 'activity') return <BriefView root={root} boardId={boardId} activity={view === 'activity'} />
   return (
     <div className="rail-workstream min-h-0 h-full" data-theme={theme}>
@@ -184,6 +189,8 @@ export function WorkstreamViews({ root, boardId, view }: { root: string; boardId
       <WorkstreamApp
         key={revision} bridge={bridge} embeddedTab={view} onNavigate={select}
         confirmReviewedHead={(number, oid) => window.confirm(t('drawer.confirmReviewedHead', { number, oid }))}
+        controlledStatusKeys={controlledStatusKeys}
+        onControlledStatusesChange={(selection) => setWorkstreamStatusFilters(selection)}
       />
     </div>
   )

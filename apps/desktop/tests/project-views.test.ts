@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildActivityProgress,
   buildOverviewConfigModel,
+  boardIdentityMatches,
   buildProjectPropertiesModel,
   buildRelocationCandidates,
   DEFAULT_PROJECT_ICON,
@@ -25,6 +26,8 @@ import {
   statusFilterCondition,
   statusJumpState,
   withProjectIcon,
+  withWorkstreamStatusFilters,
+  workstreamStatusSelections,
   type BriefBoardLike
 } from '../src/shared/project-views'
 import { applyIssueFilters } from '../src/shared/issue-filters'
@@ -260,25 +263,64 @@ describe('M5.4 activity progress and status-filter jump', () => {
   })
 
   it('builds a single status filter and matches tasks after clicking a metric', () => {
-    const filter = statusFilterCondition('In Progress')
+    const filter = statusFilterCondition('In Progress', 'in_progress')
     expect(filter.field).toBe('status')
     expect(filter.operator).toBe('is')
     expect(filter.value).toBe('In Progress')
     expect(filter.label).toBe('In Progress')
+    expect(filter.statusKey).toBe('in_progress')
 
-    const jump = statusJumpState('In Progress')
+    const jump = statusJumpState('Done', 'done')
     expect(jump.activeTab).toBe('tasks')
     expect(jump.filterMenuOpen).toBe(false)
     expect(jump.selectedIssueItemId).toBeNull()
     expect(jump.filters).toHaveLength(1)
+    expect(jump.filters[0].statusKey).toBe('done')
 
     const issues = [
       issue('Todo', 'OPEN', 1),
       issue('In Progress', 'OPEN', 2),
       issue('Done', 'CLOSED', 3)
     ]
-    const result = applyIssueFilters(issues, jump.filters, 'all', true)
+    const result = applyIssueFilters(issues, statusJumpState('In Progress', 'in_progress').filters, 'all', true)
     expect(result.matched.map((item) => item.statusName)).toEqual(['In Progress'])
+  })
+
+  it('syncs canonical Workstream status keys with desktop filter chips in both directions', () => {
+    const priority = {
+      id: 'flt_priority_high',
+      field: 'priority' as const,
+      operator: 'is' as const,
+      value: 'High',
+      label: 'High'
+    }
+    const jump = statusJumpState('Done', 'done')
+    expect(workstreamStatusSelections(jump.filters)).toEqual([{ key: 'done', label: 'Done' }])
+    expect(workstreamStatusSelections([statusFilterCondition('QA', 'gh:P:Q')])).toEqual([
+      { key: 'gh:P:Q', label: 'QA' }
+    ])
+
+    const selected = withWorkstreamStatusFilters([priority], [
+      { key: 'done', label: 'Done' },
+      { key: 'gh:P:Q', label: 'QA' }
+    ])
+    expect(selected.filter((filter) => filter.field === 'status')).toMatchObject([
+      { field: 'status', operator: 'is', value: 'Done', label: 'Done', statusKey: 'done' },
+      { field: 'status', operator: 'is', value: 'QA', label: 'QA', statusKey: 'gh:P:Q' }
+    ])
+    expect(selected).toContainEqual(priority)
+    expect(workstreamStatusSelections(selected)).toEqual([
+      { key: 'done', label: 'Done' },
+      { key: 'gh:P:Q', label: 'QA' }
+    ])
+
+    // Clearing from the embedded list removes only status filters; clearing a chip
+    // on the desktop side narrows the controlled selection back to the remaining keys.
+    const remainingStatus = withWorkstreamStatusFilters(selected, [
+      { key: 'gh:P:Q', label: 'QA' }
+    ])
+    expect(workstreamStatusSelections(remainingStatus)).toEqual([{ key: 'gh:P:Q', label: 'QA' }])
+    expect(withWorkstreamStatusFilters(remainingStatus, [])).toEqual([priority])
   })
 })
 
@@ -361,12 +403,62 @@ describe('M5.4 identity, local-first properties and relocation candidates', () =
     expect(buildRelocationCandidates({ currentPath: '/a', candidates: [], scanned: [] })).toEqual([])
 
     const recoveries = [
-      { path: '/old/rail', repo: 'Acme/Rail', name: 'rail', candidates: ['/scan/rail-1'] },
-      { path: '/old/other', repo: 'acme/other', name: 'other', candidates: ['/scan/other-1'] }
+      { path: '/missing/other', repo: 'other/repo', name: 'Demo', candidates: ['/scan/other'] },
+      {
+        path: '/old/rail',
+        repo: 'Acme/Rail',
+        name: 'Demo',
+        board: { id: 'P1', number: 1, owner: 'acme', repo: 'Acme/Rail' },
+        candidates: ['/scan/rail-1']
+      },
+      {
+        path: '/old/rail-board-2',
+        repo: 'acme/rail',
+        name: 'Demo',
+        board: { id: 'P2', number: 2, owner: 'acme', repo: 'acme/rail' },
+        candidates: ['/scan/rail-board-2']
+      },
+      { path: '/old/private', name: 'Private', candidates: ['/scan/private'] }
     ]
-    expect(recoveryCandidatesFor(recoveries, { repo: 'acme/rail' })).toEqual(['/scan/rail-1'])
-    expect(recoveryCandidatesFor(recoveries, { path: '/old/rail' })).toEqual(['/scan/rail-1'])
-    expect(recoveryCandidatesFor(recoveries, { title: 'other' })).toEqual(['/scan/other-1'])
+    expect(recoveryCandidatesFor(recoveries, { repo: 'acme/rail' })).toEqual([
+      '/scan/rail-1',
+      '/scan/rail-board-2'
+    ])
+    expect(
+      recoveryCandidatesFor(recoveries, {
+        repo: 'acme/rail',
+        path: '/missing/other',
+        title: 'Demo',
+        board: { id: 'P1', number: 1, owner: 'acme', repo: 'acme/rail' }
+      })
+    ).toEqual(['/scan/rail-1'])
+    expect(
+      recoveryCandidatesFor(recoveries, {
+        repo: 'acme/rail',
+        title: 'Demo',
+        board: { id: 'P1', number: 1, owner: 'acme', repo: 'acme/rail' }
+      })
+    ).not.toContain('/scan/rail-board-2')
+    expect(recoveryCandidatesFor(recoveries, { path: '/old/private' })).toEqual(['/scan/private'])
+    expect(recoveryCandidatesFor(recoveries, { title: 'Private' })).toEqual(['/scan/private'])
+    // Same-title repositories never leak candidates through path/title fallbacks.
+    expect(recoveryCandidatesFor(recoveries, { title: 'Demo' })).toEqual([])
+    expect(
+      recoveryCandidatesFor(recoveries, {
+        repo: 'example/unrelated',
+        title: 'Demo',
+        path: '/missing/other',
+        board: { id: 'P1', number: 1, owner: 'acme', repo: 'example/unrelated' }
+      })
+    ).toEqual([])
+    expect(boardIdentityMatches(
+      { id: 'P1', number: 1, owner: 'acme', repo: 'acme/rail' },
+      { id: 'P1', number: 1, owner: 'ACME', repo: 'Acme/Rail' }
+    )).toBe(true)
+    expect(boardIdentityMatches(
+      { id: 'P1', number: 1, owner: 'acme', repo: 'acme/rail' },
+      { id: 'P2', number: 2, owner: 'acme', repo: 'acme/rail' }
+    )).toBe(false)
   })
 })
 
@@ -379,6 +471,8 @@ describe('M5.4 view source invariants', () => {
     expect(main).toContain("rail:set-project-icon")
     expect(main).toContain("rail:scan-local-candidates")
     expect(main).toContain("rail:open-local-directory")
+    expect(main).toContain("rail:relocate-workspace")
+    expect(main).toContain('validation.remoteMatches === false')
     expect(main).not.toContain('local-admin')
     const preload = readSource('../src/preload/index.ts')
     expect(preload).toContain('getOsUsername')
@@ -386,6 +480,22 @@ describe('M5.4 view source invariants', () => {
     expect(preload).toContain('setProjectIcon')
     expect(preload).toContain('scanLocalCandidates')
     expect(preload).toContain('openLocalDirectory')
+    expect(preload).toContain("rail:relocate-workspace")
+  })
+
+  it('passes external status filtering into embedded TasksTab with bidirectional updates', () => {
+    const views = readSource('../src/renderer/src/components/WorkstreamViews.tsx')
+    expect(views).toContain('workstreamStatusSelections(filters)')
+    expect(views).toContain('controlledStatusKeys={controlledStatusKeys}')
+    expect(views).toContain('onControlledStatusesChange')
+    expect(views).toContain('setWorkstreamStatusFilters')
+    const uiApp = readSource('../../../packages/ui/App.tsx')
+    expect(uiApp).toContain('controlledStatusKeys')
+    expect(uiApp).toContain('onControlledStatusesChange')
+    const tasks = readSource('../../../packages/ui/components/TasksTab.tsx')
+    expect(tasks).toContain('controlledStatusKeys')
+    expect(tasks).toContain('onControlledStatusesChange')
+    expect(tasks).toContain('emitStatuses([])')
   })
 
   it('keeps the sticky task group header opaque and above rows', () => {
@@ -425,6 +535,10 @@ describe('M5.4 view source invariants', () => {
     expect(properties).toContain('properties.relocateDir')
     expect(properties).toContain('scanLocalCandidates')
     expect(properties).toContain('pickManualDirectory')
+    expect(properties).toContain('relocateWorkspace')
+    expect(properties).toContain('boardId: expectedBoard?.id')
+    expect(properties).not.toContain('workstream.repair')
+    expect(properties).toContain('remoteMatches === false')
     expect(properties).toContain('AccountAvatar')
     expect(properties).toContain('PlatformIcon')
     expect(properties).not.toContain('common.noPriority')

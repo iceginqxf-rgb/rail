@@ -1,16 +1,17 @@
-import { lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { cpSync, lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { GitHubProjectSync } from '@rail/core/github/github-sync'
 import { createProjectTools } from '@rail/core/app-tools'
 import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
 import { DATA_DIR } from '@rail/core/data-dir'
-import { inferRecordTaskSource, inferStateTaskSource, INBOX_FILES, readLocalInbox, relocateKnownProject, WorkstreamStore } from '@rail/core/storage'
+import { defaultGitHubProjectConfig, inferRecordTaskSource, inferStateTaskSource, INBOX_FILES, readLocalInbox, relocateKnownProject, WorkstreamStore } from '@rail/core/storage'
+import type { GitHubProjectConfig, WorkstreamState } from '@rail/core/types'
 import type { UiToolResult } from '@rail/ui/bridge/types'
 import { GH_EXEC_ENV } from './gh-auth'
 import { ReadGate } from './read-gate'
 import { MANUAL_REFRESH_COOLDOWN_MS } from '../shared/sync-policy'
 import { boardConfig, publishBoardTasks } from './workstream-board'
-import type { GlobalInbox, LocalBoard, PathRecovery, ProjectDirectory, RailProject, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
+import type { GlobalInbox, LocalBoard, LocalRelocationInput, PathRecovery, ProjectDirectory, RailProject, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
 import { normalizeRepoKey } from '../shared/agent-dispatch'
 import { boardAccountLogin, boardOwner, hostEntry, matchesBoard, uniqueCachedBoard, workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
@@ -160,6 +161,32 @@ interface RecoveryIdentity {
 
 function identityKey(path: string, repo?: string): string {
   return 'workspaceIdentity:' + (repo ? JSON.stringify([path, repo.toLowerCase()]) : path)
+}
+
+function normalizeBoardInput(raw: unknown, fallbackRepo = ''): LocalBoard | undefined {
+  if (!raw || typeof raw !== 'object') return
+  const board = raw as Partial<LocalBoard>
+  const repo = normalizeRepoKey(
+    (typeof board.repo === 'string' && board.repo.trim()) || fallbackRepo
+  )
+  const id = typeof board.id === 'string' ? board.id.trim() : ''
+  const owner = typeof board.owner === 'string' ? board.owner.trim() : ''
+  const number = typeof board.number === 'number' && Number.isSafeInteger(board.number) && board.number > 0
+    ? board.number
+    : 0
+  if (!repo && !id && !number && !owner) return
+  const accountLogin = typeof board.accountLogin === 'string' ? board.accountLogin.trim() : ''
+  return {
+    id,
+    number,
+    ...(owner ? { owner } : {}),
+    ...(accountLogin ? { accountLogin } : {}),
+    repo
+  }
+}
+
+function hasBoardIdentity(board: LocalBoard | undefined): board is LocalBoard {
+  return Boolean(board && (board.id.trim() || board.number > 0 || board.owner?.trim()))
 }
 
 export class WorkstreamBridge {
@@ -357,7 +384,17 @@ export class WorkstreamBridge {
       if (unresolved) entry.bindingConflict = true
       const candidates = unresolved ? [] : await recoveryCandidates(entry, known, undefined, board,
         () => { entry.bindingConflict = true })
-      result.push({ ...entry, candidates })
+      const accountLogin = board && 'accountLogin' in board ? board.accountLogin : undefined
+      const publicBoard = board && (board.id || board.number || board.owner)
+        ? {
+            id: board.id,
+            number: board.number,
+            ...(board.owner ? { owner: board.owner } : {}),
+            ...(accountLogin ? { accountLogin } : {}),
+            repo: board.repo
+          }
+        : undefined
+      result.push({ ...entry, candidates, ...(publicBoard ? { board: publicBoard } : {}) })
     }
     const unmapped = this.unmappedBoards(paths)
     if (unmapped.length) {
@@ -440,6 +477,211 @@ export class WorkstreamBridge {
     }
     this.known = knownRoots(this.registries())
     this.refreshProjects()
+  }
+
+  // Explicit relocation also accepts a still-valid original directory and never
+  // rewrites known-project registrations or the DB until target identity checks pass.
+  async relocate(input: LocalRelocationInput): Promise<string> {
+    if (!input || typeof input !== 'object') throw new Error('Invalid relocation request')
+    const replacement = typeof input.replacement === 'string' ? input.replacement.trim() : ''
+    if (!replacement) throw new Error('Missing target directory')
+    const directory = await inspectDirectory(replacement)
+    const root = directory.root
+
+    const rawCurrent = typeof input.currentPath === 'string' ? input.currentPath.trim() : ''
+    let path = ''
+    if (rawCurrent) {
+      try { path = projectRoot(rawCurrent) } catch { path = rawCurrent }
+    }
+    if (path && path === root) throw new Error('Target is already the current directory')
+
+    const requestedRepo = typeof input.repo === 'string' ? normalizeRepoKey(input.repo.trim()) : ''
+    const boardRepo = typeof input.board?.repo === 'string' ? normalizeRepoKey(input.board.repo.trim()) : ''
+    const explicitRepo = requestedRepo || boardRepo
+
+    let sourceDirectory: ProjectDirectory | undefined
+    let sourceState: WorkstreamState | undefined
+    if (path) {
+      try { sourceDirectory = await inspectDirectory(path) } catch { /* The old directory may be missing */ }
+      if (sourceDirectory?.initialized) {
+        try {
+          const sourceStore = this.openStore(path)
+          if (sourceStore.isInitialized()) sourceState = sourceStore.getState()
+        } catch { /* Unreadable state falls back to cached identity */ }
+      }
+    }
+
+    const local = path
+      ? this.db.listLocalWorkstreamProjects().find((project) => project.workspaceRoot === path)
+      : undefined
+    const previous = explicitRepo ? this.identity(path, explicitRepo) : undefined
+    const previousAny = path ? this.identity(path) : undefined
+    const title =
+      sourceState?.title?.trim() ||
+      (typeof input.title === 'string' ? input.title.trim() : '') ||
+      sourceDirectory?.name?.trim() ||
+      previous?.name ||
+      local?.name ||
+      basename(root)
+
+    const sourceBoard = normalizeBoardInput(
+      sourceDirectory?.binding ?? previous?.board ?? previousAny?.board,
+      sourceDirectory?.repo ?? explicitRepo
+    )
+    const inputBoard = normalizeBoardInput(input.board, explicitRepo)
+    const expectedBoard = hasBoardIdentity(inputBoard)
+      ? inputBoard
+      : hasBoardIdentity(sourceBoard)
+        ? sourceBoard
+        : inputBoard
+    const sourceRepo = explicitRepo ||
+      sourceDirectory?.repo?.toLowerCase() ||
+      sourceBoard?.repo?.toLowerCase() ||
+      ''
+
+    if (explicitRepo && sourceDirectory?.initialized && hasBoardIdentity(expectedBoard)) {
+      if (!recoveryBindingMatches(sourceDirectory, expectedBoard)) throw new Error('Board mismatch')
+    }
+
+    if (explicitRepo) {
+      const targetRepo = directory.repo?.toLowerCase() || directory.binding?.repo?.toLowerCase() || ''
+      if (targetRepo !== explicitRepo ||
+          (directory.binding?.repo && directory.binding.repo.toLowerCase() !== explicitRepo)) {
+        throw new Error('Repository mismatch')
+      }
+      if (directory.initialized) {
+        if (hasBoardIdentity(expectedBoard)) {
+          if (!recoveryBindingMatches(directory, expectedBoard)) throw new Error('Board mismatch')
+        } else if (!directory.binding || directory.binding.repo.toLowerCase() !== explicitRepo) {
+          throw new Error('Board mismatch')
+        }
+      }
+    } else if (directory.initialized) {
+      const targetState = localState(directory.root)
+      if (!targetState) throw new Error('Unreadable Workstream state')
+      const targetRepo = directory.repo?.toLowerCase() || directory.binding?.repo?.toLowerCase() || ''
+      if (sourceRepo && targetRepo && targetRepo !== sourceRepo) throw new Error('Repository mismatch')
+      if (hasBoardIdentity(sourceBoard)) {
+        if (!recoveryBindingMatches(directory, {
+          ...sourceBoard,
+          repo: sourceBoard.repo || sourceRepo
+        })) {
+          throw new Error('Board mismatch')
+        }
+      } else if (directory.binding) {
+        throw new Error('Board mismatch')
+      }
+      const targetTitle = typeof targetState.title === 'string' ? targetState.title.trim() : ''
+      if (targetTitle && title && targetTitle !== title) {
+        throw new Error('Target belongs to another project')
+      }
+      const targetRoot = typeof targetState.workspaceRoot === 'string' ? targetState.workspaceRoot : ''
+      if (targetRoot && targetRoot !== path && targetRoot !== root) {
+        throw new Error('Target belongs to another project')
+      }
+      if (root !== path && this.db.listLocalWorkstreamProjects().some((project) => project.workspaceRoot === root)) {
+        throw new Error('Target belongs to another project')
+      }
+    } else {
+      const targetRepo = directory.repo?.toLowerCase() || directory.binding?.repo?.toLowerCase() || ''
+      if (sourceRepo && targetRepo && targetRepo !== sourceRepo) {
+        throw new Error('Repository mismatch')
+      }
+    }
+
+    const registeredPath = explicitRepo ? this.db.getRepoLocalPath(explicitRepo) : null
+    if (explicitRepo && registeredPath && registeredPath !== path && registeredPath !== root) {
+      throw new Error('Repository already bound to another directory')
+    }
+    if (explicitRepo) {
+      const conflicting = Object.entries(this.db.listRepoLocalPaths()).some(
+        ([repo, bound]) => bound === root && normalizeRepoKey(repo) !== explicitRepo
+      )
+      if (conflicting) throw new Error('Target directory is bound to another repository')
+    }
+
+    const projects = this.db.listProjects()
+    const cachedBoard = explicitRepo
+      ? (hasBoardIdentity(expectedBoard)
+          ? projects.find((project) => !project.closed && matchesBoard(project, expectedBoard!))
+          : uniqueCachedBoard(projects, explicitRepo) ?? undefined)
+      : undefined
+    const autoSync = sourceState?.githubProject?.autoSyncOnTaskUpdate ??
+      previous?.autoSyncOnTaskUpdate
+
+    const hadData = Boolean(lstatSync(join(root, DATA_DIR), { throwIfNoEntry: false }))
+    const copiedSource = !hadData && Boolean(path && sourceDirectory?.initialized)
+    if (copiedSource) {
+      cpSync(join(path, DATA_DIR), join(root, DATA_DIR), { recursive: true })
+    }
+
+    const store = this.openStore(root)
+    if (!hadData && !copiedSource) {
+      if (store.isInitialized()) throw new Error('Unreadable Workstream state')
+      if (explicitRepo) {
+        let config: GitHubProjectConfig | undefined
+        if (cachedBoard) {
+          config = boardConfig(cachedBoard, this.db.listProjectFields(), explicitRepo, cachedBoard.accountLogin)
+        } else if (expectedBoard && (expectedBoard.id || expectedBoard.number)) {
+          const [owner, repoName] = explicitRepo.split('/')
+          config = {
+            ...defaultGitHubProjectConfig(),
+            enabled: true,
+            owner,
+            repo: repoName,
+            projectOwner: expectedBoard.owner || owner,
+            ...(expectedBoard.id ? { projectId: expectedBoard.id } : {}),
+            ...(expectedBoard.number ? { projectNumber: expectedBoard.number } : {}),
+            autoSyncOnTaskUpdate: false
+          }
+        }
+        if (!config) throw new Error('Rebind required')
+        config.autoSyncOnTaskUpdate = autoSync ?? config.autoSyncOnTaskUpdate
+        const bindTitle = title === explicitRepo && cachedBoard ? cachedBoard.title : title
+        store.bindGitHubProject(config, bindTitle)
+        if (previous?.native) {
+          store.saveState({
+            hasNativeSource: true,
+            taskSource: previous.active ? 'github_project' : 'native',
+            githubProject: { ...config, enabled: previous.active }
+          })
+        }
+      } else {
+        store.initializeProject(title)
+      }
+    } else {
+      if (directory.initialized && explicitRepo && !directory.binding) throw new Error('Rebind required')
+      store.saveState({})
+    }
+
+    const restored = store.getState()
+    const restoredBoard = boardIdentity(restored, explicitRepo || sourceDirectory?.repo || undefined)
+    const boundRepo = explicitRepo ||
+      directory.binding?.repo?.toLowerCase() ||
+      restoredBoard?.repo?.toLowerCase() ||
+      null
+    const registered = boundRepo ? this.db.getRepoLocalPath(boundRepo) : null
+    if (boundRepo && (!registered || registered === path || registered === root)) {
+      this.db.setRepoLocalPath(boundRepo, root)
+      if (!hadData && !copiedSource && cachedBoard) publishBoardTasks(this.db, cachedBoard)
+    }
+    if (local || !boundRepo) {
+      this.addLocalProject(root, local?.name ?? restored.title ?? title)
+    }
+    if (path && path !== root) {
+      if (explicitRepo) this.db.setSetting(identityKey(path, explicitRepo), '')
+      const lastRepo = this.identity(path)?.board?.repo?.toLowerCase()
+      if (!lastRepo || lastRepo === boundRepo) {
+        for (const registry of this.registries()) {
+          relocateKnownProject(registry, path, root, restored.title || title)
+        }
+        this.removeLocalProject(path)
+        this.db.setSetting(identityKey(path), '')
+      }
+    }
+    this.known = knownRoots(this.registries())
+    this.refreshProjects()
+    return root
   }
 
   async createPrivate(path: string, title: string, description?: string): Promise<WorkstreamProject> {

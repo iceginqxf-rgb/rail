@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { FolderOpen, Github, Lock, X } from 'lucide-react'
+import { initialBoardChoice } from '../../../shared/project-navigation'
 import type { ProjectDirectory, RepositoryProjects } from '../../../shared/types'
 import { resolveUserErrorMessageKey, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -21,7 +22,7 @@ function ProjectForm(): React.ReactElement {
   const [repos, setRepos] = useState<string[]>([])
   const [repo, setRepo] = useState('')
   const [newName, setNewName] = useState('')
-  const [boardId, setBoardId] = useState('')
+  const [boardId, setBoardId] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [privateDescription, setPrivateDescription] = useState('')
@@ -37,8 +38,9 @@ function ProjectForm(): React.ReactElement {
   const creatingRepo = repo === '+'
   const choices = new Set([directory?.binding?.repo.toLowerCase(), directory?.repo, ...repos].filter((r): r is string => !!r))
   const selected = options?.boards.find(b => b.id === boardId)
-  const creationDenied = github && !creatingRepo && !selected && options?.projectOwnerId === null
-  const ready = directory && !creationDenied && (!github || (current && (creatingRepo
+  const needsChoice = github && !creatingRepo && !!options && boardId === null
+  const creationDenied = github && !creatingRepo && boardId === '' && options?.projectOwnerId === null
+  const ready = directory && !needsChoice && !creationDenied && (!github || (current && (creatingRepo
     ? /^[\w.-]{1,100}$/.test(newName) && !/^\.{1,2}$/.test(newName)
     : repo && options && options.repo.accountLogin === current && options.repo.nameWithOwner.toLowerCase() === repo)))
   const close = () => { if (!busy) setCreateProjectOpen(false) }
@@ -65,17 +67,16 @@ function ProjectForm(): React.ReactElement {
   useEffect(() => {
     let active = true
     setOptions(undefined)
-    setBoardId('')
+    setBoardId(null)
     setTemplate(false)
     setWorkflow(true)
     if (github && directory && current && repo && !creatingRepo) {
       void window.rail.projectOptions(current, directory.root, repo).then(data => {
         if (!active) return
         setOptions(data)
-        const known = directory.binding
-        const match = known && data.boards.find(b => known.id ? b.id === known.id : b.number === known.number)
-        setBoardId((match || data.boards[0])?.id ?? '')
-        setWorkflow(data.boards.length === 0)
+        const choice = initialBoardChoice(data.boards, directory.binding)
+        setBoardId(choice)
+        setWorkflow(choice === '')
       }).catch(() => { if (active) setError(t('createProject.scanError')) })
     }
     return () => { active = false }
@@ -94,7 +95,9 @@ function ProjectForm(): React.ReactElement {
       setRepo(dir.binding?.repo.toLowerCase() || dir.repo || '')
       setNewName(dir.name.replace(/[^\w.-]+/g, '-'))
       setLogin('')
-    } catch { setError(t('createProject.invalid')) }
+    } catch (err) {
+      setError(t(String(err).includes('Unreadable Workstream state') ? 'createProject.unreadable' : 'createProject.invalid'))
+    }
   }
 
   async function submit(e: React.FormEvent): Promise<void> {
@@ -119,7 +122,8 @@ function ProjectForm(): React.ReactElement {
       }
       setCreateProjectOpen(false)
     } catch (err) {
-      if (String(err).includes('Repository link not confirmed')) setError(t('createProject.linkFailed'))
+      if (String(err).includes('Unreadable Workstream state')) setError(t('createProject.unreadable'))
+      else if (String(err).includes('Repository link not confirmed')) setError(t('createProject.linkFailed'))
       else if (String(err).includes('Project creation not permitted')) setError(t('createProject.creationDenied'))
       else setError(github ? t(resolveUserErrorMessageKey(String(err), 'mutation')) : t('createProject.privateError'))
     } finally { setBusy(false) }
@@ -178,20 +182,22 @@ function ProjectForm(): React.ReactElement {
                 {t('createProject.keepRemote')}
               </p>}
               {options ? <label className="block">{t('createProject.board')}
-                <select className={control} value={boardId} onChange={e => { setBoardId(e.target.value); setWorkflow(!e.target.value) }}>
+                <select className={control} value={boardId ?? 'choose'} onChange={e => { setBoardId(e.target.value); setWorkflow(!e.target.value) }}>
+                  {needsChoice && <option disabled value="choose">{t('createProject.chooseBoard')}</option>}
                   {options.boards.map(b => <option key={b.id} value={b.id}>{b.title} #{b.number}</option>)}
                   <option value="">{t('createProject.defaultBoard')}</option>
                 </select>
               </label> : directory && repo && !creatingRepo && current && !error && <p role="status">{t('createProject.scanning')}</p>}
             </>}
+            {needsChoice && <p role="alert">{t('createProject.missingBoard')}</p>}
             {creationDenied && <p role="alert">{t('createProject.creationDenied')}</p>}
-            {(!github || !selected) && <label className="block">{t('createProject.name')}
+            {!needsChoice && (!github || !selected) && <label className="block">{t('createProject.name')}
               <input required className={control} value={title} onChange={e => setTitle(e.target.value)} />
             </label>}
             {!github && <label className="block">{t('createProject.shortDesc')}
               <input className={control} value={privateDescription} onChange={e => setPrivateDescription(e.target.value)} />
             </label>}
-            {github && (options || creatingRepo) && <>
+            {github && !needsChoice && (options || creatingRepo) && <>
               {!selected && <label className="block">{t('createProject.shortDesc')}
                 <input className={control} value={description} onChange={e => setDescription(e.target.value)} />
               </label>}
@@ -210,7 +216,7 @@ function ProjectForm(): React.ReactElement {
               <button type="button" onClick={close} className="px-3 py-2">{t('common.cancel')}</button>
               <button type="submit" disabled={!ready || (!selected && !title.trim())}
                 className="rounded-md px-3 py-2 font-medium bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45">
-                {busy ? t('createProject.submitting') : selected ? t('createProject.bind') : t('createProject.submit')}
+                {busy ? t('createProject.submitting') : needsChoice ? t('createProject.chooseBoard') : selected ? t('createProject.bind') : t('createProject.submit')}
               </button>
             </div>
           </fieldset>

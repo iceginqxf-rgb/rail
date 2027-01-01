@@ -1,5 +1,5 @@
 import { extractAgentSessionsFromSignals, type CommitAttributionSignal } from '../shared/agent-sessions'
-import type { IssueBlockerRef, RailIssue } from '../shared/types'
+import type { IssueBlockerRef, ProjectField, RailIssue } from '../shared/types'
 import { GitHubGraphQLError, graphqlRequest } from './github-graphql'
 
 /**
@@ -19,6 +19,7 @@ export interface BoardSource {
 }
 
 export interface BoardRead {
+  statusField?: ProjectField
   /** The project's own `updatedAt`, taken before its first card was read. */
   updatedAt: string | null
   /** False when cards were added or moved between pages, so a card missing here proves nothing. */
@@ -283,10 +284,11 @@ export async function readBoard(
   board: BoardSource,
   detail: BoardDetail
 ): Promise<BoardRead> {
+  type SelectionField = Pick<ProjectField, 'id' | 'name'> & { options?: ProjectField['options'] }
   interface BoardResponse {
     node: {
       updatedAt?: string
-      fields?: { nodes: Array<{ id?: string; name?: string } | null> }
+      fields?: { nodes: Array<Partial<SelectionField> | null> }
       items?: {
         totalCount?: number
         pageInfo: { hasNextPage: boolean; endCursor: string | null }
@@ -304,6 +306,7 @@ export async function readBoard(
   const withSelection = createSelectionFallback(issueSelections(detail))
   const issues: RailIssue[] = []
   // Asking for the two fields by name avoids a nested list per card, which GitHub bills per card.
+  let catalog: ProjectField | undefined
   let statusField = board.statusFieldName ?? 'Status'
   let priorityField = board.priorityFieldName ?? 'Priority'
   let updatedAt: string | null = null
@@ -327,6 +330,7 @@ export async function readBoard(
                   ... on ProjectV2SingleSelectField {
                     id
                     name
+                    options { id name color description }
                   }
                 }
               }`
@@ -375,19 +379,20 @@ export async function readBoard(
     // A field renamed on GitHub would read as empty for every card: pick up its new name first.
     if (firstPage) {
       const fields = (data.node?.fields?.nodes ?? []).filter(
-        (f): f is { id: string; name: string } => Boolean(f?.id && f.name)
+        (f): f is SelectionField => Boolean(f?.id && f.name)
       )
-      const currentName = (fieldId: string | null, defaultName: string): string | undefined =>
-        (
-          fields.find((f) => fieldId !== null && f.id === fieldId) ??
-          fields.find((f) => f.name.toLowerCase() === defaultName)
-        )?.name
-      const nextStatus = currentName(board.statusFieldId, 'status') ?? statusField
-      const nextPriority = currentName(board.priorityFieldId, 'priority') ?? priorityField
+      const selectField = (fieldId: string | null, defaultName: string) =>
+        fields.find(f => f.id === fieldId) ?? fields.find(f => f.name.toLowerCase() === defaultName)
+      const status = selectField(board.statusFieldId, 'status')
+      const nextStatus = status?.name ?? statusField
+      const nextPriority = selectField(board.priorityFieldId, 'priority')?.name ?? priorityField
       if (nextStatus !== statusField || nextPriority !== priorityField) {
         statusField = nextStatus
         priorityField = nextPriority
         continue
+      }
+      if (Array.isArray(status?.options)) {
+        catalog = { id: status.id, name: status.name, projectId: board.id, dataType: 'SINGLE_SELECT', options: status.options }
       }
       updatedAt = data.node?.updatedAt ?? null
     }
@@ -417,7 +422,7 @@ export async function readBoard(
     cursor = items.pageInfo.endCursor
   }
 
-  return { updatedAt, complete: cursor === null || total === null || total === seen, issues }
+  return { statusField: catalog, updatedAt, complete: cursor === null || total === null || total === seen, issues }
 }
 
 /**

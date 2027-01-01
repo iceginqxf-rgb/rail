@@ -1,5 +1,5 @@
 import { normalizeRepoKey } from './agent-dispatch'
-import type { LocalBoard, RailProject, WorkstreamProject } from './types'
+import type { LocalBoard, ProjectChoice, RailProject, WorkstreamProject } from './types'
 
 const views = ['overview', 'activity', 'tasks', 'agents', 'inbox', 'prs', 'files'] as const
 export type ProjectView = typeof views[number]
@@ -14,8 +14,20 @@ export function projectTabs(width: number): { visible: readonly ProjectView[]; o
 type BoardRef = Pick<RailProject, 'id' | 'number' | 'defaultRepoNameWithOwner'> &
   Partial<Pick<RailProject, 'accountLogin' | 'url'>>
 
+export function boardOwner(project: Pick<BoardRef, 'url' | 'accountLogin'>): string | undefined {
+  return project.url?.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//i)?.[1] ?? project.accountLogin
+}
+
+// null requires a deliberate choice. The empty string selects creation.
+export function initialBoardChoice(boards: ProjectChoice[], known?: LocalBoard): string | null {
+  if (!known) return boards[0]?.id ?? ''
+  return boards.find(b => known.id ? b.id === known.id :
+    known.owner && b.number === known.number && boardOwner(b)?.toLowerCase() === known.owner.toLowerCase()
+  )?.id ?? null
+}
+
 export function matchesBoard(project: BoardRef, board: LocalBoard): boolean {
-  const owner = project.url?.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//i)?.[1] ?? project.accountLogin
+  const owner = boardOwner(project)
   return !!project.defaultRepoNameWithOwner &&
     normalizeRepoKey(project.defaultRepoNameWithOwner) === normalizeRepoKey(board.repo) &&
     (board.number ? project.number === board.number : !!board.id) && (!board.id || board.id === project.id) &&

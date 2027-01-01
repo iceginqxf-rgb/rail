@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { listKnownProjects, WorkstreamStore } from '@rail/core/storage'
 import { STANDARD_STATUSES, STATUS_TO_GITHUB } from '@rail/core/task-status'
+import { publishBoardTasks } from '../src/main/workstream-board'
 import { WorkstreamBridge } from '../src/main/workstream-bridge'
 import { workspaceForBoard } from '../src/shared/project-navigation'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -400,6 +401,72 @@ describe('RailSyncEngine unified on-demand sync', () => {
       defaultRepoNameWithOwner: 'alice/new', statusFieldId: 'FLD_STATUS_PVT_NEW'
     })
     expect(db.listProjects()).toHaveLength(4)
+  })
+
+  it.each(['link', 'create', 'repository'])('refuses malformed state before any GitHub request (%s)', async action => {
+    const file = join(tmpDir, '.workstream/state.json')
+    mkdirSync(join(tmpDir, '.workstream'), { recursive: true })
+    writeFileSync(file, '{"initialized":true,')
+    await expect(engine.createProjectReverse({
+      workspaceRoot: tmpDir, repo: 'alice/new', accountLogin: 'alice', title: 'Board',
+      newRepoName: action === 'repository' ? 'new' : undefined,
+      boardId: action === 'link' ? 'P1' : undefined, useTemplate: false, installSyncWorkflow: true
+    })).rejects.toThrow('Unreadable Workstream state')
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+    expect(readFileSync(file, 'utf8')).toBe('{"initialized":true,')
+    expect(db.getRepoLocalPath('alice/new')).toBeFalsy()
+  })
+
+  it('does not import a queued card or restore its removed option into the new catalog', async () => {
+    const root = join(tmpDir, 'PVT_A')
+    const store = new WorkstreamStore({ workspaceRoot: root })
+    expect((await engine.syncProject('PVT_A')).status).toBe('refreshed')
+    const project = db.listProjects().find(p => p.id === 'PVT_A')!
+    const before = store.listTasks().tasks
+    expect(before).toHaveLength(1)
+    db.optimisticUpdateIssueStatus('PVTI_PVT_A_1', 'removed', 'Done', 'CLOSED', 'COMPLETED')
+    publishBoardTasks(db, project, { id: 'S', name: 'Status', projectId: project.id, dataType: 'SINGLE_SELECT',
+      options: [{ id: 'new', name: 'Done' }] })
+    expect(store.getState().githubProject.statusOptions).toEqual({ Done: 'new' })
+    expect(store.listTasks().tasks).toEqual(before)
+    expect(db.listIssues().find(i => i.projectId === project.id)).toMatchObject({
+      pendingSync: true, statusOptionId: 'removed'
+    })
+  })
+
+  it.each(['rename', 'recreate'])('replaces the full status catalog on manual refresh (%s)', async change => {
+    const root = join(tmpDir, 'PVT_A')
+    const store = new WorkstreamStore({ workspaceRoot: root })
+    const field = remoteProjects[0].fields.nodes[0]
+    const card = remoteItemsByProject.PVT_A[0]
+    const old = { ...field.options[0], id: 'old', name: change === 'rename' ? 'Review' : 'Done' }
+    field.options = [old, { ...old, id: 'deleted', name: 'Unused' }]
+    card.status = { optionId: old.id, name: old.name }
+    const inner = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const response = await inner(url, init)
+      const { query } = JSON.parse(String(init.body))
+      if (!query.includes('node(id: $projectId)')) return response
+      expect(query).toContain('options { id name')
+      const payload = await response.json()
+      payload.data.node.fields = { nodes: [field] }
+      return Response.json(payload)
+    })
+    expect((await engine.syncProject('PVT_A')).status).toBe('refreshed')
+    expect(store.getState().githubProject.statusOptions).toEqual({ [old.name]: 'old', Unused: 'deleted' })
+    const done = { ...old, name: 'Done', id: change === 'rename' ? 'old' : 'new' }
+    field.options = [done, { ...old, id: 'empty', name: 'Staging' }]
+    card.status = { optionId: done.id, name: 'Done' }
+    engine.setActiveContext({ activeNav: 'project', projectId: 'PVT_A' }, { triggerImmediateSync: false })
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS + 1
+    expect((await engine.refreshCurrentView('manual')).status).toBe('refreshed')
+    expect(store.getState().githubProject.statusOptions).toEqual({ Done: done.id, Staging: 'empty' })
+    expect(store.getState().githubProject.statusColumns).toEqual([{ id: done.id, name: 'Done' }, { id: 'empty', name: 'Staging' }])
+    expect(store.listTasks().tasks).toMatchObject([{ status: 'done', githubStatusOptionId: done.id }])
+    const bridge = new WorkstreamBridge(db, () => {})
+    try {
+      expect(bridge.getProjectBrief(root, 'PVT_A').board).toMatchObject({ doneTasksTotal: 1, activeTasksTotal: 0 })
+    } finally { bridge.dispose() }
   })
 
   it.each(['success', 'denied', 'forbidden', 'error', 'null', 'wrong repository'])(

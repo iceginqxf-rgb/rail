@@ -463,6 +463,15 @@ export const MESSAGES = {
   'createProject.invalid': { zh: '请选择 main 分支的主目录，勿选子目录或关联工作树。', en: 'Choose the primary checkout on main. Subfolders and linked worktrees are unavailable.' },
   'createProject.noOrigin': { zh: '未找到 GitHub origin，请选择已关联仓库的主目录。', en: 'No GitHub origin. Choose a linked checkout.' },
   'createProject.scanError': { zh: '无法读取仓库或看板，请检查账号权限或重选目录。', en: 'Cannot load repository or boards. Check access or choose the folder again.' },
+  'createProject.unreadable': {
+    zh: '无法读取 .workstream/state.json，请先修复文件再接入。',
+    en: 'Cannot read .workstream/state.json. Repair the file before connecting.'
+  },
+  'createProject.chooseBoard': { zh: '请选择看板或新建', en: 'Choose a board or create one' },
+  'createProject.missingBoard': {
+    zh: '未找到原绑定看板。请检查账号和仓库，或明确选择其他看板或新建看板以替换原绑定。',
+    en: 'The linked board was not found. Check the account and repository, or choose another board or create one to replace the link.'
+  },
   'createProject.existingWorkspace': {
     zh: '已检测到现有 Workstream，确认后直接接入。', en: 'Existing Workstream detected. Confirm to connect this workspace.'
   },

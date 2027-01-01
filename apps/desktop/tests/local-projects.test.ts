@@ -464,12 +464,47 @@ describe('local project discovery and recovery', () => {
     expect(await bridge.recoveries()).toEqual([])
   })
 
+  it.each([['P1'], ['P1', 'P2']].map(ids => ({ ids })))(
+    'requires an unambiguous cache match when lost before discovery ($ids)', async ({ ids }) => {
+      const lost = join(dir, 'gone')
+      const moved = checkout('replacement', 'org/demo')
+      db.setRepoLocalPath('org/demo', lost)
+      db.replaceAccountProjects('org', ids.map((id, i) => ({
+        id, number: i + 1, title: id, url: '', closed: false, shortDescription: '', updatedAt: '',
+        fields: [], statusFieldId: null, priorityFieldId: null
+      })))
+      for (const id of ids) db.setProjectDefaultRepo(id, 'R', 'org/demo')
+      const registry = join(registries[0], 'projects.json')
+      const original = JSON.stringify([{ workspaceRoot: lost }])
+      writeFileSync(registry, original)
+      bridge.listLocalProjects()
+      expect(db.getSetting('workspaceIdentity:' + lost, '')).toBe('')
+      const bind = (number: number) => state(moved, { taskSource: 'github_project', githubProject: {
+        enabled: true, owner: 'org', repo: 'demo', projectId: 'P' + number, projectNumber: number
+      } })
+      bind(1)
+      if (ids.length === 1) expect((await bridge.recoveries())[0].candidates).toEqual([moved])
+      bind(2)
+      const before = readFileSync(join(moved, '.workstream/state.json'), 'utf8')
+      expect(await bridge.recoveries()).toMatchObject([{ bindingConflict: true, candidates: [] }])
+      await expect(bridge.repair(lost, moved, 'org/demo')).rejects.toThrow('Rebind required')
+      expect(db.getRepoLocalPath('org/demo')).toBe(lost)
+      expect(readFileSync(registry, 'utf8')).toBe(original)
+      expect(readFileSync(join(moved, '.workstream/state.json'), 'utf8')).toBe(before)
+      if (ids.length === 1) {
+        bind(1)
+        await bridge.repair(lost, moved, 'org/demo')
+        expect(db.getRepoLocalPath('org/demo')).toBe(moved)
+        expect(await bridge.recoveries()).toEqual([])
+      }
+    })
+
   it('validates main and rechecks origin when accepting a GitHub replacement', async () => {
     const root = join(dir, 'gone')
     const moved = checkout('renamed', 'Org/Demo')
     const wrong = checkout('demo', 'other/demo')
     db.setRepoLocalPath('org/demo', root)
-    expect((await bridge.recoveries())[0].candidates).toEqual([moved])
+    expect(await bridge.recoveries()).toMatchObject([{ bindingConflict: true, candidates: [] }])
     await expect(bridge.repair(root, wrong, 'org/demo')).rejects.toThrow()
     expect(db.getRepoLocalPath('org/demo')).toBe(root)
     execFileSync('git', ['-C', moved, 'symbolic-ref', 'HEAD', 'refs/heads/topic'])

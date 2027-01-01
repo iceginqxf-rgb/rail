@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { configuredGhLogins } from '../src/main/gh-auth'
-import { projectTabs, workspaceForBoard } from '../src/shared/project-navigation'
+import { initialBoardChoice, projectTabs, workspaceForBoard } from '../src/shared/project-navigation'
 import { MESSAGES } from '../src/renderer/src/i18n/core'
 import type { WorkstreamProject } from '../src/shared/types'
 
@@ -12,6 +12,20 @@ describe('project navigation', () => {
       '            git_protocol: ssh', '        dev-two: {}', 'example.org:', '    user: other'
     ].join('\n'))).toEqual(['dev-one', 'dev-two'])
     expect(configuredGhLogins('github.com:\n  user: single')).toEqual(['single'])
+  })
+
+  it('requires explicit replacement when the saved board is unavailable, even with no other choices', () => {
+    const org = { id: 'P1', number: 1, title: 'Demo', url: 'https://github.com/orgs/team/projects/1' }
+    const other = { ...org, id: 'P2', url: 'https://github.com/users/other/projects/1' }
+    const saved = { id: 'P1', repo: 'team/demo', number: 1, owner: 'Team' }
+    expect(initialBoardChoice([other, org], saved)).toBe('P1')
+    expect(initialBoardChoice([other], saved)).toBeNull()
+    expect(initialBoardChoice([{ ...org, id: 'P2' }], saved)).toBeNull()
+    expect(initialBoardChoice([], saved)).toBeNull()
+    expect(initialBoardChoice([other], { ...saved, id: '' })).toBeNull()
+    expect(initialBoardChoice([other, org], { ...saved, id: '' })).toBe('P1')
+    expect(initialBoardChoice([other])).toBe('P2')
+    expect(initialBoardChoice([])).toBe('')
   })
 
   it('shows every view on wide canvases with localized titles', () => {

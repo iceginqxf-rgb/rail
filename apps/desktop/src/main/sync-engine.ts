@@ -1,6 +1,6 @@
 import { WorkstreamStore } from '@rail/core/storage'
 import { boardConfig, publishBoardTasks } from './workstream-board'
-import { hasLocalBinding, projectRoot } from './local-projects'
+import { readWorkspaceState, hasLocalBinding, projectRoot } from './local-projects'
 import { extractAgentSessions, extractCommentAgentSessions } from '../shared/agent-sessions'
 import { isUncertainWriteError } from '../shared/error-messages'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
@@ -1126,8 +1126,8 @@ export class RailSyncEngine {
         await this.flushOutbox()
       }
       await this.withToken(project.accountLogin, async (token) => {
-        await this.syncBoardCards(token, project)
-        publishBoardTasks(this.db, project)
+        const status = await this.syncBoardCards(token, project)
+        publishBoardTasks(this.db, project, status)
         const issues = this.db.listIssues().filter((i) => i.projectId === project.id)
         try {
           syncWorktreeLocksForIssues(this.db, issues)
@@ -1194,7 +1194,7 @@ export class RailSyncEngine {
    * Brings a board's cards up to date: a one-point index first, then only the issues whose content
    * changed. A full read runs once a day to catch what GitHub does not count as an update.
    */
-  private async syncBoardCards(token: string, project: RailProject): Promise<void> {
+  private async syncBoardCards(token: string, project: RailProject) {
     const fields = this.db.listProjectFields()
     const board: BoardSource = {
       id: project.id,
@@ -1222,7 +1222,7 @@ export class RailSyncEngine {
         syncedAt: startedAt,
         full: true
       })
-      return
+      return read.statusField
     }
 
     const index = await readBoard(token, board, 'index')
@@ -1245,6 +1245,7 @@ export class RailSyncEngine {
       syncedAt: startedAt,
       full: false
     })
+    return index.statusField
   }
 
   /** What Rail already has on an issue. Never asks GitHub. */
@@ -1836,7 +1837,7 @@ export class RailSyncEngine {
     })
   }
 
-  private async newRepository(login: string, name: string, description?: string): Promise<RepositoryProjects> {
+  private async newRepository(root: string, login: string, name: string, description?: string): Promise<RepositoryProjects> {
     if (!/^[\w.-]{1,100}$/.test(name) || /^\.{1,2}$/.test(name)) throw new Error('Invalid repository name')
     const account = this.db.listAccounts().find(a => a.login === login && a.enabled)
     if (!account) throw new Error('Account unavailable')
@@ -1845,7 +1846,10 @@ export class RailSyncEngine {
     this.db.upsertAccount({ login, source: account.source, avatarUrl: viewer.avatarUrl, nodeId: viewer.id })
     this.assertNotPaused(login)
     const repo = await this.once(`repo:${login}:${name}`, () => withApiUsage({ source: 'write' }, () =>
-      this.withToken(login, token => createPrivateRepository(token, login, name, description))
+      this.withToken(login, token => {
+        readWorkspaceState(root)
+        return createPrivateRepository(token, login, name, description)
+      })
     ))
     this.repositoryLists.forget(login)
     // createRepository without ownerId creates a personal repository for the verified viewer.
@@ -1880,6 +1884,7 @@ export class RailSyncEngine {
     this.assertNotPaused(login)
     return this.once(`create:${login}:${repo}:${workspaceRoot}:${boardId || input.title}`, async () => {
       const root = projectRoot(workspaceRoot)
+      readWorkspaceState(root)
       const store = new WorkstreamStore({ workspaceRoot: root, followProjectHost: true, createIfMissing: false })
       if (!input.title.trim() || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Invalid project')
       if (input.newRepoName && (boardId || repo.toLowerCase() !== `${login}/${input.newRepoName}`.toLowerCase())) {
@@ -1887,7 +1892,7 @@ export class RailSyncEngine {
       }
       if (store.isInitialized()) store.assertTaskSourceSwitchable()
       const options = input.newRepoName
-        ? await this.newRepository(login, input.newRepoName, input.description)
+        ? await this.newRepository(root, login, input.newRepoName, input.description)
         : await this.projectOptions(login, repo)
       const account = this.db.listAccounts().find(a => a.enabled && a.login === login)
       const selected = options.boards.find(b => b.id === boardId)
@@ -1900,6 +1905,7 @@ export class RailSyncEngine {
       // Keep the creation separate from subsequent reads, so a 401 retry cannot create twice.
       const template = input.useTemplate && account.templateProjectId
       const createBoard = async () => {
+        readWorkspaceState(root)
         const ownerId = options.projectOwnerId
         if (!ownerId) throw new Error('Project creation not permitted')
         return withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
@@ -1909,6 +1915,7 @@ export class RailSyncEngine {
         ))
       }
       const board = selected ?? await createBoard()
+      readWorkspaceState(root)
       const result: ProjectResult = { projectId: board.id, url: board.url }
       if (!selected) {
         this.repositoryProjects.forget(`${login}:${repo.toLowerCase()}`)
@@ -1920,6 +1927,7 @@ export class RailSyncEngine {
           this.noteRateLimit(login, error)
           throw new Error('Repository link not confirmed', { cause: error })
         }
+        readWorkspaceState(root)
         const fieldId = template ? undefined : board.field?.id
         if (!template && !fieldId) result.setupFailed = true
         try {
@@ -1939,6 +1947,7 @@ export class RailSyncEngine {
       if (!metadata || metadata.closed || metadata.number !== board.number) throw new Error('Board unavailable')
       const config = boardConfig(metadata, metadata.fields, options.repo.nameWithOwner, login)
       if (!config.statusFieldId) throw new Error('Missing GitHub Status field')
+      readWorkspaceState(root)
       store.bindGitHubProject(config, title)
       this.db.replaceAccountProjects(login, [metadata], 'upsert')
       this.db.upsertRepo(options.repo)

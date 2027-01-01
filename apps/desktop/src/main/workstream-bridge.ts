@@ -11,7 +11,7 @@ import { MANUAL_REFRESH_COOLDOWN_MS } from '../shared/sync-policy'
 import { boardConfig, publishBoardTasks } from './workstream-board'
 import type { GlobalInbox, LocalBoard, PathRecovery, WorkstreamProject, WorkstreamUpdate } from '../shared/types'
 import { normalizeRepoKey } from '../shared/agent-dispatch'
-import { hostEntry, matchesBoard, workspaceForBoard } from '../shared/project-navigation'
+import { boardOwner, hostEntry, matchesBoard, workspaceForBoard } from '../shared/project-navigation'
 import { isPullRequestHeadOid } from '../shared/helpers'
 import type { RailDatabase } from './db'
 import { inspectDirectory, knownRoots, localSources, localState, taskRecord, projectRoot, recoveryBindingMatches, recoveryCandidates, registryDirs } from './local-projects'
@@ -291,12 +291,29 @@ export class WorkstreamBridge {
     return missing
   }
 
+  private recoveryTarget({ path, repo }: Pick<PathRecovery, 'path' | 'repo'>) {
+    const saved = this.identity(path)?.board
+    const matches = repo ? this.db.listProjects().filter(p => !p.closed &&
+      p.defaultRepoNameWithOwner?.toLowerCase() === repo && (!saved || matchesBoard(p, saved))) : []
+    const cached = matches.length === 1 ? matches[0] : undefined
+    const board = saved ?? (cached && repo ? {
+      id: cached.id, number: cached.number, owner: boardOwner(cached), repo
+    } : undefined)
+    return { board, cached, unresolved: !!repo && !board }
+  }
+
   async recoveries(): Promise<PathRecovery[]> {
-    const known = this.registeredProjects().map(p => p.workspaceRoot)
+    const paths = this.db.listRepoLocalPaths()
+    const known = this.registeredProjects(paths).map(project => {
+      if (!this.identity(project.workspaceRoot)) this.withBoard(project, paths)
+      return project.workspaceRoot
+    })
     const result: PathRecovery[] = []
     for (const entry of this.missing()) {
-      const saved = this.identity(entry.path)?.board
-      const candidates = await recoveryCandidates(entry, known, undefined, saved, () => { entry.bindingConflict = true })
+      const { board, unresolved } = this.recoveryTarget(entry)
+      if (unresolved) entry.bindingConflict = true
+      const candidates = unresolved ? [] : await recoveryCandidates(entry, known, undefined, board,
+        () => { entry.bindingConflict = true })
       result.push({ ...entry, candidates })
     }
     return result
@@ -311,7 +328,8 @@ export class WorkstreamBridge {
     const root = directory.root
     const local = this.db.listLocalWorkstreamProjects().find(p => p.workspaceRoot === path)
     const previous = this.identity(path)
-    if (!recoveryBindingMatches(directory, previous?.board)) throw new Error('Rebind required')
+    const { board: saved, cached: board, unresolved } = this.recoveryTarget(old)
+    if (unresolved || !recoveryBindingMatches(directory, saved)) throw new Error('Rebind required')
     if (repo && (directory.binding?.repo.toLowerCase() ?? directory.repo) !== repo) throw new Error('Stale or mismatched path')
     const title = previous?.name ?? local?.name ?? old.name
     const existing = localState(root)
@@ -320,11 +338,6 @@ export class WorkstreamBridge {
       // Never replace unreadable state or guess between unrelated cached boards.
       if (store.isInitialized()) throw new Error('Rebind required')
       if (repo) {
-        const candidates = this.db.listProjects().filter(p => !p.closed &&
-          p.defaultRepoNameWithOwner?.toLowerCase() === repo &&
-          (!previous?.board || matchesBoard(p, previous.board)))
-        const board = candidates.length === 1 ? candidates[0] : undefined
-        const saved = previous?.board
         const config = board
           ? boardConfig(board, this.db.listProjectFields(), repo, board.accountLogin)
           : saved?.number && saved.repo.toLowerCase() === repo

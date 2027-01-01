@@ -164,6 +164,13 @@ async function git(root: string, ...args: string[]): Promise<string> {
   return stdout.trim()
 }
 
+export function readWorkspaceState(root: string): LocalState | undefined {
+  if (!lstatSync(join(root, DATA_DIR, 'state.json'), { throwIfNoEntry: false })) return
+  const state = localState(root)
+  if (!state) throw new Error('Unreadable Workstream state')
+  return state
+}
+
 export async function inspectDirectory(path: string): Promise<ProjectDirectory> {
   const root = projectRoot(path)
   const dotGit = lstatSync(join(root, '.git'), { throwIfNoEntry: false })
@@ -179,7 +186,7 @@ export async function inspectDirectory(path: string): Promise<ProjectDirectory> 
   } else if (await git(root, 'rev-parse', '--show-toplevel').catch(() => '')) {
     throw new Error('Expected repository root')
   }
-  const state = localState(root)
+  const state = readWorkspaceState(root)
   const binding = state && boardIdentity(state, repo ?? undefined)
   const name = typeof state?.title === 'string' && state.title.trim() || basename(root)
   return { root, name, repo: repo || binding?.repo.toLowerCase() || null, binding, initialized: !!state,

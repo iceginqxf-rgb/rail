@@ -569,6 +569,9 @@ export class RailSyncEngine {
     for (const acc of ghAccounts) {
       if (!this.db.getPatToken(acc.login)) this.db.upsertAccount({ login: acc.login, source: 'gh' })
     }
+    // Reauthorizing in the browser can rotate the token while the account login
+    // stays the same, so every configured-account scan refreshes cached tokens.
+    this.tokenCache.clear()
     this.emitSnapshot()
   }
 
@@ -708,6 +711,7 @@ export class RailSyncEngine {
 
   /** Its data is gone from this Mac, so adding the account again has to read everything. */
   forgetAccount(login: string): void {
+    this.tokenCache.delete(login)
     this.catalogs.forget(login)
     this.repositoryLists.forget(login)
     for (const key of this.repositoryProjects.keysRead()) {
@@ -2106,19 +2110,17 @@ export async function mergePullRequestAndCleanup(
 ): Promise<{ activity: IssueActivityPayload | null; cleanedNumbers: number[] }> {
   const { activity, affectedIssueIds } = await engine.mergePullRequest(input)
   const cleanedNumbers = new Set<number>()
-  if (db.getAppSettings().autoCleanupWorktrees) {
-    const confirmedMergedHeadOids = new Set([input.expectedHeadOid.toLowerCase()])
-    for (const targetIssueId of affectedIssueIds) {
-      try {
-        const result = cleanupCompletedWorktrees(db, {
-          targetIssueId,
-          homeDir,
-          confirmedMergedHeadOids
-        })
-        for (const number of result.removedNumbers) cleanedNumbers.add(number)
-      } catch {
-        // Cleanup errors cannot change the result of a confirmed merge.
-      }
+  const confirmedMergedHeadOids = new Set([input.expectedHeadOid.toLowerCase()])
+  for (const targetIssueId of affectedIssueIds) {
+    try {
+      const result = cleanupCompletedWorktrees(db, {
+        targetIssueId,
+        homeDir,
+        confirmedMergedHeadOids
+      })
+      for (const number of result.removedNumbers) cleanedNumbers.add(number)
+    } catch {
+      // Cleanup errors cannot change the result of a confirmed merge.
     }
   }
   return { activity, cleanedNumbers: [...cleanedNumbers] }

@@ -305,7 +305,7 @@ export function renderDispatchLauncherScript(opts: RenderLauncherScriptOptions):
   const lines: string[] = [
     '#!/bin/bash',
     ...claim,
-    'export PATH="$HOME/.rail/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+    'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     `export RAIL_DISPATCH_ISSUE=${shellSingleQuote(String(opts.issueNumber))}`,
     `export RAIL_DISPATCH_REPO=${shellSingleQuote(opts.repoNameWithOwner)}`,
     `export RAIL_DISPATCH_BRANCH=${shellSingleQuote(opts.branchName)}`,
@@ -361,7 +361,7 @@ export function renderAgentInstallScript(opts: { agentCli: DispatchAgentCliId })
   const spec = getDispatchAgentSpec(opts.agentCli)
   return [
     '#!/bin/bash',
-    'export PATH="$HOME/.rail/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.npm-global/bin:$HOME/.opencode/bin:$HOME/.devin/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+    'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.npm-global/bin:$HOME/.opencode/bin:$HOME/.devin/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     'cd "$HOME" || true',
     '',
     'apply_macos_system_proxy() {',

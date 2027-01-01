@@ -217,18 +217,12 @@ export function DispatchAgentModal({
       (prefAgentAvailable ? prefAgent : firstInstalledAgent ?? prefAgent ?? 'claude') as DispatchAgentCliId
     )
 
-    const prefTerm = snapshot?.settings.preferredTerminal
-    const prefTermAvailable =
-      prefTerm && dispatchEnv.terminals.some((tm) => tm.id === prefTerm && tm.installed)
     const firstInstalledTerm = dispatchEnv.terminals.find((tm) => tm.installed)?.id
-    setTerminalApp(
-      (prefTermAvailable ? prefTerm : firstInstalledTerm ?? prefTerm ?? 'terminal') as DispatchTerminalId
-    )
+    setTerminalApp((firstInstalledTerm ?? 'terminal') as DispatchTerminalId)
   }, [
     issue,
     dispatchEnv,
-    snapshot?.settings.preferredAgentCli,
-    snapshot?.settings.preferredTerminal
+    snapshot?.settings.preferredAgentCli
   ])
 
   // Re-detect installed CLIs whenever window regains focus while modal is open

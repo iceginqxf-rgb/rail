@@ -58,11 +58,9 @@ import type {
   WorktreeRuntimeStatus
 } from '../shared/types'
 import { RailDatabase } from './db'
-import { syncRailSkill } from './rail-skill'
 
 const GIT_ENV: NodeJS.ProcessEnv = {
   ...process.env,
-  RAIL_GH_SHIM_BYPASS: '1',
   GIT_TERMINAL_PROMPT: '0',
   GIT_OPTIONAL_LOCKS: '0',
   GIT_NO_REPLACE_OBJECTS: '1'
@@ -1401,12 +1399,6 @@ export function dispatchIssueToAgent(
       DISPATCH_AGENT_SPECS.find((s) => s.id === input.agentCli) ?? DISPATCH_AGENT_SPECS[0]
     const resolvedBin = resolveAgentBinary(spec.binary, { homeDir }) ?? spec.binary
 
-    try {
-      syncRailSkill({ homeDir, targetAgentCli: input.agentCli })
-    } catch {
-      // non-fatal: skill sync must not block issue dispatch
-    }
-
     const { launcherPath } = writeDispatchArtifacts({
       dispatchDir: getDispatchDir(homeDir),
       repoNameWithOwner: input.repoNameWithOwner,
@@ -1452,7 +1444,6 @@ export function dispatchIssueToAgent(
       if (!hold.ok) throw new Error(hold.error)
     }
     db.setSetting('preferredAgentCli', input.agentCli)
-    db.setSetting('preferredTerminal', input.terminalApp)
 
     if (!opts?.skipLaunch) {
       const command = `/bin/bash ${shellSingleQuote(launcherPath)} ${shellSingleQuote(token)}`
@@ -1497,12 +1488,6 @@ export function installAgentCli(
   const script = renderAgentInstallScript({ agentCli: spec.id })
   writeFileSync(launcherPath, script, { encoding: 'utf8', mode: 0o700 })
   chmodSync(launcherPath, 0o700)
-
-  try {
-    syncRailSkill({ homeDir, targetAgentCli: input.agentCli })
-  } catch {
-    // non-fatal: skill sync must not block CLI installation
-  }
 
   if (!opts?.skipLaunch) {
     const command = `/bin/bash ${shellSingleQuote(launcherPath)}`

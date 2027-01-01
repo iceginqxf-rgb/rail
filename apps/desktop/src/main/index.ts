@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, shell } from 'electron'
-import { existsSync, statSync } from 'node:fs'
-import { homedir, userInfo } from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, join } from 'node:path'
 import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
 import type {
@@ -38,8 +39,7 @@ import { isProjectIconId, parseProjectIcons } from '../shared/project-views'
 import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
 import { RailDatabase } from './db'
-import { getGhShimStatus, installGhShim, uninstallGhShim } from './gh-shim'
-import { getRailSkillStatus, syncRailSkill, uninstallRailSkill } from './rail-skill'
+import { buildGhWebLoginTerminalCommand, readGhWebLoginStatus } from './gh-auth'
 import { mergePullRequestAndCleanup, RailSyncEngine } from './sync-engine'
 import { MacWindowDockManager } from './window-dock'
 import { applyWindowBackgroundColor, getLiveWindow } from './window-lifecycle'
@@ -62,6 +62,30 @@ let db: RailDatabase
 let workstream: WorkstreamBridge
 let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
+
+const ghWebLoginSessions = new Map<string, {
+  dir: string
+  statusFile: string
+  createdAt: number
+}>()
+
+function cleanupGhWebLoginSession(sessionId: string): void {
+  const session = ghWebLoginSessions.get(sessionId)
+  if (!session) return
+  ghWebLoginSessions.delete(sessionId)
+  try {
+    rmSync(session.dir, { recursive: true, force: true })
+  } catch {
+    // Best effort cleanup only.
+  }
+}
+
+function pruneGhWebLoginSessions(): void {
+  const cutoff = Date.now() - 15 * 60_000
+  for (const [sessionId, session] of ghWebLoginSessions) {
+    if (session.createdAt < cutoff) cleanupGhWebLoginSession(sessionId)
+  }
+}
 
 // Rail is often docked beside another app, so being visible counts, not having focus.
 let pageVisible = true
@@ -416,27 +440,56 @@ function registerIpc(): void {
     return dockManager?.requestAccessibility() ?? null
   })
 
-  ipcMain.handle('rail:get-gh-shim-status', () => getGhShimStatus())
-  ipcMain.handle('rail:install-gh-shim', () => installGhShim())
-  ipcMain.handle('rail:uninstall-gh-shim', () => uninstallGhShim())
+  // M5.3 Settings: browser auth launches `gh auth login --web` in Terminal.
+  ipcMain.handle('rail:gh-web-login', () => {
+    const ghPath = resolveAgentBinary('gh')
+    if (!ghPath) return { started: false, error: 'gh CLI not found' }
+    let dir: string | null = null
+    try {
+      const env = detectDispatchEnvironment()
+      const targetTerminal: DispatchTerminalId =
+        env.terminals.find((tm) => tm.id === 'terminal' && tm.installed)?.id ??
+        env.terminals.find((tm) => tm.installed)?.id ??
+        'terminal'
+      pruneGhWebLoginSessions()
+      dir = mkdtempSync(join(tmpdir(), 'rail-gh-login-'))
+      const statusFile = join(dir, 'status')
+      const sessionId = randomUUID()
+      launchTerminalTab({
+        terminalApp: targetTerminal,
+        worktreePath: app.getPath('home'),
+        command: buildGhWebLoginTerminalCommand(ghPath, statusFile),
+        tabTitle: 'Rail GitHub Login'
+      })
+      ghWebLoginSessions.set(sessionId, { dir, statusFile, createdAt: Date.now() })
+      return { started: true, sessionId }
+    } catch (err) {
+      if (dir) rmSync(dir, { recursive: true, force: true })
+      return { started: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
 
-  ipcMain.handle('rail:get-skill-status', () => {
-    const installedClis = detectDispatchEnvironment()
-      .agents.filter((a) => a.installed)
-      .map((a) => a.id)
-    return getRailSkillStatus({ installedClis })
+  ipcMain.handle('rail:gh-web-login-status', async (_e, sessionId: unknown) => {
+    if (typeof sessionId !== 'string') return { status: 'failed', error: 'Invalid login session' }
+    const session = ghWebLoginSessions.get(sessionId)
+    if (!session) return { status: 'failed', error: 'Login session not found' }
+    if (Date.now() - session.createdAt > 15 * 60_000) {
+      cleanupGhWebLoginSession(sessionId)
+      return { status: 'failed', error: 'Login session timed out' }
+    }
+    const status = await readGhWebLoginStatus(session.statusFile)
+    if (status.status !== 'pending') cleanupGhWebLoginSession(sessionId)
+    return status
   })
-  ipcMain.handle('rail:sync-skill', () => {
-    const installedClis = detectDispatchEnvironment()
-      .agents.filter((a) => a.installed)
-      .map((a) => a.id)
-    return syncRailSkill({ installedClis })
-  })
-  ipcMain.handle('rail:uninstall-skill', () => {
-    const installedClis = detectDispatchEnvironment()
-      .agents.filter((a) => a.installed)
-      .map((a) => a.id)
-    return uninstallRailSkill({ installedClis })
+
+  ipcMain.handle('rail:gh-web-login-cancel', () => {
+    for (const session of ghWebLoginSessions.values()) {
+      try {
+        writeFileSync(session.statusFile, 'cancelled')
+      } catch {
+        // Session cleanup will retry on the next status poll.
+      }
+    }
   })
 
   // ---- Issue Worktree & Coding Agent TUI Dispatch ----
@@ -538,17 +591,6 @@ function registerIpc(): void {
           : ''
       )
     }
-    if (prefs.preferredTerminal !== undefined) {
-      db.setSetting(
-        'preferredTerminal',
-        prefs.preferredTerminal && isDispatchTerminalId(prefs.preferredTerminal)
-          ? prefs.preferredTerminal
-          : ''
-      )
-    }
-    if (prefs.autoCleanupWorktrees !== undefined) {
-      db.setSetting('autoCleanupWorktrees', prefs.autoCleanupWorktrees ? 'true' : 'false')
-    }
     syncEngine.notifyAppearanceChanged()
     return syncEngine.getSnapshot()
   })
@@ -613,13 +655,10 @@ function registerIpc(): void {
         return true
       }
       const env = detectDispatchEnvironment()
-      const preferred = db.getAppSettings().preferredTerminal
       const targetTerm: DispatchTerminalId =
         terminalApp && isDispatchTerminalId(terminalApp)
           ? terminalApp
-          : preferred && env.terminals.some((t) => t.id === preferred && t.installed)
-            ? preferred
-            : (env.terminals.find((t) => t.installed)?.id ?? 'terminal')
+          : (env.terminals.find((t) => t.installed)?.id ?? 'terminal')
       launchTerminalTab({
         terminalApp: targetTerm,
         worktreePath,

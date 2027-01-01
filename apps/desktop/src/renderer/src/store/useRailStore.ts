@@ -16,7 +16,8 @@ import type {
   IssueFilterCondition,
   SortDirection
 } from '../../../shared/issue-filters'
-import type { WorkerCli, WorkerCliId } from '../../../shared/settings-api'
+import type { WorkerCli, WorkerCliId, GlobalWorkerProfilePatch } from '../../../shared/settings-api'
+import type { WorkerProfilesConfig } from '@rail/core/types'
 import { canSyncHostPlugin, type HostPluginStatus } from '../../../shared/host-plugins'
 import type { IssueReadTrigger } from '../../../shared/sync-policy'
 import type {
@@ -467,6 +468,13 @@ interface RailState {
   jumpToStatusFilter: (statusName: string, statusKey?: string, containsClosed?: boolean) => void
   setWorkstreamStatusFilters: (selection: WorkstreamStatusSelection[]) => void
   relocateWorkspace: (input: LocalRelocationInput) => Promise<LocalRelocationResult>
+  // M5.3 Settings
+  workerProfiles: WorkerProfilesConfig | null
+  workerProfileBusy: boolean
+  workerProfilesLoaded: boolean
+  workerProfilesError: boolean
+  loadWorkerProfiles: () => Promise<void>
+  saveWorkerProfiles: (patch: GlobalWorkerProfilePatch) => Promise<WorkerProfilesConfig>
 }
 
 let localRequest = 0
@@ -592,6 +600,11 @@ export const useRailStore = create<RailState>((set, get) => ({
   hostPluginFailed: false,
   dispatchEnv: null,
   worktreeStatusByKey: {},
+  // M5.3 Settings
+  workerProfiles: null,
+  workerProfileBusy: false,
+  workerProfilesLoaded: false,
+  workerProfilesError: false,
 
   createIssueOpen: false,
   createIssueDefaultStatus: null,
@@ -1211,7 +1224,11 @@ export const useRailStore = create<RailState>((set, get) => ({
     }),
 
   setCreateProjectOpen: (createProjectOpen) => set({ createProjectOpen }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  // Reopening settings starts a fresh CLI detection round, so drop the previous
+  // cache instead of resolving the Worker template against stale availability.
+  setSettingsOpen: (settingsOpen) => set(
+    settingsOpen ? { settingsOpen, workerClis: null } : { settingsOpen }
+  ),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
 
   refreshWorkers: async (install) => {
@@ -1450,5 +1467,28 @@ export const useRailStore = create<RailState>((set, get) => ({
     await get().refreshLocal()
     await get().loadProjectIcons()
     return res
+  },
+
+  // M5.3 Settings
+  loadWorkerProfiles: async () => {
+    set({ workerProfilesLoaded: false, workerProfilesError: false })
+    try {
+      const profiles = await window.rail.workerProfiles.get()
+      set({ workerProfiles: profiles, workerProfilesLoaded: true })
+    } catch (error) {
+      set({ workerProfilesError: true })
+      throw error
+    }
+  },
+
+  saveWorkerProfiles: async (patch) => {
+    set({ workerProfileBusy: true })
+    try {
+      const profiles = await window.rail.workerProfiles.update(patch)
+      set({ workerProfiles: profiles, workerProfilesLoaded: true, workerProfilesError: false })
+      return profiles
+    } finally {
+      set({ workerProfileBusy: false })
+    }
   }
 }))

@@ -546,9 +546,8 @@ export const MESSAGES = {
   'settings.closeTitle': { zh: '关闭设置', en: 'Close settings' },
   'settings.tabHosts': { zh: '宿主插件', en: 'Host plugins' },
   'settings.short.hosts': { zh: '插件', en: 'Plugins' },
-  'settings.short.dispatch': { zh: '派发', en: 'Workers' },
+  'settings.short.dispatch': { zh: 'Worker', en: 'Workers' },
   'settings.short.accounts': { zh: '账号', en: 'GitHub' },
-  'settings.short.repos': { zh: '仓库', en: 'Repos' },
   'settings.short.appearance': { zh: '外观', en: 'Theme' },
   'settings.hostTitle': { zh: 'Workstream 宿主插件', en: 'Workstream plugins' },
   'settings.hostWorking': { zh: '处理中…', en: 'Working…' },
@@ -562,10 +561,6 @@ export const MESSAGES = {
     zh: '本机 {installed} · 内置 {source} · 符号链接 {count}',
     en: 'Local {installed} · Bundled {source} · Symlinks {count}'
   },
-  'settings.hostState.synced': { zh: '已就绪', en: 'Ready' },
-  'settings.hostState.outdated': { zh: '待更新', en: 'Outdated' },
-  'settings.hostState.not_installed': { zh: '未安装', en: 'Not installed' },
-  'settings.hostState.broken': { zh: '异常', en: 'Needs attention' },
   'settings.hostReason.ready': { zh: '文件完整', en: 'Files verified' },
   'settings.hostReason.missing': { zh: '未找到本地插件。', en: 'Local plugin not found.' },
   'settings.hostReason.version_mismatch': { zh: '插件版本不一致。', en: 'Plugin versions differ.' },
@@ -579,17 +574,9 @@ export const MESSAGES = {
   'settings.hostReason.claude_unavailable': { zh: '请先安装 Claude Code CLI。', en: 'Install the Claude Code CLI first.' },
   'settings.hostReason.marketplace_conflict': { zh: '已有安装来自其他市场或作用域，请在 Claude Code 中检查。', en: 'Check the existing marketplace or installation scope in Claude Code.' },
   'settings.hostReason.install_failed': { zh: 'Claude Code 未能完成安装，请检查插件市场后重试。', en: 'Claude Code could not finish installation. Check the marketplace and retry.' },
-  'settings.claudeHint': { zh: '通过 Claude Code 本地插件市场同步。新开会话后生效。', en: 'Sync via the local Claude Code marketplace. Start a new session to apply.' },
-  'settings.desktopDispatch': { zh: '桌面终端派发（含其他 CLI）', en: 'Desktop terminal dispatch (includes other CLIs)' },
   'settings.workerConfirm': { zh: '安装 {agent}', en: 'Install {agent}' },
   'settings.workerInstalling': { zh: '正在安装，请稍后重新检测', en: 'Installing. Refresh shortly.' },
   'settings.workerInstallFailed': { zh: '安装失败', en: 'Installation failed' },
-  'settings.grokHint': {
-    zh: '在 Grok Bot 的 Connect apps 中添加自定义连接器。配置只含本机启动参数，不含密钥。',
-    en: 'Add a custom connector in Grok Bot under Connect apps. The configuration contains local launch settings only, with no secrets.'
-  },
-  'settings.grokJson': { zh: '复制连接器 JSON', en: 'Copy connector JSON' },
-  'settings.grokPrompt': { zh: '复制配置提示词', en: 'Copy setup prompt' },
   'settings.copyFailed': { zh: '未能写入剪贴板，请重试', en: 'Clipboard unavailable. Try again.' },
   'settings.workerCount': { zh: 'Worker CLI · {count} 可用', en: 'Worker CLIs · {count} ready' },
   'settings.workerInstall': { zh: '安装选项', en: 'Install options' },
@@ -597,78 +584,31 @@ export const MESSAGES = {
   'settings.accountCount': { zh: 'GitHub · {count} 个账号与配额', en: 'GitHub · {count} accounts & quota' },
   'settings.usageEmpty': { zh: '暂无用量，请检查账号是否启用。', en: 'No usage data. Check for enabled accounts.' },
   'settings.usageUnknown': { zh: '暂时无法获取配额', en: 'Quota unavailable' },
-  'settings.tabAppearance': { zh: '外观与同步', en: 'Appearance & Sync' },
+  'settings.tabAppearance': { zh: '外观与语言', en: 'Appearance & Language' },
   'settings.tabAccounts': { zh: 'GitHub 账号与配额', en: 'GitHub & quota' },
-  'settings.tabRepos': { zh: '默认仓库', en: 'Default Repos' },
-  'settings.appearanceTitle': { zh: '外观与同步', en: 'Appearance & Sync' },
-  'settings.appearanceDesc': {
-    zh: '调整界面主题、语言、文字行距与后台同步频率。',
-    en: 'Configure theme, language, density, and background sync interval.'
-  },
+  'settings.appearanceTitle': { zh: '外观与语言', en: 'Appearance & Language' },
   'settings.themeTitle': { zh: '主题模式', en: 'Theme' },
-  'settings.themeDesc': {
-    zh: '默认跟随 macOS 系统深浅外观',
-    en: 'Follows macOS appearance by default'
-  },
   'settings.themeSystem': { zh: '跟随系统', en: 'System' },
   'settings.themeLight': { zh: '浅色', en: 'Light' },
   'settings.themeDark': { zh: '深色', en: 'Dark' },
   'settings.langTitle': { zh: '界面语言', en: 'Language' },
-  'settings.langDesc': {
-    zh: '支持跟随系统或手动切换中文 / English',
-    en: 'Follow system locale or switch between 中文 / English'
-  },
   'settings.langSystem': { zh: '跟随系统', en: 'System' },
   'settings.densityTitle': { zh: '字体与行密度', en: 'Font & Density' },
-  'settings.densityDesc': {
-    zh: '支持随时使用 ⌘- / ⌘+ 快速调整',
-    en: 'Also adjustable anytime with ⌘- / ⌘+'
-  },
   'settings.densitySm': { zh: '紧凑 小', en: 'Compact' },
   'settings.densityMd': { zh: '标准 中', en: 'Default' },
   'settings.densityLg': { zh: '舒适 大', en: 'Relaxed' },
-  'settings.ghShimTitle': {
-    zh: '自动追踪 Agent 来源 (gh 透明打标)',
-    en: 'Auto Agent Attribution (gh shim)'
-  },
-  'settings.ghShimDesc': {
-    zh: '在 ~/.rail/bin/gh 注入轻量包装层，识别本地编码 Agent 并自动补全来源标记（人类终端调用零改动）。',
-    en: 'Installs a transparent ~/.rail/bin/gh wrapper that auto-tags local coding agents without touching human CLI calls.'
-  },
-  'settings.ghShimHint': {
-    zh: '已接入：{path}（新开的 Agent 会话会自动生效）',
-    en: 'Shim path: {path} (new agent sessions pick it up automatically)'
-  },
-  'settings.ghShimActive': { zh: '已启用', en: 'Enabled' },
-  'settings.ghShimEnable': { zh: '一键启用', en: 'Enable' },
-  'settings.ghShimUpdate': { zh: '修复 / 更新', en: 'Repair / Update' },
-  'settings.ghShimDisable': { zh: '停用', en: 'Disable' },
-  'settings.ghShimNoGh': { zh: '未检测到 gh CLI', en: 'gh CLI not found' },
-  'settings.accountsTitle': { zh: 'GitHub 账号与看板模板', en: 'GitHub Accounts & Templates' },
-  'settings.accountsDesc': {
-    zh: '管理已接入的 GitHub 账号，并指定新建项目时沿用的看板列模板。',
-    en: 'Manage connected GitHub accounts and choose templates for new projects.'
-  },
+  'settings.accountsTitle': { zh: 'GitHub 账号与配额', en: 'GitHub accounts & quota' },
   'settings.removePatTooltip': { zh: '移除 PAT 账号', en: 'Remove PAT account' },
   'settings.rateLimited': {
     zh: 'GitHub 限流中，同步已暂停，预计 {time} 自动恢复',
     en: 'GitHub rate limit reached. Sync is paused and resumes around {time}.'
   },
   'settings.syncErrorPrefix': { zh: '同步报错：{msg}', en: 'Sync error: {msg}' },
-  'settings.templateLabel': { zh: '新建项目复用模板', en: 'Project template' },
-  'settings.defaultColumns': {
-    zh: '默认标准列（不复制模板）',
-    en: 'Default columns (no template copy)'
-  },
   'settings.patPlaceholder': {
     zh: '添加 GitHub PAT Token（需 repo + project 权限）...',
     en: 'Add GitHub PAT Token (requires repo + project scopes)...'
   },
   'settings.usageTitle': { zh: 'GitHub API 用量', en: 'GitHub API usage' },
-  'settings.usageDesc': {
-    zh: '每小时额度由 Rail、Agent 和自动更新共用，蓝色是 Rail 用掉的部分。',
-    en: 'Rail, agents and the sync workflow share one hourly quota. Blue is Rail’s part.'
-  },
   'settings.usageResets': { zh: '{time} 重置', en: 'resets {time}' },
   'settings.usageRail': { zh: 'Rail {points}', en: 'Rail {points}' },
   'settings.usageSource.startup': { zh: '启动', en: 'launch' },
@@ -683,12 +623,6 @@ export const MESSAGES = {
   'settings.usageSource.account': { zh: '账号同步', en: 'account sync' },
   'settings.usageSource.other': { zh: '其他', en: 'other' },
   'settings.addPatBtn': { zh: '添加', en: 'Add' },
-  'settings.reposTitle': { zh: '默认任务仓库', en: 'Default Issue Repositories' },
-  'settings.reposDesc': {
-    zh: '为每个项目指定新建任务时默认写入的 GitHub 仓库。',
-    en: 'Choose the default GitHub repository when creating issues per project.'
-  },
-  'settings.unboundRepo': { zh: '未绑定默认仓库', en: 'No default repository' },
 
   // Command Palette
   'cmd.scopeAll': { zh: '全部', en: 'All' },
@@ -809,14 +743,6 @@ export const MESSAGES = {
     zh: '{agent} 已安装可用，现在可以直接派发',
     en: '{agent} is now installed and ready to dispatch'
   },
-  'toast.railSkillSynced': {
-    zh: '已同步 rail-kanban 技能至本机 Agent 目录',
-    en: 'Synced rail-kanban skill to local Agent directories'
-  },
-  'toast.railSkillUninstalled': {
-    zh: '已卸载 Rail 托管的 rail-kanban 技能链接',
-    en: 'Removed Rail-managed rail-kanban skill links'
-  },
   'toast.worktreeCleaned': {
     zh: '已清理 #{number} 的隔离 Worktree',
     en: 'Cleaned up worktree for #{number}'
@@ -922,8 +848,8 @@ export const MESSAGES = {
   },
   'dispatch.installConfirmTitle': { zh: '安装 {agent}', en: 'Install {agent}' },
   'dispatch.installConfirmDesc': {
-    zh: '将在 {terminal} 中打开独立终端执行官方安装命令，并自动同步内置 rail-kanban 技能。此操作仅安装 CLI，不会创建 Worktree 或派发当前任务。',
-    en: 'Opens a separate tab in {terminal} to run the official installer and automatically syncs the built-in rail-kanban skill. This will not create a worktree or dispatch this issue.'
+    zh: '将在 {terminal} 中打开独立终端执行官方安装命令。此操作仅安装 CLI，不会创建 Worktree 或派发当前任务。',
+    en: 'Opens a separate tab in {terminal} to run the official installer. This will not create a worktree or dispatch this issue.'
   },
   'dispatch.installCommandLabel': { zh: '官方安装命令', en: 'Official install command' },
   'dispatch.installCopyCmd': { zh: '复制命令', en: 'Copy' },
@@ -932,7 +858,7 @@ export const MESSAGES = {
   'dispatch.installConfirmBtn': { zh: '在 {terminal} 中安装', en: 'Install in {terminal}' },
   'dispatch.terminalLabel': { zh: '目标终端', en: 'Target terminal' },
   'dispatch.notInstalled': { zh: '未安装', en: 'Not found' },
-  'dispatch.promptLabel': { zh: 'rail-kanban 初始提示词', en: 'rail-kanban Prompt' },
+  'dispatch.promptLabel': { zh: '初始派发提示词', en: 'Dispatch Prompt' },
   'dispatch.resetPrompt': { zh: '重置默认', en: 'Reset' },
   'dispatch.pasteInTuiHint': {
     zh: '提示词已自动复制，进 TUI 选好模型后 ⌘V 粘贴 · ⌘↵ 派发',
@@ -1030,65 +956,8 @@ export const MESSAGES = {
   },
 
   // Settings Dispatch Tab
-  'settings.tabDispatch': { zh: 'Worker CLI 与派发', en: 'Worker CLIs' },
-  'settings.reposLocalLabel': { zh: '本地克隆目录', en: 'Local clone' },
-  'settings.reposLocalUnbound': { zh: '未绑定', en: 'Not bound' },
-  'settings.reposBindBtn': { zh: '绑定目录', en: 'Bind' },
-  'settings.dispatchTitle': { zh: 'Worker CLI 与隔离工作区', en: 'Worker CLIs & Worktrees' },
-  'settings.dispatchDesc': {
-    zh: '管理 Workstream 支持的 CLI。桌面终端派发可单独选择其他工具。',
-    en: 'Manage supported Workstream CLIs. Desktop terminal dispatch also supports other tools.'
-  },
-  'settings.defaultAgentTitle': { zh: '默认 Coding Agent CLI', en: 'Default Coding Agent CLI' },
-  'settings.defaultAgentDesc': {
-    zh: '一键派发时默认选中的本机终端 Agent',
-    en: 'Pre-selected CLI when dispatching an issue'
-  },
-  'settings.defaultTerminalTitle': { zh: '默认终端应用', en: 'Default Terminal App' },
-  'settings.defaultTerminalDesc': {
-    zh: '支持 Ghostty、iTerm2、Warp 与 macOS Terminal',
-    en: 'Supports Ghostty, iTerm2, Warp, and macOS Terminal'
-  },
-  'settings.autoCleanupTitle': {
-    zh: '自动清理已完结 Worktree',
-    en: 'Auto-clean completed worktrees'
-  },
-  'settings.autoCleanupDesc': {
-    zh: 'Rail 合并 PR 并确认它关闭了 Issue 后，仅清理已合入默认分支、干净且空闲的 Worktree。',
-    en: 'After Rail confirms that a PR merge closed its issue, remove the worktree only if it is integrated into the default branch, clean, and idle.'
-  },
-  'settings.cleanupCompletedBtn': {
-    zh: '清理已完结 ({count})',
-    en: 'Clean completed ({count})'
-  },
-  'settings.worktreeCompletedBadge': { zh: '已完结', en: 'Completed' },
-  'settings.railSkillTitle': {
-    zh: 'rail-kanban Agent 技能',
-    en: 'Built-in rail-kanban Skill'
-  },
-  'settings.railSkillDesc': {
-    zh: '自动同步内置 rail-kanban 技能到 ~/.agents/skills 及已安装 Agent CLI 的技能目录，让派发的 Agent 按看板流程建分支、更新徽章并提 PR。',
-    en: 'Syncs the bundled rail-kanban skill to ~/.agents/skills and detected Agent CLI skill directories so dispatched agents follow your board workflow.'
-  },
-  'settings.railSkillTargetsHint': {
-    zh: '已连接 {linked}/{total} 个目录：{targets}',
-    en: 'Linked {linked}/{total} directories: {targets}'
-  },
-  'settings.railSkillSyncBtn': { zh: '一键同步', en: 'Sync skill' },
-  'settings.railSkillUpdateBtn': { zh: '更新同步', en: 'Update sync' },
-  'settings.railSkillSyncedBadge': { zh: '已同步', en: 'Synced' },
-  'settings.railSkillUninstallBtn': { zh: '卸载', en: 'Uninstall' },
-  'settings.railSkillWorking': { zh: '同步中...', en: 'Syncing...' },
-  'settings.autoDetectOption': { zh: '自动选择已安装', en: 'Auto-detect installed' },
-  'settings.worktreesSectionTitle': {
-    zh: '活跃隔离 Worktree（~/.rail/worktrees）',
-    en: 'Active Isolated Worktrees (~/.rail/worktrees)'
-  },
-  'settings.worktreesEmpty': {
-    zh: '当前没有派发创建的隔离 Worktree。在任意任务上右键或点击「派发」即可自动创建。',
-    en: 'No active worktrees yet. Right-click any issue or click Dispatch to create one.'
-  },
-  'settings.worktreeRefresh': { zh: '刷新状态', en: 'Refresh status' },
+  'settings.tabDispatch': { zh: 'Worker CLI', en: 'Worker CLI' },
+  'settings.dispatchTitle': { zh: 'Worker CLI', en: 'Worker CLI' },
 
   // Pull Requests (Pills, Project Tab & Global Review Queue)
   'prs.checksPass': { zh: 'Checks 通过', en: 'Checks passed' },
@@ -1312,7 +1181,77 @@ export const MESSAGES = {
   'properties.relocateCurrentHint': {
     zh: '当前路径：{path}',
     en: 'Current path: {path}'
-  }
+  },
+
+  // M5.3 Settings
+  'settings.state.installable': { zh: '可安装', en: 'Installable' },
+  'settings.state.updatable': { zh: '可更新', en: 'Update available' },
+  'settings.state.latest': { zh: '已最新', en: 'Up to date' },
+  'settings.state.repair': { zh: '需修复', en: 'Needs repair' },
+  'settings.hostRefresh': { zh: '重新检测插件状态', en: 'Recheck plugins' },
+  'settings.hostActionInstall': { zh: '安装', en: 'Install' },
+  'settings.hostActionUpdate': { zh: '更新', en: 'Update' },
+  'settings.hostActionRepair': { zh: '修复', en: 'Repair' },
+  'settings.hostCopyPrompt': { zh: '复制配置提示词', en: 'Copy setup prompt' },
+  'settings.hostCopied': { zh: '已复制配置提示词', en: 'Setup prompt copied' },
+  'settings.hostManualUpdate': {
+    zh: '该标准安装目录受写保护，Rail 不会原地覆盖；请手动更新，或复制提示词按指引处理。',
+    en: 'This standard installation is write-protected, so Rail will not overwrite it. Update it manually or copy the prompt for guidance.'
+  },
+  'settings.hostManualRepair': {
+    zh: '该异常无法由 Rail 自动修复，请复制配置提示词并按手动指引处理。',
+    en: 'Rail cannot repair this state automatically. Copy the setup prompt and follow its manual steps.'
+  },
+  'settings.hostGrokCopyUnavailable': {
+    zh: 'Grok Bot 连接器尚未验证通过，请先安装或修复后再复制配置提示词',
+    en: 'Grok Bot connector is not verified. Install or repair it before copying the setup prompt.'
+  },
+  'settings.hostsEmpty': { zh: '未检测到已安装的宿主', en: 'No installed hosts detected' },
+  'settings.hostsLoading': { zh: '正在检测宿主…', en: 'Detecting hosts…' },
+  'settings.workerLocalTitle': { zh: '本机 CLI', en: 'Local CLIs' },
+  'settings.workerCliTitle': { zh: 'Worker CLI', en: 'Worker CLI' },
+  'settings.workerDefaultsTitle': { zh: '全局默认 Worker 模板', en: 'Global default Worker template' },
+  'settings.workerDefaultCli': { zh: '默认 CLI', en: 'Default CLI' },
+  'settings.workerModel': { zh: '模型', en: 'Model' },
+  'settings.workerModelInherit': { zh: '默认模型', en: 'Default model' },
+  'settings.workerReasoning': { zh: '推理强度', en: 'Reasoning effort' },
+  'settings.workerServiceTier': { zh: '加速档位', en: 'Service tier' },
+  'settings.serviceTier.default': { zh: '默认', en: 'Default' },
+  'settings.serviceTier.fast': { zh: '快速', en: 'Fast' },
+  'settings.serviceTier.ultrafast': { zh: '超快', en: 'Ultrafast' },
+  'settings.serviceTier.flex': { zh: '弹性', en: 'Flex' },
+  'settings.workerRolesTitle': { zh: '角色覆盖', en: 'Role overrides' },
+  'settings.workerRole.research': { zh: '调研', en: 'Research' },
+  'settings.workerRole.implementation': { zh: '实现', en: 'Implementation' },
+  'settings.workerRole.review': { zh: '审核', en: 'Review' },
+  'settings.workerRole.verification': { zh: '验证', en: 'Verification' },
+  'settings.workerRoleInherit': { zh: '继承默认', en: 'Inherit default' },
+  'settings.workerProfileSave': { zh: '保存模板', en: 'Save template' },
+  'settings.workerProfileSaving': { zh: '保存中…', en: 'Saving…' },
+  'settings.workerProfileSaved': { zh: '全局默认 Worker 模板已保存', en: 'Global Worker template saved' },
+  'settings.workerProfileFailed': { zh: '保存全局默认 Worker 模板失败', en: 'Failed to save global Worker template' },
+  'settings.workerProfileLoadFailed': {
+    zh: '加载全局默认 Worker 模板失败，已保留现有配置',
+    en: 'Failed to load the global Worker template. Existing settings were kept.'
+  },
+  'settings.workerProfileModelUnavailable': {
+    zh: '所选 CLI 的模型列表尚未就绪，请刷新 CLI 检测后再保存',
+    en: 'The selected CLI model list is not ready. Refresh CLI detection before saving.'
+  },
+  'settings.ghBrowserLogin': { zh: '通过浏览器登录 GitHub', en: 'Sign in to GitHub in browser' },
+  'settings.ghBrowserWaiting': { zh: '等待在终端完成授权…', en: 'Waiting for terminal authorization…' },
+  'settings.ghBrowserCancel': { zh: '取消等待', en: 'Cancel waiting' },
+  'settings.ghLoginFailed': { zh: '无法完成 GitHub 浏览器登录', en: 'Could not complete GitHub browser sign-in' },
+  'settings.ghLoginSuccess': {
+    zh: 'GitHub 授权已完成，账号列表已刷新',
+    en: 'GitHub authorization complete; accounts refreshed'
+  },
+  'settings.ghLoginCanceled': { zh: '已取消 GitHub 浏览器登录', en: 'GitHub browser sign-in cancelled' },
+  'settings.ghLoginTimeout': {
+    zh: '等待 GitHub 浏览器授权超时，请重试',
+    en: 'Timed out waiting for GitHub browser authorization. Try again.'
+  },
+  'settings.accountEnabled': { zh: '启用账号', en: 'Enable account' }
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

@@ -902,8 +902,9 @@ describe('M5.4 view source invariants', () => {
     expect(store).toMatch(/pickAndBindLocalRepo[\s\S]*repoRoot: null/)
     const dispatch = readSource('../src/main/worktree-dispatch.ts')
     expect(dispatch).toContain('remoteMatches')
-    const settings = readSource('../src/renderer/src/components/SettingsModal.tsx')
-    expect(settings).toContain('res.validation?.repoRoot')
+    const properties = readSource('../src/renderer/src/components/ProjectPropertiesPanel.tsx')
+    expect(properties).toContain('if (!picked.validation?.valid || picked.validation.remoteMatches === false)')
+    expect(properties).toContain('picked.validation.repoRoot ?? picked.path')
   })
 
   it('renders local-first property controls and relocation entry', () => {

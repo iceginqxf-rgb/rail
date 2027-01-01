@@ -1,6 +1,6 @@
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
-  renameSync, rmSync, symlinkSync, writeFileSync
+  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
+  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -8,8 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOST_REGISTRY, listRegisteredHosts } from '@rail/core/host-types'
 import { settingsHandlers } from '../src/main/settings-ipc'
 import { channels } from '../src/shared/settings-api'
-import { HostPluginManager } from '../src/main/host-plugins'
-import { buildGrokBotConnectorConfig, buildGrokBotSetupPrompt, canSyncHostPlugin } from '../src/shared/host-plugins'
+import { HostPluginManager, detectInstalledHosts, isHostInstalled } from '../src/main/host-plugins'
+import {
+  HOST_PLUGIN_STATE_KEYS, SUPPORTED_HOST_IDS, buildGrokBotConnectorConfig,
+  buildGrokBotSetupPrompt, buildHostSetupPrompt, canRunHostSync, canSyncHostPlugin,
+  filterInstalledHosts, hostPluginState, type HostPluginStatus
+} from '../src/shared/host-plugins'
 
 const name = 'harness-workstream'
 const version = '0.1.0'
@@ -61,6 +65,7 @@ function installClaude(release = version) {
 }
 
 beforeEach(() => {
+  vi.stubEnv('CLAUDE_CONFIG_DIR', '')
   root = realpathSync(mkdtempSync(join(tmpdir(), 'rail hosts-')))
   home = join(root, 'home')
   hosts = join(root, 'packages/hosts')
@@ -127,12 +132,18 @@ describe('Antigravity', () => {
       installState: 'synced', targetPath: link, installedVersion: version, symlinkCount: 1
     })
     rmSync(link)
-    const previous = join(root, 'previous')
+    const previous = join(root, 'packages/hosts-previous')
     manifest(join(previous, 'plugin.json'), old)
     symlinkSync(previous, link)
     expect(await manager.probe('antigravity')).toMatchObject({ installState: 'outdated', installedVersion: old })
     manifest(join(previous, 'plugin.json'))
-    expect(await manager.probe('antigravity')).toMatchObject({ installState: 'broken', detail: 'wrong_target' })
+    for (const file of ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']) {
+      write(join(previous, file))
+    }
+    // A complete development checkout symlink is latest by version, even though its target differs.
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'synced', detail: 'ready', installedVersion: version
+    })
     expect((await manager.sync('antigravity')).installState).toBe('synced')
     expect(existsSync(join(previous, 'plugin.json'))).toBe(true)
     rmSync(link)
@@ -142,14 +153,253 @@ describe('Antigravity', () => {
     expect(readlinkSync(link)).toBe(hosts)
   })
 
+  it('keeps a complete newer installation at latest and never downgrades it during sync', async () => {
+    const newer = join(root, 'packages/hosts-newer')
+    manifest(join(newer, 'plugin.json'), '0.2.0')
+    for (const file of ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']) {
+      write(join(newer, file))
+    }
+    mkdirSync(dirname(link), { recursive: true })
+    symlinkSync(newer, link)
+    const probed = await manager.probe('antigravity')
+    expect(probed).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready',
+      installedVersion: '0.2.0', sourceVersion: version
+    })
+    expect(canRunHostSync(probed)).toBe(false)
+    const synced = await manager.sync('antigravity')
+    expect(synced).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: '0.2.0'
+    })
+    expect(readlinkSync(link)).toBe(newer)
+
+    rmSync(link)
+    write(join(link, 'plugin.json'), JSON.stringify({ name, version: '0.2.0' }))
+    for (const file of ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']) {
+      write(join(link, file))
+    }
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready',
+      installedVersion: '0.2.0', updateMode: 'manual'
+    })
+    expect(await manager.sync('antigravity')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: '0.2.0'
+    })
+    expect(JSON.parse(readFileSync(join(link, 'plugin.json'), 'utf8')).version).toBe('0.2.0')
+  })
+
   it('preserves real directories and refuses an unbuilt checkout', async () => {
     write(join(link, 'keep'))
-    expect((await manager.sync('antigravity')).detail).toBe('wrong_target')
+    expect(await manager.sync('antigravity')).toMatchObject({
+      detail: 'invalid_manifest', updateMode: 'manual'
+    })
     expect(existsSync(join(link, 'keep'))).toBe(true)
     rmSync(link, { recursive: true })
     rmSync(join(hosts, '../core/dist/index.js'))
     expect((await manager.sync('antigravity')).detail).toBe('missing_files')
     expect(existsSync(link)).toBe(false)
+  })
+
+  it('classifies standard install directories by version and never rewrites them', async () => {
+    manifest(join(link, 'plugin.json'))
+    for (const file of ['mcp-server.mjs', '../core/dist/index.js', '../ui/dist/index.html']) {
+      write(join(link, file))
+    }
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: version,
+      updateMode: 'manual'
+    })
+    expect(canRunHostSync(await manager.probe('antigravity'))).toBe(false)
+    manifest(join(link, 'plugin.json'), old)
+    const outdated = await manager.probe('antigravity')
+    expect(outdated).toMatchObject({
+      installState: 'outdated', state: 'updatable', detail: 'version_mismatch',
+      installedVersion: old, updateMode: 'manual'
+    })
+    expect(canRunHostSync(outdated)).toBe(false)
+    // A direct sync reports the truthful outdated state instead of a repair failure.
+    expect(await manager.sync('antigravity')).toMatchObject({
+      installState: 'outdated', state: 'updatable', detail: 'version_mismatch',
+      installedVersion: old, updateMode: 'manual'
+    })
+    expect(JSON.parse(readFileSync(join(link, 'plugin.json'), 'utf8')).version).toBe(old)
+  })
+})
+
+describe('M5.3 settings state mapping and prompts', () => {
+  it('filters host rows to hosts installed on this machine', async () => {
+    const localHome = join(root, 'installed-home')
+    const appDir = join(root, 'installed-apps')
+    mkdirSync(join(localHome, '.claude'), { recursive: true })
+    expect(isHostInstalled('claude-code', { homeDir: localHome, appDirs: [] })).toBe(false)
+    write(join(localHome, '.claude/plugins/installed_plugins.json'), '{}')
+    mkdirSync(join(appDir, 'Codex.app'), { recursive: true })
+    expect(isHostInstalled('claude-code', { homeDir: localHome, appDirs: [] })).toBe(true)
+    expect(isHostInstalled('codex', { homeDir: localHome, appDirs: [appDir] })).toBe(true)
+    expect(isHostInstalled('antigravity', { homeDir: localHome, appDirs: [appDir] })).toBe(false)
+    expect(detectInstalledHosts({ homeDir: localHome, appDirs: [appDir] }))
+      .toEqual(['claude-code', 'codex'])
+    const isolated = new HostPluginManager({
+      hostsDir: hosts, homeDir: localHome, appDirs: [appDir]
+    })
+    const statuses = await isolated.list()
+    expect(filterInstalledHosts(statuses).map(status => status.id)).toEqual(['claude-code', 'codex'])
+    expect(statuses.every(status => typeof status.installed === 'boolean')).toBe(true)
+  })
+
+  it('detects Claude Code from an executable CLI or a custom CLAUDE_CONFIG_DIR', () => {
+    const detectionHome = join(root, 'claude-detection-home')
+    mkdirSync(detectionHome, { recursive: true })
+    const binary = join(root, 'detect-claude-bin')
+    write(binary)
+    chmodSync(binary, 0o755)
+    expect(detectInstalledHosts({
+      homeDir: detectionHome, appDirs: [], claudeBinaryPath: binary
+    })).toEqual(['claude-code'])
+    chmodSync(binary, 0o644)
+    expect(detectInstalledHosts({
+      homeDir: detectionHome, appDirs: [], claudeBinaryPath: binary
+    })).toEqual([])
+
+    const customConfig = join(detectionHome, 'custom-claude-config')
+    write(
+      join(customConfig, 'plugins/installed_plugins.json'),
+      JSON.stringify({ version: 2, plugins: {} })
+    )
+    vi.stubEnv('CLAUDE_CONFIG_DIR', customConfig)
+    expect(detectInstalledHosts({ homeDir: detectionHome, appDirs: [] }))
+      .toEqual(['claude-code'])
+    expect(isHostInstalled('claude-code', { homeDir: detectionHome, appDirs: [] })).toBe(true)
+  })
+
+  it('does not treat Codex CLI config or auth files as a Codex Desktop install', () => {
+    const codexHome = join(root, 'codex-detection-home')
+    mkdirSync(join(codexHome, '.codex'), { recursive: true })
+    expect(isHostInstalled('codex', { homeDir: codexHome, appDirs: [] })).toBe(false)
+    expect(detectInstalledHosts({ homeDir: codexHome, appDirs: [] })).toEqual([])
+    write(join(codexHome, '.codex/config.toml'), 'model = "gpt-5"\n')
+    write(join(codexHome, '.codex/auth.json'), '{"token":"fixture"}')
+    expect(isHostInstalled('codex', { homeDir: codexHome, appDirs: [] })).toBe(false)
+    expect(detectInstalledHosts({ homeDir: codexHome, appDirs: [] })).toEqual([])
+
+    write(join(codexHome, '.codex/plugins/installed_plugins.json'), '{}')
+    expect(isHostInstalled('codex', { homeDir: codexHome, appDirs: [] })).toBe(true)
+
+    const cacheHome = join(root, 'codex-cache-home')
+    write(join(cacheHome, '.codex/plugins/cache/example'), 'fixture')
+    expect(isHostInstalled('codex', { homeDir: cacheHome, appDirs: [] })).toBe(true)
+
+    const appHome = join(root, 'codex-app-home')
+    const appDir = join(root, 'codex-apps')
+    mkdirSync(join(appDir, 'Codex.app'), { recursive: true })
+    expect(isHostInstalled('codex', { homeDir: appHome, appDirs: [appDir] })).toBe(true)
+  })
+
+  it('never treats shared .gemini plugin data as Antigravity installation evidence', () => {
+    const localHome = join(root, 'gemini-data-home')
+    write(
+      join(localHome, '.gemini/config/plugin-data/harness-workstream/profiles.json'),
+      JSON.stringify({ defaultProfile: { provider: 'codex', model: 'inherit', reasoningEffort: 'high' } })
+    )
+    expect(isHostInstalled('antigravity', { homeDir: localHome, appDirs: [] })).toBe(false)
+    expect(detectInstalledHosts({ homeDir: localHome, appDirs: [] })).toEqual([])
+
+    mkdirSync(join(localHome, '.gemini/antigravity'), { recursive: true })
+    expect(isHostInstalled('antigravity', { homeDir: localHome, appDirs: [] })).toBe(true)
+    expect(detectInstalledHosts({ homeDir: localHome, appDirs: [] })).toEqual(['antigravity'])
+
+    const pluginHome = join(root, 'gemini-plugin-home')
+    write(join(pluginHome, '.gemini/config/plugins/harness-workstream/plugin.json'), '{}')
+    expect(isHostInstalled('antigravity', { homeDir: pluginHome, appDirs: [] })).toBe(true)
+  })
+
+  it('maps host plugin outcomes to the unified four states', async () => {
+    expect(hostPluginState('synced')).toBe('latest')
+    expect(hostPluginState('outdated')).toBe('updatable')
+    expect(hostPluginState('not_installed')).toBe('installable')
+    expect(hostPluginState('broken')).toBe('repair')
+    expect(Object.values(HOST_PLUGIN_STATE_KEYS)).toEqual([
+      'settings.state.installable', 'settings.state.updatable',
+      'settings.state.latest', 'settings.state.repair'
+    ])
+
+    const baseStatus = await manager.probe('antigravity')
+    expect(canRunHostSync({
+      ...baseStatus, id: 'claude-code', installState: 'broken', state: 'repair', detail: 'missing_files'
+    })).toBe(false)
+    expect(canRunHostSync({
+      ...baseStatus, id: 'claude-code', installState: 'outdated', state: 'updatable', detail: 'version_mismatch'
+    })).toBe(true)
+    expect(canRunHostSync({
+      ...baseStatus, id: 'codex', installState: 'broken', state: 'repair', detail: 'missing_files'
+    })).toBe(true)
+    expect(canRunHostSync({
+      ...baseStatus, id: 'antigravity', installState: 'broken', state: 'repair', detail: 'missing_files'
+    })).toBe(false)
+    expect(canRunHostSync({
+      ...baseStatus, id: 'antigravity', installState: 'synced', state: 'latest', detail: 'ready'
+    })).toBe(false)
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'not_installed', state: 'installable'
+    })
+    expect(await manager.sync('antigravity')).toMatchObject({
+      installState: 'synced', state: 'latest'
+    })
+    rmSync(link)
+    const previous = join(root, 'packages/hosts-previous')
+    manifest(join(previous, 'plugin.json'), old)
+    symlinkSync(previous, link)
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'outdated', state: 'updatable'
+    })
+    await manager.sync('antigravity')
+    rmSync(join(hosts, '../ui/dist/index.html'))
+    expect(await manager.probe('antigravity')).toMatchObject({
+      installState: 'broken', detail: 'missing_files', state: 'repair'
+    })
+  })
+
+  it('builds copyable setup prompts for all four hosts without secrets', async () => {
+    runtime(grok)
+    vi.stubEnv('GH_TOKEN', 'secret-gh-token')
+    vi.stubEnv('ANTHROPIC_API_KEY', 'secret-anthropic-key')
+    const rows: HostPluginStatus[] = await manager.list()
+    expect(rows.map(row => row.id)).toEqual(SUPPORTED_HOST_IDS)
+    for (const row of rows) {
+      const prompt = row.setup?.setupPrompt ?? buildHostSetupPrompt(row.id, row.setup)
+      expect(prompt.length).toBeGreaterThan(20)
+      expect(prompt).toContain('Workstream')
+      expect(prompt).not.toMatch(/secret-|GH_TOKEN|ANTHROPIC_API_KEY|password|bearer/i)
+    }
+    const claude = buildHostSetupPrompt('claude-code')
+    const antigravity = buildHostSetupPrompt('antigravity')
+    const codex = buildHostSetupPrompt('codex')
+    const grokStatus = await manager.sync('grok-bot')
+    const grokPrompt = buildHostSetupPrompt('grok-bot', grokStatus.setup)
+    const grokFallback = buildHostSetupPrompt('grok-bot')
+    for (const prompt of [claude, antigravity, codex, grokPrompt, grokFallback]) {
+      expect(prompt).toMatch(/\d\./)
+      expect(prompt).toMatch(/MCP/i)
+      expect(prompt).not.toMatch(/secret-|GH_TOKEN|ANTHROPIC_API_KEY|password|bearer|ghp_/i)
+    }
+    expect(claude).toContain('/plugin')
+    expect(claude).toContain('/mcp')
+    expect(claude).toContain('claude plugin install harness-workstream@harness-workstream --scope user')
+    expect(antigravity).toContain('Settings')
+    expect(antigravity).toContain('https://antigravity.google')
+    expect(antigravity).toContain('mcp_config.json')
+    expect(codex).toContain('Plugins')
+    expect(codex).toContain('npm install -g @openai/codex')
+    expect(codex).toContain('mcp.json')
+    expect(grokPrompt).toContain('Connect apps')
+    expect(grokPrompt).toContain('https://grok.com')
+    expect(grokPrompt).toContain('mcpServers')
+    expect(grokPrompt).toContain(join(grok, 'skills/workstream/SKILL.md'))
+    expect(grokPrompt).toContain(grokStatus.setup!.connectorJson!)
+    expect(grokFallback).toContain('Connect apps')
+    expect(grokFallback).toContain('connector JSON')
+    expect(JSON.parse(grokStatus.setup!.connectorJson!).mcpServers.workstream.args)
+      .toEqual([join(grok, 'mcp/server.mjs')])
   })
 })
 
@@ -227,6 +477,25 @@ describe('Codex', () => {
     expect(readdirSync(cache, { recursive: true, withFileTypes: true }).some(file => file.isSymbolicLink())).toBe(false)
   })
 
+  it('selects the newest cached version and never downgrades it on sync', async () => {
+    await manager.sync('codex')
+    const newer = join(home, '.codex/plugins/cache/workstream-local', name, '0.2.0')
+    mkdirSync(dirname(newer), { recursive: true })
+    cpSync(codex, newer, { recursive: true })
+    manifest(join(newer, 'plugin.json'), '0.2.0')
+    manifest(join(newer, 'runtime/package.json'), '0.2.0')
+    const probed = await manager.probe('codex')
+    expect(probed).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready',
+      installedVersion: '0.2.0', sourceVersion: version, targetPath: newer
+    })
+    expect(canRunHostSync(probed)).toBe(false)
+    expect(await manager.sync('codex')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: '0.2.0'
+    })
+    expect(JSON.parse(readFileSync(join(newer, 'plugin.json'), 'utf8')).version).toBe('0.2.0')
+  })
+
   it('rejects linked caches, including loops and dangling links, without touching targets', async () => {
     await manager.sync('codex')
     symlinkSync(cache, join(cache, 'runtime/loop'))
@@ -239,6 +508,46 @@ describe('Codex', () => {
     symlinkSync(codex, cache)
     expect((await manager.sync('codex')).detail).toBe('unsafe_link')
     expect(readlinkSync(cache)).toBe(codex)
+  })
+
+  it('classifies a complete root symlink by version without overwriting it', async () => {
+    mkdirSync(dirname(cache), { recursive: true })
+    symlinkSync(codex, cache)
+    expect(await manager.probe('codex')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready',
+      installedVersion: version, symlinkCount: 0, updateMode: 'manual'
+    })
+    expect((await manager.sync('codex')).detail).toBe('unsafe_link')
+    expect(readlinkSync(cache)).toBe(codex)
+
+    const previous = join(root, 'codex-old-package')
+    cpSync(codex, previous, { recursive: true })
+    manifest(join(previous, 'plugin.json'), old)
+    manifest(join(previous, 'runtime/package.json'), old)
+    rmSync(cache)
+    symlinkSync(previous, cache)
+    const outdated = await manager.probe('codex')
+    expect(outdated).toMatchObject({
+      installState: 'outdated', state: 'updatable', detail: 'version_mismatch',
+      installedVersion: old, updateMode: 'manual'
+    })
+    expect(canRunHostSync(outdated)).toBe(false)
+    expect((await manager.sync('codex')).detail).toBe('unsafe_link')
+    expect(readlinkSync(cache)).toBe(previous)
+  })
+
+  it('classifies a complete cache-root symlink by version without overwriting it', async () => {
+    const pluginRoot = dirname(cache)
+    const external = join(root, 'external-codex-cache')
+    cpSync(codex, join(external, version), { recursive: true })
+    mkdirSync(dirname(pluginRoot), { recursive: true })
+    symlinkSync(external, pluginRoot, 'dir')
+    expect(await manager.probe('codex')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready',
+      installedVersion: version, symlinkCount: 0, updateMode: 'manual'
+    })
+    expect((await manager.sync('codex')).detail).toBe('unsafe_link')
+    expect(readlinkSync(pluginRoot)).toBe(external)
   })
 
   it('preserves unknown directories at the cache destination', async () => {
@@ -293,9 +602,19 @@ describe('Grok Bot', () => {
     vi.stubEnv('PATH', [first, second].join(delimiter))
     const desktop = new HostPluginManager({ hostsDir: hosts, homeDir: home })
     const result = await desktop.probe('grok-bot')
-    expect(JSON.parse(result.setup!.connectorJson).mcpServers.workstream.command).toBe(join(second, 'node'))
+    expect(JSON.parse(result.setup!.connectorJson!).mcpServers.workstream.command).toBe(join(second, 'node'))
     chmodSync(node, 0o644)
     expect((await desktop.sync('grok-bot')).detail).toBe('node_unavailable')
+  })
+
+  it('reports a complete newer runtime as latest instead of outdated', async () => {
+    runtime(grok, '0.2.0')
+    expect(await manager.probe('grok-bot')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: '0.2.0'
+    })
+    expect(await manager.sync('grok-bot')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: '0.2.0'
+    })
   })
 
   it('only supplies copyable setup for a matching, complete, link-free runtime', async () => {
@@ -308,8 +627,8 @@ describe('Grok Bot', () => {
     const { setup, installState } = await manager.sync('grok-bot')
     expect(installState).toBe('synced')
     expect(setup?.setupPrompt).toContain(join(grok, 'skills/workstream/SKILL.md'))
-    expect(setup?.setupPrompt).toContain(setup!.connectorJson)
-    expect(JSON.parse(setup!.connectorJson).mcpServers.workstream.args).toEqual([join(grok, 'mcp/server.mjs')])
+    expect(setup?.setupPrompt).toContain(setup!.connectorJson!)
+    expect(JSON.parse(setup!.connectorJson!).mcpServers.workstream.args).toEqual([join(grok, 'mcp/server.mjs')])
     rmSync(join(grok, 'skills/workstream/SKILL.md'))
     expect((await manager.probe('grok-bot')).setup).toBeUndefined()
   })
@@ -395,6 +714,41 @@ if (args[1] === 'marketplace') {
     expect(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toEqual([
       ['plugin', 'marketplace', 'add', hosts], ['plugin', 'install', key, '--scope', 'user']
     ])
+  })
+
+  it('uses a custom CLAUDE_CONFIG_DIR for Claude plugin checks, writes and detection', async () => {
+    const customHome = join(root, 'custom-claude-home')
+    const customConfig = join(customHome, 'claude-custom')
+    mkdirSync(customHome, { recursive: true })
+    vi.stubEnv('CLAUDE_CONFIG_DIR', customConfig)
+    const customManager = new HostPluginManager({
+      hostsDir: hosts, homeDir: customHome, appDirs: [], claudeBinaryPath: binary
+    })
+    const result = await customManager.sync('claude-code')
+    expect(result).toMatchObject({
+      installed: true, installState: 'synced', installedVersion: version, detail: 'ready'
+    })
+    expect(existsSync(join(customConfig, 'plugins/installed_plugins.json'))).toBe(true)
+    expect(existsSync(record)).toBe(false)
+    expect(detectInstalledHosts({
+      homeDir: customHome, appDirs: [], claudeBinaryPath: binary
+    })).toEqual(['claude-code'])
+  })
+
+  it('keeps a complete newer verified installation instead of downgrading it', async () => {
+    claude = join(home, '.claude/plugins/cache', name, name, '0.2.0')
+    installClaude('0.2.0')
+    const before = readFileSync(record, 'utf8')
+    const probed = await manager.probe('claude-code')
+    expect(probed).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready',
+      installedVersion: '0.2.0', sourceVersion: version, targetPath: claude
+    })
+    expect(canRunHostSync(probed)).toBe(false)
+    expect(await manager.sync('claude-code')).toMatchObject({
+      installState: 'synced', state: 'latest', detail: 'ready', installedVersion: '0.2.0'
+    })
+    expect(readFileSync(record, 'utf8')).toBe(before)
   })
 
   it('updates a verified local user installation after an in-place upgrade', async () => {

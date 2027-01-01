@@ -697,7 +697,7 @@ if [ "$1" = auth ]; then
   esac
   exit 0
 fi
-[ "$GH_TOKEN" = fixture ] && [ "$RAIL_GH_SHIM_BYPASS" = 1 ] || exit 1
+[ "$GH_TOKEN" = fixture ] || exit 1
 case "$*" in *owner=team*) echo team-query >> "$RAIL_TEST_CALLS" ;; *) exit 1 ;; esac
 case "$*" in
   *"repository(owner:"*) echo '{"data":{"repository":{"projectsV2":{"nodes":[]}}}}' ;;

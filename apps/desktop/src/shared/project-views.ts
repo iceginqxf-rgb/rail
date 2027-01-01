@@ -150,10 +150,21 @@ export function localWorkspaceProject(
 ): RailProject {
   const local = workspace as { lastOpenedAt?: string; addedAt?: string }
   const url = workspaceBoardUrl(workspace, projects) ?? ''
+  const cached = findCachedWorkspaceProject(workspace, projects)
+  const board = workspaceBoard(workspace)
+  const boardNumber =
+    typeof board?.number === 'number' && Number.isFinite(board.number) && board.number > 0
+      ? board.number
+      : 0
+  const cachedNumber =
+    typeof cached?.number === 'number' && Number.isFinite(cached.number) && cached.number > 0
+      ? cached.number
+      : 0
+  const number = boardNumber || cachedNumber || 0
   return {
     id: workspace.workspaceRoot,
     accountLogin: '',
-    number: 0,
+    number,
     title: workspace.name,
     shortDescription: '',
     url,
@@ -265,6 +276,17 @@ export function resolveAutoSyncState(input: {
   if (input.status?.ready) return 'active'
   if (input.status?.hasWorkflow && !input.status.projectNumberMatches) return 'update'
   return 'enable'
+}
+
+export function resolveHostAutoSyncState(input: {
+  showGithub?: boolean
+  enabled?: boolean
+  autoSyncOnTaskUpdate?: boolean | null
+  syncing?: boolean
+}): AutoSyncState {
+  if (!input.showGithub || !input.enabled) return 'off'
+  if (input.autoSyncOnTaskUpdate === false) return 'off'
+  return input.syncing ? 'checking' : 'active'
 }
 
 export interface OverviewConfigModel {
@@ -434,16 +456,39 @@ export interface ActivityProgress {
   segments: ActivityStatusSegment[]
 }
 
+function githubStatusOptionKey(projectId: string, optionId: string): string {
+  return `gh:${encodeURIComponent(projectId.trim())}:${encodeURIComponent(optionId.trim())}`
+}
+
 export function statusEntriesFromIssues(
-  issues: Array<Pick<RailIssue, 'statusName' | 'state'>>,
-  statusOptions: Pick<ProjectFieldOption, 'name'>[] = []
+  issues: Array<
+    Pick<RailIssue, 'statusName' | 'state'> &
+      Partial<Pick<RailIssue, 'statusOptionId' | 'projectId'>>
+  >,
+  statusOptions: Array<
+    Pick<ProjectFieldOption, 'name'> & Partial<Pick<ProjectFieldOption, 'id'>>
+  > = []
 ): ActivityStatusEntry[] {
   const map = new Map<string, ActivityStatusEntry>()
   const order: string[] = []
+  const keyByOptionId = new Map<string, string>()
+  const keysByStatusName = new Map<string, string[]>()
+  const projectId =
+    issues.find((issue) => typeof issue.projectId === 'string' && issue.projectId.trim())?.projectId?.trim() ??
+    ''
   for (const option of statusOptions) {
     const raw = option.name.trim()
     if (!raw) continue
-    const key = normalizeStatusKey(raw)
+    const normalized = normalizeStatusKey(raw)
+    const optionId = typeof option.id === 'string' ? option.id.trim() : ''
+    const key =
+      !optionId || optionId === normalized
+        ? normalized
+        : githubStatusOptionKey(projectId, optionId)
+    if (optionId) keyByOptionId.set(optionId, key)
+    const named = keysByStatusName.get(normalized) ?? []
+    if (!named.includes(key)) named.push(key)
+    keysByStatusName.set(normalized, named)
     if (!map.has(key)) {
       map.set(key, { key, label: raw, count: 0 })
       order.push(key)
@@ -452,7 +497,16 @@ export function statusEntriesFromIssues(
   for (const issue of issues) {
     const raw =
       issue.statusName?.trim() || (issue.state === 'CLOSED' ? 'Done' : 'Todo')
-    const key = normalizeStatusKey(raw)
+    const normalized = normalizeStatusKey(raw)
+    const optionId = issue.statusOptionId?.trim() ?? ''
+    const issueProjectId =
+      issue.projectId?.trim() || projectId
+    const key = optionId
+      ? keyByOptionId.get(optionId) ?? githubStatusOptionKey(issueProjectId, optionId)
+      : (() => {
+          const named = keysByStatusName.get(normalized) ?? []
+          return named.length === 1 ? named[0] : normalized
+        })()
     const existing = map.get(key)
     if (existing) {
       existing.count += 1
@@ -669,9 +723,11 @@ export function buildProjectPropertiesModel(input: {
     localUsername: input.localUsername,
     platform: input.platform
   })
+  // The selected workspace is the project identity. A global repository binding can
+  // point at another checkout when two workspaces share one repository.
   const localPath =
-    input.localPath?.trim() ||
     input.workspace?.workspaceRoot?.trim() ||
+    input.localPath?.trim() ||
     null
   const showRepo = mode === 'github'
   return {

@@ -174,7 +174,7 @@ export function ProjectPropertiesPanel({
         avatarUrl: account?.avatarUrl ?? null,
         localUsername: osUsername,
         platform: typeof window !== 'undefined' ? window.rail?.platform : '',
-        localPath: boundLocalPath ?? workspace?.workspaceRoot ?? null
+        localPath: workspace?.workspaceRoot ?? boundLocalPath ?? null
       }),
     [
       project,

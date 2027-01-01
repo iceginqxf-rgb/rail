@@ -19,6 +19,7 @@ import {
   projectModeLabelKey,
   recoveryCandidatesFor,
   resolveAutoSyncState,
+  resolveHostAutoSyncState,
   resolveViewerIdentity,
   statusDisplayLabel,
   statusEntriesFromBrief,
@@ -209,6 +210,25 @@ describe('M5.4 overview configuration pills', () => {
       })
     ).toBe('update')
     expect(resolveAutoSyncState({ repo: 'acme/rail', status: {} })).toBe('enable')
+  })
+
+  it('uses the host auto-sync preference instead of treating an enabled board as active', () => {
+    expect(resolveHostAutoSyncState({ showGithub: false, enabled: true })).toBe('off')
+    expect(resolveHostAutoSyncState({ showGithub: true, enabled: false })).toBe('off')
+    expect(
+      resolveHostAutoSyncState({ showGithub: true, enabled: true, autoSyncOnTaskUpdate: false })
+    ).toBe('off')
+    expect(
+      resolveHostAutoSyncState({
+        showGithub: true,
+        enabled: true,
+        autoSyncOnTaskUpdate: true,
+        syncing: true
+      })
+    ).toBe('checking')
+    expect(
+      resolveHostAutoSyncState({ showGithub: true, enabled: true, autoSyncOnTaskUpdate: true })
+    ).toBe('active')
   })
 })
 
@@ -405,6 +425,35 @@ describe('M5.4 activity progress and status-filter jump', () => {
     expect(applyIssueFilters([first, second], filters, 'all', true).matched.map((item) => item.projectItemId))
       .toEqual([second.projectItemId])
   })
+
+  it('keeps duplicate custom statuses separate from cached issues through Activity click filtering', () => {
+    const duplicateOptions = [
+      { id: 'OPT_QA', name: 'QA' },
+      { id: 'OPT_QA2', name: 'QA' }
+    ]
+    const first = { ...issue('QA', 'OPEN', 1), statusOptionId: 'OPT_QA' }
+    const second = { ...issue('QA', 'OPEN', 2), statusOptionId: 'OPT_QA2' }
+    const progress = buildActivityProgress(statusEntriesFromIssues([first, second], duplicateOptions))
+    expect(progress.total).toBe(2)
+    expect(progress.segments).toHaveLength(2)
+    expect(new Set(progress.segments.map((segment) => segment.key)).size).toBe(2)
+    expect(progress.segments.map((segment) => segment.count)).toEqual([1, 1])
+
+    for (const [segment, expected] of [
+      [progress.segments[0], first],
+      [progress.segments[1], second]
+    ] as const) {
+      const jump = statusJumpState(segment.label, segment.key)
+      expect(jump.filters[0]).toMatchObject({
+        field: 'status',
+        operator: 'is',
+        value: segment.key,
+        statusKey: segment.key
+      })
+      expect(applyIssueFilters([first, second], jump.filters, 'all', true).matched.map((item) => item.projectItemId))
+        .toEqual([expected.projectItemId])
+    }
+  })
 })
 
 describe('M5.4 identity, local-first properties and relocation candidates', () => {
@@ -491,6 +540,7 @@ describe('M5.4 identity, local-first properties and relocation candidates', () =
     const derivedUrl = 'https://github.com/orgs/org/projects/4'
     const local = localWorkspaceProject(workspace)
     expect(local.url).toBe(derivedUrl)
+    expect(local.number).toBe(4)
     expect(
       buildOverviewConfigModel({
         project: local,
@@ -545,6 +595,23 @@ describe('M5.4 identity, local-first properties and relocation candidates', () =
     expect(localWorkspaceProject(userWorkspace).url).toBe(
       'https://github.com/users/octocat/projects/9'
     )
+    expect(localWorkspaceProject(userWorkspace).number).toBe(9)
+  })
+
+  it('uses the selected workspace root ahead of a shared repository binding', () => {
+    const workspace = localWorkspace({
+      workspaceRoot: '/tmp/workspace-b',
+      name: 'Workspace B'
+    })
+    const model = buildProjectPropertiesModel({
+      project: localWorkspaceProject(workspace),
+      workspace,
+      taskSource: 'native',
+      localUsername: 'host-user',
+      localPath: '/tmp/workspace-a'
+    })
+    expect(model.localPath).toBe('/tmp/workspace-b')
+    expect(model.canOpenDir).toBe(true)
   })
 
   it('prioritizes scanned candidates and excludes the current directory', () => {

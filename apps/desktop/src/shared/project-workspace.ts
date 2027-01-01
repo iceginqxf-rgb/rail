@@ -29,6 +29,17 @@ export interface NativeTaskRow {
 export interface ProjectOverviewData {
   brief: WorkstreamBrief | null
   profile: WorkerProfileLike | null
+  autoSyncOnTaskUpdate: boolean | null
+}
+
+function readAutoSyncOnTaskUpdate(structured: unknown): boolean | null {
+  if (!structured || typeof structured !== 'object') return null
+  const state = (structured as { state?: unknown }).state
+  if (!state || typeof state !== 'object') return null
+  const githubProject = (state as { githubProject?: unknown }).githubProject
+  if (!githubProject || typeof githubProject !== 'object') return null
+  const value = (githubProject as { autoSyncOnTaskUpdate?: unknown }).autoSyncOnTaskUpdate
+  return typeof value === 'boolean' ? value : null
 }
 
 export interface ProjectActivityData {
@@ -117,7 +128,11 @@ export async function loadProjectOverviewData(
   ])
   return {
     brief,
-    profile: snapshot && !snapshot.isError ? readDefaultProfile(snapshot.structuredContent) : null
+    profile: snapshot && !snapshot.isError ? readDefaultProfile(snapshot.structuredContent) : null,
+    autoSyncOnTaskUpdate:
+      snapshot && !snapshot.isError
+        ? readAutoSyncOnTaskUpdate(snapshot.structuredContent)
+        : null
   }
 }
 

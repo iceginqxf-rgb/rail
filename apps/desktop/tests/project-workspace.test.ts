@@ -135,4 +135,25 @@ describe('M5.4 workspace-linked project views', () => {
       { id: 'TASK-1', title: 'Task one', status: 'QA', updatedAt: '2026-01-02T00:00:00Z' }
     ])
   })
+
+  it('reads the real host auto-sync preference from the full snapshot', async () => {
+    const api: Pick<ProjectDataApi, 'getProjectBrief' | 'callTool'> = {
+      getProjectBrief: async () => briefWith({ todo: 1, done: 0 }),
+      callTool: async () => ({
+        structuredContent: {
+          ...snapshot('gh:P:OPT_QA', 'Task one'),
+          state: {
+            githubProject: {
+              enabled: true,
+              autoSyncOnTaskUpdate: false,
+              syncing: true,
+              projectId: 'P'
+            }
+          }
+        }
+      })
+    }
+    const overview = await loadProjectOverviewData(api, '/repo', 'P')
+    expect(overview.autoSyncOnTaskUpdate).toBe(false)
+  })
 })

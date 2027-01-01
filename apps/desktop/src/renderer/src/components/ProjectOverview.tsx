@@ -14,6 +14,7 @@ import {
   buildOverviewConfigModel,
   normalizeProjectIconId,
   resolveAutoSyncState,
+  resolveHostAutoSyncState,
   type WorkerProfileLike
 } from '../../../shared/project-views'
 import { loadProjectOverviewData } from '../../../shared/project-workspace'
@@ -58,12 +59,14 @@ export function ProjectOverview({
   const [iconPickerOpen, setIconPickerOpen] = useState(false)
   const [brief, setBrief] = useState<WorkstreamBrief | null>(null)
   const [profile, setProfile] = useState<WorkerProfileLike | null>(null)
+  const [autoSyncOnTaskUpdate, setAutoSyncOnTaskUpdate] = useState<boolean | null>(null)
   const root = workspace?.workspaceRoot ?? null
 
   useEffect(() => {
     if (!root) {
       setBrief(null)
       setProfile(null)
+      setAutoSyncOnTaskUpdate(null)
       return
     }
     const api = window.rail.workstream
@@ -75,10 +78,12 @@ export function ProjectOverview({
         if (id !== request) return
         setBrief(data.brief)
         setProfile(data.profile)
+        setAutoSyncOnTaskUpdate(data.autoSyncOnTaskUpdate)
       } catch {
         if (id === request) {
           setBrief(null)
           setProfile(null)
+          setAutoSyncOnTaskUpdate(null)
         }
       }
     }
@@ -97,6 +102,7 @@ export function ProjectOverview({
         if (!disposed) {
           setBrief(null)
           setProfile(null)
+          setAutoSyncOnTaskUpdate(null)
           void load()
         }
       })
@@ -158,9 +164,21 @@ export function ProjectOverview({
       })
     }
     const gh = brief?.state?.githubProject
-    if (!config.showGithub || !gh?.enabled) return 'off'
-    return gh.syncing ? 'checking' : 'active'
-  }, [githubProjectId, config.showGithub, config.repoNameWithOwner, wfBusy, wfStatus, brief?.state?.githubProject])
+    return resolveHostAutoSyncState({
+      showGithub: config.showGithub,
+      enabled: gh?.enabled,
+      autoSyncOnTaskUpdate,
+      syncing: gh?.syncing
+    })
+  }, [
+    githubProjectId,
+    config.showGithub,
+    config.repoNameWithOwner,
+    wfBusy,
+    wfStatus,
+    brief?.state?.githubProject,
+    autoSyncOnTaskUpdate
+  ])
 
   const milestones = useMemo(() => getProjectMilestones(issues), [issues])
 

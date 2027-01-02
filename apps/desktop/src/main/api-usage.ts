@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AccountApiQuota, ApiUsageSource } from '../shared/types'
-import { githubRest } from './workflow-sync'
+import { githubRest } from './github-rest'
 
 /** What one GraphQL response told us about the account's hourly quota. */
 export interface GraphQLUsage {

@@ -6,43 +6,11 @@ export interface GitHubAccount {
   avatarUrl: string
   source: AccountSource
   enabled: boolean
-  templateProjectId: string | null
   lastSyncAt: string | null
   syncError: string | null
 }
 
-export interface ProjectFieldOption {
-  id: string
-  name: string
-  color?: string | null
-  description?: string | null
-}
 
-export interface ProjectField {
-  id: string
-  projectId: string
-  name: string
-  dataType: string
-  options: ProjectFieldOption[]
-}
-
-export interface RailProject {
-  id: string
-  accountLogin: string
-  number: number
-  title: string
-  shortDescription: string
-  url: string
-  closed: boolean
-  defaultRepoId: string | null
-  defaultRepoNameWithOwner: string | null
-  statusFieldId: string | null
-  priorityFieldId: string | null
-  updatedAt: string
-  itemCount: number
-  /** When Rail last read this board successfully. */
-  syncedAt: string | null
-}
 
 export interface IssueLabel {
   name: string
@@ -367,8 +335,6 @@ export interface RailPullRequest extends RailLinkedPR {
 
 export interface MergePullRequestInput {
   accountLogin: string
-  projectId?: string | null
-  issueId?: string | null
   pullRequestId: string
   mergeMethod: PullRequestMergeMethod
   expectedHeadOid: string
@@ -377,7 +343,6 @@ export interface MergePullRequestInput {
 export interface MarkPullRequestReadyInput {
   accountLogin: string
   pullRequestId: string
-  issueId?: string | null
 }
 
 export interface IssueActivityPayload {
@@ -398,125 +363,14 @@ export interface RepoSummary {
   updatedAt?: string
 }
 
-export interface LocalBoard {
-  accountLogin?: string
-  id: string
-  number: number
-  repo: string
-  owner?: string
-}
 
-export interface ProjectDirectory {
-  initialized: boolean
-  description?: string
-  binding?: LocalBoard
-  root: string
-  name: string
-  repo: string | null
-}
 
-export interface ProjectChoice {
-  id: string
-  title: string
-  number: number
-  url: string
-  field?: { id: string }
-}
 
-export interface RepositoryProjects {
-  projectOwnerId: string | null
-  repo: RepoSummary
-  boards: ProjectChoice[]
-}
 
-export interface PathRecovery {
-  bindingConflict?: boolean
-  path: string
-  name: string
-  repo?: string
-  board?: LocalBoard
-  candidates: string[]
-}
 
-export interface CreateProjectInput {
-  workspaceRoot: string
-  accountLogin: string
-  title: string
-  description?: string
-  repo: string
-  newRepoName?: string
-  boardId?: string
-  useTemplate: boolean
-  installSyncWorkflow: boolean
-}
 
-export interface ProjectResult {
-  projectId: string
-  url: string
-  workflowFailed?: boolean
-  setupFailed?: boolean
-}
 
-export interface ProjectWorkflowSyncStatus {
-  repoNameWithOwner: string
-  hasWorkflow: boolean
-  workflowUpToDate: boolean
-  hasSecret: boolean
-  configuredProjectNumber: number | null
-  configuredProjectOwner: string | null
-  projectNumberMatches: boolean
-  ready: boolean
-  error?: string
-}
 
-export interface SetupWorkflowSyncInput {
-  projectId: string
-  customSecretToken?: string
-}
-
-export interface CreateIssueInput {
-  projectId: string
-  accountLogin: string
-  repoId: string
-  repoNameWithOwner: string
-  title: string
-  body?: string
-  parentIssueId?: string | null
-  statusOptionId?: string | null
-  statusName?: string
-  priorityOptionId?: string | null
-  priorityName?: string | null
-}
-
-export interface UpdateIssueContentInput {
-  issueId: string
-  projectItemId: string
-  title?: string
-  body?: string
-}
-
-export interface UpdateIssueStatusInput {
-  projectId: string
-  projectItemId: string
-  issueId: string
-  statusOptionId: string | null
-  statusName: string
-}
-
-export interface UpdateIssuePriorityInput {
-  projectId: string
-  projectItemId: string
-  issueId: string
-  priorityOptionId: string | null
-  priorityName: string | null
-}
-
-export interface UpdateIssueAssigneesInput {
-  projectId: string
-  projectItemId: string
-  issueId: string
-  assignees: IssueAssignee[]
-}
 
 export type ThemePreference = 'system' | 'light' | 'dark'
 export type FontSizePreference = 'sm' | 'md' | 'lg'
@@ -569,8 +423,6 @@ export interface SyncRefreshResult {
   status: 'refreshed' | 'cooldown' | 'rate_limited' | 'error'
   cooldownRemainingSec?: number
   retryAt?: number | null
-  /** Boards that changed but were left for later, because the quota is nearly used up. */
-  boardsSkipped?: number
 }
 
 /** Syncing one account from the sidebar. */
@@ -633,9 +485,6 @@ export interface AccountApiUsage {
 export interface SyncStatus {
   syncing: boolean
   lastSyncAt: string | null
-  pendingOutbox: number
-  uncertainOutbox: number
-  stuckWrites: StuckWrite[]
   accountErrors: Record<string, string>
   /** Accounts GitHub is currently rate limiting, earliest recovery first. */
   rateLimits: AccountRateLimit[]
@@ -646,9 +495,6 @@ export interface SyncStatus {
 
 export interface RailSnapshot {
   accounts: GitHubAccount[]
-  projects: RailProject[]
-  fields: ProjectField[]
-  issues: RailIssue[]
   repos: RepoSummary[]
   repoLocalPaths: Record<string, string>
   worktrees: IssueWorktreeRecord[]
@@ -660,49 +506,12 @@ export interface RailSnapshot {
     theme: ThemePreference
     resolvedTheme: 'light' | 'dark'
     fontSize: FontSizePreference
-    favoriteProjectIds: string[]
     preferredAgentCli: DispatchAgentCliId | null
   }
 }
 
-export interface OutboxRecord {
-  id: number
-  accountLogin: string
-  opType:
-    | 'update_status'
-    | 'update_priority'
-    | 'update_assignees'
-    | 'update_issue_content'
-    | 'create_issue'
-    | 'add_comment'
-  payloadJson: string
-  createdAt: string
-  attempts: number
-  lastError: string | null
-  /** Epoch milliseconds of the last attempt that did not go through. */
-  attemptedAt: number | null
-  /**
-   * `sending`: a creation is on its way. `uncertain`: GitHub never confirmed whether it was created. `failed`: rejected repeatedly.
-   * Neither is sent again without being asked to.
-   */
-  state: 'pending' | 'sending' | 'uncertain' | 'failed'
-}
 
-export interface StuckWrite {
-  id: number
-  kind: OutboxRecord['opType']
-  state: 'uncertain' | 'failed'
-  issueNumber: number | null
-  issueTitle: string
-  error: string | null
-}
-
-export type SyncNavMode = 'inbox' | 'local' | 'pull_requests' | 'project'
-
-export interface ActiveSyncContext {
-  activeNav: SyncNavMode
-  projectId: string | null
-}
+export type SyncNavMode = 'inbox' | 'pull_requests' | 'workspace'
 
 export interface LocalWorkstreamProject {
   workspaceRoot: string
@@ -711,17 +520,7 @@ export interface LocalWorkstreamProject {
   lastOpenedAt: string
 }
 
-export type WorkstreamProject = (
-  | (LocalWorkstreamProject & { source: 'local' })
-  | { workspaceRoot: string; name: string; source: 'github' }
-) & {
-  known?: boolean
-  native?: boolean
-  hostBoard?: LocalBoard
-  board?: LocalBoard & { path: string }
-}
-
-export type GlobalInboxItem = { boardId?: string; workspaceRoot: string; projectName: string } & (
+export type GlobalInboxItem = { workstreamId?: string; workspaceRoot: string; projectName: string } & (
   | ({ kind: 'question' } & import('@rail/core/types').PendingQuestionSet)
   | ({ kind: 'attention' } & import('@rail/core/types').AttentionItem)
 )
@@ -732,55 +531,152 @@ export interface GlobalInbox {
 }
 
 export interface WorkstreamUpdate {
-  boardId?: string
   workspaceRoot: string
+  workstreamId?: string
   scope: 'project' | 'global_inbox'
   changedAt: string
 }
 
+export interface WorkspaceApi {
+  list(): Promise<RailWorkspace[]>
+  inspect(path: string): Promise<WorkspaceInspection>
+  createOneStep(input: OneStepCreateWorkspaceInput): Promise<OneStepCreateWorkspaceResult>
+  adoptWorkstreams(root: string, ids: string[]): Promise<RailWorkspace[]>
+  setWorkspaceIdentity(root: string, patch: WorkspaceIdentityPatch): Promise<RailWorkspace[]>
+  setWorkstreamIdentity(root: string, workstreamId: string, patch: WorkstreamIdentityPatch): Promise<RailWorkspace[]>
+  addRepo(root: string, input: AddWorkspaceRepoInput): Promise<RailWorkspace[]>
+  removeRepo(root: string, target: string): Promise<RailWorkspace[]>
+  remove(root: string): Promise<RailWorkspace[]>
+  relocate(root: string, replacement: string): Promise<WorkspaceRelocationResult>
+  relocationCandidates(root: string): Promise<string[]>
+}
+
 export interface WorkstreamApi {
-  callTool(root: string, name: string, args: Record<string, unknown>, boardId?: string): Promise<import('@rail/ui/bridge/types').UiToolResult>
-  getProjectBrief(root: string, boardId?: string): Promise<import('@rail/core/brief').WorkstreamBrief>
+  callTool(root: string, name: string, args: Record<string, unknown>, workstreamId?: string): Promise<import('@rail/ui/bridge/types').UiToolResult>
+  getProjectBrief(root: string, workstreamId?: string): Promise<import('@rail/core/brief').WorkstreamBrief>
   getGlobalInbox(): Promise<GlobalInbox>
-  inspectDirectory(path: string): Promise<ProjectDirectory>
-  createPrivate(path: string, title: string, description?: string): Promise<WorkstreamProject>
-  recoveries(): Promise<PathRecovery[]>
-  repair(path: string, replacement: string, repo?: string): Promise<RailSnapshot>
-  relocate(input: LocalRelocationInput): Promise<LocalRelocationResult>
-  listLocalProjects(): Promise<WorkstreamProject[]>
-  addLocalProject(root: string, name?: string): Promise<WorkstreamProject & { source: 'local' }>
-  removeLocalProject(root: string): Promise<void>
-  watchProject(root: string | null, boardId?: string): Promise<void>
-  openLocalPath(root: string, path: string, boardId?: string): Promise<boolean>
+  watchProject(root: string | null, workstreamId?: string): Promise<void>
+  openLocalPath(root: string, path: string, workstreamId?: string): Promise<boolean>
   onUpdated(callback: (event: WorkstreamUpdate) => void): () => void
 }
 
 // M5.4 Views
-export type ProjectViewMode = 'github' | 'private'
 
-export interface LocalIdentity {
-  username: string
-  platform: string
+
+
+// ---- Rail 2.0 workspace → workstream model ----
+
+export interface WorkspaceRepoRef {
+  id: string
+  name: string
+  /** Path relative to the workspace root, or absolute for manually linked repositories. */
+  path: string
+  github?: {
+    owner: string
+    repo: string
+    remoteUrl?: string
+  }
 }
 
-export interface LocalCandidateScanInput {
-  name?: string
-  repo?: string | null
-  currentPath?: string | null
-  boardId?: string | null
-  boardNumber?: number | null
-  boardOwner?: string | null
+export interface WorkspaceWorkstream {
+  id: string
+  name: string
+  description?: string
+  /** Built-in icon kit id. */
+  icon: string
+  /** Built-in 9-color palette id. */
+  color: string
+  host: string | null
+  active: boolean
+  archived?: boolean
+  totalTasks: number
+  completedTasks: number
+  incompleteTasks: number
+  runningWorkers: number
+  createdAt: string
+  updatedAt: string
 }
 
-export interface LocalRelocationInput {
-  currentPath?: string | null
-  replacement: string
-  repo?: string | null
-  title?: string | null
-  board?: LocalBoard | null
-}
-
-export interface LocalRelocationResult {
+export interface RailWorkspace {
   root: string
-  snapshot: RailSnapshot
+  name: string
+  icon: string
+  color: string
+  repos: WorkspaceRepoRef[]
+  githubRepos: string[]
+  workstreams: WorkspaceWorkstream[]
+  activeWorkstreamId: string | null
+  missing: boolean
+  legacy: boolean
+  initialized: boolean
+  updatedAt: string
+}
+
+export interface FoundWorkstream {
+  id: string
+  name: string
+  description?: string
+  alreadyShown: boolean
+  active: boolean
+}
+
+export interface WorkspaceInspection {
+  root: string
+  name: string
+  repos: WorkspaceRepoRef[]
+  repoCount: number
+  repoDetection: 'none' | 'single' | 'multi'
+  initialized: boolean
+  legacy: boolean
+  existingWorkstreams: FoundWorkstream[]
+  suggestedWorkstreamName: string
+  isShown: boolean
+}
+
+export interface OneStepCreateWorkspaceInput {
+  root: string
+  /** Optional workspace display name override. */
+  name?: string
+  /** Selected repository IDs; omitted means keep all detected repositories. */
+  repoIds?: string[]
+  /** Existing unshown workstreams adopted in one click. */
+  adoptWorkstreamIds?: string[]
+  /** Name of a new workstream created in this workspace. */
+  workstreamName?: string
+  workstreamDescription?: string
+  activateWorkstreamId?: string
+}
+
+export interface OneStepCreateWorkspaceResult {
+  workspace: RailWorkspace
+  workstream: WorkspaceWorkstream
+  workspaces: RailWorkspace[]
+}
+
+export interface WorkspaceIdentityPatch {
+  icon?: string
+  color?: string
+}
+
+export interface WorkstreamIdentityPatch {
+  icon?: string
+  color?: string
+}
+
+export interface AddWorkspaceRepoInput {
+  path?: string
+  name?: string
+  id?: string
+  github?: { owner: string; repo: string; remoteUrl?: string }
+}
+
+export interface WorkspaceRelocationResult {
+  root: string
+  workspaces: RailWorkspace[]
+}
+
+export interface PullRequestSyncScope {
+  workspaceRoot?: string | null
+  workstreamId?: string | null
+  repos?: string[]
 }

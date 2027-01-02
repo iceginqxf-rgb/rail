@@ -5,31 +5,32 @@ import {
   Columns2,
   GitPullRequest,
   Inbox,
-  FolderSearch,
-  X,
   Pin,
   Plus,
   Search,
-  Settings,
-  SquarePen,
-  Star
+  Settings
 } from 'lucide-react'
-import type { PathRecovery, WorkstreamProject } from '../../../shared/types'
-import { hostEntry, sidebarProjects } from '../../../shared/project-navigation'
-import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n } from '../i18n'
+import type { IconKitKind } from '../../../shared/icon-kit'
+import type { RailWorkspace } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
-import { AccountAvatar, PlatformIcon } from './AccountAvatar'
 import { RailLogo } from './RailLogo'
-import { ProjectIcon } from './ProjectIcon'
+import { IconPicker, WorkstreamLineIcon, WorkspaceBadgeIcon } from './ProjectIcon'
 
-const PROJECT_COLORS = ['#E5A00D', '#3E63DD', '#22A06B', '#E5484D', '#4B6E9B', '#F76B15']
+interface PickerState {
+  kind: IconKitKind
+  root: string
+  streamId?: string
+  iconId: string
+  color: string
+  style: React.CSSProperties
+}
 
-function projectBadgeColor(id: string): string {
-  let hash = 0
-  for (let i = 0; i < id.length; i++) {
-    hash = (hash * 31 + id.charCodeAt(i)) | 0
-  }
-  return PROJECT_COLORS[Math.abs(hash) % PROJECT_COLORS.length]
+function pickerStyle(rect: DOMRect): React.CSSProperties {
+  const width = 304
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+  const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 396))
+  return { position: 'fixed', left, top, zIndex: 60 }
 }
 
 export function Sidebar({
@@ -43,30 +44,26 @@ export function Sidebar({
 }): React.ReactElement | null {
   const {
     snapshot,
-    activeNav,
-    selectedProjectId,
-    setActiveNav,
-    selectProject,
-    setCreateProjectOpen,
-    openCreateIssueModal,
     workspaces,
     globalInbox,
-    localRoot,
-    localBoardId,
-    selectLocal,
-    refreshLocal,
-    recoveries,
-    setSnapshot,
-    showToast,
+    activeNav,
+    selectedWorkspaceRoot,
+    selectedWorkstreamId,
+    collapsedWorkspaces,
+    setActiveNav,
+    selectWorkspace,
+    selectWorkstream,
+    toggleWorkspaceCollapsed,
+    setCreateProjectOpen,
     setSettingsOpen,
     setCommandPaletteOpen,
     toggleAlwaysOnTop,
     toggleCompactWidth,
-    projectIcons
+    setWorkspaceIdentity,
+    setWorkstreamIdentity
   } = useRailStore()
-
-  const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({})
-  const { t, resolvedLanguage } = useI18n()
+  const { t } = useI18n()
+  const [picker, setPicker] = useState<PickerState | null>(null)
 
   if (collapsed || !snapshot) return null
 
@@ -74,53 +71,65 @@ export function Sidebar({
     if (overlay) onClose?.()
   }
 
-  const { accounts, projects, syncStatus, settings } = snapshot
-  const enabledAccounts = accounts.filter((a) => a.enabled)
-  const { local, hosts, boards } = sidebarProjects(workspaces, projects, snapshot.repoLocalPaths,
-    enabledAccounts.map(a => a.login), accounts.filter(a => !a.enabled).map(a => a.login))
-  const groups = [
-    ...enabledAccounts,
-    ...[...hosts.keys()].filter(login => !enabledAccounts.some(a => a.login === login))
-      .map(login => ({ login, avatarUrl: '', syncError: null }))
-  ]
-  const repair = async (entry: PathRecovery, path?: string) => {
-    try {
-      const replacement = path ?? (await window.rail.pickLocalRepoDir()).path
-      if (!replacement) return
-      setSnapshot(await window.rail.workstream.repair(entry.path, replacement, entry.repo))
-      await refreshLocal()
-    } catch (error) {
-      showToast(t(String(error).includes('Rebind required') ? 'workspace.rebindRequired' : 'workspace.repairError'), 'waiting')
-    }
+  const openPrCount = (snapshot.pullRequests ?? []).filter((pr) => pr.state === 'OPEN').length
+
+  const openWorkspacePicker = (workspace: RailWorkspace, event: React.MouseEvent<HTMLButtonElement>): void => {
+    event.stopPropagation()
+    setPicker({
+      kind: 'workspace',
+      root: workspace.root,
+      iconId: workspace.icon,
+      color: workspace.color,
+      style: pickerStyle(event.currentTarget.getBoundingClientRect())
+    })
   }
-  const workspaceRow = (w: WorkstreamProject, boardId?: string) => {
-    const active = activeNav === 'local' && localRoot === w.workspaceRoot && boardId === localBoardId
+
+  const openWorkstreamPicker = (
+    workspace: RailWorkspace,
+    streamId: string,
+    iconId: string,
+    color: string,
+    event: React.MouseEvent<HTMLButtonElement>
+  ): void => {
+    event.stopPropagation()
+    setPicker({
+      kind: 'workstream',
+      root: workspace.root,
+      streamId,
+      iconId,
+      color,
+      style: pickerStyle(event.currentTarget.getBoundingClientRect())
+    })
+  }
+
+  const renderPicker = (): React.ReactElement | null => {
+    if (!picker) return null
     return (
-      <div key={w.workspaceRoot} className={`group flex items-center rounded-[6px] ${active
-        ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
-        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'}`}>
-        <button className="flex items-center gap-2 min-w-0 flex-1 px-2 h-8 text-[length:var(--fs-base)] font-medium"
-          title={w.workspaceRoot} onClick={() => { selectLocal(w.workspaceRoot, 'tasks', boardId); closeIfOverlay() }}>
-          <ProjectIcon
-            id={projectIcons[w.workspaceRoot]}
-            size={14}
-            className="shrink-0"
-            style={{ color: projectBadgeColor(w.workspaceRoot) }}
-          />
-          <span className={active
-            ? 'truncate px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)]'
-            : 'truncate'}>{w.name}</span>
-        </button>
-        {!boardId && w.source === 'local' && <button title={t('workspace.remove')}
-          className="p-1 opacity-0 group-hover:opacity-100 focus:opacity-100"
-          onClick={() => void window.rail.workstream.removeLocalProject(w.workspaceRoot)
-            .then(refreshLocal).catch(() => showToast(t('workspace.error'), 'waiting'))}>
-          <X className="w-3.5 h-3.5" />
-        </button>}
-      </div>
+      <IconPicker
+        kind={picker.kind}
+        iconId={picker.iconId}
+        colorId={picker.color}
+        style={picker.style}
+        onPickIcon={(iconId) => {
+          setPicker((state) => state ? { ...state, iconId } : state)
+          if (picker.kind === 'workspace') {
+            void setWorkspaceIdentity(picker.root, { icon: iconId }).catch(() => {})
+          } else if (picker.streamId) {
+            void setWorkstreamIdentity(picker.root, picker.streamId, { icon: iconId }).catch(() => {})
+          }
+        }}
+        onPickColor={(color) => {
+          setPicker((state) => state ? { ...state, color } : state)
+          if (picker.kind === 'workspace') {
+            void setWorkspaceIdentity(picker.root, { color }).catch(() => {})
+          } else if (picker.streamId) {
+            void setWorkstreamIdentity(picker.root, picker.streamId, { color }).catch(() => {})
+          }
+        }}
+        onClose={() => setPicker(null)}
+      />
     )
   }
-  const openPrCount = (snapshot.pullRequests ?? []).filter((pr) => pr.state === 'OPEN').length
 
   return (
     <aside
@@ -130,50 +139,26 @@ export function Sidebar({
           : 'w-[250px] shrink-0 bg-[var(--bg-shell)] flex flex-col select-none px-2.5 pb-2.5 pt-1'
       }
     >
-      {/* Top workspace-style header row */}
       <div className="flex items-center justify-between px-1.5 py-1.5 mb-2">
         <div className="flex items-center gap-2 min-w-0">
           <RailLogo size={22} className="shrink-0 shadow-xs" />
           <span className="font-semibold text-[length:var(--fs-ui)] text-[var(--text-primary)] truncate">
             Rail
           </span>
-          {syncStatus.pendingOutbox > 0 && (
-            <span
-              className="text-[length:var(--fs-meta)] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 font-medium tabular-nums"
-              title={t('sidebar.pendingSyncTooltip')}
-            >
-              {syncStatus.pendingOutbox}
-            </span>
-          )}
         </div>
-
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => {
-              closeIfOverlay()
-              setCommandPaletteOpen(true)
-            }}
-            className="w-[28px] h-[28px] flex items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-            title={t('sidebar.searchTooltip')}
-          >
-            <Search className="w-3.5 h-3.5" />
-          </button>
-          {activeNav === 'project' && <button
-            onClick={() => {
-              closeIfOverlay()
-              openCreateIssueModal()
-            }}
-            className="w-[28px] h-[28px] flex items-center justify-center rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-            title={t('sidebar.newIssueTooltip')}
-          >
-            <SquarePen className="w-3.5 h-3.5" />
-          </button>}
-        </div>
+        <button
+          onClick={() => {
+            closeIfOverlay()
+            setCommandPaletteOpen(true)
+          }}
+          className="w-[28px] h-[28px] flex items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          title={t('sidebar.searchTooltip')}
+        >
+          <Search className="w-3.5 h-3.5" />
+        </button>
       </div>
 
-      {/* Scrollable navigation */}
       <div className="flex-1 overflow-y-auto space-y-5 pr-0.5">
-        {/* Global cross-project views */}
         <div className="space-y-0.5">
           <button
             onClick={() => {
@@ -187,13 +172,7 @@ export function Sidebar({
             }`}
           >
             <span className="flex items-center gap-2 min-w-0">
-              <Inbox
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  activeNav === 'inbox'
-                    ? 'text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)]'
-                }`}
-              />
+              <Inbox className={`w-3.5 h-3.5 shrink-0 ${activeNav === 'inbox' ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`} />
               <span className="truncate">{t('sidebar.inbox')}</span>
             </span>
             <span className="text-[length:var(--fs-meta)] font-medium tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
@@ -213,13 +192,7 @@ export function Sidebar({
             }`}
           >
             <span className="flex items-center gap-2 min-w-0">
-              <GitPullRequest
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  activeNav === 'pull_requests'
-                    ? 'text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)]'
-                }`}
-              />
+              <GitPullRequest className={`w-3.5 h-3.5 shrink-0 ${activeNav === 'pull_requests' ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`} />
               <span className="truncate">{t('sidebar.pullRequests')}</span>
             </span>
             <span className="text-[length:var(--fs-meta)] font-medium tabular-nums text-[var(--text-muted)] pl-2 shrink-0">
@@ -228,11 +201,10 @@ export function Sidebar({
           </button>
         </div>
 
-        {/* GitHub Accounts & Projects */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between px-2">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between px-2 mb-1">
             <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-muted)]">
-              {t('sidebar.projects')}
+              {t('sidebar.workspaces')}
             </span>
             <button
               onClick={() => {
@@ -247,145 +219,126 @@ export function Sidebar({
             </button>
           </div>
 
-          {recoveries.map(entry => (
-            <div key={JSON.stringify([entry.path, entry.repo])} className="px-2 space-y-1 text-[length:var(--fs-meta)]">
-              <div className="truncate text-[var(--text-muted)]" title={entry.path}>
-                {t('workspace.missing', { name: entry.name })}
-              </div>
-              {entry.bindingConflict && <p className="text-[var(--text-muted)]">{t('workspace.rebindRequired')}</p>}
-              {entry.candidates.map(path => (
-                <button key={path} title={path} onClick={() => void repair(entry, path)}
-                  className="block text-left w-full break-all rounded-md px-2 py-1 text-[var(--accent-text)] hover:bg-[var(--bg-hover)]">
-                  {t('workspace.confirm', { path })}
-                </button>
-              ))}
-              <button className="flex items-center gap-1 text-[var(--accent-text)]" onClick={() => void repair(entry)}>
-                <FolderSearch size={14} />{t('createProject.choose')}
-              </button>
+          {workspaces.length === 0 && (
+            <div className="px-2 py-1.5 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
+              {t('workspace.noPrivate')}
             </div>
-          ))}
-          <div>
-            <button aria-expanded={!collapsedAccounts[':local']}
-              onClick={() => setCollapsedAccounts(prev => ({ ...prev, ':local': !prev[':local'] }))}
-              className="w-full h-8 flex items-center gap-2 pl-2 rounded-[6px] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]">
-              {collapsedAccounts[':local'] ? <ChevronRight size={14} className="text-[var(--text-muted)]" />
-                : <ChevronDown size={14} className="text-[var(--text-muted)]" />}
-              <PlatformIcon />
-              <span className="text-[calc(var(--fs-base)+1px)] font-semibold">{t('workspace.local')}</span>
-            </button>
-            {!collapsedAccounts[':local'] && <div className="mt-1.5 space-y-1 pl-4">
-              {local.map(w => workspaceRow(w))}
-              {!local.length && <div className="px-2 py-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
-                {t('workspace.noPrivate')}
-              </div>}
-            </div>}
-          </div>
+          )}
 
-          <div className="space-y-4">
-            {groups.map((acc) => {
-              const hosted = hosts.get(acc.login) ?? []
-              const accProjects = boards.filter((p) => p.accountLogin === acc.login)
-                .sort((a, b) => Number(settings.favoriteProjectIds.includes(b.id)) - Number(settings.favoriteProjectIds.includes(a.id)))
-              const isCollapsed = Boolean(collapsedAccounts[acc.login])
-              const rateLimit = syncStatus.rateLimits.find((r) => r.login === acc.login)
-              return (
-                <div key={acc.login}>
-                  <div className="h-[32px] flex items-center gap-1 rounded-[6px] hover:bg-[var(--bg-hover)] transition-colors">
-                    <button
-                      onClick={() =>
-                        setCollapsedAccounts((prev) => ({ ...prev, [acc.login]: !prev[acc.login] }))
-                      }
-                      aria-expanded={!isCollapsed}
-                      className="flex-1 min-w-0 h-full flex items-center gap-2 pl-2 rounded-[6px] text-left"
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                      )}
-                      <AccountAvatar login={acc.login} avatarUrl={acc.avatarUrl} />
-                      <span className="text-[calc(var(--fs-base)+1px)] font-semibold text-[var(--text-primary)] truncate">
-                        {acc.login}
+          {workspaces.map((workspace) => {
+            const collapsedRow = Boolean(collapsedWorkspaces[workspace.root])
+            const workspaceActive = activeNav === 'workspace' && selectedWorkspaceRoot === workspace.root
+            return (
+              <div key={workspace.root} className="space-y-0.5">
+                <div
+                  className={`group flex items-center gap-0.5 rounded-[6px] pr-1 transition-colors ${
+                    workspaceActive && !selectedWorkstreamId
+                      ? 'bg-[var(--bg-active-nav)]'
+                      : 'hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleWorkspaceCollapsed(workspace.root)}
+                    aria-expanded={!collapsedRow}
+                    aria-label={collapsedRow ? t('sidebar.expandWorkspace') : t('sidebar.collapseWorkspace')}
+                    className="w-[20px] h-[32px] flex items-center justify-center shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    {collapsedRow ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => openWorkspacePicker(workspace, event)}
+                    aria-label={t('iconPicker.chooseWorkspaceIcon')}
+                    title={t('overview.changeIcon')}
+                    className="w-[26px] h-[26px] shrink-0 flex items-center justify-center rounded-[7px] hover:bg-[var(--bg-hover)] transition-colors"
+                  >
+                    <WorkspaceBadgeIcon id={workspace.icon} color={workspace.color} size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      selectWorkspace(workspace.root)
+                      closeIfOverlay()
+                    }}
+                    title={workspace.root}
+                    className={`flex-1 min-w-0 h-[32px] flex items-center gap-1.5 text-left text-[length:var(--fs-base)] font-semibold ${
+                      workspace.missing ? 'text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span className="truncate">{workspace.name}</span>
+                    {workspace.missing && (
+                      <span className="shrink-0 text-[10.5px] font-medium px-1 py-[1px] rounded bg-[var(--bg-surface)] text-[var(--text-muted)]">
+                        {t('sidebar.missingDirectory')}
                       </span>
-                    </button>
-                    {rateLimit ? (
-                      <span
-                        className="w-1.5 h-1.5 rounded-full bg-[var(--status-progress)] shrink-0"
-                        title={t('sidebar.rateLimitedTooltip', {
-                          time: formatRecoveryTime(rateLimit.retryAt, resolvedLanguage)
-                        })}
-                      />
-                    ) : (
-                      acc.syncError && (
-                        <span
-                          className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"
-                          title={t(resolveUserErrorMessageKey(acc.syncError, 'account_sync'))}
-                        />
-                      )
                     )}
-                  </div>
-
-                  {!isCollapsed && (
-                    <div className="mt-1.5 space-y-1 pl-4">
-                      {hosted.map(w => workspaceRow(w, hostEntry(w.hostBoard!)))}
-                      {!hosted.length && accProjects.length === 0 ? (
-                        <div className="px-2 py-1 text-[length:var(--fs-meta)] text-[var(--text-muted)]">
-                          {t('sidebar.noActiveProjects')}
-                        </div>
-                      ) : (
-                        accProjects.map((proj) => {
-                          const active = activeNav === 'project' && proj.id === selectedProjectId
-                          const badgeColor = projectBadgeColor(proj.id)
-                          const neverLoaded = proj.syncedAt === null && proj.itemCount === 0
-                          return (
-                            <button
-                              key={proj.id}
-                              onClick={() => {
-                                selectProject(proj.id)
-                                closeIfOverlay()
-                              }}
-                              className={`w-full h-[32px] flex items-center justify-between px-2 rounded-[6px] text-left text-[length:var(--fs-base)] font-medium transition-colors ${
-                                active
-                                  ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
-                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                              }`}
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                <ProjectIcon
-                                  id={projectIcons[proj.id]}
-                                  size={14}
-                                  className="shrink-0"
-                                  style={{ color: badgeColor }}
-                                />
-                                {settings.favoriteProjectIds.includes(proj.id) && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
-                                {active ? (
-                                  <span className="inline-flex items-center px-1.5 py-[0.5px] rounded-[5px] bg-[var(--bg-project-pill)] border border-[var(--border-project-pill)] text-[var(--text-primary)] truncate">
-                                    {proj.title}
-                                  </span>
-                                ) : (
-                                  <span className="truncate">{proj.title}</span>
-                                )}
-                              </span>
-                              <span
-                                className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums pl-2 shrink-0"
-                                title={neverLoaded ? t('sidebar.boardNotLoaded') : undefined}
-                              >
-                                {neverLoaded ? '–' : proj.itemCount}
-                              </span>
-                            </button>
-                          )
-                        })
-                      )}
-                    </div>
+                  </button>
+                  {!workspace.missing && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeIfOverlay()
+                        setCreateProjectOpen(true, workspace.root)
+                      }}
+                      title={t('sidebar.newWorkstreamTooltip')}
+                      aria-label={t('sidebar.newWorkstreamTooltip')}
+                      className="w-[24px] h-[24px] shrink-0 flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
                   )}
                 </div>
-              )
-            })}
-          </div>
+
+                {!collapsedRow && workspace.workstreams.length > 0 && (
+                  <div className="pl-[22px] space-y-0.5">
+                    {workspace.workstreams.map((stream) => {
+                      const active = workspaceActive && selectedWorkstreamId === stream.id
+                      return (
+                        <div
+                          key={stream.id}
+                          className={`group flex items-center rounded-[6px] pr-1 ${
+                            active
+                              ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={(event) => openWorkstreamPicker(workspace, stream.id, stream.icon, stream.color, event)}
+                            aria-label={t('iconPicker.chooseWorkstreamIcon')}
+                            title={t('overview.changeIcon')}
+                            className="w-[24px] h-[30px] shrink-0 flex items-center justify-center rounded-[6px] hover:bg-[var(--bg-hover)]"
+                          >
+                            <WorkstreamLineIcon
+                              id={stream.icon}
+                              color={stream.color}
+                              size={16}
+                              theme={snapshot.settings.resolvedTheme}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectWorkstream(workspace.root, stream.id)
+                              closeIfOverlay()
+                            }}
+                            className={`flex-1 min-w-0 h-[30px] flex items-center text-left text-[length:var(--fs-base)] font-medium truncate ${
+                              active ? 'text-[var(--text-primary)]' : ''
+                            }`}
+                          >
+                            <span className="truncate">{stream.name}</span>
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
         </div>
       </div>
 
-      {/* Single-row clean Linear-style footer with soft fade mask */}
       <div className="relative shrink-0 pt-2 mt-1">
         <div
           className="pointer-events-none absolute -top-4 left-0 right-0 h-4"
@@ -407,22 +360,21 @@ export function Sidebar({
             <button
               onClick={() => void toggleAlwaysOnTop()}
               className={`p-1.5 rounded-md transition-colors ${
-                settings.alwaysOnTop
+                snapshot.settings.alwaysOnTop
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
-              title={settings.alwaysOnTop ? t('sidebar.unpinOnTop') : t('sidebar.pinOnTop')}
+              title={snapshot.settings.alwaysOnTop ? t('sidebar.unpinOnTop') : t('sidebar.pinOnTop')}
             >
               <Pin className="w-3.5 h-3.5" />
             </button>
-
             <button
               onClick={() => {
                 closeIfOverlay()
                 void toggleCompactWidth()
               }}
               className={`p-1.5 rounded-md transition-colors ${
-                settings.compactMode
+                snapshot.settings.compactMode
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
@@ -433,6 +385,7 @@ export function Sidebar({
           </div>
         </div>
       </div>
+      {renderPicker()}
     </aside>
   )
 }

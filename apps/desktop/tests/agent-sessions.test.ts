@@ -404,7 +404,7 @@ describe('RailDatabase comment-aware agent session caching', () => {
       pendingSync: false
     }
 
-    db.replaceProjectIssues('PVT_1', [issue])
+    db.replaceCachedIssues([issue])
     expect(parseCachedAgentSessions(db.listIssues()[0])).toHaveLength(0)
 
     db.replaceIssueComments('I_1', [

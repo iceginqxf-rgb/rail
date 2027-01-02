@@ -43,7 +43,7 @@ export class WorkstreamConnection {
   constructor(
     protected readonly workspaceRoot: string,
     private readonly api: SnapshotApi,
-    protected readonly boardId?: string
+    protected readonly workstreamId?: string
   ) {}
 
   onToolResult: UiHostBridge['onToolResult'] = (listener) => {
@@ -60,7 +60,7 @@ export class WorkstreamConnection {
     let starting = true
     let changed = false
     const unsubscribe = this.api.onUpdated(event => {
-      if (event.scope !== 'project' || event.workspaceRoot !== this.workspaceRoot || event.boardId !== this.boardId) return
+      if (event.scope !== 'project' || event.workspaceRoot !== this.workspaceRoot || event.workstreamId !== this.workstreamId) return
       // A push during startup must not invalidate the snapshot that settles connect().
       if (starting) changed = true
       else void this.refresh().catch(error => console.error(error))
@@ -68,7 +68,7 @@ export class WorkstreamConnection {
     WorkstreamConnection.watching = this
     this.unsubscribe = unsubscribe
     const start = async () => {
-      if (this.boardId) await this.api.watchProject(this.workspaceRoot, this.boardId)
+      if (this.workstreamId) await this.api.watchProject(this.workspaceRoot, this.workstreamId)
       else await this.api.watchProject(this.workspaceRoot)
       if (this.unsubscribe !== unsubscribe) return
       await this.refresh()
@@ -101,7 +101,7 @@ export class WorkstreamConnection {
   }
 
   callTool: UiHostBridge['callTool'] = async ({ name, arguments: args }) => {
-    const result = await this.api.callTool(this.workspaceRoot, name, args, this.boardId)
+    const result = await this.api.callTool(this.workspaceRoot, name, args, this.workstreamId)
     // Explicit refreshes and initialization also return snapshots directly to the sidebar.
     if (!result.isError && (name === 'app_get_snapshot' || name === 'app_init_workstream') &&
         !usableSnapshot(result.structuredContent)) {

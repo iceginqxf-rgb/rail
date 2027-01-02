@@ -2,7 +2,7 @@
   "name": "@rail/desktop",
   "productName": "Rail",
   "version": "0.3.4",
-  "description": "The bridge between humans and AI agents — a local-first, Linear-inspired macOS workspace backed by GitHub Projects v2 to keep long-horizon agentic development in flow.",
+  "description": "The bridge between humans and AI agents — a local-first, workspace-first macOS app for orchestrating coding agents, multi-repo tasks, and pull requests in flow.",
   "license": "MIT",
   "homepage": "https://github.com/iceginqxf-rgb/rail",
   "repository": {
@@ -14,9 +14,9 @@
   },
   "keywords": [
     "ai-agents",
-    "github-projects",
-    "kanban",
-    "linear",
+    "workspaces",
+    "multi-repo",
+    "pull-requests",
     "electron",
     "macos",
     "local-first"

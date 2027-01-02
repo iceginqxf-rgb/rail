@@ -13,7 +13,7 @@ export const GH_EXEC_ENV = {
   PATH: `${join(homedir(), '.local/bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`
 }
 
-export const GH_WEB_LOGIN_SCOPES = ['repo', 'project'] as const
+export const GH_WEB_LOGIN_SCOPES = ['repo'] as const
 
 // Browser login is the only supported gh auth mutation. Never run `gh auth switch`.
 // Do not pass --git-protocol: each account keeps the protocol already configured for the host.

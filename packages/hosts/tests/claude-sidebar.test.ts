@@ -1642,6 +1642,57 @@ describe('Claude Code sidebar: project', () => {
     assert.equal(sb.tabs.some((tab) => tab.kind === 'session'), false);
     assert.equal(host.said.length, 0);
   });
+
+  it('cleans up a reconnect when a timer poll returns the next workstream first', async () => {
+    const streams = (activeId: string) => [
+      {
+        id: 'ws_default', name: 'Default', createdAt: AT, updatedAt: AT, active: activeId === 'ws_default',
+        incompleteTasks: 1, completedTasks: 0, totalTasks: 1, runningWorkers: 1,
+      },
+      {
+        id: 'ws_feature', name: 'Feature', createdAt: AT, updatedAt: AT, active: activeId === 'ws_feature',
+        incompleteTasks: 1, completedTasks: 0, totalTasks: 1, runningWorkers: 0,
+      },
+    ];
+    const first = full();
+    first.workstreams = streams('ws_default');
+    const { host, sb } = await start(first);
+    sb.openSession(host.snapshot.workers[0]!);
+    await settle();
+    await sb.answer(sb.snapshot.pendingQuestions[0]!, [
+      { header: 'Scope', question: 'Question q1?', answer: 'Large' },
+    ]);
+    assert.equal(sb.buffered.length, 1);
+
+    const next = full();
+    next.workstream = { id: 'ws_feature', name: 'Feature' };
+    next.workstreams = streams('ws_feature');
+    next.pendingQuestions = [];
+    let resolveConnect: ((value: ToolResult) => void) | undefined;
+    let calls = 0;
+    host.answers.app_get_snapshot = () => {
+      calls += 1;
+      if (calls === 1) return new Promise<ToolResult>((resolve) => { resolveConnect = resolve; });
+      return { structuredContent: structuredClone(next) };
+    };
+    const connecting = sb.connect();
+    await settle();
+    assert.ok(resolveConnect);
+    await sb.tick(0);
+    assert.equal(sb.snapshot.workstream?.id, 'ws_feature');
+    assert.equal(sb.buffered.length, 0);
+    assert.equal(sb.sessions.size, 0);
+    assert.equal(sb.tabs.some((tab) => tab.kind === 'session'), false);
+    assert.equal(host.said.length, 0);
+
+    resolveConnect({ structuredContent: structuredClone(next) });
+    await connecting;
+    await settle();
+    assert.equal(sb.snapshot.workstream?.id, 'ws_feature');
+    assert.equal(sb.buffered.length, 0);
+    assert.equal(sb.sessions.size, 0);
+    assert.equal(host.said.length, 0);
+  });
 });
 
 describe('Claude Code sidebar: tasks', () => {

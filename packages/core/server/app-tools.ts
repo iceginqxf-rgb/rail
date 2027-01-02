@@ -12,7 +12,8 @@ import {
   RoleOverridePatchSchema, TaskRefSchema, toolObject, UiLanguagePreferenceSchema, WorkerProfileSelectionSchema,
 } from './schemas.js';
 import {
-  hasProjectFields, isDisallowedWorkspaceRoot, listKnownProjects, readGlobalProfiles, updateGlobalProfiles, WorkstreamStore,
+  beginWorkstreamDelivery, hasProjectFields, isDisallowedWorkspaceRoot, listKnownProjects, readGlobalProfiles,
+  updateGlobalProfiles, WorkstreamStore,
 } from './storage.js';
 import { DEFAULT_STREAM_ID, readWorkspaceManifest, resolveStreamStatePath } from './workstreams.js';
 import type { WorkstreamSnapshot } from './types.js';
@@ -593,20 +594,25 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
     },
     async ({ prNumber, expectedRepo, expectedHeadOid, method, deleteBranch, workspaceRoot }) => {
       const runtime = await resolveRuntime(workspaceRoot);
-      // The store, runner and GitHub binding stay on the workstream that began the merge.
-      const bound = { store: runtime.store, runner: runtime.runner, github: runtime.github };
-      const result = await bound.github.mergePullRequest({
-        prNumber,
-        expectedRepo,
-        expectedHeadOid,
-        method: method ?? 'squash',
-        deleteBranch: deleteBranch ?? true,
-      });
-      if (result.merged !== true) return { ...jsonResult(result.reason, result), isError: true };
-      const cleanupResults = deleteBranch === false ? [] :
-        result.taskIds.map(id => bound.runner.cleanupWorktreesForTask(id, result));
-      return jsonResult(`已通过 ${result.method} 合并 PR #${result.prNumber}。${result.syncErrors.join('。')}`,
-        { ...result, cleanup: cleanupResults[0], cleanupResults });
+      const endDelivery = beginWorkstreamDelivery(runtime.store.workspaceRoot);
+      try {
+        // The store, runner and GitHub binding stay on the workstream that began the merge.
+        const bound = { store: runtime.store, runner: runtime.runner, github: runtime.github };
+        const result = await bound.github.mergePullRequest({
+          prNumber,
+          expectedRepo,
+          expectedHeadOid,
+          method: method ?? 'squash',
+          deleteBranch: deleteBranch ?? true,
+        });
+        if (result.merged !== true) return { ...jsonResult(result.reason, result), isError: true };
+        const cleanupResults = deleteBranch === false ? [] :
+          result.taskIds.map(id => bound.runner.cleanupWorktreesForTask(id, result));
+        return jsonResult(`已通过 ${result.method} 合并 PR #${result.prNumber}。${result.syncErrors.join('。')}`,
+          { ...result, cleanup: cleanupResults[0], cleanupResults });
+      } finally {
+        endDelivery();
+      }
     }
   );
 
@@ -642,38 +648,43 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
     },
     async ({ workspaceRoot, ...input }) => {
       const runtime = await resolveRuntime(workspaceRoot);
-      const { store, runner, github } = runtime;
-      // All reads and writes below stay on the workstream that began the merge.
-      // Validate the original card before the pipeline records any answers or runs gh.
-      const readCard = () => store.listQuestionSets().find(q => q.id === input.questionSetId);
-      let set = input.questionSetId ? readCard() : undefined;
-      if (set && hasMergeAction(set)) {
-        if (!input.prNumbers?.length) throw new Error('A mergeAction card requires PR targets.');
-        const current = await github.prRepo(input.expectedRepo);
-        if (!current || `${current.owner}/${current.repo}`.toLowerCase() !== input.expectedRepo?.toLowerCase()) {
-          throw new Error('GitHub repository changed. Refresh before merging.');
+      const endDelivery = beginWorkstreamDelivery(runtime.store.workspaceRoot);
+      try {
+        const { store, runner, github } = runtime;
+        // All reads and writes below stay on the workstream that began the merge.
+        // Validate the original card before the pipeline records any answers or runs gh.
+        const readCard = () => store.listQuestionSets().find(q => q.id === input.questionSetId);
+        let set = input.questionSetId ? readCard() : undefined;
+        if (set && hasMergeAction(set)) {
+          if (!input.prNumbers?.length) throw new Error('A mergeAction card requires PR targets.');
+          const current = await github.prRepo(input.expectedRepo);
+          if (!current || `${current.owner}/${current.repo}`.toLowerCase() !== input.expectedRepo?.toLowerCase()) {
+            throw new Error('GitHub repository changed. Refresh before merging.');
+          }
+          // Another submission may have consumed the card while resolving origin.
+          set = readCard();
         }
-        // Another submission may have consumed the card while resolving origin.
-        set = readCard();
-      }
-      if (input.prNumbers?.length) {
-        const repo = set?.status === 'pending' && approvalRepository(set, input.prNumbers, input.answers);
-        if (!repo || repo !== input.expectedRepo?.toLowerCase()) {
-          throw new Error('Cannot confirm the requested repository and PR numbers from this approval.');
+        if (input.prNumbers?.length) {
+          const repo = set?.status === 'pending' && approvalRepository(set, input.prNumbers, input.answers);
+          if (!repo || repo !== input.expectedRepo?.toLowerCase()) {
+            throw new Error('Cannot confirm the requested repository and PR numbers from this approval.');
+          }
         }
+        const result = await runMergeAndVerifyPipeline(createDefaultMergePipelineDeps({ store, runner, github }), input);
+        if (result.staleApproval) return { ...jsonResult(result.error!, result), isError: true };
+        const merged =
+          [...result.mergedPrs.map((n) => `#${n}`), ...(result.mergedBranches ?? [])].join(', ') || 'none';
+        const done =
+          result.mode === 'accept'
+            ? `Accepted ${store.taskLabel(result.deliveredTaskId ?? input.taskId ?? '')} and marked it done.`
+            : `Merged ${merged}; ${result.baseBranch ?? 'default branch'} at ${result.headCommit ?? 'unknown'}.`;
+        return jsonResult(
+          result.ok ? done : `Merge and verify failed (merged: ${merged}): ${result.error}`,
+          result
+        );
+      } finally {
+        endDelivery();
       }
-      const result = await runMergeAndVerifyPipeline(createDefaultMergePipelineDeps({ store, runner, github }), input);
-      if (result.staleApproval) return { ...jsonResult(result.error!, result), isError: true };
-      const merged =
-        [...result.mergedPrs.map((n) => `#${n}`), ...(result.mergedBranches ?? [])].join(', ') || 'none';
-      const done =
-        result.mode === 'accept'
-          ? `Accepted ${store.taskLabel(result.deliveredTaskId ?? input.taskId ?? '')} and marked it done.`
-          : `Merged ${merged}; ${result.baseBranch ?? 'default branch'} at ${result.headCommit ?? 'unknown'}.`;
-      return jsonResult(
-        result.ok ? done : `Merge and verify failed (merged: ${merged}): ${result.error}`,
-        result
-      );
     }
   );
 
@@ -734,8 +745,16 @@ export function createProjectTools(store: WorkstreamStore, authenticate?: GitHub
   // Tools run on a detached binding so callers can still inspect `store`, while an
   // in-flight operation keeps the binding it started with.
   let runtime = makeRuntime(store.pin());
+  const syncRuntime = () => {
+    const callerId = store.getWorkstreamId();
+    if (runtime.store.getWorkstreamId() === callerId) return;
+    runtime = makeRuntime(store.pin(callerId));
+  };
   const tools = new Map<string, (args: Record<string, unknown>) => Promise<AppResult>>();
-  const resolveRuntime = async () => runtime;
+  const resolveRuntime = async () => {
+    syncRuntime();
+    return runtime;
+  };
   const snapshot = () => buildSnapshot(runtime);
   registerAppTools((name, config, handler) => {
     tools.set(name, args => handler(config.inputSchema.parse({ ...args, workspaceRoot: root })));
@@ -774,6 +793,7 @@ export function createProjectTools(store: WorkstreamStore, authenticate?: GitHub
       const tool = tools.get(name === 'app_refresh_clis' ? 'app_refresh_cli_status' : name);
       if (!tool) throw new Error('Unknown app tool: ' + name);
       if (typeof args.workerId === 'string' && !/^[\w-]+$/.test(args.workerId)) throw new Error('Invalid worker ID.');
+      syncRuntime();
       return tool(args);
     },
   };

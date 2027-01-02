@@ -203,6 +203,9 @@ export class Sidebar {
   mode: DelegationMode | null = null;
 
   private root: string | null = null;
+  /** Scope of the last applied snapshot, kept when connect clears root so an early poll still cleans up. */
+  private lastScopeRoot: string | null = null;
+  private lastScopeWorkstreamId = '';
   /** Set by Disconnect. The session's own project would otherwise bind again on the next poll. */
   private detached = false;
   private scopeGeneration = 0;
@@ -295,7 +298,7 @@ export class Sidebar {
     }
   }
 
-  async refresh(baseline?: { root: string | null; workstreamId: string }): Promise<void> {
+  async refresh(): Promise<void> {
     if (this.detached) return;
     const generation = this.pollGeneration;
     const poll = ++this.pollSent;
@@ -308,7 +311,7 @@ export class Sidebar {
       if (!snap?.state) throw new Error(resultText(res) || 'The Workstream server sent no snapshot');
       if (asked && snap.state.workspaceRoot !== asked) return;
       this.pollApplied = poll;
-      this.apply(snap, true, baseline);
+      this.apply(snap, true);
       this.error = null;
     } catch (err) {
       if (generation === this.pollGeneration) this.error = errorText(err);
@@ -336,11 +339,11 @@ export class Sidebar {
     return this.hydrated && !this.placed && !this.launcherDismissed && Boolean(workspaceRoot) && initialized === true;
   }
 
-  apply(snap: WorkstreamSnapshot, poll = false, baseline?: { root: string | null; workstreamId: string }): void {
-    const previous = baseline ? baseline.root : this.root;
+  apply(snap: WorkstreamSnapshot, poll = false): void {
+    const previous = this.lastScopeRoot;
     const next = snap.state.workspaceRoot || null;
     const before = this.snapshot;
-    const previousWorkstream = baseline ? baseline.workstreamId : (before.workstream?.id ?? '');
+    const previousWorkstream = this.lastScopeWorkstreamId;
     const rootChanged = Boolean(next && previous && next !== previous);
     const workstreamChanged = Boolean(next && next === previous &&
       previousWorkstream !== (snap.workstream?.id ?? ''));
@@ -363,6 +366,8 @@ export class Sidebar {
       snap.requiresProjectConfirmation || (poll && next === previous && before.requiresProjectConfirmation)
     );
     if (next) this.root = next;
+    this.lastScopeRoot = next;
+    this.lastScopeWorkstreamId = snap.workstream?.id ?? '';
     if (next !== previous) {
       this.prsRequest += 1;
       this.prs = prsView();
@@ -438,9 +443,8 @@ export class Sidebar {
     this.advance();
     this.detached = false;
     const before = this.root;
-    const baseline = { root: before, workstreamId: this.snapshot.workstream?.id ?? '' };
     this.root = null;
-    await this.refresh(baseline);
+    await this.refresh();
     if (before && !this.root) this.resetProject();
     if (!this.snapshot.state.workspaceRoot) this.host.toast(this.t('app.connectHint'));
   }

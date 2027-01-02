@@ -839,6 +839,32 @@ export class WorkstreamStore {
     this.workstreamDir = streamDirFor(this.workspaceRoot, streamId);
   }
 
+  /** A second store pinned to the same stream, independent of later switches on this instance. */
+  pin(workstreamId = this.workstreamId): WorkstreamStore {
+    return new WorkstreamStore({
+      workspaceRoot: this.workspaceRoot,
+      pluginDataDir: this.pluginDataDir,
+      createIfMissing: this.createIfMissing,
+      workstreamId,
+      followProjectHost: this.followProjectHost,
+      sourceView: this.sourceView,
+    });
+  }
+
+  /** Rebinds this instance without changing the workspace manifest. */
+  bindWorkstream(streamId: string): void {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (manifest) {
+      this.bindStream(manifest, streamId);
+      return;
+    }
+    if (streamId !== DEFAULT_STREAM_ID) {
+      throw new Error(`Workstream "${streamId}" not found in ${this.workspaceRoot}.`);
+    }
+    this.workstreamId = undefined;
+    this.workstreamDir = workspaceDataDir(this.workspaceRoot);
+  }
+
   /** Current stream metadata, synthesizing the legacy single stream for flat projects. */
   getWorkstreamMeta(): WorkstreamMeta {
     const manifest = readWorkspaceManifest(this.workspaceRoot);

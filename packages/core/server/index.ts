@@ -639,7 +639,7 @@ server.registerTool(
       if (workstreamId) {
         const manifest = readWorkspaceManifest(resolved);
         if (manifest && manifest.activeWorkstreamId !== workstreamId) {
-          runtime.store.switchWorkstream(workstreamId);
+          runtime.store.pin().switchWorkstream(workstreamId);
         }
       }
       const state = claimOnOpen(runtime.store, conversationId, title);
@@ -671,7 +671,7 @@ server.registerTool(
     if (workstreamId) {
       const manifest = readWorkspaceManifest(resolved);
       if (manifest && manifest.activeWorkstreamId !== workstreamId) {
-        runtime.store.switchWorkstream(workstreamId);
+        runtime.store.pin().switchWorkstream(workstreamId);
       }
     }
     const { githubProject: ghProject } = claimOnOpen(runtime.store, conversationId, title);
@@ -724,8 +724,9 @@ server.registerTool(
   },
   async ({ name, description, activate, workspaceRoot }) => withBinding(async () => {
     const runtime = await resolveOrchestratorRuntime(workspaceRoot);
-    const created = runtime.store.createWorkstream({ name, description, activate });
-    const registry = runtime.store.listWorkstreams();
+    const control = runtime.store.pin();
+    const created = control.createWorkstream({ name, description, activate });
+    const registry = control.listWorkstreams();
     const text = created.created
       ? `Created workstream "${created.stream.name}" (${created.stream.id})` +
         (activate ? ' and activated it.' : '.')
@@ -753,8 +754,9 @@ server.registerTool(
     const target = (workstreamId ?? name ?? '').trim();
     if (!target) throw new Error('Pass workstreamId (or name) of the workstream to switch to.');
     const runtime = await resolveOrchestratorRuntime(workspaceRoot);
-    const switched = runtime.store.switchWorkstream(target, { force });
-    const registry = runtime.store.listWorkstreams();
+    const control = runtime.store.pin();
+    const switched = control.switchWorkstream(target, { force });
+    const registry = control.listWorkstreams();
     const text = switched.switched
       ? `Switched from "${switched.previousActiveWorkstreamId}" to "${switched.stream.name}" (${switched.stream.id}).`
       : `"${switched.stream.name}" (${switched.stream.id}) is already active.`;

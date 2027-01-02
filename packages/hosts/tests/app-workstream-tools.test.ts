@@ -23,6 +23,14 @@ function initRepo(dir: string, remote?: string): void {
   if (remote) execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', remote], { stdio: 'ignore' });
 }
 
+async function waitForFile(file: string, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(file)) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 describe('app workstream tools', () => {
   it('exposes the active workstream, all workstreams and workspace repos in snapshots', async (t) => {
     const base = makeDir('app-ws-snapshot-');
@@ -99,6 +107,63 @@ describe('app workstream tools', () => {
       switchedSnap.workstreams?.map((stream) => [stream.id, stream.active]).filter(([id]) => id === feature.id),
       [[feature.id, false]],
     );
+  });
+
+  it('keeps an in-flight merge bound to its starting workstream after switching', async (t) => {
+    const base = makeDir('app-ws-merge-switch-');
+    const root = path.join(base, 'workspace');
+    const data = path.join(base, 'plugin-data');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    initRepo(root);
+    fs.writeFileSync(path.join(root, 'base.txt'), 'base\n');
+    execFileSync('git', ['-C', root, 'config', 'user.email', 'test@example.com'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', root, 'config', 'user.name', 'Test'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', root, 'add', 'base.txt'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'init'], { stdio: 'ignore' });
+    const baseCommit = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
+    const setup = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    setup.initializeProject('Main');
+    const feature = setup.createWorkstream({ name: 'Feature' }).stream;
+    const main = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data, workstreamId: 'ws_default' });
+    const featureStore = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data, workstreamId: feature.id });
+    main.createTask({ title: 'Main task', status: 'in_review' });
+    featureStore.createTask({ title: 'Feature task', status: 'in_review' });
+
+    execFileSync('git', ['-C', root, 'checkout', '-q', '-b', 'ws/wrk_merge'], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(root, 'main-change.txt'), 'main\n');
+    execFileSync('git', ['-C', root, 'add', 'main-change.txt'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'work'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', root, 'checkout', '-q', 'main'], { stdio: 'ignore' });
+    const now = new Date().toISOString();
+    main.saveWorkerMeta({
+      workerId: 'wrk_merge', taskId: 'TASK-1', taskSource: 'native', title: 'Main task', role: 'implementation',
+      provider: 'codex', model: 'm1', reasoningEffort: 'high', status: 'completed',
+      branchName: 'ws/wrk_merge', baseCommit, orchestratorNotified: true, createdAt: now, updatedAt: now,
+    });
+
+    const marker = path.join(base, 'merge-started');
+    const release = path.join(base, 'merge-release');
+    const hook = path.join(root, '.git', 'hooks', 'pre-commit');
+    fs.writeFileSync(hook, `#!/bin/sh\n: > "${marker}"\nwhile [ ! -f "${release}" ]; do sleep 0.05; done\n`);
+    fs.chmodSync(hook, 0o755);
+
+    const active = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    const tools = createProjectTools(active);
+    const merging = tools.callTool('app_merge_and_verify', { taskId: 'TASK-1', action: 'local_merge', verify: false });
+    await waitForFile(marker);
+    const switched = snapshotOf(await tools.callTool('app_switch_workstream', { workstreamId: 'Feature' }));
+    assert.equal(switched.workstream?.name, 'Feature');
+    fs.writeFileSync(release, 'go');
+    const result = await merging;
+    assert.equal((result.structuredContent as { ok?: boolean }).ok, true, JSON.stringify(result.content));
+
+    assert.equal(new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data, workstreamId: 'ws_default' })
+      .readTask('TASK-1')?.status, 'done');
+    const untouched = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data, workstreamId: feature.id })
+      .readTask('TASK-1');
+    assert.equal(untouched?.title, 'Feature task');
+    assert.equal(untouched?.status, 'in_review');
   });
 
   it('switches and creates workstreams over MCP with fresh snapshots', async (t) => {

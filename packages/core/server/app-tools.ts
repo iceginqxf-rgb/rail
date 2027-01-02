@@ -14,7 +14,7 @@ import {
 import {
   hasProjectFields, isDisallowedWorkspaceRoot, listKnownProjects, readGlobalProfiles, updateGlobalProfiles, WorkstreamStore,
 } from './storage.js';
-import { resolveStreamStatePath } from './workstreams.js';
+import { DEFAULT_STREAM_ID, readWorkspaceManifest, resolveStreamStatePath } from './workstreams.js';
 import type { WorkstreamSnapshot } from './types.js';
 import { detectAllClis, invalidateCliCache, loadAntigravityModels, pickBestAvailableProfile, startCliInstall } from './workers/adapters.js';
 import { detectWorkspaceCapabilities } from './workers/capabilities.js';
@@ -107,7 +107,7 @@ interface AppContext {
   picker: ProjectPicker | null;
   explicitRoot(root: string): string;
   requireWorkspaceRoot(root?: string): Promise<string>;
-  getOrCreateRuntime(root: string, options?: { createIfMissing?: boolean }): WorkstreamRuntime;
+  getOrCreateRuntime(root: string, options?: { createIfMissing?: boolean; workstreamId?: string }): WorkstreamRuntime;
   resolveRuntime: ResolveRuntime;
   resolveInitializedRuntime(root?: string): Promise<WorkstreamRuntime | null>;
   resolveOrchestratorRuntime: ResolveRuntime;
@@ -157,8 +157,11 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
     },
     async ({ workstreamId, workspaceRoot }) => withBinding(async () => {
       const runtime = await resolveRuntime(workspaceRoot);
-      const switched = runtime.store.switchWorkstream(workstreamId);
-      const snapshot = buildSidebarSnapshot(runtime);
+      // Mutate a detached binding so in-flight operations keep their original store.
+      const control = runtime.store.pin();
+      const switched = control.switchWorkstream(workstreamId);
+      const next = getOrCreateRuntime(runtime.store.workspaceRoot, { workstreamId: switched.activeWorkstreamId });
+      const snapshot = buildSidebarSnapshot(next);
       const text = switched.switched
         ? `Switched to workstream "${switched.stream.name}".`
         : `Workstream "${switched.stream.name}" is already active.`;
@@ -181,8 +184,11 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
     },
     async ({ name, description, activate, workspaceRoot }) => withBinding(async () => {
       const runtime = await resolveRuntime(workspaceRoot);
-      const created = runtime.store.createWorkstream({ name, description, activate });
-      const snapshot = buildSidebarSnapshot(runtime);
+      // Mutate a detached binding so in-flight operations keep their original store.
+      const control = runtime.store.pin();
+      const created = control.createWorkstream({ name, description, activate });
+      const next = getOrCreateRuntime(runtime.store.workspaceRoot, { workstreamId: created.activeWorkstreamId });
+      const snapshot = buildSidebarSnapshot(next);
       const text = created.created
         ? `Created workstream "${created.stream.name}"${activate ? ' and activated it.' : '.'}`
         : `Workstream "${created.stream.name}" already exists.`;
@@ -587,7 +593,9 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
     },
     async ({ prNumber, expectedRepo, expectedHeadOid, method, deleteBranch, workspaceRoot }) => {
       const runtime = await resolveRuntime(workspaceRoot);
-      const result = await runtime.github.mergePullRequest({
+      // The store, runner and GitHub binding stay on the workstream that began the merge.
+      const bound = { store: runtime.store, runner: runtime.runner, github: runtime.github };
+      const result = await bound.github.mergePullRequest({
         prNumber,
         expectedRepo,
         expectedHeadOid,
@@ -596,7 +604,7 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
       });
       if (result.merged !== true) return { ...jsonResult(result.reason, result), isError: true };
       const cleanupResults = deleteBranch === false ? [] :
-        result.taskIds.map(id => runtime.runner.cleanupWorktreesForTask(id, result));
+        result.taskIds.map(id => bound.runner.cleanupWorktreesForTask(id, result));
       return jsonResult(`已通过 ${result.method} 合并 PR #${result.prNumber}。${result.syncErrors.join('。')}`,
         { ...result, cleanup: cleanupResults[0], cleanupResults });
     }
@@ -634,12 +642,14 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
     },
     async ({ workspaceRoot, ...input }) => {
       const runtime = await resolveRuntime(workspaceRoot);
+      const { store, runner, github } = runtime;
+      // All reads and writes below stay on the workstream that began the merge.
       // Validate the original card before the pipeline records any answers or runs gh.
-      const readCard = () => runtime.store.listQuestionSets().find(q => q.id === input.questionSetId);
+      const readCard = () => store.listQuestionSets().find(q => q.id === input.questionSetId);
       let set = input.questionSetId ? readCard() : undefined;
       if (set && hasMergeAction(set)) {
         if (!input.prNumbers?.length) throw new Error('A mergeAction card requires PR targets.');
-        const current = await runtime.github.prRepo(input.expectedRepo);
+        const current = await github.prRepo(input.expectedRepo);
         if (!current || `${current.owner}/${current.repo}`.toLowerCase() !== input.expectedRepo?.toLowerCase()) {
           throw new Error('GitHub repository changed. Refresh before merging.');
         }
@@ -652,13 +662,13 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
           throw new Error('Cannot confirm the requested repository and PR numbers from this approval.');
         }
       }
-      const result = await runMergeAndVerifyPipeline(createDefaultMergePipelineDeps(runtime), input);
+      const result = await runMergeAndVerifyPipeline(createDefaultMergePipelineDeps({ store, runner, github }), input);
       if (result.staleApproval) return { ...jsonResult(result.error!, result), isError: true };
       const merged =
         [...result.mergedPrs.map((n) => `#${n}`), ...(result.mergedBranches ?? [])].join(', ') || 'none';
       const done =
         result.mode === 'accept'
-          ? `Accepted ${runtime.store.taskLabel(result.deliveredTaskId ?? input.taskId ?? '')} and marked it done.`
+          ? `Accepted ${store.taskLabel(result.deliveredTaskId ?? input.taskId ?? '')} and marked it done.`
           : `Merged ${merged}; ${result.baseBranch ?? 'default branch'} at ${result.headCommit ?? 'unknown'}.`;
       return jsonResult(
         result.ok ? done : `Merge and verify failed (merged: ${merged}): ${result.error}`,
@@ -716,7 +726,14 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
 /** A long-lived, in-process host controls one explicit project, without binding a conversation. */
 export function createProjectTools(store: WorkstreamStore, authenticate?: GitHubAuthentication) {
   const root = store.workspaceRoot;
-  const runtime = { store, runner: new WorkerRunner(store), github: new GitHubProjectSync(store, authenticate) };
+  const makeRuntime = (bound: WorkstreamStore): WorkstreamRuntime => ({
+    store: bound,
+    runner: new WorkerRunner(bound),
+    github: new GitHubProjectSync(bound, authenticate),
+  });
+  // Tools run on a detached binding so callers can still inspect `store`, while an
+  // in-flight operation keeps the binding it started with.
+  let runtime = makeRuntime(store.pin());
   const tools = new Map<string, (args: Record<string, unknown>) => Promise<AppResult>>();
   const resolveRuntime = async () => runtime;
   const snapshot = () => buildSnapshot(runtime);
@@ -726,7 +743,23 @@ export function createProjectTools(store: WorkstreamStore, authenticate?: GitHub
     picker: null,
     explicitRoot: () => root,
     requireWorkspaceRoot: async () => root,
-    getOrCreateRuntime: () => runtime,
+    getOrCreateRuntime: (_root, options) => {
+      const desired = options?.workstreamId;
+      if (desired !== undefined) {
+        const current = runtime.store;
+        const legacyDefault = current.workstreamId === undefined && desired === DEFAULT_STREAM_ID &&
+          !readWorkspaceManifest(current.workspaceRoot);
+        if (current.workstreamId !== desired && !legacyDefault) {
+          runtime = makeRuntime(current.pin(desired));
+        }
+        try {
+          store.bindWorkstream(desired);
+        } catch {
+          // Keep the caller-visible store unchanged if the target cannot be bound.
+        }
+      }
+      return runtime;
+    },
     resolveRuntime,
     resolveInitializedRuntime: async () => store.isInitialized() ? runtime : null,
     resolveOrchestratorRuntime: async () => { throw new Error('No orchestrator session.'); },

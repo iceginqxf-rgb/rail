@@ -1607,6 +1607,41 @@ describe('Claude Code sidebar: project', () => {
     await sb.connect();
     assert.equal(sb.sessions.size, 1, 'The same project keeps its tabs');
   });
+
+  it('scopes a reconnect to another workstream before restoring answers or sessions', async () => {
+    const streams = (activeId: string) => [
+      {
+        id: 'ws_default', name: 'Default', createdAt: AT, updatedAt: AT, active: activeId === 'ws_default',
+        incompleteTasks: 1, completedTasks: 0, totalTasks: 1, runningWorkers: 1,
+      },
+      {
+        id: 'ws_feature', name: 'Feature', createdAt: AT, updatedAt: AT, active: activeId === 'ws_feature',
+        incompleteTasks: 1, completedTasks: 0, totalTasks: 1, runningWorkers: 0,
+      },
+    ];
+    const first = full();
+    first.workstreams = streams('ws_default');
+    const { host, sb } = await start(first);
+    sb.openSession(host.snapshot.workers[0]!);
+    await settle();
+    await sb.answer(sb.snapshot.pendingQuestions[0]!, [
+      { header: 'Scope', question: 'Question q1?', answer: 'Large' },
+    ]);
+    assert.equal(sb.buffered.length, 1);
+    assert.equal(host.said.length, 0);
+
+    const next = full();
+    next.workstream = { id: 'ws_feature', name: 'Feature' };
+    next.workstreams = streams('ws_feature');
+    next.pendingQuestions = [];
+    host.snapshot = next;
+    await sb.connect();
+    assert.equal(sb.snapshot.workstream?.id, 'ws_feature');
+    assert.equal(sb.buffered.length, 0);
+    assert.equal(sb.sessions.size, 0);
+    assert.equal(sb.tabs.some((tab) => tab.kind === 'session'), false);
+    assert.equal(host.said.length, 0);
+  });
 });
 
 describe('Claude Code sidebar: tasks', () => {
@@ -2258,6 +2293,38 @@ describe('Claude Code sidebar: PRs and settings', () => {
     await polling;
     await settle();
     assert.ok(sb.snapshot.workstreams?.some((stream) => stream.name === 'Later'));
+  });
+
+  it('keeps an in-flight merge alive and releases its lock after creating an inactive workstream', async () => {
+    const card = question('q1', {
+      questions: [{
+        header: 'Merge', question: 'Merge PR #7?', context: '', options: ['Merge PR #7 (Recommended)', 'Hold'],
+        mergeAction: { optionIndex: 0, repo: 'o/r', prNumbers: [7] },
+      }],
+    });
+    const snap = project({
+      pendingQuestions: [card],
+      capabilities: {
+        hasGitRepo: true, hasGitWorktree: true, defaultBranch: 'main', hasGitHubRemote: true, githubOrigin: 'o/r',
+      },
+    });
+    const { host, sb } = await start(snap);
+    sb.select('inbox');
+    let finish: ((value: ToolResult) => void) | undefined;
+    host.answers.app_merge_and_verify = () => new Promise((resolve) => { finish = resolve; });
+    const delivering = sb.answer(card, [
+      { header: 'Merge', question: 'Merge PR #7?', answer: 'Merge PR #7 (Recommended)' },
+    ]);
+    await settle();
+    assert.ok(finish);
+    await sb.createWorkstream('Later', '', false);
+    assert.equal(sb.snapshot.workstream?.id, 'ws_default');
+    finish({ structuredContent: { ok: true, mergedPrs: [7], cleanedTaskIds: [], verifyResults: [] } });
+    await delivering;
+    await settle();
+    assert.equal(sb.mergingSetId, null);
+    assert.ok(host.toasts.includes('Merged & verified #7'));
+    assert.ok(host.toasts.some((toast) => toast.includes('Later')));
   });
 
   it('does not switch or create workstreams before initialization or confirmation', async () => {

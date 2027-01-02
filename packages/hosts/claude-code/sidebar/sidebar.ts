@@ -196,6 +196,7 @@ export class Sidebar {
 
   buffered: BufferedInboxAnswer[] = [];
   mergingSetId: string | null = null;
+  private mergeLock: object | null = null;
   reporting = new Set<string>();
   saving = false;
   language: UiLanguagePreference | null = null;
@@ -204,7 +205,8 @@ export class Sidebar {
   private root: string | null = null;
   /** Set by Disconnect. The session's own project would otherwise bind again on the next poll. */
   private detached = false;
-  private generation = 0;
+  private scopeGeneration = 0;
+  private pollGeneration = 0;
   private pollSent = 0;
   private pollApplied = 0;
   private polling = false;
@@ -254,7 +256,7 @@ export class Sidebar {
 
   private captureScope() {
     return {
-      generation: this.generation,
+      generation: this.scopeGeneration,
       root: this.root,
       bindingVersion: this.snapshot.pickerState?.bindingVersion,
       workstreamId: this.snapshot.workstream?.id ?? '',
@@ -263,7 +265,7 @@ export class Sidebar {
 
   private scopeCurrent(scope: ReturnType<Sidebar['captureScope']>): boolean {
     return !this.detached &&
-      scope.generation === this.generation &&
+      scope.generation === this.scopeGeneration &&
       scope.root === this.root &&
       scope.bindingVersion === this.snapshot.pickerState?.bindingVersion &&
       scope.workstreamId === (this.snapshot.workstream?.id ?? '');
@@ -293,23 +295,23 @@ export class Sidebar {
     }
   }
 
-  async refresh(): Promise<void> {
+  async refresh(baseline?: { root: string | null; workstreamId: string }): Promise<void> {
     if (this.detached) return;
-    const generation = this.generation;
+    const generation = this.pollGeneration;
     const poll = ++this.pollSent;
     const asked = this.root;
     try {
       const res = await this.host.call('app_get_snapshot', this.args());
       // A poll sent before the pane was bound again may name another project.
-      if (generation !== this.generation || poll <= this.pollApplied) return;
+      if (generation !== this.pollGeneration || poll <= this.pollApplied) return;
       const snap = res.isError ? null : resultData<WorkstreamSnapshot>(res);
       if (!snap?.state) throw new Error(resultText(res) || 'The Workstream server sent no snapshot');
       if (asked && snap.state.workspaceRoot !== asked) return;
       this.pollApplied = poll;
-      this.apply(snap, true);
+      this.apply(snap, true, baseline);
       this.error = null;
     } catch (err) {
-      if (generation === this.generation) this.error = errorText(err);
+      if (generation === this.pollGeneration) this.error = errorText(err);
     }
     this.redrawIfChanged();
   }
@@ -334,27 +336,28 @@ export class Sidebar {
     return this.hydrated && !this.placed && !this.launcherDismissed && Boolean(workspaceRoot) && initialized === true;
   }
 
-  apply(snap: WorkstreamSnapshot, poll = false): void {
-    const previous = this.root;
+  apply(snap: WorkstreamSnapshot, poll = false, baseline?: { root: string | null; workstreamId: string }): void {
+    const previous = baseline ? baseline.root : this.root;
     const next = snap.state.workspaceRoot || null;
     const before = this.snapshot;
+    const previousWorkstream = baseline ? baseline.workstreamId : (before.workstream?.id ?? '');
     const rootChanged = Boolean(next && previous && next !== previous);
     const workstreamChanged = Boolean(next && next === previous &&
-      (before.workstream?.id ?? '') !== (snap.workstream?.id ?? ''));
+      previousWorkstream !== (snap.workstream?.id ?? ''));
     const workstreamListChanged = Boolean(next && next === previous && !workstreamChanged &&
       (before.workstreams ?? []).map((stream) => stream.id).join('\0') !==
       (snap.workstreams ?? []).map((stream) => stream.id).join('\0'));
     if (rootChanged) {
       // Invalidate in-flight polls and callbacks from the previous workspace.
-      this.generation += 1;
+      this.invalidateScope();
       this.resetProject();
     } else if (workstreamChanged) {
       // Invalidate in-flight polls and callbacks from the previous workstream.
-      this.generation += 1;
+      this.invalidateScope();
       this.resetWorkstream();
     } else if (workstreamListChanged) {
-      // A newly created inactive workstream must not be rolled back by an older poll.
-      this.generation += 1;
+      // A newly created inactive workstream must not disturb the active scope.
+      this.invalidatePolls();
     }
     const confirm = Boolean(
       snap.requiresProjectConfirmation || (poll && next === previous && before.requiresProjectConfirmation)
@@ -398,6 +401,7 @@ export class Sidebar {
     this.buffered = [];
     this.flushRefused = false;
     this.mergingSetId = null;
+    this.mergeLock = null;
     this.reporting = new Set();
   }
 
@@ -408,14 +412,25 @@ export class Sidebar {
     this.buffered = [];
     this.flushRefused = false;
     this.mergingSetId = null;
+    this.mergeLock = null;
     this.reporting = new Set();
+  }
+
+  private invalidatePolls(): void {
+    this.pollGeneration += 1;
+  }
+
+  private invalidateScope(): void {
+    this.scopeGeneration += 1;
+    this.pollGeneration += 1;
   }
 
   private advance(): number {
     this.saving = false;
     this.language = null;
     this.mode = null;
-    return ++this.generation;
+    this.invalidateScope();
+    return this.scopeGeneration;
   }
 
   /** The project this Claude Code session runs in. */
@@ -423,9 +438,10 @@ export class Sidebar {
     this.advance();
     this.detached = false;
     const before = this.root;
+    const baseline = { root: before, workstreamId: this.snapshot.workstream?.id ?? '' };
     this.root = null;
-    await this.refresh();
-    if (before && before !== this.root) this.resetProject();
+    await this.refresh(baseline);
+    if (before && !this.root) this.resetProject();
     if (!this.snapshot.state.workspaceRoot) this.host.toast(this.t('app.connectHint'));
   }
 
@@ -433,21 +449,21 @@ export class Sidebar {
     const generation = this.advance();
     try {
       const res = await this.host.call('app_get_snapshot', { workspaceRoot });
-      if (generation !== this.generation) return;
+      if (generation !== this.scopeGeneration) return;
       const snap = res.isError ? null : resultData<WorkstreamSnapshot>(res);
       // The server answers for the project, which is the main checkout when given a session worktree.
       if (!snap?.state?.workspaceRoot) throw new Error('Snapshot not loaded');
       this.detached = false;
       this.apply(snap);
     } catch {
-      if (generation === this.generation) this.host.toast(this.t('app.bindProjectFailed'));
+      if (generation === this.scopeGeneration) this.host.toast(this.t('app.bindProjectFailed'));
     }
   }
 
   async init(workspaceRoot: string): Promise<void> {
     const generation = this.advance();
     const res = await this.host.call('app_init_workstream', { workspaceRoot }).catch(() => null);
-    if (generation !== this.generation) return;
+    if (generation !== this.scopeGeneration) return;
     const snap = res && !res.isError ? resultData<WorkstreamSnapshot>(res) : null;
     if (!snap?.state) {
       this.host.toast(this.t('app.initFailed'));
@@ -595,11 +611,11 @@ export class Sidebar {
   }
 
   async loadSession(workerId: string): Promise<void> {
-    const generation = this.generation;
+    const generation = this.scopeGeneration;
     const workstreamId = this.snapshot.workstream?.id ?? '';
     const res = await this.call('app_get_worker_transcript', { workerId }).catch(() => null);
     const session = this.sessions.get(workerId);
-    if (!session || generation !== this.generation ||
+    if (!session || generation !== this.scopeGeneration ||
         (session.workstreamId ?? workstreamId) !== workstreamId) return;
     const data = res && !res.isError
       ? resultData<{ worker: WorkerRunMeta; handoff: HandoffRecord | null; transcript: WorkerTranscript }>(res)
@@ -743,6 +759,8 @@ export class Sidebar {
     action: BackendAction
   ): Promise<void> {
     if (this.mergingSetId) return;
+    const lock = {};
+    this.mergeLock = lock;
     this.mergingSetId = set.id;
     this.host.redraw();
     const accept = action.kind === 'accept';
@@ -799,7 +817,10 @@ export class Sidebar {
       }
       await this.refresh();
     } finally {
-      if (scope.generation === this.generation && this.mergingSetId === set.id) this.mergingSetId = null;
+      if (this.mergeLock === lock) {
+        this.mergeLock = null;
+        if (this.mergingSetId === set.id) this.mergingSetId = null;
+      }
     }
   }
 
@@ -993,10 +1014,10 @@ export class Sidebar {
   }
 
   private async save(patch: SettingsPatch, success: () => string): Promise<boolean> {
-    const generation = this.generation;
+    const generation = this.scopeGeneration;
     const workspaceRoot = this.root ?? undefined;
     const res = await this.host.call('app_update_worker_profile', { ...patch, workspaceRoot }).catch(() => null);
-    if (generation !== this.generation) return false;
+    if (generation !== this.scopeGeneration) return false;
     if (!res || res.isError) {
       this.host.toast(this.t('settings.saveFailed'));
       return false;

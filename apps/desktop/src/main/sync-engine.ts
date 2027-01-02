@@ -1,6 +1,14 @@
 import { extractCommentAgentSessions } from '../shared/agent-sessions'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
-import { computeRateLimitBackoffUntil, isRateLimitMessage, MANUAL_REFRESH_COOLDOWN_MS, type IssueReadTrigger } from '../shared/sync-policy'
+import {
+  budgetTier,
+  computeRateLimitBackoffUntil,
+  isRateLimitMessage,
+  MANUAL_REFRESH_COOLDOWN_MS,
+  refreshCooldownMs,
+  type IssueReadTrigger,
+  type RefreshTrigger
+} from '../shared/sync-policy'
 import {
   assignRepoAccounts,
   filterPullRequestsByRepos,
@@ -10,6 +18,7 @@ import type {
   AccountApiQuota,
   AccountApiUsage,
   ApiUsageSource,
+  BudgetTier,
   GitHubAccount,
   IssueActivityPayload,
   MarkPullRequestReadyInput,
@@ -44,6 +53,8 @@ export interface WorkspaceReposProvider {
 }
 
 const QUOTA_WINDOW_MS = 60 * 60_000
+const QUOTA_CACHE_SETTING = 'apiQuotaCache'
+const REPO_ACCOUNT_CACHE_SETTING = 'syncRepoAccountCache'
 
 export class RailSyncEngine {
   private db: RailDatabase
@@ -55,6 +66,8 @@ export class RailSyncEngine {
   private inFlightByScope = new Map<string, Promise<SyncRefreshResult>>()
   private lastSuccessAtByScope = new Map<string, number>()
   private lastFailureAtByScope = new Map<string, number>()
+  private lastRefreshAtByAccount = new Map<string, number>()
+  private lastCatalogAtByAccount = new Map<string, number>()
   private repoPullRequests = new ReadGate<void>()
   private issueActivity = new ReadGate<IssueActivityPayload>()
   private quotaReads = new ReadGate<void>()
@@ -62,6 +75,7 @@ export class RailSyncEngine {
   private rateLimitBackoffUntil = new Map<string, number>()
   private actionsUnderWay = new Map<string, Promise<unknown>>()
   private syncingAccounts = new Set<string>()
+  private windowVisible = false
 
   constructor(
     db: RailDatabase,
@@ -71,6 +85,54 @@ export class RailSyncEngine {
     this.db = db
     this.getResolvedTheme = getResolvedTheme
     this.workspaceRepos = workspaceRepos
+    this.apiQuotaByLogin = this.loadQuotaCache()
+  }
+
+  private loadQuotaCache(): Map<string, AccountApiQuota> {
+    const out = new Map<string, AccountApiQuota>()
+    if (typeof this.db.getSetting !== 'function') return out
+    const raw = this.db.getSetting(QUOTA_CACHE_SETTING, '')
+    if (!raw) return out
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      if (!parsed || typeof parsed !== 'object') return out
+      for (const [login, value] of Object.entries(parsed)) {
+        if (!value || typeof value !== 'object') continue
+        const quota = value as Record<string, unknown>
+        const limit = Number(quota.limit)
+        const remaining = Number(quota.remaining)
+        const resetAt = Number(quota.resetAt)
+        if (!login || !Number.isFinite(limit) || !Number.isFinite(remaining) || !Number.isFinite(resetAt) || limit <= 0) continue
+        out.set(login, {
+          limit,
+          used: Math.max(0, limit - remaining),
+          remaining: Math.max(0, remaining),
+          resetAt
+        })
+      }
+    } catch {
+      // Ignore an unreadable cache and ask GitHub again.
+    }
+    return out
+  }
+
+  private persistQuotaCache(): void {
+    if (typeof this.db.setSetting !== 'function') return
+    this.db.setSetting(QUOTA_CACHE_SETTING, JSON.stringify(Object.fromEntries(this.apiQuotaByLogin)))
+  }
+
+  private tierOf(login: string): BudgetTier {
+    return budgetTier(this.apiQuotaByLogin.get(login), Date.now())
+  }
+
+  private aggregateBudgetTier(accounts: ReadonlyArray<{ login: string }>): BudgetTier {
+    let worst: BudgetTier = 'normal'
+    for (const account of accounts) {
+      const tier = this.tierOf(account.login)
+      if (tier === 'critical') return 'critical'
+      if (tier === 'saving') worst = 'saving'
+    }
+    return worst
   }
 
   setWorkspaceReposProvider(provider: WorkspaceReposProvider): void {
@@ -110,6 +172,9 @@ export class RailSyncEngine {
     const candidates = logins
       .map((login) => this.rateLimitBackoffUntil.get(login) ?? 0)
       .filter((at) => at > nowMs)
+    for (const paused of this.db.listPausedAccounts()) {
+      if (logins.includes(paused.login) && paused.until > nowMs) candidates.push(paused.until)
+    }
     return candidates.length > 0 ? Math.min(...candidates) : null
   }
 
@@ -169,6 +234,20 @@ export class RailSyncEngine {
     snapshot.syncStatus.rateLimits = [...this.rateLimitBackoffUntil.entries()]
       .filter(([, until]) => until > Date.now())
       .map(([login, until]) => ({ login, retryAt: until }))
+    const enabled = snapshot.accounts.filter((account) => account.enabled)
+    snapshot.syncStatus.budgetTier = this.aggregateBudgetTier(enabled)
+    snapshot.syncStatus.accountSync = enabled.map((account) => {
+      const tier = this.tierOf(account.login)
+      const cooldown = refreshCooldownMs('manual', 'catalog', tier)
+      const persistedLast = account.lastSyncAt ? Date.parse(account.lastSyncAt) : 0
+      const last = this.lastCatalogAtByAccount.get(account.login) ?? (Number.isFinite(persistedLast) ? persistedLast : 0)
+      return {
+        login: account.login,
+        syncing: this.syncingAccounts.has(account.login),
+        readyAt: last > 0 && cooldown !== null ? last + cooldown : null,
+        budgetTier: tier
+      }
+    })
     return snapshot
   }
 
@@ -211,7 +290,10 @@ export class RailSyncEngine {
   forgetAccount(login: string): void {
     this.tokenCache.delete(login)
     this.rateLimitBackoffUntil.delete(login)
+    this.lastRefreshAtByAccount.delete(login)
+    this.lastCatalogAtByAccount.delete(login)
     this.apiQuotaByLogin.delete(login)
+    this.persistQuotaCache()
   }
 
   startBackgroundSync(): void {
@@ -223,7 +305,10 @@ export class RailSyncEngine {
   }
 
   setWindowVisible(visible: boolean): void {
-    void visible
+    const next = visible === true
+    if (next === this.windowVisible) return
+    this.windowVisible = next
+    if (next) void this.refreshCurrentView('focus')
   }
 
   setActiveContext(): void {
@@ -260,6 +345,7 @@ export class RailSyncEngine {
         remaining: usage.remaining,
         resetAt: usage.resetAt
       })
+      this.persistQuotaCache()
     }
   }
 
@@ -271,7 +357,10 @@ export class RailSyncEngine {
           !this.quotaReads.isFresh(login, 30_000) && !this.quotaReads.failedWithin(login, 30_000)) {
           await this.quotaReads.read(login, async () => {
             const fresh = await this.withToken(login, fetchGraphQLQuota)
-            if (fresh) this.apiQuotaByLogin.set(login, fresh)
+            if (fresh) {
+              this.apiQuotaByLogin.set(login, fresh)
+              this.persistQuotaCache()
+            }
           }).catch(() => { /* Keep the previous quota until its reset time. */ })
         }
         const known = this.apiQuotaByLogin.get(login) ?? null
@@ -338,9 +427,21 @@ export class RailSyncEngine {
     return running
   }
 
-  async refreshCurrentView(_trigger: 'manual' | 'focus' | 'startup' | 'nav_switch' = 'manual'): Promise<SyncRefreshResult> {
-    return await withApiUsage({ source: currentApiUsageSource() }, () =>
-      this.runScopedRefresh('pull_requests', MANUAL_REFRESH_COOLDOWN_MS, () => this.syncPullRequestsInternal({}), { bypassCooldown: true })
+  async refreshCurrentView(
+    trigger: RefreshTrigger | 'startup' = 'manual'
+  ): Promise<SyncRefreshResult> {
+    const source: ApiUsageSource = trigger === 'startup' ? 'startup' : trigger
+    const automatic = trigger !== 'manual'
+    const effectiveTrigger: RefreshTrigger = trigger === 'startup' ? 'focus' : trigger
+    return await withApiUsage({ source: source || currentApiUsageSource() }, () =>
+      this.scopedGithubRepos({}).length === 0
+        ? Promise.resolve({ status: 'refreshed' as const })
+        : this.runScopedRefresh(
+            'pull_requests',
+            MANUAL_REFRESH_COOLDOWN_MS,
+            () => this.syncPullRequestsInternal({}, { trigger: effectiveTrigger, automatic }),
+            { bypassCooldown: !automatic }
+          )
     )
   }
 
@@ -370,6 +471,7 @@ export class RailSyncEngine {
         const repos = await fetchViewerRepos(token, login)
         this.db.replaceAccountRepos(login, repos)
       })
+      this.lastCatalogAtByAccount.set(login, Date.now())
       this.db.setAccountSyncState(login, new Date().toISOString(), null)
       return { status: 'refreshed' }
     } catch (err) {
@@ -384,6 +486,10 @@ export class RailSyncEngine {
   }
 
   async syncAccountCatalog(login: string): Promise<void> {
+    const cooldown = refreshCooldownMs('focus', 'catalog', this.tierOf(login))
+    if (cooldown === null) return
+    const last = this.lastCatalogAtByAccount.get(login) ?? 0
+    if (last > 0 && Date.now() - last < cooldown) return
     await this.refreshAccount(login)
   }
 
@@ -394,7 +500,70 @@ export class RailSyncEngine {
     )
   }
 
-  private async syncPullRequestsInternal(scope: PullRequestSyncScope): Promise<SyncRefreshResult> {
+  private repoAccountCache(): Record<string, string> {
+    if (typeof this.db.getSetting !== 'function') return {}
+    const raw = this.db.getSetting(REPO_ACCOUNT_CACHE_SETTING, '')
+    if (!raw) return {}
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      const out: Record<string, string> = {}
+      for (const [repo, login] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof repo === 'string' && typeof login === 'string' && login.trim()) {
+          out[repo.toLowerCase()] = login.trim()
+        }
+      }
+      return out
+    } catch {
+      return {}
+    }
+  }
+
+  private rememberRepoAccount(repoNameWithOwner: string, login: string): void {
+    const repo = repoNameWithOwner.trim().toLowerCase()
+    if (!repo || !login) return
+    if (typeof this.db.setSetting !== 'function') return
+    const cache = this.repoAccountCache()
+    if (cache[repo] === login) return
+    cache[repo] = login
+    this.db.setSetting(REPO_ACCOUNT_CACHE_SETTING, JSON.stringify(cache))
+  }
+
+  private candidateAccountsForRepo(
+    repoNameWithOwner: string,
+    enabledLogins: string[],
+    matchedLogin: string | undefined,
+    repoCache: Record<string, string>
+  ): string[] {
+    const out: string[] = []
+    const add = (login: string | null | undefined): void => {
+      if (login && enabledLogins.includes(login) && !out.includes(login)) out.push(login)
+    }
+    add(repoCache[repoNameWithOwner.toLowerCase()])
+    add(matchedLogin)
+    for (const login of enabledLogins) add(login)
+    return out
+  }
+
+  private automaticAccountBlock(
+    login: string,
+    trigger: RefreshTrigger,
+    nowMs: number
+  ): { blocked: boolean; waitMs: number; critical: boolean } {
+    const tier = this.tierOf(login)
+    const cooldown = refreshCooldownMs(trigger, 'pull_requests', tier)
+    if (cooldown === null) return { blocked: true, waitMs: 0, critical: true }
+    const last = this.lastRefreshAtByAccount.get(login) ?? 0
+    if (last > 0 && nowMs - last < cooldown) {
+      return { blocked: true, waitMs: cooldown - (nowMs - last), critical: false }
+    }
+    return { blocked: false, waitMs: 0, critical: false }
+  }
+
+  private async syncPullRequestsInternal(
+    scope: PullRequestSyncScope,
+    options?: { trigger?: RefreshTrigger; automatic?: boolean }
+  ): Promise<SyncRefreshResult> {
     const repos = this.scopedGithubRepos(scope)
     if (repos.length === 0) {
       // Without associated GitHub repositories Rail sends no request at all.
@@ -402,6 +571,7 @@ export class RailSyncEngine {
     }
     const accounts = this.db.listAccounts().filter((account) => account.enabled)
     if (accounts.length === 0) return { status: 'refreshed' }
+    const enabledLogins = accounts.map((account) => account.login)
     const ownedReposByLogin: Record<string, string[]> = {}
     for (const cached of this.db.listRepos()) {
       const list = ownedReposByLogin[cached.accountLogin] ?? []
@@ -413,33 +583,92 @@ export class RailSyncEngine {
       accounts.map((account) => ({ login: account.login, enabled: account.enabled })),
       ownedReposByLogin
     )
-    // Owner/catalog matches win; an org repo without a synced catalog still uses the credential pool.
     const assignmentByRepo = new Map(matched.map((item) => [item.repoNameWithOwner.toLowerCase(), item.accountLogin]))
-    const assignments = repos.map((repoNameWithOwner) => ({
-      repoNameWithOwner,
-      accountLogin: assignmentByRepo.get(repoNameWithOwner.toLowerCase()) ?? accounts[0].login
-    }))
-    if (assignments.length === 0) return { status: 'refreshed' }
-    const retryAt = this.getEarliestRetryAt([...new Set(assignments.map((item) => item.accountLogin))])
-    if (retryAt) return { status: 'rate_limited', retryAt }
+    const repoCache = this.repoAccountCache()
+    const automatic = options?.automatic === true
+    const trigger = options?.trigger ?? 'manual'
+    const nowMs = Date.now()
 
     let anySuccess = false
     let anyError = false
-    for (const assignment of assignments) {
-      const login = assignment.accountLogin
-      if (this.isAccountBackedOff(login)) continue
-      try {
-        await this.readRepoPullRequests(login, assignment.repoNameWithOwner, { reuseMs: MANUAL_REFRESH_COOLDOWN_MS })
-        anySuccess = true
-      } catch (err) {
-        this.recordSyncError(login, err)
+    let budgetBlocked = false
+    let minBudgetWait = 0
+    const failedRepos: string[] = []
+    const failedErrors = new Map<string, unknown>()
+    const skippedBackoffLogins = new Set<string>()
+
+    for (const repoNameWithOwner of repos) {
+      const candidates = this.candidateAccountsForRepo(
+        repoNameWithOwner,
+        enabledLogins,
+        assignmentByRepo.get(repoNameWithOwner.toLowerCase()),
+        repoCache
+      )
+      const eligible: string[] = []
+      for (const login of candidates) {
+        if (automatic) {
+          const block = this.automaticAccountBlock(login, trigger, nowMs)
+          if (block.blocked) {
+            budgetBlocked = true
+            if (block.waitMs > 0) {
+              minBudgetWait = minBudgetWait > 0 ? Math.min(minBudgetWait, block.waitMs) : block.waitMs
+            }
+            continue
+          }
+        }
+        if (this.isAccountBackedOff(login, nowMs)) {
+          skippedBackoffLogins.add(login)
+          continue
+        }
+        eligible.push(login)
+      }
+      if (eligible.length === 0) continue
+
+      let repoOk = false
+      const attemptedErrors: Array<{ login: string; err: unknown }> = []
+      for (const login of eligible) {
+        const startedAt = Date.now()
+        try {
+          await this.readRepoPullRequests(login, repoNameWithOwner, { reuseMs: MANUAL_REFRESH_COOLDOWN_MS })
+          this.lastRefreshAtByAccount.set(login, startedAt)
+          this.rememberRepoAccount(repoNameWithOwner, login)
+          repoOk = true
+          anySuccess = true
+          break
+        } catch (err) {
+          this.lastRefreshAtByAccount.set(login, startedAt)
+          this.noteRateLimit(login, err)
+          attemptedErrors.push({ login, err })
+        }
+      }
+      if (!repoOk) {
         anyError = true
+        failedRepos.push(repoNameWithOwner)
+        for (const { login, err } of attemptedErrors) failedErrors.set(login, err)
       }
     }
-    const nextRetry = this.getEarliestRetryAt([...new Set(assignments.map((item) => item.accountLogin))])
+
+    if (failedErrors.size > 0) {
+      for (const [login, err] of failedErrors) this.recordSyncError(login, err)
+    }
+
+    const nextRetry = this.getEarliestRetryAt(
+      [...failedErrors.keys(), ...skippedBackoffLogins],
+      Date.now()
+    )
+    if (anyError) {
+      if (!anySuccess && nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
+      return { status: 'error', failedRepos }
+    }
     if (anySuccess) return { status: 'refreshed' }
     if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
-    return { status: anyError ? 'error' : 'refreshed' }
+    if (budgetBlocked) {
+      return {
+        status: 'cooldown',
+        ...(minBudgetWait > 0 ? { cooldownRemainingSec: Math.max(1, Math.ceil(minBudgetWait / 1000)) } : {})
+      }
+    }
+    return { status: 'refreshed' }
   }
 
   private async readRepoPullRequests(
@@ -460,9 +689,14 @@ export class RailSyncEngine {
     )
   }
 
-  /** Which account credential owns a repository (owner login match, then cached repository list). */
+  /** Which account credential owns a repository (successful fallback, owner login, then catalog). */
   accountForRepo(repoNameWithOwner: string): GitHubAccount | null {
     const accounts = this.db.listAccounts().filter((account) => account.enabled)
+    const cachedLogin = this.repoAccountCache()[repoNameWithOwner.trim().toLowerCase()]
+    const cachedAccount = cachedLogin
+      ? accounts.find((account) => account.login === cachedLogin)
+      : undefined
+    if (cachedAccount) return cachedAccount
     const ownedReposByLogin: Record<string, string[]> = {}
     for (const cached of this.db.listRepos()) {
       ;(ownedReposByLogin[cached.accountLogin] ??= []).push(cached.nameWithOwner)

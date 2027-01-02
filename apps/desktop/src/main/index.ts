@@ -208,6 +208,12 @@ function registerIpc(): void {
     syncEngine.notifyAppearanceChanged()
     return workspaces
   })
+  ipcMain.handle('rail:workspace-remove-workstream', (_e, root: string, workstreamId: string) => {
+    const workspaces = workspaceManager.removeWorkstream(root, workstreamId)
+    workstream.listWorkspaces()
+    syncEngine.notifyAppearanceChanged()
+    return workspaces
+  })
   ipcMain.handle('rail:workspace-set-identity', (_e, root: string, patch: WorkspaceIdentityPatch) =>
     workspaceManager.setWorkspaceIdentity(root, patch))
   ipcMain.handle('rail:workspace-set-workstream-identity', (_e, root: string, workstreamId: string, patch: { icon?: string; color?: string }) =>

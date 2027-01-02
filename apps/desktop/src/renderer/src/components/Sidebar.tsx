@@ -8,7 +8,8 @@ import {
   Pin,
   Plus,
   Search,
-  Settings
+  Settings,
+  X
 } from 'lucide-react'
 import type { IconKitKind } from '../../../shared/icon-kit'
 import type { RailWorkspace } from '../../../shared/types'
@@ -60,7 +61,8 @@ export function Sidebar({
     toggleAlwaysOnTop,
     toggleCompactWidth,
     setWorkspaceIdentity,
-    setWorkstreamIdentity
+    setWorkstreamIdentity,
+    removeWorkstream
   } = useRailStore()
   const { t } = useI18n()
   const [picker, setPicker] = useState<PickerState | null>(null)
@@ -327,6 +329,17 @@ export function Sidebar({
                             }`}
                           >
                             <span className="truncate">{stream.name}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void removeWorkstream(workspace.root, stream.id).catch(() => {})
+                            }}
+                            title={t('sidebar.removeWorkstream')}
+                            aria-label={t('sidebar.removeWorkstream')}
+                            className="w-[24px] h-[24px] shrink-0 flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                          >
+                            <X className="w-3 h-3" />
                           </button>
                         </div>
                       )

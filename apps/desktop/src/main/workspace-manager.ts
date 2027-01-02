@@ -68,6 +68,7 @@ const WORKSPACE_CACHE_PREFIX = 'workspaceMeta:'
 const WORKSPACE_IDENTITY_PREFIX = 'workspaceIdentity:'
 const WORKSTREAM_IDENTITY_PREFIX = 'workstreamIdentity:'
 const HIDDEN_WORKSPACE_PREFIX = 'hiddenWorkspace:'
+const SHOWN_WORKSTREAMS_PREFIX = 'workspaceShownWorkstreams:'
 
 interface CachedWorkspace extends RailWorkspace {}
 
@@ -83,16 +84,29 @@ function atomicWriteJson(file: string, data: unknown): void {
   renameSync(tmp, file)
 }
 
-function readJsonObject(file: string): Record<string, unknown> | null {
+function readJsonFile(file: string): unknown | null {
   try {
     if (!existsSync(file) || !lstatSync(file).isFile()) return null
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null
+    return JSON.parse(readFileSync(file, 'utf8')) as unknown
   } catch {
     return null
   }
+}
+
+function readJsonObject(file: string): Record<string, unknown> | null {
+  const parsed = readJsonFile(file)
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null
+}
+
+function registryRecords(parsed: unknown): unknown[] | null {
+  if (Array.isArray(parsed)) return parsed
+  if (parsed && typeof parsed === 'object') {
+    const projects = (parsed as { projects?: unknown }).projects
+    if (Array.isArray(projects)) return projects
+  }
+  return null
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -254,10 +268,8 @@ export class WorkspaceManager {
   private registryRoots(): Map<string, string | undefined> {
     const roots = new Map<string, string | undefined>()
     for (const file of this.registryFiles()) {
-      const parsed = readJsonObject(file)
-      const records = parsed?.projects ?? parsed
-      const list = Array.isArray(records) ? records : Array.isArray((records as { projects?: unknown })?.projects) ? (records as { projects: unknown[] }).projects : []
-      for (const item of list as unknown[]) {
+      const list = registryRecords(readJsonFile(file)) ?? []
+      for (const item of list) {
         if (!item || typeof item !== 'object') continue
         const record = item as RawRegistryRecord
         const root = stringValue(record.workspaceRoot)
@@ -268,6 +280,24 @@ export class WorkspaceManager {
     return roots
   }
 
+  private rewriteRegistryRoots(oldRoot: string, replacement: string): void {
+    for (const file of this.registryFiles()) {
+      const parsed = readJsonFile(file)
+      const list = registryRecords(parsed)
+      if (!list) continue
+      let changed = false
+      for (const record of list) {
+        if (!record || typeof record !== 'object') continue
+        const raw = (record as RawRegistryRecord).workspaceRoot
+        const root = stringValue(raw)
+        if (!root || !isAbsolute(root) || resolve(root) !== oldRoot) continue
+        ;(record as { workspaceRoot: string }).workspaceRoot = replacement
+        changed = true
+      }
+      if (changed) atomicWriteJson(file, parsed)
+    }
+  }
+
   private hidden(root: string): boolean {
     return this.db.getSetting(HIDDEN_WORKSPACE_PREFIX + root, '') === '1'
   }
@@ -275,6 +305,47 @@ export class WorkspaceManager {
   private setHidden(root: string, hidden: boolean): void {
     if (hidden) this.db.setSetting(HIDDEN_WORKSPACE_PREFIX + root, '1')
     else this.db.deleteSetting(HIDDEN_WORKSPACE_PREFIX + root)
+  }
+
+  private readShownWorkstreamIds(root: string): string[] | null {
+    const raw = this.db.getSetting(SHOWN_WORKSTREAMS_PREFIX + root, '')
+    if (!raw) return null
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (!Array.isArray(parsed)) return null
+      const ids: string[] = []
+      for (const value of parsed) {
+        if (typeof value !== 'string') continue
+        const id = value.trim()
+        if (id && !ids.includes(id)) ids.push(id)
+      }
+      return ids
+    } catch {
+      return null
+    }
+  }
+
+  private writeShownWorkstreamIds(root: string, ids: string[]): void {
+    const unique: string[] = []
+    for (const id of ids) {
+      if (typeof id === 'string' && id && !unique.includes(id)) unique.push(id)
+    }
+    this.db.setSetting(SHOWN_WORKSTREAMS_PREFIX + root, JSON.stringify(unique))
+  }
+
+  private shownIdsForStreams(
+    root: string,
+    streams: ReadonlyArray<{ id: string; archived?: boolean }>,
+    activeId: string | null | undefined
+  ): Set<string> {
+    const stored = this.readShownWorkstreamIds(root)
+    if (stored === null) {
+      return new Set(streams
+        .filter((stream) => stream.archived !== true || stream.id === activeId)
+        .map((stream) => stream.id))
+    }
+    const available = new Set(streams.map((stream) => stream.id))
+    return new Set(stored.filter((id) => available.has(id)))
   }
 
   private readCachedWorkspace(root: string): RailWorkspace | null {
@@ -492,8 +563,13 @@ export class WorkspaceManager {
           createdAt: this.now(),
           updatedAt: this.now()
         }]
-    const workstreams: WorkspaceWorkstream[] = streams
-      .filter((stream) => stream.archived !== true || stream.id === manifest.activeWorkstreamId)
+    const shownIds = this.shownIdsForStreams(root, streams, manifest.activeWorkstreamId)
+    const visibleStreams = streams.filter((stream) =>
+      shownIds.has(stream.id) && (stream.archived !== true || stream.id === manifest.activeWorkstreamId))
+    const desktopActiveId = visibleStreams.some((stream) => stream.id === manifest.activeWorkstreamId)
+      ? manifest.activeWorkstreamId
+      : visibleStreams[0]?.id ?? null
+    const workstreams: WorkspaceWorkstream[] = visibleStreams
       .map((stream) => {
         const streamDir = streamDirFor(root, stream.id)
         const state = readStateJson(join(streamDir, 'state.json'))
@@ -510,7 +586,7 @@ export class WorkspaceManager {
           icon: normalizeIconId('workstream', storedIdentity.icon ?? cacheIdentity?.icon ?? persistedCache.icon),
           color: isIconColor(state?.color) ? state.color : isIconColor(cacheIdentity?.color) ? cacheIdentity.color : isIconColor(persistedCache.color) ? persistedCache.color : '',
           host: stringValue(state?.orchestratorHost) ?? null,
-          active: stream.id === manifest.activeWorkstreamId,
+          active: stream.id === desktopActiveId,
           ...(stream.archived ? { archived: true } : {}),
           ...stats,
           createdAt: stream.createdAt,
@@ -526,7 +602,7 @@ export class WorkspaceManager {
       repos,
       githubRepos: repos.map(workspaceRepoNameWithOwner).filter((v): v is string => Boolean(v)),
       workstreams,
-      activeWorkstreamId: manifest.activeWorkstreamId || workstreams[0]?.id || null,
+      activeWorkstreamId: desktopActiveId,
       legacy: false,
       initialized: true
     })!
@@ -560,7 +636,13 @@ export class WorkspaceManager {
     const allowTemporary = this.allowsTemporaryFixtures()
     for (const [root, hint] of roots) {
       if (this.hidden(root)) continue
-      const workspace = this.loadWorkspace(root, hint)
+      let workspace: RailWorkspace | null = null
+      try {
+        workspace = this.loadWorkspace(root, hint)
+      } catch {
+        // One unreadable workspace must not hide the rest of the sidebar.
+        continue
+      }
       if (!workspace) continue
       if (allowTemporary) {
         workspaces.push(workspace)
@@ -575,12 +657,18 @@ export class WorkspaceManager {
   getWorkspace(rootInput: string): RailWorkspace | null {
     const root = resolve(rootInput)
     const known = this.db.listLocalWorkstreamProjects().find((project) => resolve(project.workspaceRoot) === root)
-    const registryName = this.registryRoots().get(root)
-    const workspace = this.loadWorkspace(root, {
-      name: registryName ?? known?.name,
-      fromLocalList: Boolean(known),
-      registered: this.registryRoots().has(root)
-    })
+    const registry = this.registryRoots()
+    const registryName = registry.get(root)
+    let workspace: RailWorkspace | null = null
+    try {
+      workspace = this.loadWorkspace(root, {
+        name: registryName ?? known?.name,
+        fromLocalList: Boolean(known),
+        registered: registry.has(root)
+      })
+    } catch {
+      return null
+    }
     if (!workspace || this.hidden(root)) return null
     return workspace
   }
@@ -611,12 +699,13 @@ export class WorkspaceManager {
     const manifestRepos = manifest ? normalizeRepoList(this.readRawManifest(root)?.repos ?? manifest.repos) : []
     const visible = this.listWorkspaces().find((workspace) => workspace.root === root) ?? null
     const shownIds = visible ? visible.workstreams.map((stream) => stream.id) : []
+    const activeWorkstreamId = visible?.activeWorkstreamId ?? manifest?.activeWorkstreamId
     const existingRaw: Array<{ id: string; name: string; description?: string; active: boolean }> = manifest
       ? manifest.streams.filter((stream) => !stream.archived).map((stream) => ({
           id: stream.id,
           name: stream.name,
           ...(stream.description ? { description: stream.description } : {}),
-          active: stream.id === manifest.activeWorkstreamId
+          active: stream.id === activeWorkstreamId
         }))
       : legacy
         ? [{
@@ -721,34 +810,63 @@ export class WorkspaceManager {
       adoptIds[0] ??
       undefined
     let createdStreamId: string | null = null
-    let activeStreamId = desiredActiveId ?? manifestBefore?.activeWorkstreamId ?? (legacyInitialized ? DEFAULT_STREAM_ID : null)
+    let activeStreamId: string | null = manifestBefore?.activeWorkstreamId ?? (legacyInitialized ? DEFAULT_STREAM_ID : null)
 
     if (manifestBefore) {
       const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: false, followProjectHost: true })
-      if (adoptIds.length > 0 && desiredActiveId && adoptable.has(desiredActiveId)) {
-        activeStreamId = desiredActiveId
-      }
+      const currentActive = manifestBefore.activeWorkstreamId
       if (shouldCreateNew && fallbackNewName) {
-        const created = store.createWorkstream({
-          name: fallbackNewName,
-          description: stringValue(rawInput.workstreamDescription),
-          activate: false
-        })
-        createdStreamId = created.stream.id
-        activeStreamId = desiredActiveId && desiredActiveId !== createdStreamId
-          ? desiredActiveId
-          : created.stream.id
+        if (desiredActiveId && desiredActiveId === currentActive) {
+          const created = store.createWorkstream({
+            name: fallbackNewName,
+            description: stringValue(rawInput.workstreamDescription),
+            activate: false
+          })
+          createdStreamId = created.stream.id
+          activeStreamId = desiredActiveId
+        } else if (desiredActiveId) {
+          // Switch through Core first so a busy active workstream blocks the whole change.
+          store.switchWorkstream(desiredActiveId)
+          activeStreamId = desiredActiveId
+          const created = store.createWorkstream({
+            name: fallbackNewName,
+            description: stringValue(rawInput.workstreamDescription),
+            activate: false
+          })
+          createdStreamId = created.stream.id
+        } else {
+          const created = store.createWorkstream({
+            name: fallbackNewName,
+            description: stringValue(rawInput.workstreamDescription),
+            activate: true
+          })
+          createdStreamId = created.stream.id
+          activeStreamId = created.stream.id
+        }
+      } else if (desiredActiveId) {
+        if (desiredActiveId !== currentActive) store.switchWorkstream(desiredActiveId)
+        activeStreamId = desiredActiveId
       }
     } else if (legacyInitialized) {
       if (shouldCreateNew && fallbackNewName) {
         const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: true, followProjectHost: true })
-        const created = store.createWorkstream({
-          name: fallbackNewName,
-          description: stringValue(rawInput.workstreamDescription),
-          activate: false
-        })
-        createdStreamId = created.stream.id
-        activeStreamId = created.stream.id
+        if (desiredActiveId === DEFAULT_STREAM_ID) {
+          const created = store.createWorkstream({
+            name: fallbackNewName,
+            description: stringValue(rawInput.workstreamDescription),
+            activate: false
+          })
+          createdStreamId = created.stream.id
+          activeStreamId = DEFAULT_STREAM_ID
+        } else {
+          const created = store.createWorkstream({
+            name: fallbackNewName,
+            description: stringValue(rawInput.workstreamDescription),
+            activate: true
+          })
+          createdStreamId = created.stream.id
+          activeStreamId = created.stream.id
+        }
       } else {
         activeStreamId = DEFAULT_STREAM_ID
       }
@@ -771,8 +889,6 @@ export class WorkspaceManager {
       if (rawManifestBeforeCore?.icon && !stringValue(raw.icon)) raw.icon = rawManifestBeforeCore.icon
       if (rawInput.name && stringValue(rawInput.name)) raw.name = stringValue(rawInput.name)
       if (!raw.name) raw.name = stringValue(rawManifestBefore.name) ?? basename(root)
-      if (activeStreamId) raw.activeWorkstreamId = activeStreamId
-      else if (!raw.activeWorkstreamId) raw.activeWorkstreamId = manifest.activeWorkstreamId
       if (rawInput.repoIds !== undefined) {
         const selected = new Set(rawInput.repoIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
         const currentRepos = normalizeRepoList(raw.repos ?? manifest.repos)
@@ -781,6 +897,24 @@ export class WorkspaceManager {
         raw.repos = base.filter((repo) => selected.has(repo.id))
       }
     })
+
+    const nextShown: string[] = []
+    const addShown = (id: string | null | undefined): void => {
+      if (id && !nextShown.includes(id)) nextShown.push(id)
+    }
+    if (inspection.isShown) {
+      for (const stream of inspection.existingWorkstreams) {
+        if (stream.alreadyShown) addShown(stream.id)
+      }
+    }
+    for (const id of adoptIds) addShown(id)
+    addShown(createdStreamId)
+    if (!inspection.isShown && nextShown.length === 0) {
+      for (const stream of existingStreams) addShown(stream.id)
+    }
+    if (nextShown.length > 0 || inspection.isShown) {
+      this.writeShownWorkstreamIds(root, nextShown)
+    }
 
     // Clear hidden marker and register locally so explicit choices stay visible.
     this.setHidden(root, false)
@@ -805,11 +939,34 @@ export class WorkspaceManager {
     const existingIds = new Set(manifest.streams.map((stream) => stream.id))
     const valid = [...wanted].filter((id) => existingIds.has(id))
     if (valid.length === 0) throw new Error('Workstream not found')
-    this.updateManifest(root, (raw) => {
-      raw.activeWorkstreamId = valid[0]
-    })
+    if (valid[0] !== manifest.activeWorkstreamId) {
+      const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: false, followProjectHost: true })
+      store.switchWorkstream(valid[0])
+    }
+    const currentShown = this.shownIdsForStreams(root, manifest.streams, manifest.activeWorkstreamId)
+    const nextShown = manifest.streams
+      .map((stream) => stream.id)
+      .filter((id) => currentShown.has(id) || valid.includes(id))
+    this.writeShownWorkstreamIds(root, nextShown)
     this.setHidden(root, false)
     this.db.upsertLocalWorkstreamProject(root, manifest.name ?? basename(root))
+    this.refreshCache(root)
+    return this.listWorkspaces()
+  }
+
+  removeWorkstream(rootInput: string, streamId: string): RailWorkspace[] {
+    const root = this.resolveDirectory(rootInput)
+    if (typeof streamId !== 'string' || !streamId.trim()) throw new Error('Workstream not found')
+    const manifest = this.ensureManifest(root)
+    if (!manifest.streams.some((stream) => stream.id === streamId)) {
+      throw new Error('Workstream not found')
+    }
+    const currentShown = this.shownIdsForStreams(root, manifest.streams, manifest.activeWorkstreamId)
+    const nextShown = manifest.streams
+      .map((stream) => stream.id)
+      .filter((id) => id !== streamId && currentShown.has(id))
+    this.writeShownWorkstreamIds(root, nextShown)
+    this.refreshCache(root)
     return this.listWorkspaces()
   }
 
@@ -949,15 +1106,108 @@ export class WorkspaceManager {
     return this.listWorkspaces()
   }
 
+  private validateRelocationTarget(
+    oldRoot: string,
+    oldWorkspace: RailWorkspace,
+    candidateInput: string
+  ): { replacement: string; streamIds: string[] } {
+    const replacement = this.resolveDirectory(candidateInput)
+    if (replacement === oldRoot) throw new Error('Target is already the current directory')
+    if (this.isHiddenTemporaryRoot(replacement)) throw new Error('Relocation target is not a valid workspace')
+    if (this.registryRoots().has(replacement) ||
+        this.db.listLocalWorkstreamProjects().some((project) => resolve(project.workspaceRoot) === replacement)) {
+      throw new Error('Target belongs to another workspace')
+    }
+
+    let manifest: WorkspaceManifest | null = null
+    try {
+      manifest = readWorkspaceManifest(replacement)
+    } catch {
+      throw new Error('Relocation target has unreadable workspace data')
+    }
+    const stateRefs: string[] = []
+    let candidateName = ''
+    let streams: Array<{ id: string; name: string }>
+    if (manifest) {
+      if (manifest.streams.length === 0) throw new Error('Relocation target has no workstream data')
+      streams = manifest.streams.map((stream) => ({ id: stream.id, name: stream.name }))
+      candidateName = manifest.name ?? ''
+      for (const stream of manifest.streams) {
+        const state = readStateJson(join(streamDirFor(replacement, stream.id), 'state.json'))
+        const title = stringValue(state?.title)
+        if (!candidateName && title) candidateName = title
+        const workspaceRoot = stringValue(state?.workspaceRoot)
+        if (workspaceRoot) stateRefs.push(resolve(workspaceRoot))
+        const workstreamDir = stringValue(state?.workstreamDir)
+        if (workstreamDir) stateRefs.push(resolve(workstreamDir))
+      }
+      if (!candidateName) candidateName = streams[0]?.name ?? basename(replacement)
+    } else {
+      const legacyState = readStateJson(join(workspaceDataDir(replacement), 'state.json'))
+      if (!legacyState || legacyState.initialized === false) {
+        throw new Error('Relocation target is not an initialized workspace')
+      }
+      streams = [{
+        id: stringValue(legacyState.workstreamId) ?? DEFAULT_STREAM_ID,
+        name: stringValue(legacyState.title) ?? basename(replacement)
+      }]
+      candidateName = stringValue(legacyState.title) ?? basename(replacement)
+      const workspaceRoot = stringValue(legacyState.workspaceRoot)
+      if (workspaceRoot) stateRefs.push(resolve(workspaceRoot))
+      const workstreamDir = stringValue(legacyState.workstreamDir)
+      if (workstreamDir) stateRefs.push(resolve(workstreamDir))
+    }
+
+    const oldStreams = new Map<string, string>()
+    for (const stream of oldWorkspace.workstreams) {
+      oldStreams.set(stream.id.toLowerCase(), stream.name)
+    }
+    try {
+      const oldManifest = readWorkspaceManifest(oldRoot)
+      if (oldManifest) {
+        for (const stream of oldManifest.streams) {
+          oldStreams.set(stream.id.toLowerCase(), stream.name)
+        }
+      }
+    } catch {
+      // The original directory may already have been moved away.
+    }
+    if (oldStreams.size === 0) {
+      for (const id of this.readShownWorkstreamIds(oldRoot) ?? []) {
+        oldStreams.set(id.toLowerCase(), '')
+      }
+    }
+
+    const pathMatches = stateRefs.some((ref) => ref === oldRoot || ref.startsWith(oldRoot + '/'))
+    const defaultId = DEFAULT_STREAM_ID.toLowerCase()
+    const oldStrongIds = new Set(
+      [...oldStreams.keys()].filter((id) => id !== defaultId)
+    )
+    const sharedStrongId = streams.some((stream) => oldStrongIds.has(stream.id.toLowerCase()))
+    const sharedNames = streams.some((stream) => {
+      const name = stream.name.trim().toLowerCase()
+      if (!name) return false
+      for (const oldName of oldStreams.values()) {
+        if (oldName.trim().toLowerCase() === name) return true
+      }
+      return false
+    })
+    const nameMatches = oldWorkspace.name.trim().toLowerCase() === candidateName.trim().toLowerCase()
+    const identityMatches = pathMatches ||
+      sharedStrongId ||
+      (nameMatches && (sharedNames || oldStreams.size === 0))
+    if (!identityMatches) throw new Error('Relocation target does not match this workspace')
+    return { replacement, streamIds: streams.map((stream) => stream.id) }
+  }
+
   relocateWorkspace(rootInput: string, replacementInput: string): { root: string; workspaces: RailWorkspace[] } {
     const oldRoot = resolve(rootInput)
-    const replacement = this.resolveDirectory(replacementInput)
-    if (oldRoot === replacement) throw new Error('Target is already the current directory')
     const oldWorkspace = this.getWorkspace(oldRoot) ?? this.readCachedWorkspace(oldRoot)
     if (!oldWorkspace) throw new Error('Workspace not found')
-    const visible = this.listWorkspaces().find((workspace) => workspace.root === replacement)
-    if (visible && replacement !== oldRoot) throw new Error('Target belongs to another workspace')
-    // The moved directory may still carry the old absolute root in its state files.
+    const validation = this.validateRelocationTarget(oldRoot, oldWorkspace, replacementInput)
+    const replacement = validation.replacement
+
+    // Only rewrite and re-register after the target has been verified as this workspace.
     try {
       if (existsSync(manifestPathFor(replacement))) {
         const manifest = readWorkspaceManifest(replacement)
@@ -986,44 +1236,10 @@ export class WorkspaceManager {
         }
       }
     } catch {
-      // Path rewriting is best-effort; registration still moves.
+      // Path rewriting is best-effort; registration still moves after validation.
     }
 
-    // Re-point host registries that know the old root.
-    for (const file of this.registryFiles()) {
-      const parsed = readJsonObject(file)
-      if (!parsed) continue
-      let changed = false
-      const list = Array.isArray(parsed.projects) ? parsed.projects : Array.isArray(parsed) ? parsed : null
-      if (Array.isArray(list)) {
-        for (const record of list) {
-          if (record && typeof record === 'object' && (record as RawRegistryRecord).workspaceRoot === oldRoot) {
-            ;(record as { workspaceRoot: string }).workspaceRoot = replacement
-            changed = true
-          }
-        }
-      } else if (Array.isArray(parsed)) {
-        changed = true
-      }
-      if (changed) atomicWriteJson(file, parsed)
-    }
-    // Registry files can be arrays at top level, handled separately.
-    for (const file of this.registryFiles()) {
-      try {
-        const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown
-        if (!Array.isArray(parsed)) continue
-        let changed = false
-        for (const record of parsed) {
-          if (record && typeof record === 'object' && (record as RawRegistryRecord).workspaceRoot === oldRoot) {
-            ;(record as { workspaceRoot: string }).workspaceRoot = replacement
-            changed = true
-          }
-        }
-        if (changed) atomicWriteJson(file, parsed)
-      } catch {
-        // Ignore unreadable registries.
-      }
-    }
+    this.rewriteRegistryRoots(oldRoot, replacement)
     this.db.removeLocalWorkstreamProject(oldRoot)
     this.db.upsertLocalWorkstreamProject(replacement, oldWorkspace.name)
     this.setHidden(oldRoot, true)
@@ -1038,11 +1254,20 @@ export class WorkspaceManager {
       this.db.setSetting(WORKSPACE_IDENTITY_PREFIX + replacement, oldIdentity)
       this.db.deleteSetting(WORKSPACE_IDENTITY_PREFIX + oldRoot)
     }
-    for (const stream of oldWorkspace.workstreams) {
-      const val = this.db.getSetting(WORKSTREAM_IDENTITY_PREFIX + oldRoot + ':' + stream.id, '')
+    const oldShown = this.db.getSetting(SHOWN_WORKSTREAMS_PREFIX + oldRoot, '')
+    if (oldShown !== '') {
+      this.db.setSetting(SHOWN_WORKSTREAMS_PREFIX + replacement, oldShown)
+      this.db.deleteSetting(SHOWN_WORKSTREAMS_PREFIX + oldRoot)
+    }
+    const streamIds = new Set<string>([
+      ...oldWorkspace.workstreams.map((stream) => stream.id),
+      ...validation.streamIds
+    ])
+    for (const streamId of streamIds) {
+      const val = this.db.getSetting(WORKSTREAM_IDENTITY_PREFIX + oldRoot + ':' + streamId, '')
       if (val) {
-        this.db.setSetting(WORKSTREAM_IDENTITY_PREFIX + replacement + ':' + stream.id, val)
-        this.db.deleteSetting(WORKSTREAM_IDENTITY_PREFIX + oldRoot + ':' + stream.id)
+        this.db.setSetting(WORKSTREAM_IDENTITY_PREFIX + replacement + ':' + streamId, val)
+        this.db.deleteSetting(WORKSTREAM_IDENTITY_PREFIX + oldRoot + ':' + streamId)
       }
     }
     this.refreshCache(replacement)
@@ -1052,7 +1277,7 @@ export class WorkspaceManager {
   relocationCandidates(rootInput: string): string[] {
     const oldRoot = resolve(rootInput)
     const workspace = this.getWorkspace(oldRoot) ?? this.readCachedWorkspace(oldRoot)
-    const name = workspace?.name ?? basename(oldRoot)
+    if (!workspace) return []
     const parents = new Set<string>([
       dirname(oldRoot),
       ...['dev', 'Projects', 'workspace', 'code', 'github', 'Documents'].map((dir) => join(this.homeDir, dir))
@@ -1071,10 +1296,15 @@ export class WorkspaceManager {
         if (!entry.isDirectory() || entry.name.startsWith('.')) continue
         const candidate = join(parent, entry.name)
         if (seen.has(candidate)) continue
-        const hasData = existsSync(manifestPathFor(candidate)) || existsSync(join(workspaceDataDir(candidate), 'state.json'))
-        if (!hasData && basename(candidate).toLowerCase() !== basename(oldRoot).toLowerCase()) continue
+        if (!existsSync(manifestPathFor(candidate)) &&
+            !existsSync(join(workspaceDataDir(candidate), 'state.json'))) continue
         seen.add(candidate)
-        candidates.push(candidate)
+        try {
+          const validated = this.validateRelocationTarget(oldRoot, workspace, candidate)
+          if (!candidates.includes(validated.replacement)) candidates.push(validated.replacement)
+        } catch {
+          continue
+        }
         if (candidates.length >= 8) return candidates
       }
     }

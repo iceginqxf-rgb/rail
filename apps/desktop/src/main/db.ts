@@ -94,10 +94,36 @@ export class RailDatabase {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
     }
 
-    // Projects v2 boards and the outbox write queue are gone from Rail 2.0.
-    this.db.run('DROP TABLE IF EXISTS outbox')
+    // Projects v2 boards and the outbox write queue are gone from Rail 2.0. Keep any
+    // unsent legacy edits in a read-only archive instead of silently discarding them.
+    this.archiveLegacyOutbox()
     this.db.run('DROP TABLE IF EXISTS projects')
     this.db.run('DROP TABLE IF EXISTS project_fields')
+  }
+
+  private archiveLegacyOutbox(): void {
+    const exists = this.queryAll<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'outbox'"
+    ).length > 0
+    if (!exists) return
+    const row = this.queryAll<{ count: number }>('SELECT COUNT(*) AS count FROM outbox')[0]
+    const count = Number(row?.count ?? 0)
+    if (count > 0) {
+      const archiveExists = this.queryAll<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'legacy_outbox_archive'"
+      ).length > 0
+      if (!archiveExists) {
+        this.db.run('CREATE TABLE legacy_outbox_archive AS SELECT * FROM outbox WHERE 0')
+      }
+      const archiveColumns = this.queryAll<{ name: string }>('PRAGMA table_info(legacy_outbox_archive)')
+      if (archiveColumns.some((column) => column.name === 'id')) {
+        this.db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_legacy_outbox_archive_id ON legacy_outbox_archive(id)')
+        this.db.run('INSERT OR IGNORE INTO legacy_outbox_archive SELECT * FROM outbox')
+      } else {
+        this.db.run('INSERT INTO legacy_outbox_archive SELECT * FROM outbox')
+      }
+    }
+    this.db.run('DROP TABLE IF EXISTS outbox')
   }
 
   private createSchema(): void {

@@ -156,6 +156,7 @@ interface RailState {
   setWorkstreamIdentity: (root: string, workstreamId: string, patch: WorkstreamIdentityPatch) => Promise<void>
   createWorkspaceOneStep: (input: OneStepCreateWorkspaceInput) => Promise<OneStepCreateWorkspaceResult>
   adoptWorkstreams: (root: string, ids: string[]) => Promise<void>
+  removeWorkstream: (root: string, workstreamId: string) => Promise<void>
   addWorkspaceRepo: (root: string, input: AddWorkspaceRepoInput) => Promise<void>
   removeWorkspaceRepo: (root: string, target: string) => Promise<void>
   removeWorkspace: (root: string) => Promise<void>
@@ -451,6 +452,27 @@ export const useRailStore = create<RailState>((set, get) => {
       const workspaces = await window.rail.workspaces.adoptWorkstreams(root, ids)
       set({ workspaces })
       if (ids[0]) get().selectWorkstream(root, ids[0], 'overview')
+    },
+
+    removeWorkstream: async (root, workstreamId) => {
+      const workspaces = await window.rail.workspaces.removeWorkstream(root, workstreamId)
+      const current = get()
+      const removedSelected = current.selectedWorkspaceRoot === root && current.selectedWorkstreamId === workstreamId
+      const selected = selectResolved(
+        workspaces,
+        removedSelected ? root : current.selectedWorkspaceRoot,
+        removedSelected ? null : current.selectedWorkstreamId
+      )
+      set({
+        workspaces,
+        selectedWorkspaceRoot: selected.root,
+        selectedWorkstreamId: selected.workstreamId
+      })
+      if (selected.root) {
+        void window.rail.workstream.watchProject(selected.root, selected.workstreamId ?? undefined).catch(() => {})
+      } else if (removedSelected) {
+        void window.rail.workstream.watchProject(null).catch(() => {})
+      }
     },
 
     addWorkspaceRepo: async (root, input) => {

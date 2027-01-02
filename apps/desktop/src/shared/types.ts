@@ -423,6 +423,7 @@ export interface SyncRefreshResult {
   status: 'refreshed' | 'cooldown' | 'rate_limited' | 'error'
   cooldownRemainingSec?: number
   retryAt?: number | null
+  failedRepos?: string[]
 }
 
 /** Syncing one account from the sidebar. */
@@ -542,6 +543,7 @@ export interface WorkspaceApi {
   inspect(path: string): Promise<WorkspaceInspection>
   createOneStep(input: OneStepCreateWorkspaceInput): Promise<OneStepCreateWorkspaceResult>
   adoptWorkstreams(root: string, ids: string[]): Promise<RailWorkspace[]>
+  removeWorkstream(root: string, workstreamId: string): Promise<RailWorkspace[]>
   setWorkspaceIdentity(root: string, patch: WorkspaceIdentityPatch): Promise<RailWorkspace[]>
   setWorkstreamIdentity(root: string, workstreamId: string, patch: WorkstreamIdentityPatch): Promise<RailWorkspace[]>
   addRepo(root: string, input: AddWorkspaceRepoInput): Promise<RailWorkspace[]>

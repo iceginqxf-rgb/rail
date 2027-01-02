@@ -138,6 +138,8 @@ const api: RailApi = {
       ipcRenderer.invoke('rail:workspace-create-one-step', input),
     adoptWorkstreams: (root: string, ids: string[]) =>
       ipcRenderer.invoke('rail:workspace-adopt', root, ids),
+    removeWorkstream: (root: string, workstreamId: string) =>
+      ipcRenderer.invoke('rail:workspace-remove-workstream', root, workstreamId),
     setWorkspaceIdentity: (root: string, patch: WorkspaceIdentityPatch) =>
       ipcRenderer.invoke('rail:workspace-set-identity', root, patch),
     setWorkstreamIdentity: (root: string, workstreamId: string, patch) =>

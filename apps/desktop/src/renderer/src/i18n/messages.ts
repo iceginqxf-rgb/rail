@@ -494,8 +494,8 @@ export const MESSAGES = {
   },
   'settings.syncErrorPrefix': { zh: '同步报错：{msg}', en: 'Sync error: {msg}' },
   'settings.patPlaceholder': {
-    zh: '添加 GitHub PAT Token（需 repo + project 权限）...',
-    en: 'Add GitHub PAT Token (requires repo + project scopes)...'
+    zh: '添加 GitHub PAT Token（需 repo 权限）...',
+    en: 'Add GitHub PAT Token (requires repo scope)...'
   },
   'settings.usageTitle': { zh: 'GitHub API 用量', en: 'GitHub API usage' },
   'settings.usageResets': { zh: '{time} 重置', en: 'resets {time}' },
@@ -677,8 +677,8 @@ export const MESSAGES = {
     en: 'Just synced — try again in {sec}s'
   },
   'toast.syncListOnly': {
-    zh: 'GitHub 额度剩余不多，只更新了项目列表',
-    en: 'The GitHub quota is running low, so only the project list was updated'
+    zh: 'GitHub 同步未完全成功，请稍后重试',
+    en: 'GitHub sync did not fully complete — try again soon'
   },
   'toast.syncRateLimited': {
     zh: 'GitHub 限流中，预计 {time} 后恢复',
@@ -907,8 +907,8 @@ export const MESSAGES = {
     en: 'GitHub credentials expired. Re-authenticate or update your PAT.'
   },
   'error.sync.permission': {
-    zh: '缺少必要的 GitHub 权限（需 repo 与 project 权限）',
-    en: 'Missing required GitHub scopes (repo and project).'
+    zh: '缺少必要的 GitHub 权限（需 repo 权限）',
+    en: 'Missing required GitHub scope (repo).'
   },
   'error.sync.server': {
     zh: 'GitHub 服务暂时响应异常，稍后将自动重试',
@@ -1070,6 +1070,7 @@ export const MESSAGES = {
   'sidebar.workspaces': { zh: '工作区', en: 'Workspaces' },
   'sidebar.newWorkstream': { zh: '新建工作流', en: 'New workstream' },
   'sidebar.newWorkstreamTooltip': { zh: '在此工作区新建工作流', en: 'Create a workstream in this workspace' },
+  'sidebar.removeWorkstream': { zh: '从侧栏移除工作流（保留本地数据）', en: 'Remove workstream from sidebar (keeps local data)' },
   'sidebar.missingDirectory': { zh: '目录失效', en: 'Folder missing' },
   'sidebar.expandWorkspace': { zh: '展开工作区', en: 'Expand workspace' },
   'sidebar.collapseWorkspace': { zh: '收起工作区', en: 'Collapse workspace' },

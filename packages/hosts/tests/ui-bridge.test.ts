@@ -253,9 +253,9 @@ if (hasChrome) it('drives the real sidebar through an injected page without load
       check(document.querySelector('.ws-agent-row'), '缺少 Worker');
       await click('.ws-dtab', 2);
       check(document.querySelector('.ws-decision-confirm'), '缺少待答问题');
-      for (const [index, selector] of [[2, '[title="Refresh PRs"]'], [3, '.ws-file-card'], [5, '.ws-cli-copy']]) {
+      for (const [view, selector] of [['prs', '[title="Refresh PRs"]'], ['files', '.ws-file-card'], ['settings', '.ws-cli-copy']]) {
         await click('.ws-plus-wrap > button');
-        await click('.ws-popover-item', index);
+        await click('[data-view="' + view + '"]');
         check(document.querySelector(selector), '缺少面板 ' + selector);
       }
       send('', 'non_project_dir');
@@ -423,12 +423,12 @@ if (hasChrome) it('drives the real sidebar through an injected page without load
       await click('.ws-take-over button');
       check(document.body.innerText.includes('Send /workstream in chat'), 'missing takeover refusal hint');
       await click('.ws-plus-wrap > button');
-      await click('.ws-popover-item', -1);
+      await click('[data-view="settings"]');
       await click('.ws-cli-copy');
       await click('.ws-cli-copy', 1);
       check(copies.join() === 'install droid,codex login', 'copy commands');
       await click('.ws-plus-wrap > button');
-      await click('.ws-popover-item', 3);
+      await click('[data-view="files"]');
       for (const [locale, copied, label, close] of [
         ['en', 'File path copied', 'File path to copy', 'Close'],
         ['zh-CN', '已复制文件路径', '可复制的文件路径', '关闭'],

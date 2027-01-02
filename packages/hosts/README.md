@@ -11,7 +11,7 @@ Antigravity 与 Claude Code 插件：**主会话作为 Orchestrator（指挥者�
 2. **右侧边栏 MCP App（6 个内置面板入口）**
    - **Tasks、Agents、Inbox** 常驻。Tasks 显示父子任务、状态和计划；列表和看板都可以筛选状态，状态由工作流更新。Agents 展示 Worker 活动、会话和交接；Inbox 收集决策与文档审阅请求。与任务关联的待答问题或等待输入的 Worker 会让任务进入派生分组 `Waiting`。
    - 通过标签栏菜单打开 **PRs、Files、Settings**，分别查看拉取请求、浏览文件和调整设置。Worker 会话单独开页。线程更新和账本仍由后端记录，侧栏没有 ThreadsTab。
-   - 顶部提供工作流切换与新建入口；嵌入桌面端时由桌面左栏统一控制，侧栏不重复显示。**Settings** 可切换已知项目、配置默认 Worker 与编排模式。编排模式、默认 CLI / 模型 / 思考强度和角色覆盖保存在项目的 `.workstream/profiles.json`，语言 `uiLanguage` 全局生效。目录、worktree 和交接路径由后端管理。
+   - 标签栏 `+` 菜单顶部提供工作流切换与新建入口；嵌入桌面端时由桌面左栏统一控制，侧栏不重复显示。**Settings** 可切换已知项目、配置默认 Worker 与编排模式。编排模式、默认 CLI / 模型 / 思考强度和角色覆盖保存在项目的 `.workstream/profiles.json`，语言 `uiLanguage` 全局生效。目录、worktree 和交接路径由后端管理。
 3. **本地优先的多仓库与多工作流**
    - `Workspace → 0..N 仓库 + 1..N 工作流`。每个工作流拥有独立的任务编号、账本、线程、收件箱与运行记录，数据位于 `.workstream/streams/<id>/`。
    - 通过 `list_workstreams` 查看工作区和所有工作流；`create_workstream` 校验非空与重名后创建；`switch_workstream` 切换当前工作流。当前工作流有 `running` / `pending` Worker 时拒绝切换，需先等待完成或停止。

@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import {
   AgentBrandIcon,
   IconAgents,
+  IconCheck,
   IconClose,
   IconFile,
   IconInbox,
@@ -13,6 +14,13 @@ import {
   IconSettings,
   IconTasks,
 } from './Icons';
+
+interface TabBarWorkstream {
+  id: string;
+  name: string;
+  description?: string;
+  active?: boolean;
+}
 
 interface TabBarProps {
   tabs: DynamicTab[];
@@ -24,6 +32,13 @@ interface TabBarProps {
   onSelect: (id: string) => void;
   onOpenBuiltin: (key: BuiltinTabKey, title: string) => void;
   onCloseTab: (id: string) => void;
+  embedded?: boolean;
+  workstreams?: ReadonlyArray<TabBarWorkstream>;
+  activeWorkstreamId?: string;
+  switchingWorkstream?: boolean;
+  switchingWorkstreamId?: string | null;
+  onSwitchWorkstream?: (workstreamId: string) => void | Promise<unknown>;
+  onCreateWorkstream?: () => void;
 }
 
 const MENU_ITEMS: Array<{
@@ -50,10 +65,26 @@ export function TabBar({
   onSelect,
   onOpenBuiltin,
   onCloseTab,
+  embedded,
+  workstreams,
+  activeWorkstreamId,
+  switchingWorkstream,
+  switchingWorkstreamId,
+  onSwitchWorkstream,
+  onCreateWorkstream,
 }: TabBarProps) {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -78,6 +109,28 @@ export function TabBar({
 
   const total = waitingCount + runningCount;
   const openIds = new Set(tabs.map((t) => t.id));
+  const workstreamList = workstreams ?? [];
+  const activeWorkstream = activeWorkstreamId ?? workstreamList.find((stream) => stream.active)?.id;
+  const showWorkstreamGroup = !embedded && Boolean(onSwitchWorkstream) && Boolean(onCreateWorkstream) &&
+    Boolean(activeWorkstream) && workstreamList.length > 0;
+
+  const switchWorkstream = (stream: TabBarWorkstream) => {
+    if (switchingWorkstream) return;
+    if (stream.id === activeWorkstream) {
+      setMenuOpen(false);
+      return;
+    }
+    const token = menuTokenRef.current;
+    const result = onSwitchWorkstream?.(stream.id);
+    if (result && typeof (result as Promise<unknown>).then === 'function') {
+      const closeIfCurrent = () => {
+        if (mountedRef.current && menuTokenRef.current === token) setMenuOpen(false);
+      };
+      void Promise.resolve(result).then(closeIfCurrent, closeIfCurrent);
+    } else {
+      setMenuOpen(false);
+    }
+  };
 
   const tabTitle = (tab: DynamicTab): string => {
     if (tab.kind === 'builtin') {
@@ -154,14 +207,72 @@ export function TabBar({
       <div className="ws-plus-wrap" ref={menuRef}>
         <button
           className={`ws-icon-btn ${menuOpen ? 'active' : ''}`}
-          onClick={() => setMenuOpen((o) => !o)}
+          onClick={() => {
+            menuTokenRef.current += 1;
+            setMenuOpen((o) => !o);
+          }}
           title={t('tabbar.openView')}
+          aria-expanded={menuOpen}
+          aria-haspopup="menu"
         >
           <IconPlus />
         </button>
 
         {menuOpen && (
           <div ref={(menu) => positionMenu(menu, () => setMenuOpen(false))} className="ws-popover">
+            {showWorkstreamGroup && (
+              <>
+                <div className="ws-popover-section-title">{t('workstream.label')}</div>
+                {workstreamList.map((stream) => {
+                  const isActive = stream.id === activeWorkstream;
+                  const isSwitching = switchingWorkstreamId === stream.id;
+                  return (
+                    <button
+                      key={stream.id}
+                      type="button"
+                      className={`ws-popover-item ws-workstream-item${isActive ? ' active' : ''}${isSwitching ? ' switching' : ''}`}
+                      data-workstream-id={stream.id}
+                      data-active={isActive ? 'true' : 'false'}
+                      data-switching={isSwitching ? 'true' : undefined}
+                      aria-current={isActive ? 'true' : undefined}
+                      disabled={switchingWorkstream}
+                      title={stream.description || stream.name}
+                      onClick={() => switchWorkstream(stream)}
+                    >
+                      <span className="ws-popover-icon ws-workstream-check" aria-hidden="true">
+                        {isActive && <IconCheck />}
+                      </span>
+                      <span className="ws-popover-text">
+                        <span className="ws-popover-title">
+                          <span className="ws-workstream-name">{stream.name}</span>
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+                {switchingWorkstream && (
+                  <div className="ws-workstream-status" role="status">{t('workstream.switching')}</div>
+                )}
+                <button
+                  type="button"
+                  className="ws-popover-item ws-workstream-new"
+                  data-action="new-workstream"
+                  disabled={switchingWorkstream}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onCreateWorkstream?.();
+                  }}
+                >
+                  <span className="ws-popover-icon" aria-hidden="true" />
+                  <span className="ws-popover-text">
+                    <span className="ws-popover-title">
+                      <span className="ws-workstream-name">{t('workstream.new')}</span>
+                    </span>
+                  </span>
+                </button>
+                <div className="ws-popover-divider" role="separator" />
+              </>
+            )}
             {MENU_ITEMS.map((item) => {
               const isOpen = openIds.has(item.key);
               const itemTitle = t(item.titleKey as Parameters<typeof t>[0]);
@@ -169,7 +280,9 @@ export function TabBar({
               return (
                 <button
                   key={item.key}
+                  type="button"
                   className="ws-popover-item"
+                  data-view={item.key}
                   onClick={() => {
                     onOpenBuiltin(item.key, itemTitle);
                     setMenuOpen(false);

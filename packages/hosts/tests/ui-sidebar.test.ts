@@ -405,7 +405,7 @@ if (hasChrome) it('opens canonical plans and retries only undelivered Inbox mess
       await show();
       check(document.querySelector('.ws-take-over img') && document.body.innerText.includes('Claude Code'), 'holder');
       await click('.ws-plus-wrap button');
-      await click('.ws-popover-item', 3);
+      await click('[data-view="files"]');
       await click('.ws-file-card button');
       check(window.opened === 'file:///canonical/plan.md', 'canonical');
       await click('.ws-file-card button', 1);
@@ -528,6 +528,9 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
         }
         if (name === 'app_switch_workstream') {
           window.switchCalls.push(args);
+          if (window.switchBusy) {
+            return { isError: true, content: [{ type: 'text', text: 'Cannot switch workstreams while "Alpha" has running or pending workers: wrk_1' }] };
+          }
           if (window.switchGate) return window.switchGate();
           const next = args.workstreamId === 'ws_b' ? window.snapB : window.snapA;
           window.live = structuredClone(next);
@@ -536,7 +539,13 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
         if (name === 'app_create_workstream') {
           window.createCalls.push(args);
           if (window.createGate) return window.createGate();
-          return { structuredContent: structuredClone(window.live) };
+          const next = structuredClone(window.live);
+          const id = 'ws_' + String(args.name).toLowerCase();
+          next.workstream = { id, name: args.name, ...(args.description ? { description: args.description } : {}) };
+          next.workstreams = [...(next.workstreams ?? []).map(stream => ({ ...stream, active: false })),
+            { id, name: args.name, active: true, createdAt: '', updatedAt: '', incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0 }];
+          window.live = structuredClone(next);
+          return { structuredContent: structuredClone(next) };
         }
         if (name === 'app_get_snapshot') return { structuredContent: structuredClone(window.live) };
         return { structuredContent: {} };
@@ -563,12 +572,31 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
       window.bridge.ontoolresult({ structuredContent: structuredClone(snap) });
       await tick(120);
     };
-    const selectWorkstream = async (id) => {
-      const select = document.querySelector('.ws-workstream-select');
-      check(select, 'missing workstream select');
-      select.value = id;
-      select.dispatchEvent(new Event('change', { bubbles: true }));
+    const openMenu = async () => {
+      if (!document.querySelector('.ws-popover')) await click('.ws-plus-wrap > button');
+    };
+    const closeMenu = async () => {
+      if (document.querySelector('.ws-popover')) await click('.ws-plus-wrap > button');
+    };
+    const menuActiveId = () =>
+      document.querySelector('.ws-popover [data-workstream-id][data-active="true"]')?.getAttribute('data-workstream-id');
+    const activeWorkstream = async () => {
+      await openMenu();
+      const id = menuActiveId();
+      await closeMenu();
+      return id;
+    };
+    const switchWorkstream = async (id) => {
+      await openMenu();
+      const item = document.querySelector('.ws-popover [data-workstream-id="' + id + '"]');
+      check(item, 'missing workstream item ' + id);
+      item.click();
       await tick(120);
+      await closeMenu();
+    };
+    const escape = async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await tick();
     };
     const setValue = (el, value) => {
       const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -577,7 +605,9 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
     };
     async function run() {
       await show(snapA);
-      check(document.querySelector('.ws-workstream-select')?.value === 'ws_a', 'alpha current');
+      check(!document.querySelector('.ws-workstream-switcher') && !document.querySelector('.ws-workstream-select'),
+        'top workstream bar still rendered');
+      check(await activeWorkstream() === 'ws_a', 'alpha current');
       await click('.ws-agent-pill-mini');
       check(document.querySelector('.ws-dtab.active')?.textContent.includes('Run A'), 'session tab opened');
       check(document.querySelectorAll('.ws-dtab-close').length === 1, 'session tab missing close');
@@ -585,33 +615,56 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
       await click('.ws-decision-confirm');
       check(document.querySelector('.ws-inbox-batch-bar'), 'answer was not buffered');
       check(window.sent.length === 0, 'buffered answer sent early');
-      await selectWorkstream('ws_b');
+      await switchWorkstream('ws_b');
       check(window.sent.length === 0, 'old workstream answer auto-sent into empty workstream');
       check(!document.querySelector('.ws-inbox-batch-bar'), 'old batch bar remained');
       check(!document.querySelector('.ws-dtab-close'), 'old worker session tab remained');
       check(!document.body.innerText.includes('Run A'), 'old worker title remained');
-      check(document.querySelector('.ws-workstream-select')?.value === 'ws_b', 'beta not selected');
+      check(await activeWorkstream() === 'ws_b', 'beta not selected');
       await click('.ws-dtab', 0);
       check(document.body.innerText.includes('Beta task'), 'empty workstream not shown');
 
-      await selectWorkstream('ws_a');
-      check(document.querySelector('.ws-workstream-select')?.value === 'ws_a', 'back to alpha');
+      await switchWorkstream('ws_a');
+      check(await activeWorkstream() === 'ws_a', 'back to alpha');
       await click('.ws-dtab', 2);
       window.answerGate = () => new Promise(resolve => { window.resolveAnswer = resolve; });
       await click('.ws-decision-confirm');
       check(window.resolveAnswer, 'in-flight answer not sent');
-      await selectWorkstream('ws_b');
+      await switchWorkstream('ws_b');
       window.resolveAnswer({ structuredContent: { ok: true } });
       window.answerGate = null;
       await tick(120);
       check(window.sent.length === 0, 'stale answer flushed after workstream switch');
       check(!document.querySelector('.ws-inbox-batch-bar'), 'stale answer reappeared');
 
+      window.switchBusy = true;
+      const callsBeforeBusy = window.switchCalls.length;
+      await openMenu();
+      document.querySelector('.ws-popover [data-workstream-id="ws_a"]').click();
+      await tick(120);
+      check(window.switchCalls.length === callsBeforeBusy + 1 &&
+        window.switchCalls.at(-1).workstreamId === 'ws_a', 'busy switch call');
+      check(document.querySelector('.ws-workstream-error')?.textContent.includes('running or pending workers'),
+        'busy error banner missing');
+      check(!document.querySelector('.ws-popover'), 'menu remained open on busy error');
+      await click('[data-action="dismiss-workstream-error"]');
+      check(!document.querySelector('.ws-workstream-error'), 'busy banner not dismissible');
+      window.switchBusy = false;
+      check(await activeWorkstream() === 'ws_b', 'busy switch changed active workstream');
+
       window.switchGate = () => new Promise(resolve => { window.resolveSwitch = resolve; });
-      document.querySelector('.ws-workstream-select').value = 'ws_a';
-      document.querySelector('.ws-workstream-select').dispatchEvent(new Event('change', { bubbles: true }));
+      await openMenu();
+      const alphaItem = document.querySelector('.ws-popover [data-workstream-id="ws_a"]');
+      check(alphaItem, 'missing alpha menu item');
+      alphaItem.click();
       await tick();
       check(window.resolveSwitch, 'pending switch response missing');
+      check(alphaItem.disabled && document.querySelector('.ws-popover [data-workstream-id="ws_b"]').disabled,
+        'workstream items not disabled while switching');
+      const callsDuringSwitch = window.switchCalls.length;
+      alphaItem.click();
+      await tick();
+      check(window.switchCalls.length === callsDuringSwitch, 'repeat switch click was not blocked');
       await show(snapOther);
       check(document.body.innerText.includes('Other task'), 'new workspace not shown');
       window.resolveSwitch({ structuredContent: structuredClone(snapA) });
@@ -619,10 +672,23 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
       await tick(120);
       check(document.body.innerText.includes('Other task') && !document.body.innerText.includes('Alpha task'),
         'stale switch response overwrote new workspace');
-      check(document.querySelector('.ws-workstream-current')?.textContent.includes('Other stream'), 'other stream label');
+      await closeMenu();
+      check(await activeWorkstream() === 'ws_other', 'stale switch response changed active workstream');
+      await openMenu();
+      check(document.querySelector('.ws-popover [data-workstream-id="ws_other"]')?.textContent.includes('Other stream'),
+        'other stream label');
+      await closeMenu();
+
+      await openMenu();
+      await click('[data-action="new-workstream"]');
+      check(!document.querySelector('.ws-popover'), 'menu remained open for new workstream');
+      check(document.querySelector('.ws-workstream-dialog'), 'create dialog missing');
+      await escape();
+      check(!document.querySelector('.ws-workstream-dialog'), 'Esc did not close create dialog');
 
       window.createGate = () => new Promise(resolve => { window.resolveCreate = resolve; });
-      await click('.ws-workstream-new');
+      await openMenu();
+      await click('[data-action="new-workstream"]');
       setValue(document.querySelector('#ws-workstream-name'), 'Gamma');
       await tick();
       await click('.ws-workstream-dialog-actions .primary');
@@ -635,15 +701,40 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
       }) });
       window.createGate = null;
       await tick(120);
-      check(document.querySelector('.ws-workstream-select')?.value === 'ws_a', 'stale create response changed workspace');
+      check(await activeWorkstream() === 'ws_a', 'stale create response changed workspace');
       check(!document.body.innerText.includes('Gamma'), 'stale create response applied');
 
+      await openMenu();
+      await click('[data-action="new-workstream"]');
+      setValue(document.querySelector('#ws-workstream-name'), 'Gamma');
+      await tick();
+      document.querySelector('#ws-workstream-name').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await tick(120);
+      check(window.createCalls.at(-1)?.name === 'Gamma' && window.createCalls.at(-1)?.workspaceRoot === '/demo',
+        'Enter did not submit workstream create');
+      check(!document.querySelector('.ws-workstream-dialog'), 'create dialog stayed open after Enter submit');
+      check(await activeWorkstream() === 'ws_gamma', 'created workstream not active');
+      check(document.querySelector('.ws-toast')?.textContent.includes('Gamma'), 'created notice missing');
+
       await show({ ...snapA, state: { ...snapA.state, initialized: false } });
-      check(!document.querySelector('.ws-workstream-switcher'), 'switcher visible before initialization');
+      await openMenu();
+      check(!document.querySelector('.ws-popover [data-workstream-id]') &&
+        !document.querySelector('.ws-popover [data-action="new-workstream"]'),
+        'workstream group visible before initialization');
+      check(document.querySelector('.ws-popover [data-view="prs"]'), 'view menu hidden before initialization');
+      await closeMenu();
       await show({ ...snapA, requiresProjectConfirmation: true });
-      check(!document.querySelector('.ws-workstream-switcher'), 'switcher visible for confirmation');
+      await openMenu();
+      check(!document.querySelector('.ws-popover [data-workstream-id]') &&
+        !document.querySelector('.ws-popover [data-action="new-workstream"]'),
+        'workstream group visible for confirmation');
+      await closeMenu();
       await show(snapA);
-      check(document.querySelector('.ws-workstream-select'), 'switcher hidden after initialization');
+      await openMenu();
+      check(document.querySelector('.ws-popover [data-workstream-id="ws_a"]'),
+        'workstream group hidden after initialization');
+      await closeMenu();
       return 'PASS';
     }
     window.addEventListener('ready', () => run().catch(String).then(result => document.body.textContent = result));
@@ -666,8 +757,9 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
   assert.match(html.slice(0, 500), /<body>PASS<\/body>/);
 });
 
-it('shows the workstream switcher only with a bound workspace and maps server errors', async () => {
-  const { WorkstreamSwitcher, describeWorkstreamError } = await import('../../ui/components/WorkstreamSwitcher.js');
+it('keeps the workstream switcher out of the top bar and maps server errors', async () => {
+  const { describeWorkstreamError, WorkstreamCreateDialog, WorkstreamErrorBanner } =
+    await import('../../ui/components/WorkstreamSwitcher.js');
   const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('en', key, vars);
   assert.equal(
     describeWorkstreamError('Cannot switch workstreams while "Alpha" has running or pending workers: wrk_1', t),
@@ -680,40 +772,47 @@ it('shows the workstream switcher only with a bound workspace and maps server er
   assert.equal(describeWorkstreamError('Workstream name must not be empty.', t), translate('en', 'workstream.error.empty'));
   assert.ok(describeWorkstreamError('transport offline', t).includes('transport offline'));
 
-  const bridge = { callTool: async () => ({}) } as never;
-  const stream = {
-    id: 'ws_a', name: 'Alpha', active: true, createdAt: '', updatedAt: '',
-    incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0,
-  };
-  const withOne: WorkstreamSnapshot = {
-    ...snapshot(),
-    workstream: { id: 'ws_a', name: 'Alpha' },
-    workstreams: [stream],
-  };
-  const renderSwitcher = (snap: WorkstreamSnapshot, props: Record<string, unknown> = {}) =>
+  const renderTab = (props: Record<string, unknown> = {}) =>
     renderToStaticMarkup(createElement(I18nProvider, {
       rawLocale: 'en',
-      children: createElement(WorkstreamSwitcher, { snapshot: snap, bridge, ...props } as never),
+      children: createElement(TabBar, {
+        tabs: [{ kind: 'builtin', id: 'tasks', title: '' }],
+        activeTabId: 'tasks', runningCount: 0, waitingCount: 0, inboxCount: 0,
+        onSelect: noop, onOpenBuiltin: noop, onCloseTab: noop,
+        workstreams: [
+          { id: 'ws_a', name: 'Alpha', active: true },
+          { id: 'ws_b', name: 'Beta', active: false },
+        ],
+        activeWorkstreamId: 'ws_a', onSwitchWorkstream: noop, onCreateWorkstream: noop,
+        ...props,
+      }),
     }));
+  const topbar = renderTab();
+  assert.ok(topbar.includes('class="ws-topbar"'));
+  assert.ok(!topbar.includes('ws-workstream-switcher') && !topbar.includes('ws-workstream-select'));
+  assert.ok(!renderTab({ embedded: true }).includes('ws-workstream-switcher'));
 
-  const single = renderSwitcher(withOne);
-  assert.match(single, /class="ws-workstream-current"[^>]*>Alpha</);
-  assert.ok(single.includes('+ New Workstream'));
-  assert.ok(!single.includes('<select'));
+  const dialog = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'en',
+    children: createElement(WorkstreamCreateDialog, {
+      submitting: false,
+      error: 'Could not update workstreams: disk full',
+      onSubmit: noop,
+      onCancel: noop,
+      onDismissError: noop,
+    }),
+  }));
+  assert.ok(dialog.includes('class="ws-workstream-dialog-layer"'));
+  assert.ok(dialog.includes('class="ws-workstream-dialog"') && dialog.includes('role="dialog"'));
+  assert.ok(dialog.includes('id="ws-workstream-name"') && dialog.includes('data-action="dismiss-workstream-error"'));
+  assert.ok(dialog.includes('Could not update workstreams: disk full'));
 
-  const multi = renderSwitcher({
-    ...withOne,
-    workstreams: [stream, { ...stream, id: 'ws_b', name: 'Beta', active: false }],
-  });
-  assert.match(multi, /<select class="ws-workstream-select"/);
-  assert.match(multi, />Alpha<\/option>/);
-  assert.match(multi, />Beta<\/option>/);
-
-  assert.equal(renderSwitcher(withOne, { embedded: true }), '');
-  assert.equal(renderSwitcher({ ...withOne, workstream: undefined, workstreams: [] }), '');
-  assert.equal(renderSwitcher({ ...withOne, state: { ...withOne.state, workspaceRoot: '' } }), '');
-  assert.equal(renderSwitcher({ ...withOne, state: { ...withOne.state, initialized: false } }), '');
-  assert.equal(renderSwitcher({ ...withOne, requiresProjectConfirmation: true }), '');
+  const banner = renderToStaticMarkup(createElement(I18nProvider, {
+    rawLocale: 'en',
+    children: createElement(WorkstreamErrorBanner, { message: translate('en', 'workstream.busy'), onDismiss: noop }),
+  }));
+  assert.ok(banner.includes('ws-workstream-error-banner') && banner.includes('data-action="dismiss-workstream-error"'));
+  assert.ok(banner.includes(translate('en', 'workstream.busy')));
 });
 
 it('shows compact single-repo links and repo badges for cross-repo links', async () => {

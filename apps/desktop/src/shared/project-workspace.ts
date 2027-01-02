@@ -1,6 +1,14 @@
 import type { WorkstreamBrief } from '@rail/core/brief'
 import type { WorkerProfileLike } from './project-views'
-import type { WorkstreamUpdate } from './types'
+import { acquireSharedWatch, releaseSharedWatch } from './watch-registry'
+import type {
+  LocalLedgerRecord,
+  LocalProjectData,
+  LocalTaskRow,
+  LocalThreadPost,
+  LocalWorkerProfile,
+  WorkstreamUpdate
+} from './types'
 
 export interface ProjectDataToolResult {
   isError?: boolean
@@ -9,6 +17,7 @@ export interface ProjectDataToolResult {
 
 export interface ProjectDataApi {
   getProjectBrief(root: string, workstreamId?: string): Promise<WorkstreamBrief>
+  getLocalProject?(root: string, workstreamId?: string): Promise<LocalProjectData>
   callTool(
     root: string,
     name: string,
@@ -19,21 +28,132 @@ export interface ProjectDataApi {
   watchProject(root: string | null, workstreamId?: string): Promise<void>
 }
 
-export interface NativeTaskRow {
-  id: string
-  title: string
-  status: string
-  updatedAt: string
-}
+export type NativeTaskRow = LocalTaskRow
 
 export interface ProjectOverviewData {
   brief: WorkstreamBrief | null
   profile: WorkerProfileLike | null
+  local: LocalProjectData
 }
 
 export interface ProjectActivityData {
   brief: WorkstreamBrief | null
-  tasks: NativeTaskRow[]
+  tasks: LocalTaskRow[]
+  local: LocalProjectData
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function cleanFields(value: unknown): LocalTaskRow['fields'] {
+  const record = asRecord(value)
+  if (!record) return {}
+  const out: LocalTaskRow['fields'] = {}
+  for (const [key, raw] of Object.entries(record)) {
+    if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
+      out[key] = raw
+    } else if (Array.isArray(raw) && raw.every((item) => typeof item === 'string')) {
+      out[key] = raw as string[]
+    }
+  }
+  return out
+}
+
+export function readLocalTaskRow(value: unknown): LocalTaskRow | null {
+  const item = asRecord(value)
+  if (!item || typeof item.id !== 'string' || typeof item.title !== 'string') return null
+  const links = Array.isArray(item.links) ? item.links : []
+  return {
+    id: item.id,
+    title: item.title,
+    status: typeof item.status === 'string' ? item.status : 'todo',
+    priority: typeof item.priority === 'string' ? item.priority : null,
+    parentTaskId: typeof item.parentTaskId === 'string' && item.parentTaskId ? item.parentTaskId : null,
+    fields: cleanFields(item.fields),
+    notes: typeof item.notes === 'string' ? item.notes : '',
+    stage: typeof item.stage === 'string' ? item.stage : null,
+    links: links as LocalTaskRow['links'],
+    createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
+    updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : ''
+  }
+}
+
+export function emptyLocalProjectData(): LocalProjectData {
+  return {
+    tasks: [],
+    ledger: { progressEstimate: 0, current: '', history: [], updatedAt: '' },
+    threads: [],
+    profile: null
+  }
+}
+
+function readLocalProfile(value: unknown): LocalWorkerProfile | null {
+  const record = asRecord(value)
+  if (!record) return null
+  return {
+    provider: typeof record.provider === 'string' ? record.provider : null,
+    model: typeof record.model === 'string' ? record.model : null,
+    reasoningEffort: typeof record.reasoningEffort === 'string' ? record.reasoningEffort : null
+  }
+}
+
+function readLocalLedger(value: unknown): LocalLedgerRecord {
+  const record = asRecord(value)
+  if (!record) return emptyLocalProjectData().ledger
+  const history = Array.isArray(record.history)
+    ? record.history
+        .map((entry) => {
+          const item = asRecord(entry)
+          if (!item || typeof item.ts !== 'string' || typeof item.text !== 'string') return null
+          return { ts: item.ts, text: item.text }
+        })
+        .filter((entry): entry is { ts: string; text: string } => entry !== null)
+    : []
+  return {
+    progressEstimate:
+      typeof record.progressEstimate === 'number' && Number.isFinite(record.progressEstimate)
+        ? record.progressEstimate
+        : 0,
+    current: typeof record.current === 'string' ? record.current : '',
+    history,
+    updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : ''
+  }
+}
+
+function readLocalThreads(value: unknown): LocalThreadPost[] {
+  if (!Array.isArray(value)) return []
+  const out: LocalThreadPost[] = []
+  for (const entry of value) {
+    const item = asRecord(entry)
+    if (!item || typeof item.text !== 'string') continue
+    out.push({
+      id: typeof item.id === 'string' ? item.id : '',
+      threadId: typeof item.threadId === 'string' ? item.threadId : '',
+      author: typeof item.author === 'string' ? item.author : 'orchestrator',
+      text: item.text,
+      taskIds: Array.isArray(item.taskIds)
+        ? item.taskIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : ''
+    })
+  }
+  return out
+}
+
+export function readLocalProjectData(value: unknown): LocalProjectData {
+  const record = asRecord(value)
+  if (!record) return emptyLocalProjectData()
+  return {
+    tasks: Array.isArray(record.tasks)
+      ? record.tasks.map(readLocalTaskRow).filter((task): task is LocalTaskRow => task !== null)
+      : [],
+    ledger: readLocalLedger(record.ledger),
+    threads: readLocalThreads(record.threads),
+    profile: readLocalProfile(record.profile)
+  }
 }
 
 export function readDefaultProfile(structured: unknown): WorkerProfileLike | null {
@@ -56,47 +176,88 @@ export function readNativeTasks(structured: unknown): NativeTaskRow[] {
   if (!Array.isArray(tasks)) return []
   const rows: NativeTaskRow[] = []
   for (const item of tasks) {
-    if (!item || typeof item !== 'object') continue
-    const value = item as Record<string, unknown>
-    if (typeof value.id !== 'string' || typeof value.title !== 'string') continue
-    rows.push({
-      id: value.id,
-      title: value.title,
-      status: typeof value.status === 'string' ? value.status : 'todo',
-      updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : ''
-    })
+    const row = readLocalTaskRow(item)
+    if (row) rows.push(row)
   }
   return rows
 }
 
-export async function loadProjectOverviewData(
-  api: Pick<ProjectDataApi, 'getProjectBrief' | 'callTool'>,
-  root: string,
-  workstreamId?: string
-): Promise<ProjectOverviewData> {
-  const [brief, snapshot] = await Promise.all([
-    api.getProjectBrief(root, workstreamId).catch(() => null),
-    api.callTool(root, 'app_get_snapshot', {}, workstreamId).catch(() => null)
-  ])
+function readLocalFromSnapshot(structured: unknown): LocalProjectData {
+  if (!structured || typeof structured !== 'object') return emptyLocalProjectData()
+  const record = structured as Record<string, unknown>
   return {
-    brief,
-    profile: snapshot && !snapshot.isError ? readDefaultProfile(snapshot.structuredContent) : null
+    tasks: readNativeTasks(structured),
+    ledger: readLocalLedger(record.ledger),
+    threads: readLocalThreads(record.threads),
+    profile: readLocalProfile(asRecord(record.profiles)?.defaultProfile)
   }
 }
 
-export async function loadProjectActivityData(
-  api: Pick<ProjectDataApi, 'getProjectBrief' | 'callTool'>,
+async function loadLocalData(
+  api: Pick<ProjectDataApi, 'callTool'> & Partial<Pick<ProjectDataApi, 'getLocalProject'>>,
   root: string,
   workstreamId?: string
-): Promise<ProjectActivityData> {
-  const [brief, snapshot] = await Promise.all([
+): Promise<LocalProjectData> {
+  if (typeof api.getLocalProject === 'function') {
+    try {
+      return readLocalProjectData(await api.getLocalProject(root, workstreamId))
+    } catch {
+      // Fall through to the trimmed snapshot below for older bridges.
+    }
+  }
+  const snapshot = await api.callTool(root, 'app_get_snapshot', {}, workstreamId).catch(() => null)
+  return snapshot && !snapshot.isError
+    ? readLocalFromSnapshot(snapshot.structuredContent)
+    : emptyLocalProjectData()
+}
+
+export async function loadLocalProjectData(
+  api: Pick<ProjectDataApi, 'getProjectBrief' | 'callTool'> &
+    Partial<Pick<ProjectDataApi, 'getLocalProject'>>,
+  root: string,
+  workstreamId?: string
+): Promise<ProjectOverviewData> {
+  const [brief, local] = await Promise.all([
     api.getProjectBrief(root, workstreamId).catch(() => null),
-    api.callTool(root, 'app_get_snapshot', {}, workstreamId).catch(() => null)
+    loadLocalData(api, root, workstreamId)
   ])
   return {
     brief,
-    tasks: snapshot && !snapshot.isError ? readNativeTasks(snapshot.structuredContent) : []
+    profile: local.profile,
+    local
   }
+}
+
+export async function loadProjectOverviewData(
+  api: Pick<ProjectDataApi, 'getProjectBrief' | 'callTool'> &
+    Partial<Pick<ProjectDataApi, 'getLocalProject'>>,
+  root: string,
+  workstreamId?: string
+): Promise<ProjectOverviewData> {
+  return loadLocalProjectData(api, root, workstreamId)
+}
+
+export async function loadProjectActivityData(
+  api: Pick<ProjectDataApi, 'getProjectBrief' | 'callTool'> &
+    Partial<Pick<ProjectDataApi, 'getLocalProject'>>,
+  root: string,
+  workstreamId?: string
+): Promise<ProjectActivityData> {
+  const overview = await loadLocalProjectData(api, root, workstreamId)
+  return {
+    brief: overview.brief,
+    tasks: overview.local.tasks,
+    local: overview.local
+  }
+}
+
+function acquireProjectWatch(api: ProjectDataApi, root: string, workstreamId?: string): Promise<void> {
+  return acquireSharedWatch(api, root, workstreamId)
+}
+
+function releaseProjectWatch(api: ProjectDataApi, root: string, workstreamId?: string): void {
+  // Coalesce an unmount/remount switch: only release if nobody re-subscribed.
+  releaseSharedWatch(api, root, workstreamId, { deferred: true })
 }
 
 export function subscribeProjectData<T>(input: {
@@ -125,8 +286,7 @@ export function subscribeProjectData<T>(input: {
       void run()
     }
   })
-  void api
-    .watchProject(root, workstreamId)
+  void acquireProjectWatch(api, root, workstreamId)
     .then(() => {
       if (!disposed) void run()
     })
@@ -136,9 +296,10 @@ export function subscribeProjectData<T>(input: {
       void run()
     })
   return () => {
+    if (disposed) return
     disposed = true
     request++
     unsubscribe()
-    void api.watchProject(null).catch(() => {})
+    releaseProjectWatch(api, root, workstreamId)
   }
 }

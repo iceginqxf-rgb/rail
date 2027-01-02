@@ -1,23 +1,124 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
+  Bot,
   ExternalLink,
   FolderGit2,
   FolderOpen,
-  FolderSearch,
-  MapPin,
-  Plus,
-  Trash2,
-  UserRound,
-  X
+  Lock,
+  MessageSquareText,
+  StickyNote
 } from 'lucide-react'
-import { toRemoteWorkspaceRepoInput, type PendingRemoteRepo } from '../../../shared/remote-repos'
-import type { RailWorkspace, WorkspaceWorkstream } from '../../../shared/types'
+import type { WorkstreamBrief } from '@rail/core/brief'
+import { compressHomePath } from '../../../shared/agent-dispatch'
+import type { IssueFilterCondition } from '../../../shared/issue-filters'
+import {
+  buildLocalActivityFeed,
+  buildLocalProgress,
+  buildLocalTrend,
+  type LocalActivityItem,
+  type LocalProgressRow
+} from '../../../shared/local-milestones'
+import {
+  formatWorkerProfileSummary,
+  orchestratorHostLabel,
+  statusFilterCondition,
+  type WorkerProfileLike
+} from '../../../shared/project-views'
+import {
+  emptyLocalProjectData,
+  loadProjectActivityData,
+  subscribeProjectData
+} from '../../../shared/project-workspace'
+import { buildWorkspaceRepoDisplays, resolveLeadAccount } from '../../../shared/repo-display'
+import type {
+  LocalProjectData,
+  LocalTaskRow,
+  RailWorkspace,
+  WorkspaceWorkstream
+} from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
-import { PlatformIcon } from './AccountAvatar'
-import { WorkspaceBadgeIcon } from './ProjectIcon'
-import { RemoteRepoPicker } from './RemoteRepoPicker'
-import { TaskIssueLinker } from './TaskIssueLinker'
+import { AccountAvatar, PlatformIcon } from './AccountAvatar'
+import { AccountRepoLabel } from './AccountRepoLabel'
+import { LocalMilestonesCard } from './LocalMilestonesCard'
+import { formatRelativeTime, MiniProgressRing, StatusIcon } from './StatusIcons'
+import { TaskDetailDrawer } from './TaskDetailDrawer'
+
+type BreakdownTab = 'status' | 'priority'
+
+const CHART_WIDTH = 240
+const CHART_BASE = 76
+const CHART_TOP = 12
+const CHART_HEIGHT_SPAN = CHART_BASE - CHART_TOP
+
+function chartY(pct: number): number {
+  const clamped = Math.min(1, Math.max(0, pct))
+  return CHART_BASE - clamped * CHART_HEIGHT_SPAN
+}
+
+function buildTrendChart(trend: ReturnType<typeof buildLocalTrend>): {
+  scopeD: string
+  startedD: string
+  completedD: string
+  areaD: string
+  currentX: number
+  startedY: number
+  completedY: number
+} {
+  if (trend.length === 0) {
+    return {
+      scopeD: `M0,${CHART_BASE} L${CHART_WIDTH},${CHART_BASE}`,
+      startedD: '',
+      completedD: '',
+      areaD: `M0,${CHART_BASE} L${CHART_WIDTH},${CHART_BASE} Z`,
+      currentX: 34,
+      startedY: CHART_BASE,
+      completedY: CHART_BASE
+    }
+  }
+  const firstAt = trend[0].at
+  const lastAt = trend[trend.length - 1].at
+  const span = lastAt - firstAt
+  const coords = trend.map((point, index) => {
+    const x =
+      trend.length === 1
+        ? 0
+        : span > 0
+          ? ((point.at - firstAt) / span) * CHART_WIDTH
+          : (index / (trend.length - 1)) * CHART_WIDTH
+    return {
+      x,
+      scopeY: chartY(point.scopePct),
+      startedY: chartY(point.startedPct),
+      completedY: chartY(point.completedPct)
+    }
+  })
+  const line = (pick: (coord: (typeof coords)[number]) => number): string =>
+    coords.map((coord, index) => `${index === 0 ? 'M' : 'L'}${coord.x.toFixed(1)},${pick(coord).toFixed(1)}`).join(' ')
+  const last = coords[coords.length - 1]
+  const first = coords[0]
+  const scopeD = line((coord) => coord.scopeY)
+  const startedD = line((coord) => coord.startedY)
+  const completedD = line((coord) => coord.completedY)
+  const areaD = `${scopeD} L${last.x.toFixed(1)},${CHART_BASE} L${first.x.toFixed(1)},${CHART_BASE} Z`
+  return {
+    scopeD,
+    startedD,
+    completedD,
+    areaD,
+    currentX: last.x,
+    startedY: last.startedY,
+    completedY: last.completedY
+  }
+}
+
+function activityLabel(item: LocalActivityItem, t: ReturnType<typeof useI18n>['t']): string {
+  if (item.kind === 'task_created') return t('activity.taskCreated')
+  if (item.kind === 'task_updated') return t('activity.taskUpdated')
+  if (item.kind === 'task_completed') return t('activity.taskCompleted')
+  if (item.kind === 'ledger') return t('activity.ledgerUpdate')
+  return t('activity.threadPost')
+}
 
 export function ProjectPropertiesPanel({
   workspace,
@@ -26,339 +127,509 @@ export function ProjectPropertiesPanel({
   workspace: RailWorkspace
   workstream: WorkspaceWorkstream
 }): React.ReactElement {
-  const { t } = useI18n()
+  const { t, resolvedLanguage: lang } = useI18n()
   const {
     snapshot,
+    localRevision,
     osUsername,
     loadOsIdentity,
-    addWorkspaceRepo,
-    removeWorkspaceRepo,
-    removeWorkspace,
-    relocateWorkspace,
-    relocationCandidates,
-    refreshAccountRepos,
-    setSettingsOpen,
+    setActiveTab,
+    setFilters,
     showToast
   } = useRailStore()
 
-  const [repoBusy, setRepoBusy] = useState(false)
-  const [repoError, setRepoError] = useState<string | null>(null)
-  const [remoteOpen, setRemoteOpen] = useState(false)
-  const [pendingRemote, setPendingRemote] = useState<PendingRemoteRepo[]>([])
-  const [relocating, setRelocating] = useState(false)
-  const [scanning, setScanning] = useState(false)
-  const [candidates, setCandidates] = useState<string[] | null>(null)
-  const [relocateError, setRelocateError] = useState<string | null>(null)
+  const workstreamId = workstream.id || undefined
+  const [brief, setBrief] = useState<WorkstreamBrief | null>(null)
+  const [local, setLocal] = useState<LocalProjectData>(emptyLocalProjectData)
+  const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('status')
+  const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!osUsername) void loadOsIdentity()
-  }, [osUsername, loadOsIdentity])
-
-  useEffect(() => {
-    setCandidates(null)
-    setRelocating(false)
-    setRelocateError(null)
-    setRepoError(null)
-    setRemoteOpen(false)
-    setPendingRemote([])
-  }, [workspace.root])
-
-  const addGithubRepos = async (): Promise<void> => {
-    if (pendingRemote.length === 0 || repoBusy) return
-    setRepoBusy(true)
-    setRepoError(null)
-    try {
-      for (const item of pendingRemote) {
-        await addWorkspaceRepo(workspace.root, toRemoteWorkspaceRepoInput(item))
+    const api = window.rail.workstream
+    return subscribeProjectData({
+      api,
+      root: workspace.root,
+      workstreamId,
+      load: () => loadProjectActivityData(api, workspace.root, workstreamId),
+      onData: (data) => {
+        setBrief(data.brief)
+        setLocal(data.local)
+      },
+      onError: () => {
+        setBrief(null)
+        setLocal(emptyLocalProjectData())
+      },
+      onWatchError: () => {
+        setBrief(null)
+        setLocal(emptyLocalProjectData())
       }
-      setPendingRemote([])
-      setRemoteOpen(false)
-    } catch (error) {
-      setRepoError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setRepoBusy(false)
-    }
-  }
+    })
+  }, [workspace.root, workstreamId, localRevision])
 
-  const removeRepo = async (id: string): Promise<void> => {
-    try {
-      await removeWorkspaceRepo(workspace.root, id)
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : t('workspace.error'), 'waiting')
-    }
-  }
+  useEffect(() => {
+    setDetailTaskId(null)
+  }, [workspace.root, workstreamId])
+
+  const lead = useMemo(
+    () => resolveLeadAccount(workspace.repos, snapshot?.accounts),
+    [workspace.repos, snapshot?.accounts]
+  )
+
+  useEffect(() => {
+    if (!lead && !osUsername) void loadOsIdentity()
+  }, [lead, osUsername, loadOsIdentity])
+
+  const repoDisplays = useMemo(
+    () => buildWorkspaceRepoDisplays(workspace.repos, snapshot?.accounts),
+    [workspace.repos, snapshot?.accounts]
+  )
+
+  const progress = useMemo(() => buildLocalProgress(local.tasks), [local.tasks])
+  const trend = useMemo(() => buildLocalTrend(local.tasks), [local.tasks])
+  const chart = useMemo(() => buildTrendChart(trend), [trend])
+  const activity = useMemo(
+    () => buildLocalActivityFeed({ tasks: local.tasks, ledger: local.ledger, threads: local.threads }, 5),
+    [local.tasks, local.ledger, local.threads]
+  )
+  const detailTask: LocalTaskRow | null = detailTaskId
+    ? local.tasks.find((task) => task.id === detailTaskId) ?? null
+    : null
+
+  const preferredCli = snapshot?.settings.preferredAgentCli ?? null
+  const effectiveProfile = useMemo<WorkerProfileLike | null>(
+    () => local.profile ?? (preferredCli ? { provider: preferredCli } : null),
+    [local.profile, preferredCli]
+  )
+  const workerSummary = formatWorkerProfileSummary(effectiveProfile)
+  const hostText = orchestratorHostLabel(brief?.state.orchestratorHost) ?? t('overview.hostUnmanaged')
+
+  const workflowStatus = workstream.archived
+    ? { label: t('properties.workflowArchived'), tone: 'text-[var(--text-muted)]' }
+    : workstream.active
+      ? { label: t('properties.workflowActive'), tone: 'text-[#22A06B]' }
+      : { label: t('properties.workflowInactive'), tone: 'text-[var(--text-muted)]' }
 
   const openDirectory = async (): Promise<void> => {
     const ok = await window.rail.openLocalDirectory(workspace.root).catch(() => false)
     if (!ok) showToast(t('workspace.error'), 'waiting')
   }
 
-  const startRelocate = async (): Promise<void> => {
-    if (relocating) {
-      setRelocating(false)
-      return
+  const jumpToRow = (row: LocalProgressRow): void => {
+    if (breakdownTab === 'status') {
+      setFilters([statusFilterCondition(row.label, row.key)])
+    } else {
+      const filter: IssueFilterCondition = {
+        id: `flt_priority_${row.key}`,
+        field: 'priority',
+        operator: 'is',
+        value: row.key === 'none' ? '__none__' : row.key,
+        label: row.key === 'none' ? t('common.noPriority') : row.label
+      }
+      setFilters([filter])
     }
-    setRelocating(true)
-    setRelocateError(null)
-    setScanning(true)
-    try {
-      setCandidates(await relocationCandidates(workspace.root))
-    } catch {
-      setCandidates([])
-    } finally {
-      setScanning(false)
+    setActiveTab('tasks')
+  }
+
+  const openActivityItem = (item: LocalActivityItem): void => {
+    if (item.taskId && local.tasks.some((task) => task.id === item.taskId)) {
+      setDetailTaskId(item.taskId)
     }
   }
 
-  const relocateTo = async (path: string): Promise<void> => {
-    setRelocating(true)
-    setRelocateError(null)
-    try {
-      await relocateWorkspace(workspace.root, path)
-      setCandidates(null)
-      setRelocating(false)
-    } catch (error) {
-      setRelocateError(error instanceof Error ? error.message : String(error))
-    }
-  }
-
-  const chooseRelocateManually = async (): Promise<void> => {
-    const picked = await window.rail.pickLocalDirectory()
-    if (picked.canceled || !picked.path) return
-    await relocateTo(picked.path)
-  }
-
-  const removeFromList = async (): Promise<void> => {
-    try {
-      await removeWorkspace(workspace.root)
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : t('workspace.error'), 'waiting')
-    }
-  }
+  const breakdownRows = breakdownTab === 'status' ? progress.statusRows : progress.priorityRows
+  const breakdownLabel = (row: LocalProgressRow): string =>
+    breakdownTab === 'priority' && row.key === 'none' ? t('common.noPriority') : row.label
 
   return (
     <aside className="w-[340px] 2xl:w-[352px] shrink-0 bg-transparent overflow-y-auto p-3 space-y-3 select-none">
+      {/* Card 1: Read-only properties */}
       <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-3">
         <h2 className="text-[length:var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
           {t('properties.title')}
         </h2>
 
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            <div className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
-              {t('properties.workspace')}
-            </div>
-            <div className="flex items-center gap-2 min-w-0">
-              <WorkspaceBadgeIcon id={workspace.icon} color={workspace.color} size={20} />
-              <div className="min-w-0">
-                <div className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] truncate">
-                  {workspace.name}
-                </div>
-                <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate" title={workspace.root}>
-                  {workspace.root}
-                </div>
-              </div>
-            </div>
-          </div>
+        <div className="grid grid-cols-[88px_1fr] items-start gap-x-2 gap-y-2.5 text-[length:var(--fs-meta)]">
+          <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-muted)] pt-0.5">
+            {t('properties.workflowStatus')}
+          </span>
+          <span className={`inline-flex items-center gap-1.5 font-medium ${workflowStatus.tone}`}>
+            <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
+            <span>{workflowStatus.label}</span>
+          </span>
 
-          <div className="space-y-1.5">
-            <div className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
-              {t('properties.owner')}
-            </div>
-            <div className="flex items-center gap-2 min-w-0 text-[length:var(--fs-sm)] text-[var(--text-primary)]">
-              <span className="text-[var(--text-secondary)]"><PlatformIcon /></span>
-              <span className="truncate">{osUsername || t('activity.localUser')}</span>
-              {workstream.name && (
-                <span className="ml-auto text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate max-w-[110px]" title={workstream.name}>
-                  {workstream.name}
-                </span>
-              )}
-            </div>
-          </div>
+          <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-muted)] pt-0.5">
+            {t('properties.owner')}
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)] min-w-0">
+            {lead ? (
+              <>
+                <AccountAvatar login={lead.login} avatarUrl={lead.avatarUrl} />
+                <span className="truncate">@{lead.login}</span>
+              </>
+            ) : (
+              <>
+                <PlatformIcon />
+                <span className="truncate">{osUsername || t('activity.localUser')}</span>
+              </>
+            )}
+          </span>
 
-          <div className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
-            <div className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
-              {t('properties.repos')}
-            </div>
-            {workspace.repos.length === 0 ? (
-              <div className="text-[length:var(--fs-sm)] text-[var(--text-secondary)]">
-                {t('overview.pureLocal')}
+          <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-muted)]">
+            {t('properties.updatedAt')}
+          </span>
+          <span className="text-[var(--text-primary)] font-medium tabular-nums">
+            {formatRelativeTime(workstream.updatedAt || workspace.updatedAt, lang) || '—'}
+          </span>
+
+          <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-muted)] pt-0.5">
+            {t('overview.hostLabel')}
+          </span>
+          <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-[var(--text-primary)] min-w-0">
+            <Bot className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            <span>{hostText}</span>
+            <span className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-full bg-[var(--bg-surface)] text-[length:var(--fs-xs)] text-[var(--text-secondary)]">
+              <Lock className="w-2.5 h-2.5" />
+              {t('properties.localMode')}
+            </span>
+            {workerSummary && (
+              <span
+                className="text-[length:var(--fs-xs)] font-normal text-[var(--text-muted)] truncate"
+                title={`${t('overview.workerLabel')}: ${workerSummary.text}`}
+              >
+                {workerSummary.text}
+              </span>
+            )}
+          </span>
+
+          <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-muted)] pt-0.5">
+            {t('properties.repos')}
+          </span>
+          <div className="space-y-1 min-w-0">
+            {repoDisplays.length === 0 ? (
+              <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <Lock className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                <span>{t('overview.onlyLocal')}</span>
               </div>
             ) : (
-              <div className="space-y-1">
-                {workspace.repos.map((repo) => {
-                  const full = repo.github ? `${repo.github.owner}/${repo.github.repo}` : repo.name
-                  return (
-                    <div
-                      key={repo.id}
-                      className="group flex items-center gap-2 rounded-[7px] bg-[var(--bg-surface)] px-2 py-1.5 min-w-0"
-                    >
-                      <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] truncate" title={repo.path ?? full}>
-                          {repo.name}
-                        </div>
-                        <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate" title={full}>
-                          {repo.github ? full : repo.path ?? repo.name}
-                        </div>
-                      </div>
-                      {repo.github && (
+              repoDisplays.map((repo) => (
+                <div
+                  key={repo.id}
+                  className="flex items-center gap-2 rounded-[7px] bg-[var(--bg-surface)] px-2 py-1.5 min-w-0"
+                >
+                  {repo.isGitHub ? (
+                    <>
+                      <AccountRepoLabel
+                        login={repo.login ?? undefined}
+                        avatarUrl={repo.avatarUrl}
+                        repoName={repo.name}
+                        className="min-w-0 flex-1"
+                      />
+                      {repo.githubUrl && (
                         <button
                           type="button"
-                          onClick={() => void window.rail.openExternal(`https://github.com/${full}`)}
+                          onClick={() => void window.rail.openExternal(repo.githubUrl!)}
                           title={t('common.openInGithub')}
+                          aria-label={t('common.openInGithub')}
                           className="w-[24px] h-[24px] rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => void removeRepo(repo.id)}
-                        title={t('properties.removeRepo')}
-                        aria-label={t('properties.removeRepo')}
-                        className="w-[24px] h-[24px] rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-red-500 hover:bg-[var(--bg-hover)] shrink-0"
+                    </>
+                  ) : (
+                    <>
+                      <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      <span
+                        className="flex-1 min-w-0 text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] truncate"
+                        title={repo.path ?? repo.name}
                       >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
+                        {repo.name}
+                      </span>
+                    </>
+                  )}
+                </div>
+              ))
             )}
+          </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={repoBusy}
-                onClick={() => setRemoteOpen((open) => !open)}
-                className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
-              >
-                <Plus className="w-3 h-3" />
-                {t('properties.linkRemoteRepo')}
-              </button>
-            </div>
-            {remoteOpen && (
-              <div className="rounded-[8px] bg-[var(--bg-surface)] p-2 space-y-2">
-                <RemoteRepoPicker
-                  accounts={snapshot?.accounts ?? []}
-                  repos={snapshot?.repos ?? []}
-                  repoLocalPaths={snapshot?.repoLocalPaths}
-                  selected={pendingRemote}
-                  onChange={setPendingRemote}
-                  linkedRepos={workspace.repos}
-                  onRefresh={refreshAccountRepos
-                    ? async (login) => { await refreshAccountRepos(login) }
-                    : undefined}
-                  onOpenSettings={setSettingsOpen ? () => setSettingsOpen(true) : undefined}
-                  disabled={repoBusy}
-                />
-                {pendingRemote.length > 0 && (
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void addGithubRepos()}
-                      disabled={repoBusy}
-                      className="h-[26px] px-2 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-xs)] font-medium shrink-0"
-                    >
-                      {t('properties.addRepo')}
-                    </button>
-                  </div>
-                )}
+          <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-muted)] pt-0.5">
+            {t('properties.localDir')}
+          </span>
+          <div className="min-w-0 space-y-1">
+            <button
+              type="button"
+              onClick={() => void openDirectory()}
+              title={`${t('properties.openDir')} · ${workspace.root}`}
+              className="inline-flex items-center gap-1.5 max-w-full text-left text-[var(--text-primary)] hover:text-[var(--accent-text)] transition-colors"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <span className="truncate select-text">{compressHomePath(workspace.root)}</span>
+            </button>
+            {workspace.missing && (
+              <div className="text-[length:var(--fs-xs)] text-amber-600 dark:text-amber-400">
+                {t('sidebar.missingDirectory')}
               </div>
-            )}
-            {repoError && (
-              <div className="text-[length:var(--fs-xs)] text-red-500 break-words">{repoError}</div>
             )}
           </div>
         </div>
       </section>
 
-      <TaskIssueLinker workspace={workspace} workstreamId={workstream.id || undefined} />
+      {/* Card 2: Local milestones */}
+      <LocalMilestonesCard
+        tasks={local.tasks}
+        workspaceRoot={workspace.root}
+        workstreamId={workstreamId}
+        variant="preview"
+      />
 
-      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="inline-flex items-center gap-1.5 text-[length:var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
-            <MapPin className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            {t('properties.localDir')}
-          </h2>
-          {workspace.missing && (
-            <span className="text-[length:var(--fs-xs)] font-medium px-1.5 py-[1px] rounded bg-[var(--bg-surface)] text-[var(--text-muted)]">
-              {t('sidebar.missingDirectory')}
-            </span>
-          )}
-        </div>
+      {/* Card 3: Local progress + trend + status/priority breakdown */}
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-3.5">
+        <h2 className="text-[length:var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
+          {t('properties.progress')}
+        </h2>
 
-        <div className="rounded-[7px] bg-[var(--bg-surface)] px-2.5 py-2 text-[length:var(--fs-xs)] text-[var(--text-secondary)] break-all select-text">
-          {workspace.root}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void openDirectory()}
-            className="inline-flex items-center gap-1 h-[27px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)]"
-          >
-            <FolderOpen className="w-3 h-3" />
-            {t('properties.openDir')}
-          </button>
-          <button
-            type="button"
-            onClick={() => void startRelocate()}
-            className="inline-flex items-center gap-1 h-[27px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[length:var(--fs-xs)] font-medium text-[var(--text-primary)]"
-          >
-            <FolderSearch className="w-3 h-3" />
-            {t('properties.relocateDir')}
-          </button>
-          <button
-            type="button"
-            onClick={() => void removeFromList()}
-            className="inline-flex items-center gap-1 h-[27px] px-2 rounded-[6px] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-red-500 hover:bg-[var(--bg-hover)]"
-          >
-            <Trash2 className="w-3 h-3" />
-            {t('properties.removeFromList')}
-          </button>
-        </div>
-
-        {relocating && (
-          <div className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
-            <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
-              {scanning ? t('properties.relocateScanning') : t('properties.relocateCandidates')}
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
+              <span className="w-1.5 h-1.5 rounded-xs bg-[var(--text-muted)]" />
+              <span>{t('properties.scope')}</span>
             </div>
-            {!scanning && candidates && candidates.length > 0 && (
-              <div className="space-y-1">
-                {candidates.map((path) => (
-                  <button
-                    key={path}
-                    type="button"
-                    onClick={() => void relocateTo(path)}
-                    title={path}
-                    className="block w-full text-left rounded-[7px] px-2 py-1.5 text-[length:var(--fs-xs)] text-[var(--accent-text)] hover:bg-[var(--bg-hover)] break-all"
-                  >
-                    {path}
-                  </button>
-                ))}
-              </div>
+            <div className="text-[length:var(--fs-title)] font-semibold tracking-[-0.02em] tabular-nums text-[var(--text-primary)] mt-0.5 pl-3">
+              {progress.total}
+            </div>
+          </div>
+          <div>
+            <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
+              <span className="w-1.5 h-1.5 rounded-xs bg-[#E5A00D]" />
+              <span>{t('properties.started')}</span>
+            </div>
+            <div className="text-[length:var(--fs-title)] font-semibold tracking-[-0.02em] tabular-nums text-[var(--text-primary)] mt-0.5 pl-3">
+              {progress.started}
+            </div>
+          </div>
+          <div>
+            <div className="flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)]">
+              <span className="w-1.5 h-1.5 rounded-xs bg-[var(--accent)]" />
+              <span>{t('properties.completedMetric')}</span>
+            </div>
+            <div className="text-[length:var(--fs-title)] font-semibold tracking-[-0.02em] tabular-nums text-[var(--text-primary)] mt-0.5 pl-3">
+              {progress.completed}
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <svg
+            viewBox={`0 0 ${CHART_WIDTH} 86`}
+            className="w-full h-[110px] overflow-visible"
+            role="img"
+            aria-label={t('properties.progress')}
+          >
+            <defs>
+              <linearGradient id="localBurnupGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--text-muted)" stopOpacity="0.14" />
+                <stop offset="100%" stopColor="var(--text-muted)" stopOpacity="0.01" />
+              </linearGradient>
+            </defs>
+            <path d={chart.areaD} fill="url(#localBurnupGrad)" />
+            <path
+              d={chart.scopeD}
+              fill="none"
+              stroke="var(--text-muted)"
+              strokeOpacity="0.45"
+              strokeWidth="1.25"
+            />
+            <line
+              x1={chart.currentX}
+              y1={CHART_TOP}
+              x2={chart.currentX}
+              y2={CHART_BASE}
+              stroke="var(--border-strong)"
+              strokeWidth="1"
+            />
+            <line
+              x1="0"
+              y1={CHART_BASE}
+              x2={CHART_WIDTH}
+              y2={CHART_BASE}
+              stroke="var(--border-subtle)"
+              strokeWidth="1"
+            />
+            {chart.startedD && (
+              <path d={chart.startedD} fill="none" stroke="#E5A00D" strokeWidth="1.5" />
             )}
-            {!scanning && candidates && candidates.length === 0 && (
-              <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
-                {t('properties.relocateNoCandidates')}
-              </div>
+            {chart.completedD && (
+              <path d={chart.completedD} fill="none" stroke="var(--accent)" strokeWidth="1.5" />
             )}
+            {trend.length > 0 && (
+              <>
+                <line
+                  x1={chart.currentX}
+                  y1={CHART_BASE}
+                  x2={chart.currentX}
+                  y2={Math.min(chart.startedY, chart.completedY) - 6}
+                  stroke="var(--accent)"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                />
+                <circle cx={chart.currentX} cy={chart.startedY} r="2.6" fill="#E5A00D" />
+                <circle cx={chart.currentX} cy={chart.completedY} r="2.6" fill="var(--accent)" />
+              </>
+            )}
+          </svg>
+
+          <div className="flex items-center justify-between text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
+            <span>
+              {formatRelativeTime(trend[0]?.t ?? progress.range.start ?? workstream.updatedAt, lang) ||
+                t('common.today')}
+            </span>
+            <span>{t('properties.target')}</span>
+          </div>
+        </div>
+
+        <div className="pt-1 space-y-2.5">
+          <div className="grid grid-cols-2 p-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
             <button
               type="button"
-              onClick={() => void chooseRelocateManually()}
-              className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              onClick={() => setBreakdownTab('status')}
+              aria-pressed={breakdownTab === 'status'}
+              className={`h-[28px] rounded-full text-[length:var(--fs-sm)] font-medium transition-colors ${
+                breakdownTab === 'status'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs border border-[var(--border-subtle)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
             >
-              <FolderOpen className="w-3 h-3" />
-              {t('properties.relocateManual')}
+              {t('properties.status')}
             </button>
-            {relocateError && (
-              <div className="text-[length:var(--fs-xs)] text-red-500 break-words">{relocateError}</div>
-            )}
+            <button
+              type="button"
+              onClick={() => setBreakdownTab('priority')}
+              aria-pressed={breakdownTab === 'priority'}
+              className={`h-[28px] rounded-full text-[length:var(--fs-sm)] font-medium transition-colors ${
+                breakdownTab === 'priority'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs border border-[var(--border-subtle)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {t('properties.priority')}
+            </button>
+          </div>
+
+          {breakdownRows.length === 0 ? (
+            <div className="text-[length:var(--fs-meta)] text-[var(--text-muted)]">
+              {t('properties.noTaskData')}
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {breakdownRows.map((row) => (
+                <button
+                  key={`${breakdownTab}:${row.key}`}
+                  type="button"
+                  onClick={() => jumpToRow(row)}
+                  className="w-full px-1 py-1 -mx-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    {breakdownTab === 'status' ? (
+                      <StatusIcon statusName={row.key} size={13} />
+                    ) : (
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: row.color }}
+                      />
+                    )}
+                    <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] truncate">
+                      {breakdownLabel(row)}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
+                    <MiniProgressRing pct={row.pct} size={13} />
+                    <span>{t('properties.pctOfTotal', { pct: row.percent, total: row.count })}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Card 4: Local activity */}
+      <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[length:var(--fs-base)] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
+            {t('properties.activity')}
+          </h2>
+          <button
+            type="button"
+            onClick={() => setActiveTab('activity')}
+            className="text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            {t('properties.seeAll')}
+          </button>
+        </div>
+
+        {activity.length === 0 ? (
+          <div className="text-[length:var(--fs-meta)] text-[var(--text-muted)]">
+            {t('activity.noRecent')}
+          </div>
+        ) : (
+          <div className="space-y-1">
+            {activity.map((item) => {
+              const label = activityLabel(item, t)
+              const clickable = Boolean(item.taskId && local.tasks.some((task) => task.id === item.taskId))
+              const body = (
+                <>
+                  <span className="shrink-0 flex items-center">
+                    {item.taskId ? (
+                      <StatusIcon statusName={item.status ?? 'todo'} size={12} />
+                    ) : item.kind === 'ledger' ? (
+                      <StickyNote className="w-3 h-3 text-[var(--accent-text)]" />
+                    ) : (
+                      <MessageSquareText className="w-3 h-3 text-[var(--text-muted)]" />
+                    )}
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+                      {label}
+                      {item.author ? ` · ${item.author}` : ''}
+                    </span>
+                    <span className="block text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] truncate">
+                      {item.title ?? item.text}
+                    </span>
+                  </span>
+                  <span className="text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums shrink-0">
+                    {formatRelativeTime(item.ts, lang)}
+                  </span>
+                </>
+              )
+              return clickable ? (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => openActivityItem(item)}
+                  className="w-full px-1 py-1 -mx-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center gap-2 text-left transition-colors"
+                >
+                  {body}
+                </button>
+              ) : (
+                <div
+                  key={item.id}
+                  className="w-full px-1 py-1 -mx-1 flex items-center gap-2 min-w-0"
+                >
+                  {body}
+                </div>
+              )
+            })}
           </div>
         )}
       </section>
+
+      <TaskDetailDrawer
+        task={detailTask}
+        tasks={local.tasks}
+        workspaceRoot={workspace.root}
+        workstreamId={workstreamId}
+        onClose={() => setDetailTaskId(null)}
+      />
     </aside>
   )
 }

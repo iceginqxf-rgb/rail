@@ -414,6 +414,92 @@ export interface TaskIssueUnlinkResult {
   task: TaskIssueRow
 }
 
+export interface LocalWorkerProfile {
+  provider: string | null
+  model: string | null
+  reasoningEffort: string | null
+}
+
+export interface LocalTaskRow {
+  id: string
+  title: string
+  status: string
+  priority: string | null
+  parentTaskId: string | null
+  fields: Record<string, string | number | boolean | string[]>
+  notes: string
+  stage: string | null
+  links: import('@rail/core/types').TaskLink[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalLedgerRecord {
+  progressEstimate: number
+  current: string
+  history: Array<{ ts: string; text: string }>
+  updatedAt: string
+}
+
+export interface LocalThreadPost {
+  id: string
+  threadId: string
+  author: string
+  text: string
+  taskIds: string[]
+  createdAt: string
+}
+
+export interface LocalProjectData {
+  tasks: LocalTaskRow[]
+  ledger: LocalLedgerRecord
+  threads: LocalThreadPost[]
+  profile: LocalWorkerProfile | null
+}
+
+export interface LocalProjectDataInput {
+  workspaceRoot: string
+  workstreamId?: string
+}
+
+export interface CreateLocalMilestoneInput {
+  workspaceRoot: string
+  workstreamId?: string
+  title: string
+  notes?: string
+  targetDate?: string
+  priority?: import('@rail/core/types').TaskPriority
+}
+
+export interface CreateLocalTaskInput {
+  workspaceRoot: string
+  workstreamId?: string
+  title: string
+  parentTaskId?: string | null
+  notes?: string
+  priority?: import('@rail/core/types').TaskPriority
+  status?: import('@rail/core/types').TaskStatus
+}
+
+export interface UpdateLocalTaskInput {
+  workspaceRoot: string
+  workstreamId?: string
+  taskId: string
+  title?: string
+  status?: import('@rail/core/types').TaskStatus
+  priority?: import('@rail/core/types').TaskPriority
+  notes?: string
+  targetDate?: string | null
+  milestone?: boolean
+}
+
+export interface SetTaskParentInput {
+  workspaceRoot: string
+  workstreamId?: string
+  taskId: string
+  parentTaskId: string | null
+}
+
 export interface RepoSummary {
   id: string
   accountLogin: string
@@ -617,6 +703,11 @@ export interface WorkspaceApi {
 export interface WorkstreamApi {
   callTool(root: string, name: string, args: Record<string, unknown>, workstreamId?: string): Promise<import('@rail/ui/bridge/types').UiToolResult>
   getProjectBrief(root: string, workstreamId?: string): Promise<import('@rail/core/brief').WorkstreamBrief>
+  getLocalProject(root: string, workstreamId?: string): Promise<LocalProjectData>
+  createLocalMilestone(input: CreateLocalMilestoneInput): Promise<LocalTaskRow>
+  createLocalTask(input: CreateLocalTaskInput): Promise<LocalTaskRow>
+  updateLocalTask(input: UpdateLocalTaskInput): Promise<LocalTaskRow>
+  setTaskParent(input: SetTaskParentInput): Promise<LocalTaskRow>
   getGlobalInbox(): Promise<GlobalInbox>
   watchProject(root: string | null, workstreamId?: string): Promise<void>
   openLocalPath(root: string, path: string, workstreamId?: string): Promise<boolean>

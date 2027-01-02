@@ -1497,7 +1497,12 @@ export class WorkstreamStore {
     }
     const status = input.status ?? 'todo';
     const change = this.statusChange(taskSource, status, !input.importedIssue);
-    this.assertParentSource(input.parentTaskId, taskSource);
+    if (input.parentTaskId && input.fields?.milestone === true) {
+      throw new Error(
+        `Milestones cannot be nested: task ${id} is a milestone and cannot belong to parent task ${input.parentTaskId}.`
+      );
+    }
+    this.assertParentAssignment(id, input.parentTaskId, taskSource, input.fields?.milestone === true);
     ensureDir(tDir);
     const planFile = this.taskPlanPath(id);
     if (!fs.existsSync(planFile)) {
@@ -1575,12 +1580,57 @@ export class WorkstreamStore {
     return task;
   }
 
-  private assertParentSource(parentTaskId: string | null | undefined, source: TaskSource): void {
-    const parent = parentTaskId ? this.readTask(parentTaskId) : null;
-    if (parent && parent.taskSource !== source) {
+  private assertParentAssignment(
+    taskId: string,
+    parentTaskId: string | null | undefined,
+    source: TaskSource,
+    isMilestone?: boolean
+  ): void {
+    if (!parentTaskId) return;
+    if (parentTaskId === taskId) {
+      throw new Error(`Task ${taskId} cannot be its own parent.`);
+    }
+    const parent = this.readTask(parentTaskId);
+    if (!parent) {
+      throw new Error(`Parent task ${parentTaskId} not found.`);
+    }
+    const seen = new Set<string>();
+    let cursor: string | null | undefined = parentTaskId;
+    while (cursor) {
+      if (cursor === taskId) {
+        throw new Error(`Assigning ${taskId} to ${parentTaskId} would create a parent cycle.`);
+      }
+      if (seen.has(cursor)) {
+        throw new Error(`The parent chain of ${parentTaskId} contains a cycle.`);
+      }
+      seen.add(cursor);
+      cursor = (cursor === parentTaskId ? parent : this.readTask(cursor))?.parentTaskId ?? null;
+    }
+    if (parent.taskSource !== source) {
       throw new Error(
         `Parent task ${parent.id} belongs to ${taskSourceLabel(parent.taskSource)}; a task and its parent must share one task source.`
       );
+    }
+    // Imported GitHub issues may carry existing nested sub-issue hierarchies; local
+    // milestones stay one level deep.
+    const current = this.readTask(taskId);
+    const importedHierarchy = Boolean(parent.githubIssue) || Boolean(current?.githubIssue);
+    if (!importedHierarchy) {
+      if (parent.parentTaskId) {
+        throw new Error(
+          `Milestones cannot be nested: parent task ${parent.id} already belongs to ${parent.parentTaskId}.`
+        );
+      }
+      const currentIsMilestone = isMilestone ?? current?.fields?.milestone === true;
+      if (currentIsMilestone) {
+        throw new Error(
+          `Milestones cannot be nested: task ${taskId} is a milestone and cannot belong to parent task ${parentTaskId}.`
+        );
+      }
+      const hasChildren = this.listAllTasks().tasks.some((task) => task.id !== taskId && task.parentTaskId === taskId);
+      if (hasChildren) {
+        throw new Error(`Task ${taskId} has child tasks and cannot belong to parent task ${parentTaskId}.`);
+      }
     }
   }
 
@@ -1644,6 +1694,11 @@ export class WorkstreamStore {
           fields[k] = v;
         }
       }
+      if (fields.milestone === true && existing.parentTaskId) {
+        throw new Error(
+          `Milestones cannot be nested: task ${existing.id} already belongs to ${existing.parentTaskId}.`
+        );
+      }
       if (Object.keys(fields).length > 24) {
         throw new Error('Task fields map cannot exceed 24 keys');
       }
@@ -1658,7 +1713,14 @@ export class WorkstreamStore {
       links = this.dedupeLinks([...links, ...input.addLinks]);
     }
 
-    if (input.parentTaskId) this.assertParentSource(input.parentTaskId, existing.taskSource);
+    if (input.fields?.milestone === true && input.parentTaskId) {
+      throw new Error(
+        `Milestones cannot be nested: task ${existing.id} is a milestone and cannot belong to parent task ${input.parentTaskId}.`
+      );
+    }
+    if (input.parentTaskId) {
+      this.assertParentAssignment(existing.id, input.parentTaskId, existing.taskSource, fields.milestone === true);
+    }
 
     if (input.startIfTodo && existing.status === 'todo' && input.status === undefined) {
       input = { ...input, status: 'in_progress' };
@@ -1730,6 +1792,11 @@ export class WorkstreamStore {
   deleteTask(taskId: string): { deleted: boolean; files: string[] } {
     const tDir = this.taskDir(taskId);
     if (!fs.existsSync(tDir)) return { deleted: false, files: [] };
+    for (const task of this.listAllTasks().tasks) {
+      if (task.id === taskId || task.parentTaskId !== taskId) continue;
+      if (this.sourceView && task.taskSource !== this.sourceView) continue;
+      this.updateTask(task.id, { parentTaskId: null, preserveUpdatedAt: true });
+    }
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir)) {

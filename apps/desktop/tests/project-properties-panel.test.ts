@@ -3,7 +3,11 @@ import { resolve } from 'node:path'
 import vm from 'node:vm'
 import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
-import * as remoteRepos from '../src/shared/remote-repos'
+import * as agentDispatch from '../src/shared/agent-dispatch'
+import * as localMilestones from '../src/shared/local-milestones'
+import * as projectViews from '../src/shared/project-views'
+import * as projectWorkspace from '../src/shared/project-workspace'
+import * as repoDisplay from '../src/shared/repo-display'
 
 const componentsDir = resolve(__dirname, '../src/renderer/src/components')
 
@@ -43,71 +47,230 @@ function textContent(node: unknown): string {
   return ''
 }
 
-describe('ProjectPropertiesPanel repository actions', () => {
-  it('keeps remote repository linking but removes the local repository folder button', () => {
-    const pickLocalDirectory = vi.fn()
+function renderPanel(accounts: unknown[], openLocalDirectory = vi.fn(async () => true)) {
+  const hooks: unknown[] = []
+  let cursor = 0
+  const state = {
+    snapshot: {
+      accounts,
+      settings: { preferredAgentCli: null },
+      repos: [],
+      repoLocalPaths: {}
+    },
+    localRevision: 0,
+    osUsername: 'tester',
+    loadOsIdentity: vi.fn(),
+    setActiveTab: vi.fn(),
+    setFilters: vi.fn(),
+    showToast: vi.fn()
+  }
+  const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  const modules: Record<string, unknown> = {
+    react: {
+      useState: (initial: unknown) => {
+        const index = cursor++
+        if (!(index in hooks)) { hooks[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial }
+        return [hooks[index], (next: unknown) => {
+          hooks[index] = typeof next === 'function'
+            ? (next as (previous: unknown) => unknown)(hooks[index])
+            : next
+        }]
+      },
+      useEffect: () => {},
+      useMemo: (factory: () => unknown) => factory()
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    'lucide-react': {
+      Bot: 'Bot',
+      ExternalLink: 'ExternalLink',
+      FolderGit2: 'FolderGit2',
+      FolderOpen: 'FolderOpen',
+      Lock: 'Lock',
+      MessageSquareText: 'MessageSquareText',
+      StickyNote: 'StickyNote'
+    },
+    '../../../shared/agent-dispatch': agentDispatch,
+    '../../../shared/local-milestones': localMilestones,
+    '../../../shared/project-views': projectViews,
+    '../../../shared/project-workspace': projectWorkspace,
+    '../../../shared/repo-display': repoDisplay,
+    './AccountAvatar': { AccountAvatar: 'AccountAvatar', PlatformIcon: 'PlatformIcon' },
+    './AccountRepoLabel': { AccountRepoLabel: 'AccountRepoLabel' },
+    './LocalMilestonesCard': { LocalMilestonesCard: 'LocalMilestonesCard' },
+    './StatusIcons': {
+      formatRelativeTime: (iso: string) => (iso ? 'relative-time' : ''),
+      MiniProgressRing: 'MiniProgressRing',
+      StatusIcon: 'StatusIcon'
+    },
+    './TaskDetailDrawer': { TaskDetailDrawer: 'TaskDetailDrawer' },
+    '../i18n': { useI18n: () => ({ t: (key: string) => key, resolvedLanguage: 'zh-CN' }) },
+    '../store/useRailStore': { useRailStore: () => state }
+  }
+  const sandbox: Record<string, unknown> = {
+    exports: {},
+    require: (name: string) => modules[name],
+    window: {
+      rail: {
+        openLocalDirectory,
+        openExternal: vi.fn()
+      }
+    }
+  }
+  const source = readFileSync(resolve(componentsDir, 'ProjectPropertiesPanel.tsx'), 'utf8')
+  vm.runInNewContext(transpile(source), sandbox)
+  const Panel = (sandbox.exports as {
+    ProjectPropertiesPanel: (input: Record<string, unknown>) => unknown
+  }).ProjectPropertiesPanel
+  const tree = Panel({
+    workspace: {
+      root: '/workspace',
+      name: 'Workspace',
+      icon: 'terminal',
+      color: 'forest',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      githubRepos: ['org/remote'],
+      repos: [
+        { id: 'legacy-local', name: 'legacy-local', path: 'legacy-local' },
+        {
+          id: 'org-remote',
+          name: 'remote',
+          github: { owner: 'org', repo: 'remote', accountLogin: 'alice' }
+        }
+      ]
+    },
+    workstream: {
+      id: 'ws_default',
+      name: 'Default',
+      active: true,
+      updatedAt: '2026-01-02T00:00:00.000Z'
+    }
+  })
+  return { tree, state, openLocalDirectory }
+}
+
+describe('ProjectPropertiesPanel local overview cards', () => {
+  it('renders four read-only local cards without repo editing, local directory actions, or task issue linker', async () => {
+    const { tree, openLocalDirectory } = renderPanel([])
+    const allText = textContent(tree)
+    expect(allText).toContain('properties.title')
+    expect(allText).toContain('properties.progress')
+    expect(allText).toContain('properties.activity')
+    expect(allText).toContain('properties.workflowStatus')
+    expect(allText).toContain('properties.owner')
+    expect(allText).toContain('properties.updatedAt')
+    expect(allText).toContain('properties.localMode')
+
+    const buttons = findNodes(tree, (node) => node.type === 'button')
+    const labels = buttons.map((button) => textContent(button.props?.children))
+    for (const removed of [
+      'properties.linkRemoteRepo',
+      'properties.addLocalRepo',
+      'properties.removeRepo',
+      'properties.relocateDir',
+      'properties.removeFromList',
+      'properties.taskIssues'
+    ]) {
+      expect(labels.some((label) => label.includes(removed))).toBe(false)
+    }
+    expect(findNodes(tree, (node) => node.type === 'TaskIssueLinker' || node.type === 'RemoteRepoPicker')).toHaveLength(0)
+
+    const milestoneCards = findNodes(tree, (node) => node.type === 'LocalMilestonesCard')
+    expect(milestoneCards).toHaveLength(1)
+    expect(milestoneCards[0].props?.variant).toBe('preview')
+
+    const repoLabels = findNodes(tree, (node) => node.type === 'AccountRepoLabel')
+    expect(repoLabels).toHaveLength(1)
+    expect(repoLabels[0].props).toMatchObject({ login: 'alice', repoName: 'remote' })
+    expect(allText).toContain('legacy-local')
+
+    // No GitHub account yet: owner falls back to the local user.
+    expect(findNodes(tree, (node) => node.type === 'PlatformIcon')).toHaveLength(1)
+    expect(allText).toContain('tester')
+
+    const openButton = buttons.find((button) => String(button.props?.title ?? '').includes('properties.openDir'))
+    expect(openButton).toBeTruthy()
+    await (openButton!.props?.onClick as () => Promise<void>)()
+    expect(openLocalDirectory).toHaveBeenCalledWith('/workspace')
+  })
+
+  it('prefers the linked GitHub account avatar for the owner', () => {
+    const accounts = [{
+      login: 'alice',
+      nodeId: '1',
+      avatarUrl: 'https://example.test/alice.png',
+      source: 'gh',
+      enabled: true
+    }]
+    const { tree } = renderPanel(accounts)
+    const avatars = findNodes(tree, (node) => node.type === 'AccountAvatar')
+    expect(avatars).toHaveLength(1)
+    expect(avatars[0].props).toMatchObject({
+      login: 'alice',
+      avatarUrl: 'https://example.test/alice.png'
+    })
+    expect(textContent(tree)).toContain('@alice')
+  })
+
+  it('shows local-only state when the workspace has no repositories', () => {
     const hooks: unknown[] = []
     let cursor = 0
-    const state = {
-      snapshot: { accounts: [], repos: [], repoLocalPaths: {} },
-      osUsername: 'tester',
-      loadOsIdentity: vi.fn(),
-      addWorkspaceRepo: vi.fn(async () => {}),
-      removeWorkspaceRepo: vi.fn(async () => {}),
-      removeWorkspace: vi.fn(async () => {}),
-      relocateWorkspace: vi.fn(async () => {}),
-      relocationCandidates: vi.fn(async () => []),
-      refreshAccountRepos: vi.fn(async () => {}),
-      setSettingsOpen: vi.fn(),
-      showToast: vi.fn()
-    }
     const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
     const modules: Record<string, unknown> = {
       react: {
         useState: (initial: unknown) => {
           const index = cursor++
-          if (!(index in hooks)) hooks[index] = initial
-          return [hooks[index], (next: unknown) => {
-            hooks[index] = typeof next === 'function'
-              ? (next as (previous: unknown) => unknown)(hooks[index])
-              : next
-          }]
+          if (!(index in hooks)) { hooks[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial }
+          return [hooks[index], (next: unknown) => { hooks[index] = next }]
         },
-        useEffect: () => {}
+        useEffect: () => {},
+        useMemo: (factory: () => unknown) => factory()
       },
       'react/jsx-runtime': { jsx, jsxs: jsx },
       'lucide-react': {
+        Bot: 'Bot',
         ExternalLink: 'ExternalLink',
         FolderGit2: 'FolderGit2',
         FolderOpen: 'FolderOpen',
-        FolderSearch: 'FolderSearch',
-        MapPin: 'MapPin',
-        Plus: 'Plus',
-        Trash2: 'Trash2',
-        UserRound: 'UserRound',
-        X: 'X'
+        Lock: 'Lock',
+        MessageSquareText: 'MessageSquareText',
+        StickyNote: 'StickyNote'
       },
-      '../../../shared/remote-repos': remoteRepos,
-      './AccountAvatar': { PlatformIcon: 'PlatformIcon' },
-      './ProjectIcon': { WorkspaceBadgeIcon: 'WorkspaceBadgeIcon' },
-      './RemoteRepoPicker': { RemoteRepoPicker: 'RemoteRepoPicker' },
-      './TaskIssueLinker': { TaskIssueLinker: 'TaskIssueLinker' },
-      '../i18n': { useI18n: () => ({ t: (key: string) => key }) },
-      '../store/useRailStore': { useRailStore: () => state }
+      '../../../shared/agent-dispatch': agentDispatch,
+      '../../../shared/local-milestones': localMilestones,
+      '../../../shared/project-views': projectViews,
+      '../../../shared/project-workspace': projectWorkspace,
+      '../../../shared/repo-display': repoDisplay,
+      './AccountAvatar': { AccountAvatar: 'AccountAvatar', PlatformIcon: 'PlatformIcon' },
+      './AccountRepoLabel': { AccountRepoLabel: 'AccountRepoLabel' },
+      './LocalMilestonesCard': { LocalMilestonesCard: 'LocalMilestonesCard' },
+      './StatusIcons': {
+        formatRelativeTime: (iso: string) => (iso ? 'relative-time' : ''),
+        MiniProgressRing: 'MiniProgressRing',
+        StatusIcon: 'StatusIcon'
+      },
+      './TaskDetailDrawer': { TaskDetailDrawer: 'TaskDetailDrawer' },
+      '../i18n': { useI18n: () => ({ t: (key: string) => key, resolvedLanguage: 'zh-CN' }) },
+      '../store/useRailStore': {
+        useRailStore: () => ({
+          snapshot: { accounts: [], settings: { preferredAgentCli: null } },
+          localRevision: 0,
+          osUsername: 'tester',
+          loadOsIdentity: vi.fn(),
+          setActiveTab: vi.fn(),
+          setFilters: vi.fn(),
+          showToast: vi.fn()
+        })
+      }
     }
     const sandbox: Record<string, unknown> = {
       exports: {},
       require: (name: string) => modules[name],
-      window: {
-        rail: {
-          pickLocalDirectory,
-          openLocalDirectory: vi.fn(),
-          openExternal: vi.fn()
-        }
-      }
+      window: { rail: { openLocalDirectory: vi.fn(), openExternal: vi.fn() } }
     }
-    const source = readFileSync(resolve(componentsDir, 'ProjectPropertiesPanel.tsx'), 'utf8')
-    vm.runInNewContext(transpile(source), sandbox)
+    vm.runInNewContext(
+      transpile(readFileSync(resolve(componentsDir, 'ProjectPropertiesPanel.tsx'), 'utf8')),
+      sandbox
+    )
     const Panel = (sandbox.exports as {
       ProjectPropertiesPanel: (input: Record<string, unknown>) => unknown
     }).ProjectPropertiesPanel
@@ -117,26 +280,12 @@ describe('ProjectPropertiesPanel repository actions', () => {
         name: 'Workspace',
         icon: 'terminal',
         color: 'forest',
-        githubRepos: ['org/remote'],
-        repos: [
-          { id: 'legacy-local', name: 'legacy-local', path: 'legacy-local' },
-          {
-            id: 'org-remote',
-            name: 'remote',
-            github: { owner: 'org', repo: 'remote', accountLogin: 'alice' }
-          }
-        ]
+        repos: [],
+        githubRepos: [],
+        updatedAt: '2026-01-01T00:00:00.000Z'
       },
-      workstream: { id: 'ws_default', name: 'Default' }
+      workstream: { id: 'ws_default', name: 'Default', active: true, updatedAt: '2026-01-02T00:00:00.000Z' }
     })
-
-    const buttons = findNodes(tree, (node) => node.type === 'button')
-    const labels = buttons.map((button) => textContent(button.props?.children))
-    expect(labels.some((label) => label.includes('properties.addLocalRepo'))).toBe(false)
-    expect(labels.some((label) => label.includes('properties.linkRemoteRepo'))).toBe(true)
-    expect(labels.filter((label) => label.includes('properties.linkRemoteRepo'))).toHaveLength(1)
-    expect(textContent(tree)).toContain('legacy-local')
-    expect(textContent(tree)).toContain('org/remote')
-    expect(pickLocalDirectory).not.toHaveBeenCalled()
+    expect(textContent(tree)).toContain('overview.onlyLocal')
   })
 })

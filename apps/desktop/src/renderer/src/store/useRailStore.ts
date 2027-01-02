@@ -5,12 +5,15 @@ import { canSyncHostPlugin, type HostPluginStatus } from '../../../shared/host-p
 import type { IssueFilterCondition } from '../../../shared/issue-filters'
 import type {
   AddWorkspaceRepoInput,
+  CreateLocalMilestoneInput,
+  CreateLocalTaskInput,
   DispatchEnvironment,
   DockAttachInput,
   DockOptionsInput,
   DockState,
   FontSizePreference,
   GlobalInbox,
+  LocalTaskRow,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
   OneStepCreateWorkspaceInput,
@@ -21,8 +24,10 @@ import type {
   RemoveWorktreeInput,
   RemoveWorktreeResult,
   RunningAppInfo,
+  SetTaskParentInput,
   SyncRefreshResult,
   ThemePreference,
+  UpdateLocalTaskInput,
   WorkstreamIdentityPatch,
   WorkspaceIdentityPatch,
   WorkspaceRelocationResult
@@ -156,6 +161,10 @@ interface RailState {
 
   setWorkspaceIdentity: (root: string, patch: WorkspaceIdentityPatch) => Promise<void>
   setWorkstreamIdentity: (root: string, workstreamId: string, patch: WorkstreamIdentityPatch) => Promise<void>
+  createLocalMilestone: (input: CreateLocalMilestoneInput) => Promise<LocalTaskRow>
+  createLocalTask: (input: CreateLocalTaskInput) => Promise<LocalTaskRow>
+  updateLocalTask: (input: UpdateLocalTaskInput) => Promise<LocalTaskRow>
+  setTaskParent: (input: SetTaskParentInput) => Promise<LocalTaskRow>
   createWorkspaceOneStep: (input: OneStepCreateWorkspaceInput) => Promise<OneStepCreateWorkspaceResult>
   adoptWorkstreams: (root: string, ids: string[]) => Promise<void>
   removeWorkstream: (root: string, workstreamId: string) => Promise<void>
@@ -526,6 +535,30 @@ export const useRailStore = create<RailState>((set, get) => {
     setWorkstreamIdentity: async (root, workstreamId, patch) => {
       const workspaces = await window.rail.workspaces.setWorkstreamIdentity(root, workstreamId, patch)
       set({ workspaces })
+    },
+
+    createLocalMilestone: async (input) => {
+      const task = await window.rail.workstream.createLocalMilestone(input)
+      set((state) => ({ localRevision: state.localRevision + 1 }))
+      return task
+    },
+
+    createLocalTask: async (input) => {
+      const task = await window.rail.workstream.createLocalTask(input)
+      set((state) => ({ localRevision: state.localRevision + 1 }))
+      return task
+    },
+
+    updateLocalTask: async (input) => {
+      const task = await window.rail.workstream.updateLocalTask(input)
+      set((state) => ({ localRevision: state.localRevision + 1 }))
+      return task
+    },
+
+    setTaskParent: async (input) => {
+      const task = await window.rail.workstream.setTaskParent(input)
+      set((state) => ({ localRevision: state.localRevision + 1 }))
+      return task
     },
 
     createWorkspaceOneStep: async (input) => {

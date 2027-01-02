@@ -7,6 +7,8 @@ import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '..
 import { parseIssueReference } from '../shared/issue-reference'
 import type {
   AddWorkspaceRepoInput,
+  CreateLocalMilestoneInput,
+  CreateLocalTaskInput,
   DispatchIssueInput,
   DispatchPreferencesInput,
   DispatchTerminalId,
@@ -21,11 +23,13 @@ import type {
   OneStepCreateWorkspaceInput,
   PullRequestSyncScope,
   RemoveWorktreeInput,
+  SetTaskParentInput,
   TaskIssueLinkInput,
   TaskIssueListInput,
   TaskIssueLookupInput,
   TaskIssueUnlinkInput,
   ThemePreference,
+  UpdateLocalTaskInput,
   WorkspaceIdentityPatch,
   WorktreeLockInput
 } from '../shared/types'
@@ -204,6 +208,21 @@ function registerIpc(): void {
     workstream.callTool(root, name, args, workstreamId))
   ipcMain.handle('rail:workstream-brief', (_e, root, workstreamId) =>
     workstream.getProjectBrief(root, workstreamId))
+  ipcMain.handle('rail:workstream-local-data', (_e, root, workstreamId) => {
+    if (typeof root !== 'string' || !root.trim()) throw new Error('Invalid workspace path')
+    if (workstreamId !== undefined && workstreamId !== null && typeof workstreamId !== 'string') {
+      throw new Error('Invalid workstream ID')
+    }
+    return workstream.getLocalProject(root, typeof workstreamId === 'string' ? workstreamId : undefined)
+  })
+  ipcMain.handle('rail:local-milestone-create', (_e, input: CreateLocalMilestoneInput) =>
+    workstream.createLocalMilestone(input))
+  ipcMain.handle('rail:local-task-create', (_e, input: CreateLocalTaskInput) =>
+    workstream.createLocalTask(input))
+  ipcMain.handle('rail:local-task-update', (_e, input: UpdateLocalTaskInput) =>
+    workstream.updateLocalTask(input))
+  ipcMain.handle('rail:local-task-parent', (_e, input: SetTaskParentInput) =>
+    workstream.setTaskParent(input))
   ipcMain.handle('rail:workstream-inbox', () => workstream.getGlobalInbox())
   ipcMain.handle('rail:workstream-watch', (_e, root, workstreamId) =>
     workstream.watchProject(root, workstreamId))

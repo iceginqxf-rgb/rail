@@ -1,0 +1,341 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import { X } from 'lucide-react'
+import { statusDisplayLabel } from '../../../shared/project-views'
+import {
+  isExplicitMilestone,
+  isMilestoneTask,
+  taskTargetDate,
+  validateParentAssignment
+} from '../../../shared/local-milestones'
+import type { LocalTaskRow, UpdateLocalTaskInput } from '../../../shared/types'
+import { useEscapeLayer } from '../hooks/useEscapeLayer'
+import { useI18n } from '../i18n'
+import { useRailStore } from '../store/useRailStore'
+import { formatShortDate, StatusIcon } from './StatusIcons'
+
+const STATUS_OPTIONS = ['backlog', 'todo', 'in_progress', 'in_review', 'staging', 'done', 'canceled']
+const PRIORITY_OPTIONS = ['Low', 'Medium', 'High', 'Urgent']
+
+export function TaskDetailDrawer({
+  task,
+  tasks,
+  workspaceRoot,
+  workstreamId,
+  onClose
+}: {
+  task: LocalTaskRow | null
+  tasks: readonly LocalTaskRow[]
+  workspaceRoot: string
+  workstreamId?: string
+  onClose: () => void
+}): React.ReactElement | null {
+  const { t, resolvedLanguage } = useI18n()
+  const { updateLocalTask, setTaskParent, setActiveTab } = useRailStore()
+  const open = Boolean(task)
+  const [title, setTitle] = useState(task?.title ?? '')
+  const [status, setStatus] = useState(task?.status || 'todo')
+  const [priority, setPriority] = useState(task?.priority || 'Medium')
+  const [notes, setNotes] = useState(task?.notes ?? '')
+  const [targetDate, setTargetDate] = useState(task ? taskTargetDate(task) ?? '' : '')
+  const [milestone, setMilestone] = useState(task ? isExplicitMilestone(task) : false)
+  const [parentTaskId, setParentTaskId] = useState<string>(task?.parentTaskId ?? '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEscapeLayer(open, onClose, { isModal: true })
+
+  useEffect(() => {
+    if (!task) return
+    setTitle(task.title)
+    setStatus(task.status || 'todo')
+    setPriority(task.priority || 'Medium')
+    setNotes(task.notes ?? '')
+    setTargetDate(taskTargetDate(task) ?? '')
+    setMilestone(isExplicitMilestone(task))
+    setParentTaskId(task.parentTaskId ?? '')
+    setError(null)
+    setBusy(false)
+  }, [task?.id, task?.updatedAt])
+
+  const milestoneOptions = useMemo(() => {
+    if (!task) return []
+    return tasks
+      .filter((candidate) => candidate.id !== task.id)
+      .filter((candidate) =>
+        isMilestoneTask(candidate, tasks) && !validateParentAssignment(tasks, task.id, candidate.id)
+      )
+      .sort((a, b) => a.title.localeCompare(b.title))
+  }, [tasks, task?.id])
+
+  if (!task) return null
+
+  const hasChildren = tasks.some((candidate) => candidate.parentTaskId === task.id)
+  // A task with children is an implicit milestone; an explicitly marked
+  // milestone must be unmarked before it can be moved under another milestone.
+  const milestoneLocked = hasChildren || (isExplicitMilestone(task) && milestone)
+
+  const save = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (busy) return
+    const trimmed = title.trim()
+    if (!trimmed) {
+      setError(t('milestones.createEmptyError'))
+      return
+    }
+    const nextParent = parentTaskId || null
+    if (nextParent !== (task.parentTaskId ?? null)) {
+      const parentError = validateParentAssignment(tasks, task.id, nextParent)
+      if (parentError) {
+        setError(parentError)
+        return
+      }
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const nextTargetDate = targetDate.trim()
+      const patch: UpdateLocalTaskInput = {
+        workspaceRoot,
+        ...(workstreamId ? { workstreamId } : {}),
+        taskId: task.id
+      }
+      let changed = false
+      if (trimmed !== task.title) {
+        patch.title = trimmed
+        changed = true
+      }
+      if (status !== (task.status || 'todo')) {
+        patch.status = status as UpdateLocalTaskInput['status']
+        changed = true
+      }
+      const originalPriority = task.priority || 'Medium'
+      if (priority !== originalPriority) {
+        patch.priority = priority as UpdateLocalTaskInput['priority']
+        changed = true
+      }
+      if (notes !== (task.notes ?? '')) {
+        patch.notes = notes
+        changed = true
+      }
+      if (nextTargetDate !== (taskTargetDate(task) ?? '')) {
+        patch.targetDate = nextTargetDate || null
+        changed = true
+      }
+      if (milestone !== isExplicitMilestone(task)) {
+        patch.milestone = milestone
+        changed = true
+      }
+      if (changed) await updateLocalTask(patch)
+      if (nextParent !== (task.parentTaskId ?? null)) {
+        await setTaskParent({
+          workspaceRoot,
+          ...(workstreamId ? { workstreamId } : {}),
+          taskId: task.id,
+          parentTaskId: nextParent
+        })
+      }
+      onClose()
+    } catch (err) {
+      setError(t('milestones.saveError', { message: err instanceof Error ? err.message : String(err) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex justify-end bg-black/35 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('taskDrawer.title')}
+        onSubmit={(event) => void save(event)}
+        onClick={(event) => event.stopPropagation()}
+        className="h-full w-full max-w-[420px] bg-[var(--bg-canvas)] shadow-[var(--shadow-popover)] overflow-y-auto p-4 space-y-4"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] tabular-nums">{task.id}</div>
+            <h2 className="text-[length:var(--fs-base)] font-semibold text-[var(--text-primary)]">
+              {t('taskDrawer.title')}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('common.close')}
+            title={t('common.close')}
+            className="w-[28px] h-[28px] rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
+            {t('taskDrawer.titleLabel')}
+          </span>
+          <input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            disabled={busy}
+            aria-label={t('taskDrawer.titleLabel')}
+            className="w-full h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block space-y-1">
+            <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
+              {t('properties.status')}
+            </span>
+            <span className="flex items-center gap-1.5">
+              <StatusIcon statusName={status} size={13} />
+              <select
+                value={status}
+                onChange={(event) => setStatus(event.target.value)}
+                disabled={busy}
+                aria-label={t('properties.status')}
+                className="flex-1 min-w-0 h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
+              >
+                {STATUS_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {statusDisplayLabel(option)}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
+              {t('properties.priority')}
+            </span>
+            <select
+              value={priority}
+              onChange={(event) => setPriority(event.target.value)}
+              disabled={busy}
+              aria-label={t('properties.priority')}
+              className="w-full h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
+            >
+              {PRIORITY_OPTIONS.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
+            {t('taskDrawer.milestone')}
+          </span>
+          <select
+            value={parentTaskId}
+            onChange={(event) => setParentTaskId(event.target.value)}
+            disabled={busy || milestoneLocked || milestoneOptions.length === 0}
+            aria-label={t('taskDrawer.milestone')}
+            className="w-full h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
+          >
+            <option value="">{t('taskDrawer.noMilestone')}</option>
+            {milestoneOptions.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.title}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="flex items-center gap-2">
+          <input
+            id={`task-milestone-${task.id}`}
+            type="checkbox"
+            checked={milestone}
+            onChange={(event) => setMilestone(event.target.checked)}
+            disabled={busy || milestoneLocked}
+            className="accent-[var(--accent)]"
+          />
+          <label
+            htmlFor={`task-milestone-${task.id}`}
+            className="text-[length:var(--fs-meta)] text-[var(--text-primary)]"
+          >
+            {t('taskDrawer.markMilestone')}
+          </label>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
+            {t('taskDrawer.targetDate')}
+          </span>
+          <input
+            type="date"
+            value={targetDate}
+            onChange={(event) => setTargetDate(event.target.value)}
+            disabled={busy}
+            aria-label={t('taskDrawer.targetDate')}
+            className="w-full h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)]">
+            {t('taskDrawer.notes')}
+          </span>
+          <textarea
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            disabled={busy}
+            rows={5}
+            placeholder={t('taskDrawer.notesPlaceholder')}
+            aria-label={t('taskDrawer.notes')}
+            className="w-full p-2.5 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none resize-y disabled:opacity-60"
+          />
+        </label>
+
+        <div className="space-y-1 text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+          <div>
+            {t('taskDrawer.createdAt')}: {formatShortDate(task.createdAt, resolvedLanguage) || '—'}
+          </div>
+          <div>
+            {t('taskDrawer.updatedAt')}: {formatShortDate(task.updatedAt, resolvedLanguage) || '—'}
+          </div>
+        </div>
+
+        {error && <div className="text-[length:var(--fs-xs)] text-red-500 break-words">{error}</div>}
+
+        <div className="flex items-center justify-between gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('tasks')
+              onClose()
+            }}
+            className="text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-1 rounded-md"
+          >
+            {t('taskDrawer.viewInTasks')}
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={busy}
+              className="h-[30px] px-3 rounded-[7px] bg-[var(--bg-surface)] text-[length:var(--fs-meta)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="h-[30px] px-3 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium disabled:opacity-45"
+            >
+              {t('common.save')}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  )
+}

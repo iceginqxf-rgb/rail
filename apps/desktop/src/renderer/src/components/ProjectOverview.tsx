@@ -7,12 +7,16 @@ import {
   type WorkerProfileLike
 } from '../../../shared/project-views'
 import {
-  loadProjectOverviewData,
-  subscribeProjectData
+  emptyLocalProjectData,
+  resolveVisibleWorkstreamId,
+  subscribeSharedProjectData
 } from '../../../shared/project-workspace'
-import type { RailWorkspace, WorkspaceWorkstream } from '../../../shared/types'
+import { buildWorkspaceRepoDisplays } from '../../../shared/repo-display'
+import type { LocalProjectData, RailWorkspace, WorkspaceWorkstream } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
+import { AccountRepoLabel } from './AccountRepoLabel'
+import { LocalMilestonesCard } from './LocalMilestonesCard'
 import { IconPicker, WorkstreamLineIcon, WorkspaceBadgeIcon } from './ProjectIcon'
 
 function noteKey(root: string, streamId: string): string {
@@ -31,13 +35,15 @@ export function ProjectOverview({
   const { t } = useI18n()
   const {
     snapshot,
-    localRevision,
     selectedWorkspaceRoot,
-    setWorkstreamIdentity,
-    setShowRightPanel
+    setWorkstreamIdentity
   } = useRailStore()
-  const [brief, setBrief] = useState<WorkstreamBrief | null>(null)
-  const [profile, setProfile] = useState<WorkerProfileLike | null>(null)
+  const workstreamId = resolveVisibleWorkstreamId(workspace, workstream.id)
+  const scopeKey = `${workspace.root}::${workstreamId ?? ''}`
+  const [briefState, setBriefState] = useState<WorkstreamBrief | null>(null)
+  const [profileState, setProfileState] = useState<WorkerProfileLike | null>(null)
+  const [localState, setLocalState] = useState<LocalProjectData>(emptyLocalProjectData)
+  const [dataScope, setDataScope] = useState(scopeKey)
   const [failed, setFailed] = useState(false)
   const [picker, setPicker] = useState<{ iconId: string; color: string; style: React.CSSProperties } | null>(null)
   const [editingDesc, setEditingDesc] = useState(false)
@@ -45,30 +51,51 @@ export function ProjectOverview({
   const [draftDesc, setDraftDesc] = useState('')
 
   useEffect(() => {
+    if (!workstreamId) {
+      setDataScope(scopeKey)
+      setBriefState(null)
+      setProfileState(null)
+      setLocalState(emptyLocalProjectData())
+      setFailed(false)
+      return
+    }
     const api = window.rail.workstream
     setFailed(false)
-    return subscribeProjectData({
+    return subscribeSharedProjectData({
       api,
       root: workspace.root,
-      workstreamId: workstream.id,
-      load: () => loadProjectOverviewData(api, workspace.root, workstream.id),
+      workstreamId,
       onData: (data) => {
-        setBrief(data.brief)
-        setProfile(data.profile)
+        setDataScope(scopeKey)
+        setBriefState(data.brief)
+        setProfileState(data.profile)
+        setLocalState(data.local)
         setFailed(false)
       },
       onError: () => setFailed(true),
       onWatchError: () => setFailed(true)
     })
-  }, [workspace.root, workstream.id, localRevision])
+  }, [scopeKey, workspace.root, workstreamId])
+
+  const inScope = dataScope === scopeKey
+  const brief = inScope ? briefState : null
+  const profile = inScope ? profileState : null
+  const local = inScope ? localState : emptyLocalProjectData()
 
   useEffect(() => {
+    setPicker(null)
+    setEditingDesc(false)
+    setDraftDesc('')
+    if (!workstreamId) {
+      setLocalNote('')
+      return
+    }
     try {
-      setLocalNote(localStorage.getItem(noteKey(workspace.root, workstream.id)) ?? '')
+      setLocalNote(localStorage.getItem(noteKey(workspace.root, workstreamId)) ?? '')
     } catch {
       setLocalNote('')
     }
-  }, [workspace.root, workstream.id])
+  }, [workspace.root, workstreamId])
 
   const preferredCli = snapshot?.settings.preferredAgentCli ?? null
   const effectiveProfile = useMemo<WorkerProfileLike | null>(
@@ -78,6 +105,11 @@ export function ProjectOverview({
   const workerSummary = formatWorkerProfileSummary(effectiveProfile)
   const hostText = orchestratorHostLabel(brief?.state.orchestratorHost) ?? t('overview.hostUnmanaged')
   const currentDescription = localNote || workstream.description || brief?.workstream?.description || ''
+
+  const repoDisplays = useMemo(
+    () => buildWorkspaceRepoDisplays(workspace.repos, snapshot?.accounts),
+    [workspace.repos, snapshot?.accounts]
+  )
 
   const openPicker = (event: React.MouseEvent<HTMLButtonElement>): void => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -94,13 +126,26 @@ export function ProjectOverview({
   }
 
   const saveDescription = (): void => {
+    if (!workstreamId) return
     setLocalNote(draftDesc)
     try {
-      localStorage.setItem(noteKey(workspace.root, workstream.id), draftDesc)
+      localStorage.setItem(noteKey(workspace.root, workstreamId), draftDesc)
     } catch {
       // ignore storage errors
     }
     setEditingDesc(false)
+  }
+
+  if (!workstreamId) {
+    return (
+      <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-canvas)]">
+        <div className={`max-w-[720px] mx-auto ${compact ? 'px-4 py-5' : 'px-8 py-10'}`}>
+          <div className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-5 text-[length:var(--fs-sm)] text-[var(--text-muted)]">
+            {t('workspace.noWorkstream')}
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -172,32 +217,36 @@ export function ProjectOverview({
           >
             <FolderGit2 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
             <span className="text-[var(--text-muted)]">{t('overview.reposLabel')}</span>
-            {workspace.repos.length === 0 ? (
-              <span>{t('overview.pureLocal')}</span>
+            {repoDisplays.length === 0 ? (
+              <span>{t('overview.onlyLocal')}</span>
             ) : (
-              workspace.repos.map((repo) => {
-                const full = repo.github ? `${repo.github.owner}/${repo.github.repo}` : repo.name
-                return repo.github ? (
+              repoDisplays.map((repo) =>
+                repo.isGitHub && repo.githubUrl ? (
                   <button
                     key={repo.id}
                     type="button"
-                    onClick={() => void window.rail.openExternal(`https://github.com/${full}`)}
-                    className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-full bg-[var(--bg-hover)] hover:bg-[var(--bg-active-nav)] text-[length:var(--fs-xs)]"
-                    title={full}
+                    onClick={() => void window.rail.openExternal(repo.githubUrl!)}
+                    className="inline-flex items-center gap-1 min-w-0 h-[22px] px-1.5 rounded-full bg-[var(--bg-hover)] hover:bg-[var(--bg-active-nav)] text-[length:var(--fs-xs)] transition-colors"
+                    title={repo.fullName ?? repo.name}
                   >
-                    <span>{full}</span>
-                    <ExternalLink className="w-2.5 h-2.5 text-[var(--text-muted)]" />
+                    <AccountRepoLabel
+                      login={repo.login ?? undefined}
+                      avatarUrl={repo.avatarUrl}
+                      repoName={repo.name}
+                    />
+                    <ExternalLink className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" />
                   </button>
                 ) : (
                   <span
                     key={repo.id}
                     title={repo.path ?? repo.name}
-                    className="inline-flex items-center h-[20px] px-1.5 rounded-full bg-[var(--bg-hover)] text-[length:var(--fs-xs)]"
+                    className="inline-flex items-center gap-1 min-w-0 h-[22px] px-1.5 rounded-full bg-[var(--bg-hover)] text-[length:var(--fs-xs)]"
                   >
-                    {repo.name}
+                    <FolderGit2 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                    <span className="truncate">{repo.name}</span>
                   </span>
                 )
-              })
+              )
             )}
           </div>
 
@@ -281,15 +330,13 @@ export function ProjectOverview({
           )}
         </section>
 
-        <div className="pt-2">
-          <button
-            type="button"
-            onClick={() => setShowRightPanel(true)}
-            className="text-[length:var(--fs-meta)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          >
-            {t('properties.title')} →
-          </button>
-        </div>
+        <LocalMilestonesCard
+          key={`${workspace.root}::${workstreamId}`}
+          tasks={local.tasks}
+          workspaceRoot={workspace.root}
+          workstreamId={workstreamId}
+          variant="full"
+        />
       </div>
     </div>
   )

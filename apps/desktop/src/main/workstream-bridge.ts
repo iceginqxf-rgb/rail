@@ -16,8 +16,22 @@ import { buildWorkstreamBrief, type WorkstreamBrief } from '@rail/core/brief'
 import { INBOX_FILES, WorkstreamStore } from '@rail/core/storage'
 import { readWorkspaceManifest, streamDirFor, workspaceDataDir } from '@rail/core/workstreams'
 import type { UiToolResult } from '@rail/ui/bridge/types'
-import type { AttentionItem, PendingQuestionSet } from '@rail/core/types'
-import type { GlobalInbox, GlobalInboxItem, LinkedTaskIssueRef, TaskIssueRow, WorkstreamUpdate } from '../shared/types'
+import type { AttentionItem, PendingQuestionSet, TaskPriority, TaskRecord, TaskStatus } from '@rail/core/types'
+import type {
+  CreateLocalMilestoneInput,
+  CreateLocalTaskInput,
+  GlobalInbox,
+  GlobalInboxItem,
+  LinkedTaskIssueRef,
+  LocalLedgerRecord,
+  LocalProjectData,
+  LocalTaskRow,
+  LocalThreadPost,
+  SetTaskParentInput,
+  TaskIssueRow,
+  UpdateLocalTaskInput,
+  WorkstreamUpdate
+} from '../shared/types'
 import type { RailDatabase } from './db'
 import type { WorkspaceManager } from './workspace-manager'
 
@@ -52,6 +66,137 @@ const FORBIDDEN_GITHUB_PROJECT_TOOLS = new Set([
   'app_unbind_github_project'
 ])
 
+const LOCAL_PRIORITIES = new Set<TaskPriority>(['Urgent', 'High', 'Medium', 'Low'])
+const LOCAL_STATUSES = new Set<TaskStatus>([
+  'backlog',
+  'todo',
+  'in_progress',
+  'in_review',
+  'staging',
+  'done',
+  'canceled'
+])
+
+function requireObject(input: unknown, label: string): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error(`Invalid ${label} request`)
+  }
+  return input as Record<string, unknown>
+}
+
+function requireLocalWorkspaceRoot(input: Record<string, unknown>): string {
+  if (typeof input.workspaceRoot !== 'string' || !input.workspaceRoot.trim()) {
+    throw new Error('Invalid workspace path')
+  }
+  return input.workspaceRoot
+}
+
+function optionalWorkstreamId(input: Record<string, unknown>): string | undefined {
+  if (input.workstreamId === undefined || input.workstreamId === null) return undefined
+  if (typeof input.workstreamId !== 'string') throw new Error('Invalid workstream ID')
+  const trimmed = input.workstreamId.trim()
+  return trimmed || undefined
+}
+
+function requireLocalTitle(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Task title is required')
+  const title = value.trim()
+  if (title.length > 240) throw new Error('Task title is too long')
+  return title
+}
+
+function optionalPriority(value: unknown): TaskPriority | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !LOCAL_PRIORITIES.has(value as TaskPriority)) {
+    throw new Error(`Invalid task priority: ${String(value)}`)
+  }
+  return value as TaskPriority
+}
+
+function optionalStatus(value: unknown): TaskStatus | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !LOCAL_STATUSES.has(value as TaskStatus)) {
+    throw new Error(`Invalid task status: ${String(value)}`)
+  }
+  return value as TaskStatus
+}
+
+function optionalNotes(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') throw new Error('Task notes must be text')
+  return value
+}
+
+function optionalTargetDate(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== 'string') throw new Error('Target date must be text')
+  const trimmed = value.trim()
+  return trimmed || null
+}
+
+function requireTaskId(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid task ID')
+  return value.trim()
+}
+
+function toLocalTaskRow(task: TaskRecord): LocalTaskRow {
+  return {
+    id: task.id,
+    title: task.title,
+    status: task.status,
+    priority: task.priority ?? null,
+    parentTaskId: task.parentTaskId ?? null,
+    fields: { ...(task.fields ?? {}) },
+    notes: task.notes ?? '',
+    stage: task.stage ?? null,
+    links: Array.isArray(task.links) ? [...task.links] : [],
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt
+  }
+}
+
+function toLocalLedger(ledger: ReturnType<WorkstreamStore['getLedger']>): LocalLedgerRecord {
+  return {
+    progressEstimate: ledger.progressEstimate,
+    current: ledger.current,
+    history: Array.isArray(ledger.history)
+      ? ledger.history.map((entry) => ({ ts: entry.ts, text: entry.text }))
+      : [],
+    updatedAt: ledger.updatedAt
+  }
+}
+
+function toLocalThread(post: ReturnType<WorkstreamStore['listThreadPosts']>[number]): LocalThreadPost {
+  return {
+    id: post.id,
+    threadId: post.threadId,
+    author: post.author,
+    text: post.text,
+    taskIds: Array.isArray(post.taskIds) ? [...post.taskIds] : [],
+    createdAt: post.createdAt
+  }
+}
+
+function readLocalProject(store: WorkstreamStore): LocalProjectData {
+  const tasks = store.listTasks().tasks.map(toLocalTaskRow)
+  const ledger = toLocalLedger(store.getLedger())
+  const profile = store.getProfiles().defaultProfile
+  const threads = store.readActiveSourceView(undefined, { brief: false }).threads.map(toLocalThread)
+  return {
+    tasks,
+    ledger,
+    threads,
+    profile: profile
+      ? {
+          provider: profile.provider ?? null,
+          model: profile.model ?? null,
+          reasoningEffort: profile.reasoningEffort ?? null
+        }
+      : null
+  }
+}
+
 interface Subscription {
   close(): void
   checkInitialized?(): void
@@ -84,6 +229,7 @@ function streamDataDir(root: string, workstreamId?: string | null): string {
 export class WorkstreamWatcher {
   private inbox = new Map<string, Subscription>()
   private active?: Subscription
+  private activeTarget?: { root: string; workstreamId?: string }
 
   constructor(private readonly emit: (event: WorkstreamUpdate) => void, private readonly delay = 150) {}
 
@@ -164,8 +310,32 @@ export class WorkstreamWatcher {
   }
 
   watchProject(root: string | null, workstreamId?: string): void {
+    const normalizedWorkstreamId = workstreamId?.trim() || undefined
+    if (root === null) {
+      this.active?.close()
+      this.active = undefined
+      this.activeTarget = undefined
+      return
+    }
+    if (
+      this.active &&
+      this.activeTarget?.root === root &&
+      this.activeTarget.workstreamId === normalizedWorkstreamId
+    ) {
+      return
+    }
     this.active?.close()
-    this.active = root ? this.subscribe(root, 'project', workstreamId) : undefined
+    this.activeTarget = { root, workstreamId: normalizedWorkstreamId }
+    this.active = this.subscribe(root, 'project', normalizedWorkstreamId)
+    if (!this.active) this.activeTarget = undefined
+  }
+
+  refreshProject(): void {
+    const target = this.activeTarget
+    if (!target) return
+    this.active?.close()
+    this.active = this.subscribe(target.root, 'project', target.workstreamId)
+    if (!this.active) this.activeTarget = undefined
   }
 
   watchInbox(roots: string[]): void {
@@ -333,7 +503,7 @@ export class WorkstreamBridge {
     this.layouts.set(root, signature)
     this.clearToolsForRoot(root)
     if (previous !== undefined && this.activeWatch?.root === root) {
-      this.watcher.watchProject(root, this.activeWatch.workstreamId)
+      this.watcher.refreshProject()
     }
     return previous !== undefined
   }
@@ -562,6 +732,99 @@ export class WorkstreamBridge {
     return toTaskIssueRow(updated)
   }
 
+  getLocalProject(rootInput: string, workstreamId?: string): LocalProjectData {
+    const root = this.root(rootInput)
+    const store = this.taskStore(root, workstreamId)
+    return readLocalProject(store)
+  }
+
+  createLocalMilestone(input: CreateLocalMilestoneInput): LocalTaskRow {
+    const raw = requireObject(input, 'milestone')
+    const root = this.root(requireLocalWorkspaceRoot(raw))
+    const store = this.taskStore(root, optionalWorkstreamId(raw))
+    const title = requireLocalTitle(raw.title)
+    const notes = optionalNotes(raw.notes) ?? ''
+    const targetDate = optionalTargetDate(raw.targetDate)
+    const priority = optionalPriority(raw.priority)
+    const fields: Record<string, string | number | boolean | string[]> = { milestone: true }
+    if (targetDate) fields.targetDate = targetDate
+    const created = store.createTask({
+      title,
+      notes,
+      status: 'backlog',
+      ...(priority ? { priority } : {}),
+      fields
+    })
+    return toLocalTaskRow(created)
+  }
+
+  createLocalTask(input: CreateLocalTaskInput): LocalTaskRow {
+    const raw = requireObject(input, 'task')
+    const root = this.root(requireLocalWorkspaceRoot(raw))
+    const store = this.taskStore(root, optionalWorkstreamId(raw))
+    const title = requireLocalTitle(raw.title)
+    const notes = optionalNotes(raw.notes) ?? ''
+    const priority = optionalPriority(raw.priority)
+    const status = optionalStatus(raw.status) ?? 'todo'
+    let parentTaskId: string | null = null
+    if (raw.parentTaskId !== undefined && raw.parentTaskId !== null) {
+      parentTaskId = requireTaskId(raw.parentTaskId)
+    }
+    const created = store.createTask({
+      title,
+      notes,
+      status,
+      ...(priority ? { priority } : {}),
+      parentTaskId
+    })
+    return toLocalTaskRow(created)
+  }
+
+  updateLocalTask(input: UpdateLocalTaskInput): LocalTaskRow {
+    const raw = requireObject(input, 'task update')
+    const root = this.root(requireLocalWorkspaceRoot(raw))
+    const store = this.taskStore(root, optionalWorkstreamId(raw))
+    const taskId = requireTaskId(raw.taskId)
+    const patch: Parameters<WorkstreamStore['updateTask']>[1] = {}
+    if (raw.title !== undefined) patch.title = requireLocalTitle(raw.title)
+    if (raw.notes !== undefined) patch.notes = optionalNotes(raw.notes) ?? ''
+    if (raw.status !== undefined) patch.status = optionalStatus(raw.status)
+    if (raw.priority !== undefined) patch.priority = optionalPriority(raw.priority)
+    if (raw.parentTaskId !== undefined) {
+      patch.parentTaskId = raw.parentTaskId === null ? null : requireTaskId(raw.parentTaskId)
+    }
+    const fields: Record<string, string | number | boolean | string[] | null> = {}
+    if (raw.targetDate !== undefined) {
+      fields.targetDate = optionalTargetDate(raw.targetDate) ?? null
+    }
+    if (raw.milestone !== undefined) {
+      if (typeof raw.milestone !== 'boolean') throw new Error('Invalid milestone flag')
+      fields.milestone = raw.milestone ? true : null
+    }
+    if (Object.keys(fields).length > 0) patch.fields = fields
+    if (Object.keys(patch).length === 0) {
+      const existing = store.readTask(taskId)
+      if (!existing) throw new Error(`Task ${taskId} not found`)
+      return toLocalTaskRow(existing)
+    }
+    return toLocalTaskRow(store.updateTask(taskId, patch))
+  }
+
+  setTaskParent(input: SetTaskParentInput): LocalTaskRow {
+    const raw = requireObject(input, 'task parent')
+    const root = this.root(requireLocalWorkspaceRoot(raw))
+    const store = this.taskStore(root, optionalWorkstreamId(raw))
+    const taskId = requireTaskId(raw.taskId)
+    let parentTaskId: string | null
+    if (raw.parentTaskId === null) {
+      parentTaskId = null
+    } else {
+      parentTaskId = requireTaskId(raw.parentTaskId)
+    }
+    const updated = store.updateTask(taskId, { parentTaskId })
+    return toLocalTaskRow(updated)
+  }
+
   resolveLocalPath(path: string, file: string, workstreamId?: string): string {
     const root = this.root(path)
     return this.localFile(root, file, workstreamId)
@@ -575,10 +838,16 @@ export class WorkstreamBridge {
     }
     try {
       const root = this.root(path)
-      this.activeWatch = { root, workstreamId }
-      this.syncWorkspaceLayout(root, workstreamId)
-      this.toolsFor(root, workstreamId)
-      this.watcher.watchProject(root, workstreamId)
+      const normalizedWorkstreamId = workstreamId?.trim() || undefined
+      if (
+        this.activeWatch?.root !== root ||
+        this.activeWatch.workstreamId !== normalizedWorkstreamId
+      ) {
+        this.activeWatch = { root, workstreamId: normalizedWorkstreamId }
+      }
+      this.syncWorkspaceLayout(root, normalizedWorkstreamId)
+      this.toolsFor(root, normalizedWorkstreamId)
+      this.watcher.watchProject(root, normalizedWorkstreamId)
     } catch {
       this.activeWatch = undefined
       this.watcher.watchProject(null)

@@ -3,6 +3,8 @@ import type {
   AccountApiUsage,
   AddWorkspaceRepoInput,
   BatchCleanupWorktreesResult,
+  CreateLocalMilestoneInput,
+  CreateLocalTaskInput,
   DispatchEnvironment,
   DispatchIssueInput,
   DispatchIssueResult,
@@ -25,8 +27,10 @@ import type {
   RemoveWorktreeInput,
   RemoveWorktreeResult,
   RunningAppsResponse,
+  SetTaskParentInput,
   SyncRefreshResult,
   TaskIssueLinkInput,
+  UpdateLocalTaskInput,
   TaskIssueLinkResult,
   TaskIssueListInput,
   TaskIssueLookupInput,
@@ -176,6 +180,16 @@ const api: RailApi = {
       ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, workstreamId),
     getProjectBrief: (root, workstreamId) =>
       ipcRenderer.invoke('rail:workstream-brief', root, workstreamId),
+    getLocalProject: (root, workstreamId) =>
+      ipcRenderer.invoke('rail:workstream-local-data', root, workstreamId),
+    createLocalMilestone: (input: CreateLocalMilestoneInput) =>
+      ipcRenderer.invoke('rail:local-milestone-create', input),
+    createLocalTask: (input: CreateLocalTaskInput) =>
+      ipcRenderer.invoke('rail:local-task-create', input),
+    updateLocalTask: (input: UpdateLocalTaskInput) =>
+      ipcRenderer.invoke('rail:local-task-update', input),
+    setTaskParent: (input: SetTaskParentInput) =>
+      ipcRenderer.invoke('rail:local-task-parent', input),
     getGlobalInbox: () => ipcRenderer.invoke('rail:workstream-inbox'),
     watchProject: (root, workstreamId) =>
       ipcRenderer.invoke('rail:workstream-watch', root, workstreamId),

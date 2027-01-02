@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Check, PanelLeft, Plus, RefreshCw } from 'lucide-react'
 import { dismissNonModalLayers, ESCAPE_PRIORITY, hasActiveModalLayer } from '../../shared/escape-stack'
+import { refreshSharedProjectData } from '../../shared/project-workspace'
 import type { FontSizePreference } from '../../shared/types'
 import { findWorkstream } from '../../shared/workspace-model'
 import { CommandPalette } from './components/CommandPalette'
@@ -74,17 +75,15 @@ export function App(): React.ReactElement {
         void refreshWorkspaces()
         return
       }
-      const state = useRailStore.getState()
-      if (event.workspaceRoot === state.selectedWorkspaceRoot &&
-          (!event.workstreamId || event.workstreamId === state.selectedWorkstreamId)) {
-        bumpLocalRevision()
-      }
+      // Shared project subscriptions already refresh from this event; bumping
+      // localRevision here would trigger a second read.
       void refreshWorkspaces()
     })
     const onFocus = (): void => {
       void refreshWorkspaces()
       void loadGlobalInbox()
       bumpLocalRevision()
+      refreshSharedProjectData()
     }
     window.addEventListener('focus', onFocus)
     void init()

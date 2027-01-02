@@ -4,6 +4,7 @@ import vm from 'node:vm'
 import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as escapeStack from '../src/shared/escape-stack'
+import * as projectWorkspace from '../src/shared/project-workspace'
 import * as workspaceModel from '../src/shared/workspace-model'
 
 const rendererDir = resolve(__dirname, '../src/renderer/src')
@@ -41,6 +42,11 @@ interface AppHarness {
   tree: RenderNode
   listeners: Map<string, Array<(event: unknown) => void>>
   setCommandPaletteOpen: ReturnType<typeof vi.fn>
+  workstreamApi: projectWorkspace.ProjectDataApi
+  getProjectBrief: ReturnType<typeof vi.fn>
+  getLocalProject: ReturnType<typeof vi.fn>
+  watchProject: ReturnType<typeof vi.fn>
+  emitWorkstreamUpdated: (event: unknown) => void
 }
 
 function renderApp(overrides: Record<string, unknown> = {}): AppHarness {
@@ -121,6 +127,7 @@ function renderApp(overrides: Record<string, unknown> = {}): AppHarness {
     },
     '../../shared/escape-stack': escapeStack,
     '../../shared/workspace-model': workspaceModel,
+    '../../shared/project-workspace': projectWorkspace,
     './components/CommandPalette': { CommandPalette: component('CommandPalette') },
     './components/CreateProjectModal': { CreateProjectModal: component('CreateProjectModal') },
     './components/DockPopover': { DockPopover: component('DockPopover') },
@@ -150,6 +157,27 @@ function renderApp(overrides: Record<string, unknown> = {}): AppHarness {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn()
   }
+  const workstreamListeners = new Set<(event: unknown) => void>()
+  const getProjectBrief = vi.fn(async () => null)
+  const getLocalProject = vi.fn(async () => ({
+    tasks: [],
+    ledger: { progressEstimate: 0, current: '', history: [], updatedAt: '' },
+    threads: [],
+    profile: null
+  }))
+  const watchProject = vi.fn(async () => {})
+  const workstreamApi = {
+    getProjectBrief,
+    getLocalProject,
+    callTool: vi.fn(async () => ({ isError: false, structuredContent: {} })),
+    onUpdated: (callback: (event: unknown) => void) => {
+      workstreamListeners.add(callback)
+      return () => {
+        workstreamListeners.delete(callback)
+      }
+    },
+    watchProject
+  } as unknown as projectWorkspace.ProjectDataApi
   const windowStub: Record<string, unknown> = {
     innerWidth: 1200,
     innerHeight: 900,
@@ -158,7 +186,7 @@ function renderApp(overrides: Record<string, unknown> = {}): AppHarness {
     clearTimeout: vi.fn(),
     setTimeout: vi.fn(() => 1),
     rail: {
-      workstream: { onUpdated: () => () => {} },
+      workstream: workstreamApi,
       onSyncUpdated: () => () => {},
       onDockUpdated: () => () => {},
       onWorktreesAutoCleaned: () => () => {},
@@ -177,7 +205,18 @@ function renderApp(overrides: Record<string, unknown> = {}): AppHarness {
   const App = (sandbox.exports as { App: () => RenderNode }).App
   const tree = App()
   for (const effect of effects) effect()
-  return { tree, listeners, setCommandPaletteOpen }
+  return {
+    tree,
+    listeners,
+    setCommandPaletteOpen,
+    workstreamApi,
+    getProjectBrief,
+    getLocalProject,
+    watchProject,
+    emitWorkstreamUpdated: (event) => {
+      for (const listener of [...workstreamListeners]) listener(event)
+    }
+  }
 }
 
 function pressCommandK(harness: AppHarness): { preventDefault: ReturnType<typeof vi.fn> } {
@@ -549,6 +588,7 @@ function renderAppWithEscapeLifecycle(options?: { innerWidth?: number }): Lifecy
     },
     '../../shared/escape-stack': escapeStack,
     '../../shared/workspace-model': workspaceModel,
+    '../../shared/project-workspace': projectWorkspace,
     './components/CommandPalette': { CommandPalette: component('CommandPalette') },
     './components/CreateProjectModal': { CreateProjectModal: component('CreateProjectModal') },
     './components/DockPopover': { DockPopover: component('DockPopover') },
@@ -915,5 +955,77 @@ describe('App command palette shortcut', () => {
     } finally {
       remove()
     }
+  })
+})
+
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 3; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+describe('App project update refresh', () => {
+  it('reads shared project data once per project event without rebuilding the watcher', async () => {
+    const bumpLocalRevision = vi.fn()
+    const refreshWorkspaces = vi.fn(async () => {})
+    const harness = renderApp({
+      selectedWorkspaceRoot: '/workspace',
+      selectedWorkstreamId: 'ws_a',
+      bumpLocalRevision,
+      refreshWorkspaces
+    })
+    const updates: unknown[] = []
+    const unsubscribe = projectWorkspace.subscribeSharedProjectData({
+      api: harness.workstreamApi,
+      root: '/workspace',
+      workstreamId: 'ws_a',
+      revision: 1,
+      onData: (data) => updates.push(data)
+    })
+    await settle()
+    expect(harness.getProjectBrief).toHaveBeenCalledTimes(1)
+    expect(harness.getLocalProject).toHaveBeenCalledTimes(1)
+    expect(harness.watchProject).toHaveBeenCalledTimes(1)
+    expect(harness.watchProject).toHaveBeenCalledWith('/workspace', 'ws_a')
+
+    harness.emitWorkstreamUpdated({
+      scope: 'project',
+      workspaceRoot: '/workspace',
+      workstreamId: 'ws_a',
+      changedAt: '2026-01-02T00:00:00.000Z'
+    })
+    await settle()
+    expect(harness.getProjectBrief).toHaveBeenCalledTimes(2)
+    expect(harness.getLocalProject).toHaveBeenCalledTimes(2)
+    expect(harness.watchProject).toHaveBeenCalledTimes(1)
+    expect(updates).toHaveLength(2)
+    expect(bumpLocalRevision).not.toHaveBeenCalled()
+    expect(refreshWorkspaces).toHaveBeenCalledTimes(1)
+    unsubscribe()
+  })
+
+  it('refreshes shared project data on window focus without rebuilding the watcher', async () => {
+    const refreshWorkspaces = vi.fn(async () => {})
+    const harness = renderApp({
+      selectedWorkspaceRoot: '/workspace',
+      selectedWorkstreamId: 'ws_a',
+      refreshWorkspaces
+    })
+    const updates: unknown[] = []
+    const unsubscribe = projectWorkspace.subscribeSharedProjectData({
+      api: harness.workstreamApi,
+      root: '/workspace',
+      workstreamId: 'ws_a',
+      revision: 1,
+      onData: (data) => updates.push(data)
+    })
+    await settle()
+    expect(updates).toHaveLength(1)
+    expect(harness.watchProject).toHaveBeenCalledTimes(1)
+
+    for (const listener of harness.listeners.get('focus') ?? []) listener({})
+    await settle()
+    expect(updates).toHaveLength(2)
+    expect(harness.getLocalProject).toHaveBeenCalledTimes(2)
+    expect(harness.watchProject).toHaveBeenCalledTimes(1)
+    unsubscribe()
   })
 })

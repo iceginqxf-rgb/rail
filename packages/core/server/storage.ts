@@ -67,6 +67,11 @@ const statusOrder = new Map<TaskStatus, number>([
 ]);
 const priorityOrder: Record<TaskPriority, number> = { Urgent: 0, High: 1, Medium: 2, Low: 3 };
 
+/** Task IDs are directory names; case-insensitive filesystems can resolve mixed-case variants to one record. */
+function sameTaskId(a: string | null | undefined, b: string | null | undefined): boolean {
+  return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
+}
+
 /** 仅用于总指挥的简报和分页，保留侧边栏及同步流程原有的创建顺序。 */
 export function compareTasks(a: TaskRecord, b: TaskRecord) {
   return (statusOrder.get(a.status) ?? 5) - (statusOrder.get(b.status) ?? 5)
@@ -1488,16 +1493,23 @@ export class WorkstreamStore {
   }
 
   createTask(input: CreateTaskInput): TaskRecord {
+    return this.withHierarchyLock(() => this.createTaskLocked(input));
+  }
+
+  private createTaskLocked(input: CreateTaskInput): TaskRecord {
     const taskSource = input.taskSource ?? this.getTaskSource();
     if (this.sourceView && taskSource !== this.sourceView) throw new Error('Task belongs to another source');
     const id = input.id || this.newTaskId(taskSource, input.importedIssue);
     const tDir = this.taskDir(id);
-    if (fs.existsSync(this.taskJsonPath(id))) {
+    if (fs.existsSync(this.taskJsonPath(id)) || this.readTask(id)) {
       throw new Error(`Task ${id} already exists`);
     }
     const status = input.status ?? 'todo';
     const change = this.statusChange(taskSource, status, !input.importedIssue);
-    this.assertParentSource(input.parentTaskId, taskSource);
+    const nextFields = input.fields ? { ...input.fields } : {};
+    const nextParentTaskId = input.parentTaskId
+      ? this.assertParentAssignment(id, input.parentTaskId, taskSource, nextFields.milestone === true)
+      : null;
     ensureDir(tDir);
     const planFile = this.taskPlanPath(id);
     if (!fs.existsSync(planFile)) {
@@ -1538,7 +1550,7 @@ export class WorkstreamStore {
       ...change,
       stage: input.stage ?? null,
       priority: input.priority || 'Medium',
-      parentTaskId: input.parentTaskId ?? null,
+      parentTaskId: nextParentTaskId,
       fields: input.fields ? { ...input.fields } : {},
       links: this.dedupeLinks(initialLinks),
       githubIssue: input.importedIssue ?? null,
@@ -1557,10 +1569,14 @@ export class WorkstreamStore {
   /** Reads a task of either source; use `requireActiveTask` for user and orchestrator actions. */
   readTask(taskId: string): TaskRecord | null {
     const file = this.taskJsonPath(taskId);
-    if (!fs.existsSync(file)) return null;
-    const task = readJsonSafe<TaskRecord | null>(file, null);
-    if (!task) return null;
-    return { ...task, taskSource: inferRecordTaskSource(task, this.storedState().taskSource) };
+    if (fs.existsSync(file)) {
+      const task = readJsonSafe<TaskRecord | null>(file, null);
+      if (!task) return null;
+      return { ...task, taskSource: inferRecordTaskSource(task, this.storedState().taskSource) };
+    }
+    // Mixed-case references resolve to the existing record on case-insensitive hosts.
+    const matches = this.listAllTasks().tasks.filter((task) => sameTaskId(task.id, taskId));
+    return matches.length === 1 ? matches[0] : null;
   }
 
   requireActiveTask(taskId: string): TaskRecord {
@@ -1575,13 +1591,70 @@ export class WorkstreamStore {
     return task;
   }
 
-  private assertParentSource(parentTaskId: string | null | undefined, source: TaskSource): void {
-    const parent = parentTaskId ? this.readTask(parentTaskId) : null;
-    if (parent && parent.taskSource !== source) {
+  /** Validates a parent reference and returns the parent's canonical stored ID. */
+  private assertParentAssignment(
+    taskId: string,
+    parentTaskId: string | null | undefined,
+    source: TaskSource,
+    isMilestone: boolean
+  ): string {
+    if (!parentTaskId) return '';
+    if (sameTaskId(parentTaskId, taskId)) {
+      throw new Error(`Task ${taskId} cannot be its own parent.`);
+    }
+    const parent = this.readTask(parentTaskId);
+    if (!parent) {
+      throw new Error(`Parent task ${parentTaskId} not found.`);
+    }
+    const parentId = parent.id;
+    if (sameTaskId(parentId, taskId)) {
+      throw new Error(`Task ${taskId} cannot be its own parent.`);
+    }
+    const seen = new Set<string>();
+    let cursor: string | null | undefined = parentId;
+    while (cursor) {
+      if (sameTaskId(cursor, taskId)) {
+        throw new Error(`Assigning ${taskId} to ${parentId} would create a parent cycle.`);
+      }
+      const key = cursor.toLowerCase();
+      if (seen.has(key)) {
+        throw new Error(`The parent chain of ${parentId} contains a cycle.`);
+      }
+      seen.add(key);
+      const record: TaskRecord | null = sameTaskId(cursor, parentId) ? parent : this.readTask(cursor);
+      cursor = record?.parentTaskId ?? null;
+    }
+    if (parent.taskSource !== source) {
       throw new Error(
-        `Parent task ${parent.id} belongs to ${taskSourceLabel(parent.taskSource)}; a task and its parent must share one task source.`
+        `Parent task ${parentId} belongs to ${taskSourceLabel(parent.taskSource)}; a task and its parent must share one task source.`
       );
     }
+    if (isMilestone) {
+      throw new Error(
+        `Milestones cannot be nested: task ${taskId} is a milestone and cannot belong to parent task ${parentId}.`
+      );
+    }
+    // Only GitHub Project imports may carry nested sub-issue hierarchies.
+    // Native tasks stay one level deep even when they link a GitHub Issue.
+    const current = this.readTask(taskId);
+    const importedHierarchy =
+      source === 'github_project' && (Boolean(parent.githubIssue) || Boolean(current?.githubIssue));
+    if (importedHierarchy) return parentId;
+    if (parent.parentTaskId) {
+      throw new Error(
+        `Milestones cannot be nested: parent task ${parentId} already belongs to ${parent.parentTaskId}.`
+      );
+    }
+    const hasChildren = this.listAllTasks().tasks.some(
+      (task) =>
+        !sameTaskId(task.id, taskId) &&
+        task.taskSource === source &&
+        sameTaskId(task.parentTaskId, taskId)
+    );
+    if (hasChildren) {
+      throw new Error(`Task ${taskId} has child tasks and cannot belong to parent task ${parentId}.`);
+    }
+    return parentId;
   }
 
   /** Tasks of the active source only. */
@@ -1618,7 +1691,20 @@ export class WorkstreamStore {
   }
 
   updateTask(taskId: string, input: UpdateTaskInput): TaskRecord {
-    return this.withTaskLock(taskId, () => this.updateTaskLocked(taskId, input));
+    const lockId = this.readTask(taskId)?.id ?? taskId;
+    const run = (): TaskRecord => this.withTaskLock(lockId, () => this.updateTaskLocked(taskId, input));
+    const hierarchyChanged = input.parentTaskId !== undefined ||
+      Boolean(input.fields && Object.prototype.hasOwnProperty.call(input.fields, 'milestone'));
+    return hierarchyChanged ? this.withHierarchyLock(run) : run();
+  }
+
+  private withHierarchyLock<T>(run: () => T): T {
+    const unlock = lockFileSync(this.workstreamDir, 'tasks-hierarchy');
+    try {
+      return run();
+    } finally {
+      unlock();
+    }
   }
 
   private withTaskLock<T>(taskId: string, run: () => T): T {
@@ -1635,19 +1721,25 @@ export class WorkstreamStore {
     const existing = this.sourceView ? this.requireActiveTask(taskId) : this.readTask(taskId);
     if (!existing) throw new Error(`Task ${taskId} not found`);
 
-    const fields = { ...existing.fields };
+    const nextFields = { ...existing.fields };
     if (input.fields) {
       for (const [k, v] of Object.entries(input.fields)) {
         if (v === null) {
-          delete fields[k];
+          delete nextFields[k];
         } else {
-          fields[k] = v;
+          nextFields[k] = v;
         }
       }
-      if (Object.keys(fields).length > 24) {
+      if (Object.keys(nextFields).length > 24) {
         throw new Error('Task fields map cannot exceed 24 keys');
       }
     }
+    let nextParentTaskId =
+      input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId ?? null;
+    const parentInputChanged = input.parentTaskId !== undefined;
+    const milestoneInputChanged = Boolean(
+      input.fields && Object.prototype.hasOwnProperty.call(input.fields, 'milestone')
+    );
 
     let links = [...existing.links];
     if (input.removeLinks && input.removeLinks.length > 0) {
@@ -1658,7 +1750,17 @@ export class WorkstreamStore {
       links = this.dedupeLinks([...links, ...input.addLinks]);
     }
 
-    if (input.parentTaskId) this.assertParentSource(input.parentTaskId, existing.taskSource);
+    if (nextParentTaskId && (parentInputChanged || milestoneInputChanged)) {
+      nextParentTaskId = this.assertParentAssignment(
+        existing.id,
+        nextParentTaskId,
+        existing.taskSource,
+        nextFields.milestone === true
+      );
+    } else if (nextParentTaskId) {
+      const parent = this.readTask(nextParentTaskId);
+      if (parent) nextParentTaskId = parent.id;
+    }
 
     if (input.startIfTodo && existing.status === 'todo' && input.status === undefined) {
       input = { ...input, status: 'in_progress' };
@@ -1706,9 +1808,9 @@ export class WorkstreamStore {
       status,
       stage: input.stage !== undefined ? input.stage : existing.stage,
       priority: input.priority !== undefined ? input.priority : existing.priority,
-      parentTaskId: input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId,
+      parentTaskId: nextParentTaskId,
       githubIssue: issue,
-      fields,
+      fields: nextFields,
       links,
       updatedAt: input.preserveUpdatedAt ? existing.updatedAt : nowIso(),
     };
@@ -1723,13 +1825,27 @@ export class WorkstreamStore {
       delete updated.githubStatusRestore;
       delete updated.githubAutoDone;
     }
-    writeJsonAtomic(this.taskJsonPath(taskId), updated);
+    writeJsonAtomic(this.taskJsonPath(existing.id), updated);
     return updated;
   }
 
   deleteTask(taskId: string): { deleted: boolean; files: string[] } {
+    return this.withHierarchyLock(() => {
+      const lockId = this.readTask(taskId)?.id ?? taskId;
+      return this.withTaskLock(lockId, () => this.deleteTaskLocked(lockId));
+    });
+  }
+
+  private deleteTaskLocked(taskId: string): { deleted: boolean; files: string[] } {
     const tDir = this.taskDir(taskId);
     if (!fs.existsSync(tDir)) return { deleted: false, files: [] };
+    for (const task of this.listAllTasks().tasks) {
+      if (sameTaskId(task.id, taskId) || !sameTaskId(task.parentTaskId, taskId)) continue;
+      if (this.sourceView && task.taskSource !== this.sourceView) continue;
+      this.withTaskLock(task.id, () => {
+        this.updateTaskLocked(task.id, { parentTaskId: null });
+      });
+    }
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir)) {

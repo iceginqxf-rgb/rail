@@ -1,5 +1,6 @@
 import type { UiHostBridge, UiToolResult } from '@rail/ui/bridge/types'
 import type { WorkstreamApi } from './types'
+import { acquireSharedWatch, releaseSharedWatch } from './watch-registry'
 
 type SnapshotApi = Pick<WorkstreamApi, 'watchProject' | 'onUpdated' | 'callTool'>
 
@@ -68,8 +69,7 @@ export class WorkstreamConnection {
     WorkstreamConnection.watching = this
     this.unsubscribe = unsubscribe
     const start = async () => {
-      if (this.workstreamId) await this.api.watchProject(this.workspaceRoot, this.workstreamId)
-      else await this.api.watchProject(this.workspaceRoot)
+      await acquireSharedWatch(this.api, this.workspaceRoot, this.workstreamId || undefined)
       if (this.unsubscribe !== unsubscribe) return
       await this.refresh()
       starting = false
@@ -97,7 +97,7 @@ export class WorkstreamConnection {
     this.unsubscribe = undefined
     this.connection = undefined
     WorkstreamConnection.watching = undefined
-    void this.api.watchProject(null).catch(error => console.error(error))
+    releaseSharedWatch(this.api, this.workspaceRoot, this.workstreamId || undefined)
   }
 
   callTool: UiHostBridge['callTool'] = async ({ name, arguments: args }) => {

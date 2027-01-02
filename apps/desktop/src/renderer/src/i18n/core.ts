@@ -70,26 +70,6 @@ const ERROR_KEY_BY_CONTEXT: Record<
   UserErrorContext,
   Partial<Record<GitHubErrorCategory, MessageKey>> & { default: MessageKey }
 > = {
-  workflow_check: {
-    network: 'error.wfCheck.network',
-    rate_limit: 'error.wfCheck.rateLimit',
-    auth_expired: 'error.wfCheck.auth',
-    permission: 'error.wfCheck.permission',
-    not_found: 'error.wfCheck.notFound',
-    server: 'error.wfCheck.server',
-    default: 'error.wfCheck.unknown'
-  },
-  workflow_setup: {
-    uncertain_write: 'error.uncertainWrite',
-    network: 'error.wfSetup.network',
-    workflow_scope: 'error.wfSetup.workflowScope',
-    gh_cli: 'error.wfSetup.ghCli',
-    auth_expired: 'error.wfSetup.auth',
-    rate_limit: 'error.wfSetup.rateLimit',
-    permission: 'error.wfSetup.permission',
-    server: 'error.wfSetup.server',
-    default: 'error.wfSetup.unknown'
-  },
   account_sync: {
     uncertain_write: 'error.uncertainWrite',
     network: 'error.sync.network',

@@ -8,15 +8,15 @@ export interface ProjectDataToolResult {
 }
 
 export interface ProjectDataApi {
-  getProjectBrief(root: string, boardId?: string): Promise<WorkstreamBrief>
+  getProjectBrief(root: string, workstreamId?: string): Promise<WorkstreamBrief>
   callTool(
     root: string,
     name: string,
     args: Record<string, unknown>,
-    boardId?: string
+    workstreamId?: string
   ): Promise<ProjectDataToolResult>
   onUpdated(callback: (event: WorkstreamUpdate) => void): () => void
-  watchProject(root: string | null, boardId?: string): Promise<void>
+  watchProject(root: string | null, workstreamId?: string): Promise<void>
 }
 
 export interface NativeTaskRow {
@@ -29,17 +29,6 @@ export interface NativeTaskRow {
 export interface ProjectOverviewData {
   brief: WorkstreamBrief | null
   profile: WorkerProfileLike | null
-  autoSyncOnTaskUpdate: boolean | null
-}
-
-function readAutoSyncOnTaskUpdate(structured: unknown): boolean | null {
-  if (!structured || typeof structured !== 'object') return null
-  const state = (structured as { state?: unknown }).state
-  if (!state || typeof state !== 'object') return null
-  const githubProject = (state as { githubProject?: unknown }).githubProject
-  if (!githubProject || typeof githubProject !== 'object') return null
-  const value = (githubProject as { autoSyncOnTaskUpdate?: unknown }).autoSyncOnTaskUpdate
-  return typeof value === 'boolean' ? value : null
 }
 
 export interface ProjectActivityData {
@@ -65,52 +54,15 @@ export function readNativeTasks(structured: unknown): NativeTaskRow[] {
   if (!structured || typeof structured !== 'object') return []
   const tasks = (structured as { tasks?: unknown }).tasks
   if (!Array.isArray(tasks)) return []
-  const optionLabels = new Map<string, string>()
-  const state = (structured as { state?: unknown }).state
-  const githubProject =
-    state && typeof state === 'object'
-      ? (state as { githubProject?: unknown }).githubProject
-      : null
-  if (githubProject && typeof githubProject === 'object') {
-    const config = githubProject as Record<string, unknown>
-    if (Array.isArray(config.statusColumns)) {
-      for (const column of config.statusColumns) {
-        if (!column || typeof column !== 'object') continue
-        const id = (column as { id?: unknown }).id
-        const name = (column as { name?: unknown }).name
-        if (typeof id === 'string' && typeof name === 'string' && id && name) {
-          optionLabels.set(id, name)
-        }
-      }
-    }
-    if (config.statusOptions && typeof config.statusOptions === 'object') {
-      for (const [name, id] of Object.entries(config.statusOptions as Record<string, unknown>)) {
-        if (typeof id === 'string' && id && name) optionLabels.set(id, name)
-      }
-    }
-  }
   const rows: NativeTaskRow[] = []
   for (const item of tasks) {
     if (!item || typeof item !== 'object') continue
     const value = item as Record<string, unknown>
     if (typeof value.id !== 'string' || typeof value.title !== 'string') continue
-    const rawStatus = typeof value.status === 'string' ? value.status : 'todo'
-    let status = rawStatus
-    if (rawStatus.toLowerCase().startsWith('gh:')) {
-      const separator = rawStatus.indexOf(':', 3)
-      if (separator >= 0) {
-        try {
-          const optionId = decodeURIComponent(rawStatus.slice(separator + 1))
-          status = optionLabels.get(optionId) ?? rawStatus
-        } catch {
-          status = rawStatus
-        }
-      }
-    }
     rows.push({
       id: value.id,
       title: value.title,
-      status,
+      status: typeof value.status === 'string' ? value.status : 'todo',
       updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : ''
     })
   }
@@ -120,30 +72,26 @@ export function readNativeTasks(structured: unknown): NativeTaskRow[] {
 export async function loadProjectOverviewData(
   api: Pick<ProjectDataApi, 'getProjectBrief' | 'callTool'>,
   root: string,
-  boardId?: string
+  workstreamId?: string
 ): Promise<ProjectOverviewData> {
   const [brief, snapshot] = await Promise.all([
-    api.getProjectBrief(root, boardId).catch(() => null),
-    api.callTool(root, 'app_get_snapshot', {}, boardId).catch(() => null)
+    api.getProjectBrief(root, workstreamId).catch(() => null),
+    api.callTool(root, 'app_get_snapshot', {}, workstreamId).catch(() => null)
   ])
   return {
     brief,
-    profile: snapshot && !snapshot.isError ? readDefaultProfile(snapshot.structuredContent) : null,
-    autoSyncOnTaskUpdate:
-      snapshot && !snapshot.isError
-        ? readAutoSyncOnTaskUpdate(snapshot.structuredContent)
-        : null
+    profile: snapshot && !snapshot.isError ? readDefaultProfile(snapshot.structuredContent) : null
   }
 }
 
 export async function loadProjectActivityData(
   api: Pick<ProjectDataApi, 'getProjectBrief' | 'callTool'>,
   root: string,
-  boardId?: string
+  workstreamId?: string
 ): Promise<ProjectActivityData> {
   const [brief, snapshot] = await Promise.all([
-    api.getProjectBrief(root, boardId).catch(() => null),
-    api.callTool(root, 'app_get_snapshot', {}, boardId).catch(() => null)
+    api.getProjectBrief(root, workstreamId).catch(() => null),
+    api.callTool(root, 'app_get_snapshot', {}, workstreamId).catch(() => null)
   ])
   return {
     brief,
@@ -154,13 +102,13 @@ export async function loadProjectActivityData(
 export function subscribeProjectData<T>(input: {
   api: ProjectDataApi
   root: string
-  boardId?: string
+  workstreamId?: string
   load: () => Promise<T>
   onData: (data: T) => void
   onError?: (error: unknown) => void
   onWatchError?: () => void
 }): () => void {
-  const { api, root, boardId, load, onData, onError, onWatchError } = input
+  const { api, root, workstreamId, load, onData, onError, onWatchError } = input
   let disposed = false
   let request = 0
   const run = async (): Promise<void> => {
@@ -173,12 +121,12 @@ export function subscribeProjectData<T>(input: {
     }
   }
   const unsubscribe = api.onUpdated((event) => {
-    if (event.scope === 'project' && event.workspaceRoot === root && event.boardId === boardId) {
+    if (event.scope === 'project' && event.workspaceRoot === root && event.workstreamId === workstreamId) {
       void run()
     }
   })
   void api
-    .watchProject(root, boardId)
+    .watchProject(root, workstreamId)
     .then(() => {
       if (!disposed) void run()
     })

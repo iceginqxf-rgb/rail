@@ -88,7 +88,7 @@ export function SettingsModal({
       setGhLoginWaiting(true)
       setGhLoginBusy(false)
       if (!res.sessionId) {
-        const next = await window.rail.projectAccounts()
+        const next = await window.rail.refreshAccounts()
         setSnapshot(next)
         showToast(t('settings.ghLoginSuccess'))
         return
@@ -103,7 +103,7 @@ export function SettingsModal({
         if (outcome !== 'pending') break
       }
       if (outcome === 'succeeded') {
-        const next = await window.rail.projectAccounts()
+        const next = await window.rail.refreshAccounts()
         setSnapshot(next)
         showToast(t('settings.ghLoginSuccess'))
       } else if (outcome === 'cancelled') {

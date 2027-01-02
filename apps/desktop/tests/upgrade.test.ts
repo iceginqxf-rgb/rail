@@ -1,86 +1,93 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import initSqlJs from 'sql.js'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RailDatabase } from '../src/main/db'
-import { RailSyncEngine } from '../src/main/sync-engine'
-import { bindDemoCheckout, FakeGitHub } from './fixtures/fake-github'
 
-/**
- * The fixture holds a board with three cards and five edits made offline: a status and a priority
- * on #1, a title and a comment on #2, and a new issue.
- */
+const fixturePath = fileURLToPath(new URL('./fixtures/rail-0.3.4.sql', import.meta.url))
+
 describe('opening a database from Rail 0.3.4', () => {
   let dir: string
-  let path: string
-  let db: RailDatabase
-  let github: FakeGitHub
+  let dbPath: string
 
   beforeEach(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'rail-upgrade-'))
-    path = join(dir, 'rail.db')
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rail-upgrade-')))
+    dbPath = path.join(dir, 'rail.db')
     const SQL = await initSqlJs()
     const old = new SQL.Database()
-    old.exec(readFileSync(join(__dirname, 'fixtures/rail-0.3.4.sql'), 'utf8'))
-    writeFileSync(path, Buffer.from(old.export()))
+    old.exec(fs.readFileSync(fixturePath, 'utf8'))
+    fs.writeFileSync(dbPath, Buffer.from(old.export()))
     old.close()
-
-    github = new FakeGitHub()
-    github.add({ title: 'Two edits waiting' })
-    github.add({ title: 'Title edit waiting' })
-    github.add({ title: 'Untouched', status: 'In Progress' })
-    vi.stubGlobal('fetch', github.fetch)
-    db = new RailDatabase(path)
-    await db.init()
-    bindDemoCheckout(db, dir)
   })
 
   afterEach(() => {
-    db.close()
-    rmSync(dir, { recursive: true, force: true })
-    vi.unstubAllGlobals()
+    fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  async function syncBoard(): Promise<void> {
-    const engine = new RailSyncEngine(db)
-    await engine.flushOutbox()
-    await engine.syncProject('PVT_1', { force: true, bypassCooldown: true })
-  }
-  const card = (title: string) => db.listIssues().find((i) => i.title === title)
-
-  it('keeps every unsent edit, on screen and in the queue, while GitHub refuses them', async () => {
-    for (const write of ['RailSetStatus', 'RailSetField', 'RailCloseIssue', 'RailUpdateIssue', 'RailCreateIssue', 'RailAddComment']) {
-      github.fail(write, 'reject')
+  async function rawTablesAndArchive(): Promise<{
+    tables: string[]
+    rows: unknown[][]
+  }> {
+    const SQL = await initSqlJs()
+    const raw = new SQL.Database(fs.readFileSync(dbPath))
+    try {
+      const tables = (raw.exec("SELECT name FROM sqlite_master WHERE type = 'table'")[0]?.values ?? [])
+        .map((row) => String(row[0]))
+      const archive = raw.exec(
+        'SELECT id, account_login, op_type, payload_json, created_at, attempts, last_error ' +
+        'FROM legacy_outbox_archive ORDER BY id'
+      )[0]?.values ?? []
+      return { tables, rows: archive }
+    } finally {
+      raw.close()
     }
-    await syncBoard()
-    db.close()
-    db = new RailDatabase(path)
+  }
+
+  it('archives unsent outbox edits, removes legacy tables, and keeps surviving data', async () => {
+    const db = new RailDatabase(dbPath)
     await db.init()
 
-    expect(card('Two edits waiting')).toMatchObject({ statusName: 'Done', state: 'CLOSED', priorityName: 'High', pendingSync: true })
-    expect(card('New title')).toMatchObject({ number: 2, body: 'New body', pendingSync: true })
-    expect(card('Made offline')).toMatchObject({ statusName: 'In Progress', priorityName: 'Low', pendingSync: true })
-    expect(card('Untouched')).toMatchObject({ statusName: 'In Progress', pendingSync: false })
-    expect(db.listIssueComments('I_2').map((c) => c.body)).toEqual(['Waiting comment'])
-    expect(db.listOutbox().map((op) => op.opType)).toEqual([
-      'update_status', 'update_priority', 'update_issue_content', 'add_comment', 'create_issue'
-    ])
+    expect(db.listAccounts().map((account) => account.login)).toEqual(['alice'])
     expect(db.getSetting('theme', '')).toBe('dark')
-  })
-
-  it('sends each of them once and ends up with what GitHub has', async () => {
-    await syncBoard()
-    expect(db.listOutbox()).toEqual([])
-    expect(github.issues).toMatchObject([
-      { status: 'Done', state: 'CLOSED', priority: 'High' },
-      { title: 'New title', body: 'New body' },
-      { title: 'Untouched' },
-      { title: 'Made offline', status: 'In Progress', priority: 'Low', state: 'OPEN' }
-    ])
-    expect(github.issues).toHaveLength(4)
-    expect(github.comments).toMatchObject([{ issueId: 'I_2', body: 'Waiting comment' }])
     expect(db.listIssues()).toHaveLength(4)
-    expect(db.listIssues().every((i) => !i.pendingSync && i.number > 0)).toBe(true)
+    expect(db.listIssues().find((issue) => issue.number === 3)?.title).toBe('Untouched')
+    expect(db.listIssueComments('I_2').map((comment) => comment.body)).toEqual(['Waiting comment'])
+    db.close()
+
+    const first = await rawTablesAndArchive()
+    expect(first.rows).toHaveLength(5)
+    expect(first.rows[0]).toEqual([
+      1,
+      'alice',
+      'update_status',
+      '{"projectId":"PVT_1","projectItemId":"PVTI_1","issueId":"I_1","statusFieldId":"F_S","statusOptionId":"Done","prevState":"OPEN","nextState":"CLOSED","nextStateReason":"COMPLETED"}',
+      '2026-12-28T17:17:03.755Z',
+      0,
+      null
+    ])
+    expect(first.rows.map((row) => row[2])).toEqual([
+      'update_status',
+      'update_priority',
+      'update_issue_content',
+      'add_comment',
+      'create_issue'
+    ])
+    expect(String(first.rows[4][3])).toContain('Made offline')
+    expect(first.tables).not.toContain('outbox')
+    expect(first.tables).not.toContain('projects')
+    expect(first.tables).not.toContain('project_fields')
+    expect(first.tables).toContain('legacy_outbox_archive')
+
+    // Reopening stays idempotent and preserves the archived snapshot and live data.
+    const reopened = new RailDatabase(dbPath)
+    await reopened.init()
+    expect(reopened.getSetting('theme', '')).toBe('dark')
+    expect(reopened.listIssues()).toHaveLength(4)
+    reopened.close()
+
+    const second = await rawTablesAndArchive()
+    expect(second.rows).toEqual(first.rows)
   })
 })

@@ -9,17 +9,17 @@ import {
 } from '../src/main/gh-auth'
 
 describe('GitHub browser login entry', () => {
-  it('requests repository and project scopes without forcing a Git protocol or switching accounts', () => {
+  it('requests the repository scope without forcing a Git protocol or switching accounts', () => {
     expect(GH_WEB_LOGIN_ARGS).toEqual([
-      'auth', 'login', '--web', '--hostname', 'github.com', '--scopes', 'repo,project'
+      'auth', 'login', '--web', '--hostname', 'github.com', '--scopes', 'repo'
     ])
     const invocation = buildGhWebLoginInvocation('/opt/homebrew/bin/gh')
     expect(invocation).toEqual({
       file: '/opt/homebrew/bin/gh',
       args: [...GH_WEB_LOGIN_ARGS],
-      command: '/opt/homebrew/bin/gh auth login --web --hostname github.com --scopes repo,project'
+      command: '/opt/homebrew/bin/gh auth login --web --hostname github.com --scopes repo'
     })
-    expect(invocation.args).toEqual(expect.arrayContaining(['repo,project']))
+    expect(invocation.args).toEqual(expect.arrayContaining(['repo']))
     expect(invocation.args.join(' ')).not.toContain('git-protocol')
     expect(invocation.command).not.toMatch(/auth\s+switch/)
     expect(invocation.command).not.toContain('https')
@@ -29,14 +29,14 @@ describe('GitHub browser login entry', () => {
     const spaced = '/Applications/GitHub CLI/gh'
     expect(buildGhWebLoginInvocation(spaced).file).toBe(spaced)
     expect(buildGhWebLoginCommand(spaced))
-      .toBe(`'${spaced}' auth login --web --hostname github.com --scopes repo,project`)
+      .toBe(`'${spaced}' auth login --web --hostname github.com --scopes repo`)
     const quoted = "/tmp/it's/gh"
     expect(buildGhWebLoginCommand(quoted))
-      .toBe(`'/tmp/it'\\''s/gh' auth login --web --hostname github.com --scopes repo,project`)
+      .toBe(`'/tmp/it'\\''s/gh' auth login --web --hostname github.com --scopes repo`)
 
     const statusFile = "/tmp/rail login/it's-status"
     const terminal = buildGhWebLoginTerminalCommand(quoted, statusFile)
-    expect(terminal).toContain(`'/tmp/it'\\''s/gh' auth login --web --hostname github.com --scopes repo,project`)
+    expect(terminal).toContain(`'/tmp/it'\\''s/gh' auth login --web --hostname github.com --scopes repo`)
     expect(terminal).toContain(`__rail_login_status='/tmp/rail login/it'\\''s-status'`)
     expect(terminal).toContain('trap')
     expect(terminal).toContain('cancelled')

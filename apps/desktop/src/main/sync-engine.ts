@@ -1,178 +1,153 @@
-import { WorkstreamStore } from '@rail/core/storage'
-import { projectAutoSync } from '@rail/core/github/github-sync'
-import { boardConfig, publishBoardTasks, publishCreatedIssue } from './workstream-board'
-import { readWorkspaceState, hasLocalBinding, projectRoot } from './local-projects'
-import { extractAgentSessions, extractCommentAgentSessions } from '../shared/agent-sessions'
-import { isUncertainWriteError } from '../shared/error-messages'
+import { extractCommentAgentSessions } from '../shared/agent-sessions'
 import { isCompletedStatus, isPullRequestHeadOid, normalizeStatusKey } from '../shared/helpers'
 import {
   budgetTier,
-  CATALOG_MANUAL_COOLDOWN_MS,
-  CATALOG_REUSE_MS,
-  clickSettleMs,
   computeRateLimitBackoffUntil,
-  CONTENT_BATCH_SIZE,
-  FOCUS_SYNC_COOLDOWN_MS,
-  FULL_DETAIL_MAX_ISSUES,
-  isFullBoardReadDue,
   isRateLimitMessage,
-  issueActivityReuseMs,
-  POLL_INTERVAL_MS,
-  PROJECT_SELECT_COOLDOWN_MS,
-  RATE_LIMIT_EPISODE_GAP_MS,
-  RATE_LIMIT_RESUME_TICK_MS,
-  refreshCooldownMs,
-  REPO_PR_REFRESH_INTERVAL_MS,
-  selectOutdatedBoards,
-  selectReposToRefreshPullRequests,
   MANUAL_REFRESH_COOLDOWN_MS,
-  WORKFLOW_CHECK_REUSE_MS,
+  refreshCooldownMs,
   type IssueReadTrigger,
-  type RefreshScope,
   type RefreshTrigger
 } from '../shared/sync-policy'
+import {
+  assignRepoAccounts,
+  filterPullRequestsByRepos,
+  matchRepoAccount
+} from '../shared/workspace-model'
 import type {
   AccountApiQuota,
   AccountApiUsage,
-  AccountRateLimit,
-  AccountSyncState,
-  ActiveSyncContext,
   ApiUsageSource,
   BudgetTier,
-  CreateIssueInput,
-  CreateProjectInput,
   GitHubAccount,
   IssueActivityPayload,
+  LinkedIssueSummary,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
-  OutboxRecord,
-  ProjectWorkflowSyncStatus,
+  PullRequestSyncScope,
   RailComment,
-  RailIssue,
-  RailLinkedPR,
-  RailProject,
   RailSnapshot,
-  RailTimelineEvent,
-  ProjectResult,
-  RepoSummary,
-  RepositoryProjects,
-  SetupWorkflowSyncInput,
-  SyncRefreshResult,
-  UpdateIssueAssigneesInput,
-  UpdateIssueContentInput,
-  UpdateIssuePriorityInput,
-  UpdateIssueStatusInput
+  SyncRefreshResult
 } from '../shared/types'
-import {
-  currentApiUsageSource,
-  fetchGraphQLQuota,
-  withApiUsage,
-  type GraphQLUsage
-} from './api-usage'
-import { readBoard, readIssueContents, type BoardDetail, type BoardSource } from './board-read'
-import { isTemporaryId, RailDatabase } from './db'
-import {
-  CONFIRM_AFTER_MS,
-  confirmWrite,
-  isRepeatable,
-  isTransientWriteError,
-  isWaitingForCreation,
-  MAX_WRITE_ATTEMPTS,
-  sendWrite
-} from './outbox'
+import { currentApiUsageSource, fetchGraphQLQuota, withApiUsage, type GraphQLUsage } from './api-usage'
+import { RailDatabase } from './db'
 import { discoverGhAccounts, getGhTokenForUser } from './gh-auth'
 import {
-  configureNewProject,
-  createPrivateRepository,
-  copyProjectFromTemplate,
-  fetchRepositoryProjects,
-  linkRepository,
-  createProject,
+  addIssueComment,
   fetchIssueDetails,
+  fetchIssuesClosedByMerge,
   fetchRepoPullRequests,
   fetchViewer,
-  fetchBoundProjects,
   fetchViewerRepos,
   GitHubGraphQLError,
   markPullRequestReady,
-  mergePullRequest,
-  fetchIssuesClosedByMerge,
-  type SyncedProjectData
+  mergePullRequest
 } from './github-graphql'
+import { assertRestResponseOk, githubRest, REST_RATE_LIMIT_ERROR } from './github-rest'
 import { ReadGate } from './read-gate'
-import {
-  checkRepoWorkflowSync,
-  computeWorkflowSyncStatus,
-  REST_RATE_LIMIT_ERROR,
-  setupRepoWorkflowSync,
-  type WorkflowSyncRequestDeps
-} from './workflow-sync'
-import { cleanupCompletedWorktrees, syncWorktreeLocksForIssues } from './worktree-dispatch'
+import { cleanupCompletedWorktrees } from './worktree-dispatch'
 
 export type SyncListener = (snapshot: RailSnapshot) => void
 
-interface IssueActivity {
-  events: RailTimelineEvent[]
-  linkedPrs: RailLinkedPR[]
-  /** The issue's own `updatedAt` when this was read; a later one means there is news. */
-  issueUpdatedAt: string | undefined
+export interface WorkspaceReposProvider {
+  allGithubRepos(): string[]
+  workspaceGithubRepos(workspaceRoot: string): string[]
 }
 
-/** Rail itself held a request back; GitHub was not asked, so this says nothing new about its limits. */
-class PausedAccountError extends Error {
-  constructor() {
-    super('GitHub API rate limit exceeded')
+const QUOTA_WINDOW_MS = 60 * 60_000
+const QUOTA_CACHE_SETTING = 'apiQuotaCache'
+const REPO_ACCOUNT_CACHE_SETTING = 'syncRepoAccountCache'
+
+class AccountPausedError extends Error {
+  retryAt: number
+  constructor(login: string, retryAt: number) {
+    super(`GitHub API rate limit exceeded for ${login}; retry at ${new Date(retryAt).toISOString()}`)
+    this.name = 'AccountPausedError'
+    this.retryAt = retryAt
   }
 }
-
-/** GitHub counts GraphQL points in fixed one-hour windows. */
-const QUOTA_WINDOW_MS = 60 * 60_000
 
 export class RailSyncEngine {
   private db: RailDatabase
   private getResolvedTheme: () => 'light' | 'dark'
+  private workspaceRepos?: WorkspaceReposProvider
   private tokenCache = new Map<string, string>()
+  private listeners = new Set<SyncListener>()
   private activeSyncCount = 0
   private inFlightByScope = new Map<string, Promise<SyncRefreshResult>>()
   private lastSuccessAtByScope = new Map<string, number>()
   private lastFailureAtByScope = new Map<string, number>()
-  private activeContext: ActiveSyncContext = { activeNav: 'inbox', projectId: null }
-  /** Pull request lists by `login:owner/name`, shared by boards, the PR page and merges. */
+  private lastRefreshAtByAccount = new Map<string, number>()
+  private lastCatalogAtByAccount = new Map<string, number>()
   private repoPullRequests = new ReadGate<void>()
-  private issueActivity = new ReadGate<IssueActivity>()
-  private workflowChecks = new ReadGate<ProjectWorkflowSyncStatus>()
-  private restPausedUntil = new Map<string, number>()
-  /** Actions that must not run twice when pressed twice, by what they act on. */
-  private actionsUnderWay = new Map<string, Promise<unknown>>()
-  private lastViewSwitchAt = 0
-  private viewSwitchTimer: NodeJS.Timeout | null = null
-  private lastIssueOpenAt = 0
-  private lastIssueOpened: string | null = null
-  private rateLimitBackoffUntil = new Map<string, number>()
-  private rateLimitEpisodes = new Map<string, { until: number; streak: number; resumed: boolean }>()
-  private rateLimitResumeTimer: NodeJS.Timeout | null = null
+  private issueActivity = new ReadGate<IssueActivityPayload>()
   private quotaReads = new ReadGate<void>()
   private apiQuotaByLogin = new Map<string, AccountApiQuota>()
-  private boardReads = new Map<string, Promise<SyncRefreshResult>>()
-  private accountProbes = new Map<string, Promise<boolean>>()
-  /** Each account's list of boards. */
-  private repositoryLists = new ReadGate<RepoSummary[]>()
-  private bindingReads = new ReadGate<SyncedProjectData[]>()
-  private repositoryProjects = new ReadGate<RepositoryProjects>()
-  private catalogs = new ReadGate<SyncedProjectData[]>()
+  private rateLimitBackoffUntil = new Map<string, number>()
+  private actionsUnderWay = new Map<string, Promise<unknown>>()
   private syncingAccounts = new Set<string>()
-  private launch: Promise<void> | null = null
-  private pollTimer: NodeJS.Timeout | null = null
-  private windowVisible = true
-  private sendingWriteId: number | null = null
-  private outboxFlushPromise: Promise<void> | null = null
-  private outboxFlushQueued = false
-  private listeners = new Set<SyncListener>()
+  private windowVisible = false
 
-  constructor(db: RailDatabase, getResolvedTheme: () => 'light' | 'dark' = () => 'dark') {
+  constructor(
+    db: RailDatabase,
+    getResolvedTheme: () => 'light' | 'dark' = () => 'dark',
+    workspaceRepos?: WorkspaceReposProvider
+  ) {
     this.db = db
     this.getResolvedTheme = getResolvedTheme
-    this.restoreRateLimits()
+    this.workspaceRepos = workspaceRepos
+    this.apiQuotaByLogin = this.loadQuotaCache()
+  }
+
+  private loadQuotaCache(): Map<string, AccountApiQuota> {
+    const out = new Map<string, AccountApiQuota>()
+    if (typeof this.db.getSetting !== 'function') return out
+    const raw = this.db.getSetting(QUOTA_CACHE_SETTING, '')
+    if (!raw) return out
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      if (!parsed || typeof parsed !== 'object') return out
+      for (const [login, value] of Object.entries(parsed)) {
+        if (!value || typeof value !== 'object') continue
+        const quota = value as Record<string, unknown>
+        const limit = Number(quota.limit)
+        const remaining = Number(quota.remaining)
+        const resetAt = Number(quota.resetAt)
+        if (!login || !Number.isFinite(limit) || !Number.isFinite(remaining) || !Number.isFinite(resetAt) || limit <= 0) continue
+        out.set(login, {
+          limit,
+          used: Math.max(0, limit - remaining),
+          remaining: Math.max(0, remaining),
+          resetAt
+        })
+      }
+    } catch {
+      // Ignore an unreadable cache and ask GitHub again.
+    }
+    return out
+  }
+
+  private persistQuotaCache(): void {
+    if (typeof this.db.setSetting !== 'function') return
+    this.db.setSetting(QUOTA_CACHE_SETTING, JSON.stringify(Object.fromEntries(this.apiQuotaByLogin)))
+  }
+
+  private tierOf(login: string): BudgetTier {
+    return budgetTier(this.apiQuotaByLogin.get(login), Date.now())
+  }
+
+  private aggregateBudgetTier(accounts: ReadonlyArray<{ login: string }>): BudgetTier {
+    let worst: BudgetTier = 'normal'
+    for (const account of accounts) {
+      const tier = this.tierOf(account.login)
+      if (tier === 'critical') return 'critical'
+      if (tier === 'saving') worst = 'saving'
+    }
+    return worst
+  }
+
+  setWorkspaceReposProvider(provider: WorkspaceReposProvider): void {
+    this.workspaceRepos = provider
   }
 
   private get isSyncing(): boolean {
@@ -180,274 +155,224 @@ export class RailSyncEngine {
   }
 
   private async runTracked<T>(fn: () => Promise<T>, opts?: { quiet?: boolean }): Promise<T> {
-    if (opts?.quiet) {
-      // Background checks do not spin the Sync button; they only publish what they found.
-      try {
-        return await fn()
-      } finally {
-        this.emitSnapshot()
-      }
-    }
     this.activeSyncCount += 1
-    this.emitSnapshot()
+    if (!opts?.quiet) this.emitSnapshot()
     try {
       return await fn()
     } finally {
       this.activeSyncCount = Math.max(0, this.activeSyncCount - 1)
-      this.emitSnapshot()
+      if (!opts?.quiet) this.emitSnapshot()
     }
   }
 
-  /** A second press while the first is still running gets the first one's result. */
   private once<T>(key: string, action: () => Promise<T>): Promise<T> {
-    const underWay = this.actionsUnderWay.get(key) as Promise<T> | undefined
-    if (underWay) return underWay
-    const run = action().finally(() => this.actionsUnderWay.delete(key))
-    this.actionsUnderWay.set(key, run)
-    return run
-  }
-
-  /** Asking GitHub during a pause would only prolong it. */
-  private assertNotPaused(login: string): void {
-    if (this.isAccountBackedOff(login)) throw new PausedAccountError()
+    const existing = this.actionsUnderWay.get(key) as Promise<T> | undefined
+    if (existing) return existing
+    const running = action().finally(() => this.actionsUnderWay.delete(key))
+    this.actionsUnderWay.set(key, running)
+    return running
   }
 
   private isAccountBackedOff(login: string, nowMs = Date.now()): boolean {
-    const until = this.rateLimitBackoffUntil.get(login)
-    if (!until) return false
-    if (nowMs >= until) {
-      this.rateLimitBackoffUntil.delete(login)
-      this.db.setAccountPausedUntil(login, null)
-      return false
-    }
-    return true
+    if (nowMs < (this.rateLimitBackoffUntil.get(login) ?? 0)) return true
+    const paused = typeof this.db.listPausedAccounts === 'function'
+      ? this.db.listPausedAccounts().find((account) => account.login === login)
+      : undefined
+    return Boolean(paused && paused.until > nowMs)
   }
 
   private getEarliestRetryAt(logins: string[], nowMs = Date.now()): number | null {
-    if (logins.length === 0) return null
-    const waits: number[] = []
-    for (const login of logins) {
-      if (!this.isAccountBackedOff(login, nowMs)) {
-        return null
-      }
-      const until = this.rateLimitBackoffUntil.get(login)
-      if (until) waits.push(until)
+    const candidates = logins
+      .map((login) => this.rateLimitBackoffUntil.get(login) ?? 0)
+      .filter((at) => at > nowMs)
+    const pausedAccounts = typeof this.db.listPausedAccounts === 'function'
+      ? this.db.listPausedAccounts()
+      : []
+    for (const paused of pausedAccounts) {
+      if (logins.includes(paused.login) && paused.until > nowMs) candidates.push(paused.until)
     }
-    return waits.length > 0 ? Math.min(...waits) : null
+    return candidates.length > 0 ? Math.min(...candidates) : null
+  }
+
+  private isRateLimitError(err: unknown): boolean {
+    if (err instanceof GitHubGraphQLError) {
+      return err.isRateLimit || isRateLimitMessage(err.message, err.status)
+    }
+    if (err instanceof Error) return isRateLimitMessage(err.message)
+    return false
+  }
+
+  private pauseAccountUntil(login: string, until: number): void {
+    const previous = this.rateLimitBackoffUntil.get(login) ?? 0
+    const paused = typeof this.db.listPausedAccounts === 'function'
+      ? this.db.listPausedAccounts().find((account) => account.login === login)?.until ?? 0
+      : 0
+    const next = Math.max(previous, paused, until)
+    if (next > previous) this.rateLimitBackoffUntil.set(login, next)
+    if (typeof this.db.setAccountPausedUntil === 'function' && next > paused) {
+      this.db.setAccountPausedUntil(login, next)
+    }
+  }
+
+  private noteRateLimit(login: string, err: unknown): void {
+    if (err instanceof AccountPausedError) return
+    if (!this.isRateLimitError(err)) return
+    const nowMs = Date.now()
+    let retryAt = nowMs + 60_000
+    if (err instanceof GitHubGraphQLError) {
+      retryAt = computeRateLimitBackoffUntil({
+        // rateLimitResetAt is already an epoch-seconds value from x-ratelimit-reset.
+        resetEpochSec: err.rateLimitResetAt,
+        retryAfterHeader: err.retryAfterHeader,
+        nowMs
+      })
+    }
+    this.pauseAccountUntil(login, retryAt)
   }
 
   private recordSyncError(login: string, err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err)
+    this.db.setAccountSyncState(login, null, message)
     this.noteRateLimit(login, err)
-    this.db.setAccountSyncState(login, null, err instanceof Error ? err.message : String(err))
-  }
-
-  /** Starts (or extends) the account's pause when `err` is a rate limit; other errors are ignored. */
-  private noteRateLimit(login: string, err: unknown): void {
-    if (err instanceof PausedAccountError) return
-    const msg = err instanceof Error ? err.message : String(err)
-    const isRateLimit =
-      (err instanceof GitHubGraphQLError && err.isRateLimit) || isRateLimitMessage(msg)
-    if (!isRateLimit) return
-
-    const nowMs = Date.now()
-    const last = this.rateLimitEpisodes.get(login)
-    let streak = 0
-    if (last && nowMs < last.until) streak = last.streak
-    else if (last && nowMs - last.until < RATE_LIMIT_EPISODE_GAP_MS) streak = last.streak + 1
-
-    // Within one pause the wait only ever grows: a late error without headers must not shorten it.
-    const until = Math.max(
-      last?.until ?? 0,
-      computeRateLimitBackoffUntil({
-        resetEpochSec: err instanceof GitHubGraphQLError ? err.rateLimitResetAt : null,
-        retryAfterHeader: err instanceof GitHubGraphQLError ? err.retryAfterHeader : null,
-        nowMs,
-        streak
-      })
-    )
-    this.rateLimitBackoffUntil.set(login, until)
-    this.rateLimitEpisodes.set(login, { until, streak, resumed: false })
-    this.db.setAccountPausedUntil(login, until)
-    this.scheduleRateLimitResume()
-  }
-
-  private restoreRateLimits(): void {
-    const nowMs = Date.now()
-    for (const { login, until } of this.db.listPausedAccounts()) {
-      // GitHub never asks for more than an hour; anything longer means the clock was changed.
-      if (until <= nowMs || until > nowMs + 2 * QUOTA_WINDOW_MS) {
-        this.db.setAccountPausedUntil(login, null)
-        continue
-      }
-      this.rateLimitBackoffUntil.set(login, until)
-      this.rateLimitEpisodes.set(login, { until, streak: 0, resumed: false })
-    }
-    this.scheduleRateLimitResume()
-  }
-
-  private listActiveRateLimits(): AccountRateLimit[] {
-    const nowMs = Date.now()
-    return this.db
-      .listAccounts()
-      .filter((a) => a.enabled && this.isAccountBackedOff(a.login, nowMs))
-      .map((a) => ({ login: a.login, retryAt: this.rateLimitBackoffUntil.get(a.login)! }))
-      .sort((a, b) => a.retryAt - b.retryAt)
-  }
-
-  private scheduleRateLimitResume(): void {
-    if (this.rateLimitResumeTimer) clearTimeout(this.rateLimitResumeTimer)
-    this.rateLimitResumeTimer = null
-    const waiting = [...this.rateLimitEpisodes.values()].filter((e) => !e.resumed)
-    if (waiting.length === 0) return
-    const waitMs = Math.min(...waiting.map((e) => e.until)) - Date.now()
-    this.rateLimitResumeTimer = setTimeout(
-      () => void this.resumeAfterRateLimit(),
-      Math.min(Math.max(waitMs, 0), RATE_LIMIT_RESUME_TICK_MS)
-    )
-    this.rateLimitResumeTimer.unref?.()
-  }
-
-  /** One catch-up when a pause ends: push queued edits, then refresh the view on screen once. */
-  private async resumeAfterRateLimit(): Promise<void> {
-    this.rateLimitResumeTimer = null
-    const nowMs = Date.now()
-    let recovered = false
-    for (const episode of this.rateLimitEpisodes.values()) {
-      if (episode.resumed || nowMs < episode.until) continue
-      episode.resumed = true
-      recovered = true
-    }
-    this.scheduleRateLimitResume()
-    if (!recovered) return
-    try {
-      await withApiUsage({ source: 'resume' }, async () => {
-        await this.flushOutboxAndEmit()
-        await this.refreshCurrentView('focus')
-      })
-    } catch {
-      // Errors are already recorded per account; the next focus or manual refresh retries.
-    }
   }
 
   onSnapshot(listener: SyncListener): () => void {
     this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
+    return () => this.listeners.delete(listener)
   }
 
   private emitSnapshot(): void {
-    const snap = this.getSnapshot()
-    for (const listener of this.listeners) {
-      listener(snap)
-    }
+    const snapshot = this.getSnapshot()
+    for (const listener of this.listeners) listener(snapshot)
   }
 
   notifyAppearanceChanged(): void {
     this.emitSnapshot()
   }
 
+  private scopedGithubRepos(scope?: PullRequestSyncScope): string[] {
+    if (scope?.repos && scope.repos.length > 0) {
+      return [...new Set(scope.repos.map((repo) => repo.trim()).filter((repo) => /^[\w.-]+\/[\w.-]+$/.test(repo)))]
+    }
+    if (!this.workspaceRepos) return []
+    if (scope?.workspaceRoot) {
+      return this.workspaceRepos.workspaceGithubRepos(scope.workspaceRoot)
+    }
+    return this.workspaceRepos.allGithubRepos()
+  }
+
+  /** Snapshot is the lightweight account/PR projection of the current workspace repositories. */
   getSnapshot(): RailSnapshot {
     const snapshot = this.db.getSnapshot(this.isSyncing, this.getResolvedTheme())
-    snapshot.syncStatus.rateLimits = this.listActiveRateLimits()
-    snapshot.syncStatus.budgetTier = this.tierOnScreen(snapshot)
-    snapshot.syncStatus.accountSync = snapshot.accounts
-      .filter((a) => a.enabled)
-      .map((a) => this.accountSyncState(a.login))
+    if (this.workspaceRepos) {
+      const repos = this.scopedGithubRepos()
+      snapshot.pullRequests = filterPullRequestsByRepos(snapshot.pullRequests, repos)
+    }
+    const nowMs = Date.now()
+    const limits = new Map(this.rateLimitBackoffUntil)
+    if (typeof this.db.listPausedAccounts === 'function') {
+      for (const paused of this.db.listPausedAccounts()) {
+        if (!Number.isFinite(paused.until)) continue
+        const previous = limits.get(paused.login) ?? 0
+        if (paused.until > previous) limits.set(paused.login, paused.until)
+      }
+    }
+    snapshot.syncStatus.rateLimits = [...limits.entries()]
+      .filter(([, until]) => until > nowMs)
+      .map(([login, until]) => ({ login, retryAt: until }))
+    const enabled = snapshot.accounts.filter((account) => account.enabled)
+    snapshot.syncStatus.budgetTier = this.aggregateBudgetTier(enabled)
+    snapshot.syncStatus.accountSync = enabled.map((account) => {
+      const tier = this.tierOf(account.login)
+      const cooldown = refreshCooldownMs('manual', 'catalog', tier)
+      const persistedLast = account.lastSyncAt ? Date.parse(account.lastSyncAt) : 0
+      const last = this.lastCatalogAtByAccount.get(account.login) ?? (Number.isFinite(persistedLast) ? persistedLast : 0)
+      return {
+        login: account.login,
+        syncing: this.syncingAccounts.has(account.login),
+        readyAt: last > 0 && cooldown !== null ? last + cooldown : null,
+        budgetTier: tier
+      }
+    })
     return snapshot
   }
 
-  private accountSyncState(login: string): AccountSyncState {
-    const tier = this.tierOf(login)
-    const lastSuccess = this.lastSuccessAtByScope.get(`account:${login}`)
-    const readyAt =
-      lastSuccess === undefined
-        ? 0
-        : lastSuccess + (refreshCooldownMs('manual', 'catalog', tier) ?? 0)
-    return {
-      login,
-      syncing: this.syncingAccounts.has(login),
-      readyAt: readyAt > Date.now() ? readyAt : null,
-      budgetTier: tier
-    }
+  async start(): Promise<void> {
+    await this.initAccounts()
+    await this.refreshCurrentView('startup')
   }
 
-  /** While the window can be seen, looks for changes made elsewhere. Unchanged boards cost 1 point. */
+  async initAccounts(): Promise<void> {
+    await withApiUsage({ source: 'startup' }, () => this.scanConfiguredAccounts())
+  }
+
+  async scanConfiguredAccounts(): Promise<void> {
+    const ghAccounts = await discoverGhAccounts(true)
+    for (const acc of ghAccounts) {
+      if (!this.db.getPatToken(acc.login)) this.db.upsertAccount({ login: acc.login, source: 'gh' })
+    }
+    // Reauthorizing in the browser can rotate the token while the login stays the same.
+    this.tokenCache.clear()
+    this.emitSnapshot()
+  }
+
+  async addPatAccount(patToken: string): Promise<void> {
+    const token = typeof patToken === 'string' ? patToken.trim() : ''
+    if (!token) throw new Error('Missing GitHub token')
+    const viewer = await fetchViewer(token)
+    this.tokenCache.set(viewer.login, token)
+    this.db.upsertAccount({
+      login: viewer.login,
+      nodeId: viewer.id,
+      avatarUrl: viewer.avatarUrl,
+      source: 'pat',
+      patToken: token,
+      enabled: true
+    })
+    this.emitSnapshot()
+    await this.syncAccount(viewer.login)
+  }
+
+  forgetAccount(login: string): void {
+    this.tokenCache.delete(login)
+    this.rateLimitBackoffUntil.delete(login)
+    this.lastRefreshAtByAccount.delete(login)
+    this.lastCatalogAtByAccount.delete(login)
+    this.apiQuotaByLogin.delete(login)
+    this.persistQuotaCache()
+  }
+
   startBackgroundSync(): void {
-    if (this.pollTimer) return
-    this.pollTimer = setInterval(() => void this.poll(), POLL_INTERVAL_MS)
-    this.pollTimer.unref?.()
+    // GitHub is read on explicit refreshes and focus, never on a background timer.
   }
 
   stopBackgroundSync(): void {
-    if (this.pollTimer) clearInterval(this.pollTimer)
-    this.pollTimer = null
-    if (this.rateLimitResumeTimer) clearTimeout(this.rateLimitResumeTimer)
-    this.rateLimitResumeTimer = null
-    if (this.viewSwitchTimer) clearTimeout(this.viewSwitchTimer)
-    this.viewSwitchTimer = null
+    // Kept for lifecycle symmetry; there is no interval to clear.
   }
 
   setWindowVisible(visible: boolean): void {
-    const appeared = visible && !this.windowVisible
-    this.windowVisible = visible
-    if (appeared) void this.refreshCurrentView('focus')
+    const next = visible === true
+    if (next === this.windowVisible) return
+    this.windowVisible = next
+    if (next) void this.refreshCurrentView('focus')
   }
 
-  private async poll(): Promise<void> {
-    try {
-      // Saving edits depends neither on the window nor on how much budget is left for refreshing.
-      if (this.db.hasSendableWrites()) await this.flushOutboxAndEmit()
-      if (this.windowVisible) await this.refreshCurrentView('poll')
-    } catch {
-      // Errors are already recorded per account; the next round tries again.
-    }
-  }
-
-  setActiveContext(
-    context: ActiveSyncContext,
-    opts?: { triggerImmediateSync?: boolean }
-  ): void {
-    const prev = this.activeContext
-    this.activeContext = context
-
-    if (!opts?.triggerImmediateSync) return
-
-    const changed = prev.activeNav !== context.activeNav || prev.projectId !== context.projectId
-    if (!changed) return
-
-    const nowMs = Date.now()
-    const settleMs = clickSettleMs(this.lastViewSwitchAt, nowMs)
-    this.lastViewSwitchAt = nowMs
-    if (this.viewSwitchTimer) clearTimeout(this.viewSwitchTimer)
-    this.viewSwitchTimer = null
-    if (settleMs === 0) {
-      void this.refreshCurrentView('nav_switch')
-      return
-    }
-    this.viewSwitchTimer = setTimeout(() => {
-      this.viewSwitchTimer = null
-      void this.refreshCurrentView('nav_switch')
-    }, settleMs)
+  setActiveContext(): void {
+    // Retained as a no-op for callers that still report navigation state.
   }
 
   private async resolveToken(login: string, forceRefresh = false): Promise<string | null> {
-    if (!forceRefresh && this.tokenCache.has(login)) {
-      return this.tokenCache.get(login) ?? null
-    }
-
+    if (!forceRefresh && this.tokenCache.has(login)) return this.tokenCache.get(login) ?? null
     const pat = this.db.getPatToken(login)
     if (pat) {
       this.tokenCache.set(login, pat)
       return pat
     }
-
     const ghToken = await getGhTokenForUser(login)
     if (ghToken) {
       this.tokenCache.set(login, ghToken)
       return ghToken
     }
-
     return null
   }
 
@@ -466,29 +391,28 @@ export class RailSyncEngine {
         remaining: usage.remaining,
         resetAt: usage.resetAt
       })
+      this.persistQuotaCache()
     }
   }
 
-  /** Hourly quota per account and what Rail itself spent of it. Asking GitHub for this is free. */
   async getApiUsage(): Promise<AccountApiUsage[]> {
     const accounts = this.db.listAccounts().filter((a) => a.enabled)
     return await Promise.all(
       accounts.map(async ({ login }) => {
-        // Switching settings tabs or enabling another account can remount the panel.
-        if (!this.isAccountBackedOff(login) && !this.isRestPaused(login) &&
+        if (!this.isAccountBackedOff(login) &&
           !this.quotaReads.isFresh(login, 30_000) && !this.quotaReads.failedWithin(login, 30_000)) {
           await this.quotaReads.read(login, async () => {
             const fresh = await this.withToken(login, fetchGraphQLQuota)
-            if (fresh) this.apiQuotaByLogin.set(login, fresh)
+            if (fresh) {
+              this.apiQuotaByLogin.set(login, fresh)
+              this.persistQuotaCache()
+            }
           }).catch(() => { /* Keep the previous quota until its reset time. */ })
         }
         const known = this.apiQuotaByLogin.get(login) ?? null
         const nowMs = Date.now()
         const quota = known && known.resetAt > nowMs ? known : null
-        const bySource = this.db.summarizeApiUsage(
-          login,
-          (quota?.resetAt ?? nowMs) - QUOTA_WINDOW_MS
-        )
+        const bySource = this.db.summarizeApiUsage(login, (quota?.resetAt ?? nowMs) - QUOTA_WINDOW_MS)
         return {
           login,
           quota,
@@ -501,770 +425,460 @@ export class RailSyncEngine {
   }
 
   private withToken<T>(login: string, fn: (token: string) => Promise<T>): Promise<T> {
-    return withApiUsage({ login, record: this.recordApiUsage }, () =>
-      this.callWithToken(login, fn)
-    )
+    return withApiUsage({ login, record: this.recordApiUsage }, () => this.callWithToken(login, fn))
   }
 
-  private async callWithToken<T>(
-    login: string,
-    fn: (token: string) => Promise<T>
-  ): Promise<T> {
+  private async callWithToken<T>(login: string, fn: (token: string) => Promise<T>): Promise<T> {
+    const pausedUntil = this.getEarliestRetryAt([login])
+    if (pausedUntil) throw new AccountPausedError(login, pausedUntil)
     const token = await this.resolveToken(login, false)
-    if (!token) {
-      throw new Error(`No GitHub token found for account "${login}"`)
-    }
+    if (!token) throw new Error(`No GitHub token found for account "${login}"`)
     try {
-      return await fn(token)
-    } catch (err) {
-      if (err instanceof GitHubGraphQLError && err.status === 401) {
-        const refreshed = await this.resolveToken(login, true)
-        if (refreshed && refreshed !== token) {
-          return await fn(refreshed)
+      try {
+        return await fn(token)
+      } catch (err) {
+        if (err instanceof GitHubGraphQLError && err.status === 401) {
+          const refreshed = await this.resolveToken(login, true)
+          if (refreshed && refreshed !== token) return await fn(refreshed)
         }
+        throw err
       }
+    } catch (err) {
+      this.noteRateLimit(login, err)
       throw err
     }
-  }
-
-  /** Signs in and loads the first view. Refreshes asked for meanwhile wait and reuse its result. */
-  start(): Promise<void> {
-    this.launch ??= (async () => {
-      try {
-        await this.initAccounts()
-        await this.syncStartup()
-      } finally {
-        this.launch = null
-      }
-    })()
-    return this.launch
-  }
-
-  async initAccounts(): Promise<void> {
-    return await withApiUsage({ source: 'startup' }, () =>
-      this.discoverAccounts()
-    )
-  }
-
-  private async discoverAccounts(): Promise<void> {
-    await this.scanConfiguredAccounts()
-    if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) return
-    const active = this.db.listProjects().find(p => p.id === this.activeContext.projectId)
-    const acc = this.db.listAccounts().find(a => a.enabled && a.login === active?.accountLogin)
-    if (!acc || this.boardRefreshBlock(acc.login)) return
-    try {
-      const viewer = await this.withToken(acc.login, (token) => fetchViewer(token))
-      this.db.upsertAccount({
-        login: viewer.login, nodeId: viewer.id, avatarUrl: viewer.avatarUrl, source: acc.source
-      })
-      this.db.setAccountSyncState(acc.login, null, null)
-    } catch (err) {
-      this.recordSyncError(acc.login, err)
-    }
-    this.emitSnapshot()
-  }
-
-  async scanConfiguredAccounts(): Promise<void> {
-    const ghAccounts = await discoverGhAccounts(true)
-    for (const acc of ghAccounts) {
-      if (!this.db.getPatToken(acc.login)) this.db.upsertAccount({ login: acc.login, source: 'gh' })
-    }
-    // Reauthorizing in the browser can rotate the token while the account login
-    // stays the same, so every configured-account scan refreshes cached tokens.
-    this.tokenCache.clear()
-    this.emitSnapshot()
-  }
-
-  async addPatAccount(patToken: string): Promise<void> {
-    const viewer = await fetchViewer(patToken.trim())
-    this.tokenCache.set(viewer.login, patToken.trim())
-    this.db.upsertAccount({
-      login: viewer.login,
-      nodeId: viewer.id,
-      avatarUrl: viewer.avatarUrl,
-      source: 'pat',
-      patToken: patToken.trim(),
-      enabled: true
-    })
-    this.emitSnapshot()
-    await this.syncAccountCatalog(viewer.login)
   }
 
   private runScopedRefresh(
     scopeKey: string,
     cooldownMs: number,
     fn: () => Promise<SyncRefreshResult>,
-    opts?: { bypassCooldown?: boolean; quiet?: boolean; automatic?: boolean }
+    opts?: { bypassCooldown?: boolean; quiet?: boolean }
   ): Promise<SyncRefreshResult> {
     const existing = this.inFlightByScope.get(scopeKey)
     if (existing && !opts?.bypassCooldown) return existing
-
     const nowMs = Date.now()
     if (!opts?.bypassCooldown && cooldownMs > 0) {
-      // By hand, a failed refresh can be repeated at once; on its own, Rail waits its turn.
-      const last = Math.max(
-        this.lastSuccessAtByScope.get(scopeKey) ?? 0,
-        opts?.automatic ? (this.lastFailureAtByScope.get(scopeKey) ?? 0) : 0
-      )
+      const last = Math.max(this.lastSuccessAtByScope.get(scopeKey) ?? 0, this.lastFailureAtByScope.get(scopeKey) ?? 0)
       if (last > 0 && nowMs - last < cooldownMs) {
-        const remainingMs = cooldownMs - (nowMs - last)
         return Promise.resolve({
           status: 'cooldown',
-          cooldownRemainingSec: Math.max(1, Math.ceil(remainingMs / 1000))
+          cooldownRemainingSec: Math.max(1, Math.ceil((cooldownMs - (nowMs - last)) / 1000))
         })
       }
     }
-
-    const job = this.runTracked(fn, { quiet: opts?.quiet })
-      .then((res) => {
-        if (res.status === 'refreshed') {
-          this.lastSuccessAtByScope.set(scopeKey, Date.now())
-        } else if (res.status === 'error') {
-          this.lastFailureAtByScope.set(scopeKey, Date.now())
-        }
-        return res
-      })
-      .finally(() => {
-        if (this.inFlightByScope.get(scopeKey) === job) this.inFlightByScope.delete(scopeKey)
-      })
-
-    this.inFlightByScope.set(scopeKey, job)
-    return job
+    const running = this.runTracked(fn, { quiet: opts?.quiet }).then(
+      (result) => {
+        if (result.status === 'refreshed') this.lastSuccessAtByScope.set(scopeKey, Date.now())
+        else this.lastFailureAtByScope.set(scopeKey, Date.now())
+        return result
+      }
+    ).finally(() => {
+      if (this.inFlightByScope.get(scopeKey) === running) this.inFlightByScope.delete(scopeKey)
+    })
+    this.inFlightByScope.set(scopeKey, running)
+    return running
   }
 
-  /** The catch-up after a rate limit reuses the focus rules but is reported on its own. */
-  private usageSourceFor(trigger: RefreshTrigger): ApiUsageSource {
-    return currentApiUsageSource() === 'resume' ? 'resume' : trigger
-  }
-
-  async refreshCurrentView(trigger: RefreshTrigger = 'manual'): Promise<SyncRefreshResult> {
-    return await withApiUsage({ source: this.usageSourceFor(trigger) }, () =>
-      this.refreshActiveView(trigger)
+  async refreshCurrentView(
+    trigger: RefreshTrigger | 'startup' = 'manual'
+  ): Promise<SyncRefreshResult> {
+    const source: ApiUsageSource = trigger === 'startup' ? 'startup' : trigger
+    const automatic = trigger !== 'manual'
+    const effectiveTrigger: RefreshTrigger = trigger === 'startup' ? 'focus' : trigger
+    return await withApiUsage({ source: source || currentApiUsageSource() }, () =>
+      this.scopedGithubRepos({}).length === 0
+        ? Promise.resolve({ status: 'refreshed' as const })
+        : this.runScopedRefresh(
+            'pull_requests',
+            MANUAL_REFRESH_COOLDOWN_MS,
+            () => this.syncPullRequestsInternal({}, { trigger: effectiveTrigger, automatic }),
+            { bypassCooldown: !automatic }
+          )
     )
   }
 
-  private async refreshActiveView(trigger: RefreshTrigger): Promise<SyncRefreshResult> {
-    if (this.launch && trigger !== 'manual') await this.launch.catch(() => {})
-    const { activeNav, projectId } = this.activeContext
-    // Global pages render from disk. Only the separate syncPullRequests action
-    // may query repositories from the PR page.
-    if (activeNav !== 'project' || !projectId) return { status: 'refreshed' }
-    const result = await this.refreshProject(projectId, trigger)
-    if ((trigger === 'poll' || trigger === 'focus') && result.status !== 'error') {
-      await this.refreshBoundMetadata(trigger, projectId)
-    }
-    return result
-  }
-
-  private boardRefreshBlock(login: string): SyncRefreshResult | undefined {
-    const account = this.db.boardAccount(login)
-    if (!account?.enabled) return { status: 'error' }
-    const retryAt = account.retryAt ?? this.getEarliestRetryAt([login])
-    if (retryAt) return { status: 'rate_limited', retryAt }
-  }
-
-  // A foreground refresh may update metadata for this account's local bindings only.
-  private async refreshBoundMetadata(trigger: RefreshTrigger, projectId: string): Promise<void> {
-    const project = this.db.listProjects().find(p => p.id === projectId)
-    if (!project || !hasLocalBinding(project, this.db.listRepoLocalPaths())) return
-    const login = project.accountLogin
-    if (this.boardRefreshBlock(login)) return
-    const minAgeMs = refreshCooldownMs(trigger, 'catalog', this.tierOf(login))
-    if (minAgeMs === null || this.catalogs.isFresh(login, minAgeMs) ||
-        this.catalogs.failedWithin(login, minAgeMs)) return
-    try {
-      await this.readCatalog(login)
-    } catch (err) {
-      this.noteRateLimit(login, err)
-    }
-    this.emitSnapshot()
-  }
-
-  private async readCatalog(
-    login: string,
-    opts?: { fresh?: boolean }
-  ): Promise<SyncedProjectData[]> {
-    return await this.catalogs.read(
-      login,
-      async () => {
-        const paths = this.db.listRepoLocalPaths()
-        const ids = this.db.listProjects().filter(p => p.accountLogin === login &&
-          hasLocalBinding(p, paths)).map(p => p.id)
-        const boards: SyncedProjectData[] = []
-        for (let i = 0; i < ids.length; i += 50) {
-          this.assertNotPaused(login)
-          boards.push(...await this.withToken(login, token => fetchBoundProjects(token, ids.slice(i, i + 50))))
-        }
-        if (boards.length) this.db.replaceAccountProjects(login, boards, 'upsert')
-        return boards
-      },
-      opts
-    )
-  }
-
-  private async recentCatalog(login: string): Promise<SyncedProjectData[]> {
-    const known = this.catalogs.last(login)
-    return known && this.catalogs.isFresh(login, CATALOG_REUSE_MS)
-      ? known
-      : await this.readCatalog(login)
-  }
-
-  /** Its data is gone from this Mac, so adding the account again has to read everything. */
-  forgetAccount(login: string): void {
-    this.tokenCache.delete(login)
-    this.catalogs.forget(login)
-    this.repositoryLists.forget(login)
-    for (const key of this.repositoryProjects.keysRead()) {
-      if (key.startsWith(login + ':')) this.repositoryProjects.forget(key)
-    }
-  }
-
-  private isDueOnScreen(projectId: string): boolean {
-    if (this.activeContext.activeNav !== 'project') return false
-    const lastRead = this.lastSuccessAtByScope.get(`project:${projectId}`)
-    return lastRead === undefined || Date.now() - lastRead >= MANUAL_REFRESH_COOLDOWN_MS
-  }
-
-  private outdatedBoards(boards: SyncedProjectData[]): SyncedProjectData[] {
-    return selectOutdatedBoards(
-      boards,
-      (board) => this.db.getProjectSyncState(board.id).itemsVersion,
-      this.activeContext.projectId
-    )
-  }
-
-  /** Explicit account refresh only visits boards with a local binding. */
   async syncAccount(login: string): Promise<SyncRefreshResult> {
-    return await withApiUsage({ source: 'account' }, () => this.refreshAccount(login))
+    return await withApiUsage({ source: 'manual' }, () => this.runScopedRefresh(
+      `account:${login}`,
+      MANUAL_REFRESH_COOLDOWN_MS,
+      () => this.refreshAccount(login),
+      { bypassCooldown: true }
+    ))
   }
 
   private async refreshAccount(login: string): Promise<SyncRefreshResult> {
-    const blocked = this.boardRefreshBlock(login)
-    if (blocked) return blocked
-
-    return await this.runScopedRefresh(
-      `account:${login}`,
-      refreshCooldownMs('manual', 'catalog', this.tierOf(login)) ?? 0,
-      async () => {
-        this.syncingAccounts.add(login)
-        this.emitSnapshot()
-        try {
-          return await this.readAccountBoards(login)
-        } finally {
-          this.syncingAccounts.delete(login)
-        }
-      },
-      // The button shows its own progress; the header speaks for the view on screen.
-      { quiet: true }
-    )
-  }
-
-  private async readAccountBoards(login: string): Promise<SyncRefreshResult> {
+    if (this.syncingAccounts.has(login)) return { status: 'cooldown', cooldownRemainingSec: 2 }
+    const retryAt = this.getEarliestRetryAt([login])
+    if (retryAt) return { status: 'rate_limited', retryAt }
+    this.syncingAccounts.add(login)
     try {
-      // Account initialization reads the same catalog, so wait and build on it.
-      await this.accountProbes.get(login)
-      await this.flushOutbox()
-      const pausedUntil = this.getEarliestRetryAt([login])
-      if (pausedUntil) return { status: 'rate_limited', retryAt: pausedUntil }
-
-      const boards = await this.recentCatalog(login)
-      // Global Inbox starts offline. Populate the repository picker on first account sync.
-      if (!this.db.listRepos().some(repo => repo.accountLogin === login)) {
-        const repos = await this.withToken(login, token => fetchViewerRepos(token, login))
+      await this.withToken(login, async (token) => {
+        const viewer = await fetchViewer(token)
+        this.db.upsertAccount({
+          login: viewer.login,
+          nodeId: viewer.id,
+          avatarUrl: viewer.avatarUrl,
+          source: this.db.getPatToken(login) ? 'pat' : 'gh'
+        })
+        const repos = await fetchViewerRepos(token, login)
         this.db.replaceAccountRepos(login, repos)
-      }
-      this.emitSnapshot()
-
-      const outdated = this.outdatedBoards(boards)
-      const queue = [...outdated]
-      const onScreen = boards.find((b) => b.id === this.activeContext.projectId && !b.closed)
-      if (onScreen && !outdated.includes(onScreen) && this.isDueOnScreen(onScreen.id)) {
-        // An edited title or comment does not touch the board, so the one on screen is always read.
-        queue.unshift(onScreen)
-      }
-
-      let boardsSkipped = 0
-      let anyFailed = false
-      for (const board of queue) {
-        // Checked before every board: reading the first ones may use up what was left.
-        if (this.tierOf(login) === 'critical') {
-          if (outdated.includes(board)) boardsSkipped += 1
-          continue
-        }
-        const res = await this.syncProjectInternal(board.id, { skipFlush: true })
-        if (res.status === 'rate_limited') return res
-        if (res.status !== 'refreshed') anyFailed = true
-        this.emitSnapshot()
-      }
-      if (anyFailed) return { status: 'error' }
-      // Only a sync that left nothing out makes the cards on screen as recent as now.
-      const syncedAt = boardsSkipped === 0 ? new Date(Date.now()).toISOString() : null
-      this.db.setAccountSyncState(login, syncedAt, null)
-      return boardsSkipped > 0 ? { status: 'refreshed', boardsSkipped } : { status: 'refreshed' }
+      })
+      this.lastCatalogAtByAccount.set(login, Date.now())
+      this.db.setAccountSyncState(login, new Date().toISOString(), null)
+      return { status: 'refreshed' }
     } catch (err) {
       this.recordSyncError(login, err)
-      const retryAt = this.getEarliestRetryAt([login])
-      return retryAt ? { status: 'rate_limited', retryAt } : { status: 'error' }
+      const nextRetry = this.getEarliestRetryAt([login])
+      if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
+      return { status: 'error' }
+    } finally {
+      this.syncingAccounts.delete(login)
+      this.emitSnapshot()
     }
   }
 
   async syncAccountCatalog(login: string): Promise<void> {
-    return await withApiUsage({ source: 'account' }, () =>
-      this.runAccountCatalogSync(login)
+    const cooldown = refreshCooldownMs('focus', 'catalog', this.tierOf(login))
+    if (cooldown === null) return
+    const last = this.lastCatalogAtByAccount.get(login) ?? 0
+    if (last > 0 && Date.now() - last < cooldown) return
+    await this.refreshAccount(login)
+  }
+
+  async syncPullRequests(scope: PullRequestSyncScope = {}): Promise<SyncRefreshResult> {
+    const key = `prs:${scope.workspaceRoot ?? '*'}:${(scope.repos ?? []).join(',')}`
+    return await withApiUsage({ source: 'manual' }, () =>
+      this.runScopedRefresh(key, MANUAL_REFRESH_COOLDOWN_MS, () => this.syncPullRequestsInternal(scope), { bypassCooldown: true })
     )
   }
 
-  private async runAccountCatalogSync(login: string): Promise<void> {
-    await this.runTracked(async () => {
-      await this.flushOutbox()
-      const acc = this.db.listAccounts().find((a) => a.login === login && a.enabled)
-      if (!acc) return
-      // Switched off and on again: everything read a moment ago is still here.
-      if (this.catalogs.isFresh(login, CATALOG_MANUAL_COOLDOWN_MS)) return
-      await this.probeAccountMetadata(acc.login, acc.nodeId)
-    })
-  }
-
-  async syncStartup(): Promise<void> {
-    return await withApiUsage({ source: 'startup' }, () =>
-      this.runStartupSync()
-    )
-  }
-
-  private async runStartupSync(): Promise<void> {
-    await this.runTracked(async () => {
-      await this.flushOutbox()
-      if (this.activeContext.activeNav !== 'project' || !this.activeContext.projectId) return
-      const target = this.db.listProjects().find(p => p.id === this.activeContext.projectId)
-      const account = this.db.listAccounts().find(a => a.enabled && a.login === target?.accountLogin)
-      if (!target || !hasLocalBinding(target, this.db.listRepoLocalPaths())) return
-      if (account && !target.syncedAt) await this.probeAccountMetadata(account.login, account.nodeId)
-
-      const targetId = this.activeContext.projectId
-      if (
-        this.activeContext.activeNav === 'project' && targetId &&
-        !this.lastSuccessAtByScope.has(`project:${targetId}`) &&
-        this.boardCooldownMs(targetId, 'nav_switch') !== null
-      ) {
-        await this.syncProjectInternal(targetId, { skipFlush: true })
+  private repoAccountCache(): Record<string, string> {
+    if (typeof this.db.getSetting !== 'function') return {}
+    const raw = this.db.getSetting(REPO_ACCOUNT_CACHE_SETTING, '')
+    if (!raw) return {}
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      const out: Record<string, string> = {}
+      for (const [repo, login] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof repo === 'string' && typeof login === 'string' && login.trim()) {
+          out[repo.toLowerCase()] = login.trim()
+        }
       }
-    })
-  }
-
-  /** The budget behind the view on screen; across accounts, the lowest one. */
-  private tierOnScreen(snapshot: RailSnapshot): BudgetTier {
-    const project =
-      this.activeContext.activeNav === 'project'
-        ? snapshot.projects.find((p) => p.id === this.activeContext.projectId)
-        : undefined
-    const logins = project
-      ? [project.accountLogin]
-      : snapshot.accounts.filter((a) => a.enabled).map((a) => a.login)
-    const tiers = logins.map((login) => this.tierOf(login))
-    return tiers.includes('critical') ? 'critical' : tiers.includes('saving') ? 'saving' : 'normal'
-  }
-
-  private tierOf(login: string): BudgetTier {
-    return budgetTier(this.apiQuotaByLogin.get(login), Date.now())
-  }
-
-  /** Accounts whose budget still allows `trigger`; one low account must not hold back the others. */
-  private accountsAllowed(trigger: RefreshTrigger, scope: RefreshScope): GitHubAccount[] {
-    return this.db
-      .listAccounts()
-      .filter((a) => a.enabled && refreshCooldownMs(trigger, scope, this.tierOf(a.login)) !== null)
-  }
-
-  private async refreshPullRequestsView(): Promise<SyncRefreshResult> {
-    return this.runScopedRefresh('pull_requests', MANUAL_REFRESH_COOLDOWN_MS, () =>
-      this.refreshPullRequestsViewInternal()
-    )
-  }
-
-  private async refreshPullRequestsViewInternal(): Promise<SyncRefreshResult> {
-    await this.flushOutbox()
-    const accounts = this.accountsAllowed('manual', 'pull_requests')
-    const retryAt = this.getEarliestRetryAt(accounts.map((a) => a.login))
-    if (retryAt) {
-      return { status: 'rate_limited', retryAt }
+      return out
+    } catch {
+      return {}
     }
+  }
 
-    const allProjects = this.db.listProjects()
-    const allIssues = this.db.listIssues()
-    const allPullRequests = this.db.listPullRequests()
-    const cachedRepos = this.db.listRepos()
+  private rememberRepoAccount(repoNameWithOwner: string, login: string): void {
+    const repo = repoNameWithOwner.trim().toLowerCase()
+    if (!repo || !login) return
+    if (typeof this.db.setSetting !== 'function') return
+    const cache = this.repoAccountCache()
+    if (cache[repo] === login) return
+    cache[repo] = login
+    this.db.setSetting(REPO_ACCOUNT_CACHE_SETTING, JSON.stringify(cache))
+  }
+
+  private candidateAccountsForRepo(
+    repoNameWithOwner: string,
+    enabledLogins: string[],
+    matchedLogin: string | null | undefined,
+    repoCache: Record<string, string>
+  ): string[] {
+    const out: string[] = []
+    const add = (login: string | null | undefined): void => {
+      if (login && enabledLogins.includes(login) && !out.includes(login)) out.push(login)
+    }
+    add(repoCache[repoNameWithOwner.toLowerCase()])
+    add(matchedLogin)
+    for (const login of enabledLogins) add(login)
+    return out
+  }
+
+  private automaticAccountBlock(
+    login: string,
+    trigger: RefreshTrigger,
+    nowMs: number
+  ): { blocked: boolean; waitMs: number; critical: boolean } {
+    const tier = this.tierOf(login)
+    const cooldown = refreshCooldownMs(trigger, 'pull_requests', tier)
+    if (cooldown === null) return { blocked: true, waitMs: 0, critical: true }
+    const last = this.lastRefreshAtByAccount.get(login) ?? 0
+    if (last > 0 && nowMs - last < cooldown) {
+      return { blocked: true, waitMs: cooldown - (nowMs - last), critical: false }
+    }
+    return { blocked: false, waitMs: 0, critical: false }
+  }
+
+  private async syncPullRequestsInternal(
+    scope: PullRequestSyncScope,
+    options?: { trigger?: RefreshTrigger; automatic?: boolean }
+  ): Promise<SyncRefreshResult> {
+    const repos = this.scopedGithubRepos(scope)
+    if (repos.length === 0) {
+      // Without associated GitHub repositories Rail sends no request at all.
+      return { status: 'refreshed' }
+    }
+    const accounts = this.db.listAccounts().filter((account) => account.enabled)
+    if (accounts.length === 0) return { status: 'refreshed' }
+    const enabledLogins = accounts.map((account) => account.login)
+    const ownedReposByLogin: Record<string, string[]> = {}
+    for (const cached of this.db.listRepos()) {
+      const list = ownedReposByLogin[cached.accountLogin] ?? []
+      list.push(cached.nameWithOwner)
+      ownedReposByLogin[cached.accountLogin] = list
+    }
+    const matched = assignRepoAccounts(
+      repos,
+      accounts.map((account) => ({ login: account.login, enabled: account.enabled })),
+      ownedReposByLogin
+    )
+    const assignmentByRepo = new Map(matched.map((item) => [item.repoNameWithOwner.toLowerCase(), item.accountLogin]))
+    const repoCache = this.repoAccountCache()
+    const automatic = options?.automatic === true
+    const trigger = options?.trigger ?? 'manual'
+    const nowMs = Date.now()
 
     let anySuccess = false
     let anyError = false
+    let budgetBlocked = false
+    let minBudgetWait = 0
+    const failedRepos: string[] = []
+    const failedErrors = new Map<string, unknown>()
+    const skippedBackoffLogins = new Set<string>()
+    const batchEligibleLogins = new Set(enabledLogins)
+    const batchRefreshStarts = new Map<string, number>()
 
-    await Promise.all(
-      accounts.map(async (acc) => {
-        if (this.isAccountBackedOff(acc.login)) return
+    if (automatic) {
+      for (const login of enabledLogins) {
+        const block = this.automaticAccountBlock(login, trigger, nowMs)
+        if (!block.blocked) continue
+        batchEligibleLogins.delete(login)
+        budgetBlocked = true
+        if (block.waitMs > 0) {
+          minBudgetWait = minBudgetWait > 0 ? Math.min(minBudgetWait, block.waitMs) : block.waitMs
+        }
+      }
+    }
+
+    const recordBatchStart = (login: string, startedAt: number): void => {
+      const previous = batchRefreshStarts.get(login)
+      if (previous === undefined || startedAt < previous) batchRefreshStarts.set(login, startedAt)
+    }
+
+    for (const repoNameWithOwner of repos) {
+      const candidates = this.candidateAccountsForRepo(
+        repoNameWithOwner,
+        enabledLogins,
+        assignmentByRepo.get(repoNameWithOwner.toLowerCase()),
+        repoCache
+      )
+      const eligible: string[] = []
+      for (const login of candidates) {
+        if (automatic) {
+          if (!batchEligibleLogins.has(login)) continue
+          // Quota usage is refreshed after each repository read; pause remaining repos
+          // for this account as soon as the batch reaches the critical tier.
+          const tier = this.tierOf(login)
+          if (refreshCooldownMs(trigger, 'pull_requests', tier) === null) {
+            budgetBlocked = true
+            continue
+          }
+        }
+        if (this.isAccountBackedOff(login, Date.now())) {
+          skippedBackoffLogins.add(login)
+          continue
+        }
+        eligible.push(login)
+      }
+      if (eligible.length === 0) continue
+
+      let repoOk = false
+      const attemptedErrors: Array<{ login: string; err: unknown }> = []
+      for (const login of eligible) {
+        const startedAt = Date.now()
+        recordBatchStart(login, startedAt)
         try {
-          const cachedRepoUpdatedAtByKey = new Map<string, string>()
-          for (const repo of cachedRepos) {
-            if (repo.accountLogin === acc.login) {
-              cachedRepoUpdatedAtByKey.set(repo.nameWithOwner.toLowerCase(), repo.updatedAt ?? '')
-            }
-          }
-
-          const knownProjectRepoKeys = new Set<string>()
-          for (const proj of allProjects) {
-            if (proj.accountLogin === acc.login && !proj.closed && proj.defaultRepoNameWithOwner) {
-              knownProjectRepoKeys.add(proj.defaultRepoNameWithOwner.toLowerCase())
-            }
-          }
-          for (const issue of allIssues) {
-            if (issue.accountLogin === acc.login && issue.repoNameWithOwner) {
-              knownProjectRepoKeys.add(issue.repoNameWithOwner.toLowerCase())
-            }
-          }
-
-          const openPrRepoKeys = new Set<string>()
-          const syncedPrRepoKeys = new Set<string>()
-          for (const pr of allPullRequests) {
-            if (pr.accountLogin !== acc.login || !pr.repoNameWithOwner) continue
-            const key = pr.repoNameWithOwner.toLowerCase()
-            syncedPrRepoKeys.add(key)
-            if (pr.state === 'OPEN') openPrRepoKeys.add(key)
-          }
-          const prefix = `${acc.login.toLowerCase()}:`
-          for (const cacheKey of this.repoPullRequests.keysRead()) {
-            if (cacheKey.startsWith(prefix)) {
-              syncedPrRepoKeys.add(cacheKey.slice(prefix.length))
-            }
-          }
-
-          await this.withToken(acc.login, async (token) => {
-            const incomingRepos = await fetchViewerRepos(token, acc.login)
-            const targetRepos = selectReposToRefreshPullRequests({
-              incomingRepos,
-              cachedRepoUpdatedAtByKey,
-              knownProjectRepoKeys,
-              openPrRepoKeys,
-              syncedPrRepoKeys
-            })
-
-            const updatedAtByKey = new Map(
-              incomingRepos.map((r) => [r.nameWithOwner.toLowerCase(), r.updatedAt ?? ''])
-            )
-            const reuseMs =
-              MANUAL_REFRESH_COOLDOWN_MS
-            const failed = new Map<string, unknown>()
-            for (const repoName of targetRepos) {
-              const key = repoName.toLowerCase()
-              const changed = cachedRepoUpdatedAtByKey.get(key) !== updatedAtByKey.get(key)
-              try {
-                await this.readRepoPullRequests(acc.login, repoName, {
-                  reuseMs: changed ? 0 : reuseMs
-                })
-              } catch (err) {
-                this.noteRateLimit(acc.login, err)
-                failed.set(key, err)
-                // One repository that cannot be read must not hold back the others.
-                const affectsAll = !(err instanceof GitHubGraphQLError)
-                if (affectsAll || this.isAccountBackedOff(acc.login)) throw err
-              }
-            }
-            // What was not read keeps its old date, so the next refresh still sees that it changed.
-            this.db.replaceAccountRepos(
-              acc.login,
-              incomingRepos.map((repo) => {
-                const key = repo.nameWithOwner.toLowerCase()
-                return failed.has(key)
-                  ? { ...repo, updatedAt: cachedRepoUpdatedAtByKey.get(key) ?? '' }
-                  : repo
-              })
-            )
-            if (failed.size > 0 && failed.size === targetRepos.length) throw [...failed.values()][0]
-          })
-          this.db.setAccountSyncState(acc.login, new Date().toISOString(), null)
+          await this.readRepoPullRequests(login, repoNameWithOwner, { reuseMs: MANUAL_REFRESH_COOLDOWN_MS })
+          this.rememberRepoAccount(repoNameWithOwner, login)
+          repoOk = true
           anySuccess = true
+          break
         } catch (err) {
-          this.recordSyncError(acc.login, err)
-          anyError = true
+          this.noteRateLimit(login, err)
+          attemptedErrors.push({ login, err })
         }
-      })
-    )
+      }
+      if (!repoOk) {
+        anyError = true
+        failedRepos.push(repoNameWithOwner)
+        for (const { login, err } of attemptedErrors) failedErrors.set(login, err)
+      }
+    }
 
+    for (const [login, startedAt] of batchRefreshStarts) {
+      const previous = this.lastRefreshAtByAccount.get(login) ?? 0
+      if (startedAt > previous) this.lastRefreshAtByAccount.set(login, startedAt)
+    }
+
+    if (failedErrors.size > 0) {
+      for (const [login, err] of failedErrors) this.recordSyncError(login, err)
+    }
+
+    const nextRetry = this.getEarliestRetryAt(
+      [...failedErrors.keys(), ...skippedBackoffLogins],
+      Date.now()
+    )
+    if (anyError) {
+      if (!anySuccess && nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
+      return { status: 'error', failedRepos }
+    }
     if (anySuccess) return { status: 'refreshed' }
-    const nextRetry = this.getEarliestRetryAt(accounts.map((a) => a.login))
     if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
-    return { status: anyError ? 'error' : 'refreshed' }
-  }
-
-  private async probeAccountMetadata(
-    login: string,
-    existingNodeId: string
-  ): Promise<boolean> {
-    const running = this.accountProbes.get(login)
-    if (running) return await running
-    const probe = this.readAccountMetadata(login, existingNodeId).finally(() =>
-      this.accountProbes.delete(login)
-    )
-    this.accountProbes.set(login, probe)
-    return await probe
-  }
-
-  private async readAccountMetadata(
-    login: string,
-    existingNodeId: string
-  ): Promise<boolean> {
-    if (this.boardRefreshBlock(login)) return false
-
-    try {
-      let anyFailed = false
-      await this.withToken(login, async (token) => {
-        if (!existingNodeId) {
-          const viewer = await fetchViewer(token)
-          this.db.upsertAccount({
-            login: viewer.login,
-            nodeId: viewer.id,
-            avatarUrl: viewer.avatarUrl,
-            source: this.db.getPatToken(login) ? 'pat' : 'gh'
-          })
-        }
-
-        const projects = await this.recentCatalog(login)
-        const repos = await fetchViewerRepos(token, login)
-        this.db.replaceAccountRepos(login, repos)
-
-        const { activeNav, projectId } = this.activeContext
-        if (activeNav === 'project' && projectId && projects.some(p => p.id === projectId) &&
-            !this.isAccountBackedOff(login)) {
-          const res = await this.syncProjectInternal(projectId, { skipFlush: true })
-          if (res.status !== 'refreshed') anyFailed = true
-        }
-
-        if (!anyFailed && !this.isAccountBackedOff(login)) {
-          this.db.setAccountSyncState(login, new Date().toISOString(), null)
-        }
-      })
-      return !anyFailed
-    } catch (err) {
-      this.recordSyncError(login, err)
-      return false
-    }
-  }
-
-  async syncProject(
-    projectId: string,
-    opts?: { skipFlush?: boolean; force?: boolean; bypassCooldown?: boolean }
-  ): Promise<SyncRefreshResult> {
-    const trigger = opts?.force ? 'manual' : 'nav_switch'
-    return await withApiUsage({ source: trigger }, () =>
-      this.refreshProject(projectId, trigger, {
-        skipFlush: opts?.skipFlush,
-        bypassCooldown: opts?.bypassCooldown
-      })
-    )
-  }
-
-  private async refreshProject(
-    projectId: string,
-    trigger: RefreshTrigger,
-    opts?: { skipFlush?: boolean; forcePrs?: boolean; bypassCooldown?: boolean }
-  ): Promise<SyncRefreshResult> {
-    const cooldownMs = this.boardCooldownMs(projectId, trigger)
-    if (cooldownMs === null) return { status: 'cooldown' }
-    return await this.runScopedRefresh(
-      `project:${projectId}`,
-      cooldownMs,
-      async () =>
-        await this.syncProjectInternal(projectId, {
-          skipFlush: opts?.skipFlush,
-          forcePrs: opts?.forcePrs ?? trigger === 'manual',
-          afterCurrent: opts?.bypassCooldown
-        }),
-      {
-        bypassCooldown: opts?.bypassCooldown,
-        quiet: trigger === 'poll',
-        automatic: trigger !== 'manual'
+    if (budgetBlocked) {
+      return {
+        status: 'cooldown',
+        ...(minBudgetWait > 0 ? { cooldownRemainingSec: Math.max(1, Math.ceil(minBudgetWait / 1000)) } : {})
       }
-    )
-  }
-
-  private boardCooldownMs(projectId: string, trigger: RefreshTrigger): number | null {
-    const project = this.db.listProjects().find((p) => p.id === projectId)
-    const neverLoaded = project !== undefined && project.syncedAt === null && project.itemCount === 0
-    return refreshCooldownMs(
-      trigger,
-      'project',
-      // Opening a board for the first time has nothing to fall back on, so it always loads.
-      project && !neverLoaded ? this.tierOf(project.accountLogin) : 'normal'
-    )
-  }
-
-  /** Every way to refresh a board ends here, and a board is never read twice at the same time. */
-  private async syncProjectInternal(
-    projectId: string,
-    opts?: { skipFlush?: boolean; forcePrs?: boolean; afterCurrent?: boolean }
-  ): Promise<SyncRefreshResult> {
-    const running = this.boardReads.get(projectId)
-    if (running) {
-      if (!opts?.afterCurrent) return await running
-      // The read under way may predate the change the caller wants to see.
-      await running
-      const next = this.boardReads.get(projectId)
-      if (next) return await next
     }
-    const read = this.readProject(projectId, opts).finally(() => {
-      if (this.boardReads.get(projectId) === read) this.boardReads.delete(projectId)
-    })
-    this.boardReads.set(projectId, read)
-    return await read
+    return { status: 'refreshed' }
   }
 
-  private async readProject(
-    projectId: string,
-    opts?: { skipFlush?: boolean; forcePrs?: boolean }
-  ): Promise<SyncRefreshResult> {
-    const project = this.db.listProjects().find((p) => p.id === projectId)
-    if (!project || !hasLocalBinding(project, this.db.listRepoLocalPaths())) return { status: 'refreshed' }
-
-    const blocked = this.boardRefreshBlock(project.accountLogin)
-    if (blocked) return blocked
-
-    try {
-      if (!opts?.skipFlush) {
-        await this.flushOutbox()
-      }
-      await this.withToken(project.accountLogin, async (token) => {
-        const status = await this.syncBoardCards(token, project)
-        publishBoardTasks(this.db, project, status)
-        const issues = this.db.listIssues().filter((i) => i.projectId === project.id)
-        try {
-          syncWorktreeLocksForIssues(this.db, issues)
-        } catch {
-          // non-fatal: local git worktree lock sync must not fail project sync
-        }
-
-        const repoNames = new Set<string>()
-        if (project.defaultRepoNameWithOwner) {
-          repoNames.add(project.defaultRepoNameWithOwner)
-        }
-        for (const issue of issues) {
-          if (issue.repoNameWithOwner) {
-            repoNames.add(issue.repoNameWithOwner)
-          }
-        }
-        const reposToRefresh = Array.from(repoNames).slice(0, 4)
-        for (const repoName of reposToRefresh) {
-          try {
-            await this.readRepoPullRequests(project.accountLogin, repoName, {
-              reuseMs: opts?.forcePrs ? MANUAL_REFRESH_COOLDOWN_MS : REPO_PR_REFRESH_INTERVAL_MS
-            })
-          } catch (err) {
-            // non-fatal: PR listing failure must not abort project sync
-            this.noteRateLimit(project.accountLogin, err)
-            if (this.isAccountBackedOff(project.accountLogin)) break
-          }
-        }
-      })
-      this.lastSuccessAtByScope.set(`project:${project.id}`, Date.now())
-      this.db.setAccountSyncState(project.accountLogin, new Date().toISOString(), null)
-      return { status: 'refreshed' }
-    } catch (err) {
-      this.recordSyncError(project.accountLogin, err)
-      const nextRetry = this.getEarliestRetryAt([project.accountLogin])
-      if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
-      return { status: 'error' }
-    }
-  }
-
-  /** The only way to read a repository's PR list, so whoever reads it spares the others. */
   private async readRepoPullRequests(
     login: string,
     repoName: string,
     opts: { reuseMs: number } | { fresh: true }
   ): Promise<void> {
+    const pausedUntil = this.getEarliestRetryAt([login])
+    if (pausedUntil) throw new AccountPausedError(login, pausedUntil)
     const key = `${login}:${repoName}`.toLowerCase()
     const fresh = 'fresh' in opts
     if (!fresh && this.repoPullRequests.isFresh(key, opts.reuseMs)) return
-    this.assertNotPaused(login)
     await this.repoPullRequests.read(
       key,
       async () => {
-        const prs = await this.withToken(login, (token) =>
-          fetchRepoPullRequests(token, login, repoName)
-        )
+        const prs = await this.withToken(login, (token) => fetchRepoPullRequests(token, login, repoName))
         this.db.replaceRepoPullRequests(login, repoName, prs)
       },
       { fresh }
     )
   }
 
-  /**
-   * Brings a board's cards up to date: a one-point index first, then only the issues whose content
-   * changed. A full read runs once a day to catch what GitHub does not count as an update.
-   */
-  private async syncBoardCards(token: string, project: RailProject) {
-    const fields = this.db.listProjectFields()
-    const board: BoardSource = {
-      id: project.id,
-      accountLogin: project.accountLogin,
-      statusFieldId: project.statusFieldId,
-      priorityFieldId: project.priorityFieldId,
-      statusFieldName: fields.find((f) => f.id === project.statusFieldId)?.name,
-      priorityFieldName: fields.find((f) => f.id === project.priorityFieldId)?.name
+  /** Which account credential owns a repository (successful fallback, owner login, then catalog). */
+  accountForRepo(repoNameWithOwner: string): GitHubAccount | null {
+    const accounts = this.db.listAccounts().filter((account) => account.enabled)
+    const cachedLogin = this.repoAccountCache()[repoNameWithOwner.trim().toLowerCase()]
+    const cachedAccount = cachedLogin
+      ? accounts.find((account) => account.login === cachedLogin)
+      : undefined
+    if (cachedAccount) return cachedAccount
+    const ownedReposByLogin: Record<string, string[]> = {}
+    for (const cached of this.db.listRepos()) {
+      ;(ownedReposByLogin[cached.accountLogin] ??= []).push(cached.nameWithOwner)
     }
-    const since = this.db.getLocalRevision()
-    const startedAt = new Date(Date.now()).toISOString()
-    const { fullSyncedAt } = this.db.getProjectSyncState(project.id)
-
-    if (isFullBoardReadDue(fullSyncedAt, Date.now())) {
-      // Linked PRs cost more than the rest of the board together, so only the very first read
-      // includes them; after that the agents already recognised are kept.
-      const isFirstLoad = fullSyncedAt === null && project.itemCount === 0
-      const read = await readBoard(token, board, isFirstLoad ? 'full' : 'lean')
-      this.db.replaceProjectIssues(project.id, read.issues, {
-        since,
-        keepKnownAgents: !isFirstLoad
-      })
-      this.db.markProjectItemsSynced(project.id, {
-        itemsVersion: read.updatedAt ?? project.updatedAt,
-        syncedAt: startedAt,
-        full: true
-      })
-      return read.statusField
-    }
-
-    const index = await readBoard(token, board, 'index')
-    const changed = this.db.applyProjectIndex(project.id, index.issues, {
-      since,
-      complete: index.complete
-    })
-    if (changed.length > 0) {
-      this.emitSnapshot()
-      const detail: BoardDetail = changed.length <= FULL_DETAIL_MAX_ISSUES ? 'full' : 'lean'
-      for (let i = 0; i < changed.length; i += CONTENT_BATCH_SIZE) {
-        const batch = changed.slice(i, i + CONTENT_BATCH_SIZE)
-        this.db.applyIssueContents(project.id, await readIssueContents(token, batch, detail), {
-          since
-        })
-      }
-    }
-    this.db.markProjectItemsSynced(project.id, {
-      itemsVersion: index.updatedAt ?? project.updatedAt,
-      syncedAt: startedAt,
-      full: false
-    })
-    return index.statusField
+    const login = matchRepoAccount(
+      repoNameWithOwner,
+      accounts.map((account) => ({ login: account.login, enabled: account.enabled })),
+      ownedReposByLogin
+    )
+    return accounts.find((account) => account.login === login) ?? null
   }
 
-  /** What Rail already has on an issue. Never asks GitHub. */
+  /**
+   * Fetch one GitHub Issue with a minimal REST call using an enabled configured
+   * account. Accounts are tried in the same order as repository sync, so a
+   * successful org repository mapping is reused and failures fall back.
+   */
+  async lookupGitHubIssue(owner: string, repo: string, number: number): Promise<LinkedIssueSummary> {
+    const repoName = `${owner}/${repo}`
+    const accounts = this.db.listAccounts().filter((account) => account.enabled)
+    if (accounts.length === 0) throw new Error('No enabled GitHub account is configured')
+    const enabledLogins = accounts.map((account) => account.login)
+    const ownedReposByLogin: Record<string, string[]> = {}
+    for (const cached of this.db.listRepos()) {
+      ;(ownedReposByLogin[cached.accountLogin] ??= []).push(cached.nameWithOwner)
+    }
+    const matchedLogin = matchRepoAccount(
+      repoName,
+      accounts.map((account) => ({ login: account.login, enabled: account.enabled })),
+      ownedReposByLogin
+    )
+    const candidates = this.candidateAccountsForRepo(
+      repoName,
+      enabledLogins,
+      matchedLogin,
+      this.repoAccountCache()
+    )
+    if (candidates.length === 0) throw new Error('No enabled GitHub account can read this repository')
+    const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}`
+    let lastError: unknown = null
+    for (const login of candidates) {
+      if (this.isAccountBackedOff(login, Date.now())) {
+        lastError = new Error(REST_RATE_LIMIT_ERROR)
+        continue
+      }
+      try {
+        const res = await withApiUsage({ source: 'issue' }, () =>
+          this.withToken(login, (token) => githubRest(token, path, undefined, {
+            onRateLimit: (until) => {
+              this.pauseAccountUntil(login, until)
+            }
+          }))
+        )
+        if (res.rateLimited) {
+          lastError = new Error(REST_RATE_LIMIT_ERROR)
+          continue
+        }
+        if (res.status === 404) {
+          lastError = new Error(`Issue ${repoName}#${number} was not found or the configured account lacks repo access`)
+          continue
+        }
+        assertRestResponseOk(res)
+        const json = res.json
+        if (!json) throw new Error('GitHub returned an empty Issue response')
+        if (json.pull_request) {
+          lastError = new Error(`${repoName}#${number} is a pull request, not an issue`)
+          continue
+        }
+        const url = typeof json.html_url === 'string' && json.html_url.trim()
+          ? json.html_url.trim()
+          : `https://github.com/${owner}/${repo}/issues/${number}`
+        const state = typeof json.state === 'string' && json.state.toLowerCase() === 'closed' ? 'closed' : 'open'
+        const title = typeof json.title === 'string' && json.title.trim() ? json.title : `Issue #${number}`
+        const nodeId = typeof json.node_id === 'string' && json.node_id ? json.node_id : undefined
+        this.rememberRepoAccount(repoName, login)
+        return {
+          owner,
+          repo,
+          number,
+          url,
+          title,
+          state,
+          ...(nodeId ? { nodeId } : {})
+        }
+      } catch (err) {
+        lastError = err
+        this.noteRateLimit(login, err)
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(`Could not load Issue ${repoName}#${number}`)
+  }
+
   getIssueActivity(
     issueId: string,
     result: SyncRefreshResult = { status: 'cooldown' }
   ): IssueActivityPayload {
-    const known = this.issueActivity.last(issueId)
+    const cached = this.issueActivity.last(issueId)
     return {
-      comments: this.db.listIssueComments(issueId).map((c) => {
-        const agentSessions = extractCommentAgentSessions(c)
-        return agentSessions.length > 0 ? { ...c, agentSessions } : c
+      comments: this.db.listIssueComments(issueId).map((comment) => {
+        const agentSessions = extractCommentAgentSessions(comment)
+        return agentSessions.length > 0 ? { ...comment, agentSessions } : comment
       }),
-      events: known?.events ?? [],
-      linkedPrs: known?.linkedPrs ?? [],
+      events: cached?.events ?? [],
+      linkedPrs: cached?.linkedPrs ?? [],
       readAt: this.issueActivity.readAt(issueId) || null,
       result
     }
@@ -1275,142 +889,27 @@ export class RailSyncEngine {
     issueId: string,
     trigger: IssueReadTrigger = 'open'
   ): Promise<IssueActivityPayload> {
-    if (trigger === 'open') {
-      const nowMs = Date.now()
-      const settleMs = clickSettleMs(this.lastIssueOpenAt, nowMs)
-      this.lastIssueOpenAt = nowMs
-      this.lastIssueOpened = issueId
-      if (settleMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, settleMs))
-        if (this.lastIssueOpened !== issueId) return this.getIssueActivity(issueId)
-      }
-    }
-    return await withApiUsage({ source: 'issue' }, () =>
-      this.readIssueActivity(accountLogin, issueId, trigger)
-    )
-  }
-
-  private async readIssueActivity(
-    accountLogin: string,
-    issueId: string,
-    trigger: IssueReadTrigger | 'changed'
-  ): Promise<IssueActivityPayload> {
-    if (isTemporaryId(issueId)) return this.getIssueActivity(issueId)
-
-    const issueUpdatedAt = this.db.listIssues().find((i) => i.issueId === issueId)?.updatedAt
-    const readAt = this.issueActivity.readAt(issueId)
-    if (trigger !== 'changed' && readAt > 0) {
-      const known = this.issueActivity.last(issueId)
-      const reuseMs = issueActivityReuseMs(trigger, this.tierOf(accountLogin), {
-        changed: known?.issueUpdatedAt !== issueUpdatedAt,
-        hasOpenPullRequest: known?.linkedPrs.some((pr) => pr.state === 'OPEN') ?? false
-      })
-      if (reuseMs === null || this.issueActivity.isFresh(issueId, reuseMs)) {
-        const waitMs = readAt + MANUAL_REFRESH_COOLDOWN_MS - Date.now()
-        return this.getIssueActivity(issueId, {
-          status: 'cooldown',
-          cooldownRemainingSec: Math.max(1, Math.ceil(waitMs / 1000))
-        })
-      }
-    }
-
     const retryAt = this.getEarliestRetryAt([accountLogin])
     if (retryAt) return this.getIssueActivity(issueId, { status: 'rate_limited', retryAt })
-    if (
-      trigger === 'open' &&
-      this.issueActivity.failedWithin(issueId, PROJECT_SELECT_COOLDOWN_MS)
-    ) {
-      return this.getIssueActivity(issueId, { status: 'error' })
-    }
-
     try {
-      await this.issueActivity.read(
-        issueId,
-        async () => {
-          const details = await this.withToken(accountLogin, (token) =>
-            fetchIssueDetails(token, issueId)
-          )
-          this.db.replaceIssueComments(
-            issueId,
-            details.comments,
-            details.detectedSessions,
-            details.commentsTotal
-          )
-          return { events: details.events, linkedPrs: details.linkedPrs, issueUpdatedAt }
-        },
-        { fresh: trigger === 'changed' }
+      return await withApiUsage({ source: 'issue' }, () =>
+        this.issueActivity.read(issueId, async () => {
+          const details = await this.withToken(accountLogin, (token) => fetchIssueDetails(token, issueId))
+          this.db.replaceIssueComments(issueId, details.comments, details.detectedSessions, details.commentsTotal)
+          return {
+            comments: details.comments,
+            events: details.events,
+            linkedPrs: details.linkedPrs,
+            readAt: Date.now(),
+            result: { status: 'refreshed' }
+          }
+        }, { fresh: trigger === 'manual' })
       )
-      this.emitSnapshot()
-      return this.getIssueActivity(issueId, { status: 'refreshed' })
     } catch (err) {
-      this.noteRateLimit(accountLogin, err)
-      const pausedUntil = this.getEarliestRetryAt([accountLogin])
-      if (!pausedUntil) return this.getIssueActivity(issueId, { status: 'error' })
-      this.emitSnapshot()
-      return this.getIssueActivity(issueId, { status: 'rate_limited', retryAt: pausedUntil })
+      this.recordSyncError(accountLogin, err)
+      const nextRetry = this.getEarliestRetryAt([accountLogin])
+      return this.getIssueActivity(issueId, nextRetry ? { status: 'rate_limited', retryAt: nextRetry } : { status: 'error' })
     }
-  }
-
-  async syncPullRequests(
-    projectId?: string | null
-  ): Promise<SyncRefreshResult> {
-    return await withApiUsage({ source: 'manual' }, () =>
-      projectId
-        ? this.syncProjectPullRequests(projectId)
-        : this.refreshPullRequestsView()
-    )
-  }
-
-  private async syncProjectPullRequests(projectId: string): Promise<SyncRefreshResult> {
-    return await this.runScopedRefresh(
-      `prs:${projectId}`,
-      MANUAL_REFRESH_COOLDOWN_MS,
-      async () => {
-        const targetRepos = new Map<string, { accountLogin: string; repoName: string }>()
-        const projects = this.db.listProjects().filter((p) => !p.closed)
-        const scopedProjects = projects.filter((p) => p.id === projectId)
-        const targetAccountLogins = Array.from(new Set(scopedProjects.map((p) => p.accountLogin)))
-
-        const retryAt = this.getEarliestRetryAt(targetAccountLogins)
-        if (retryAt) return { status: 'rate_limited', retryAt }
-
-        for (const proj of scopedProjects) {
-          if (proj.defaultRepoNameWithOwner) {
-            targetRepos.set(`${proj.accountLogin}:${proj.defaultRepoNameWithOwner.toLowerCase()}`, {
-              accountLogin: proj.accountLogin,
-              repoName: proj.defaultRepoNameWithOwner
-            })
-          }
-        }
-        for (const issue of this.db.listIssues()) {
-          if (issue.projectId !== projectId) continue
-          if (!issue.repoNameWithOwner) continue
-          const key = `${issue.accountLogin}:${issue.repoNameWithOwner.toLowerCase()}`
-          if (!targetRepos.has(key)) {
-            targetRepos.set(key, { accountLogin: issue.accountLogin, repoName: issue.repoNameWithOwner })
-          }
-        }
-
-        let anySuccess = false
-        let anyError = false
-        for (const entry of targetRepos.values()) {
-          if (this.isAccountBackedOff(entry.accountLogin)) continue
-          try {
-            await this.readRepoPullRequests(entry.accountLogin, entry.repoName, {
-              reuseMs: MANUAL_REFRESH_COOLDOWN_MS
-            })
-            anySuccess = true
-          } catch (err) {
-            this.recordSyncError(entry.accountLogin, err)
-            anyError = true
-          }
-        }
-        if (anySuccess) return { status: 'refreshed' }
-        const nextRetry = this.getEarliestRetryAt(targetAccountLogins)
-        if (nextRetry) return { status: 'rate_limited', retryAt: nextRetry }
-        return { status: anyError ? 'error' : 'refreshed' }
-      }
-    )
   }
 
   async mergePullRequest(input: MergePullRequestInput): Promise<{
@@ -1429,11 +928,10 @@ export class RailSyncEngine {
     if (!isPullRequestHeadOid(input.expectedHeadOid)) {
       throw new Error('Review and confirm a GitHub commit before merging')
     }
-    this.assertNotPaused(input.accountLogin)
-    // A PR opened from an issue may be too old for the cached list; it is usually in the same repo.
-    const repoName =
-      this.db.listPullRequests().find((p) => p.id === input.pullRequestId)?.repoNameWithOwner ??
-      this.db.listIssues().find((i) => i.issueId === input.issueId)?.repoNameWithOwner
+    const retryAt = this.getEarliestRetryAt([input.accountLogin])
+    if (retryAt) throw new Error(`GitHub API rate limit exceeded`)
+    const pr = this.db.listPullRequests().find((candidate) => candidate.id === input.pullRequestId)
+    const repoName = pr?.repoNameWithOwner
     let mergeRes
     try {
       mergeRes = await this.withToken(input.accountLogin, (token) =>
@@ -1444,12 +942,11 @@ export class RailSyncEngine {
         throw new Error('GitHub has not confirmed this merge. Check the refreshed pull request.')
       }
     } catch (error) {
+      const rateLimited = this.isRateLimitError(error)
       this.noteRateLimit(input.accountLogin, error)
-      if (input.issueId) this.issueActivity.forget(input.issueId)
-      if (repoName) {
-        await this.readRepoPullRequests(input.accountLogin, repoName, { fresh: true }).catch(
-          (err) => this.noteRateLimit(input.accountLogin, err)
-        )
+      const paused = rateLimited || Boolean(this.getEarliestRetryAt([input.accountLogin]))
+      if (repoName && !paused) {
+        await this.readRepoPullRequests(input.accountLogin, repoName, { fresh: true }).catch(() => {})
       }
       this.emitSnapshot()
       throw error
@@ -1460,352 +957,42 @@ export class RailSyncEngine {
       isDraft: false,
       mergedAt: mergeRes.mergedAt
     })
-
-    const targetIssueIds = new Set(await this.withToken(input.accountLogin, (token) =>
+    const affectedIssueIds = await this.withToken(input.accountLogin, (token) =>
       fetchIssuesClosedByMerge(token, mergeRes)
-    ).catch(() => []))
+    ).catch(() => [])
 
-    const allProjects = this.db.listProjects()
-    const allFields = this.db.listProjectFields()
-    const allIssues = this.db.listIssues()
-
-    for (const targetIssueId of targetIssueIds) {
-      const matchingIssues = allIssues.filter(
-        (i) =>
-          i.issueId === targetIssueId &&
-          (!input.projectId || i.projectId === input.projectId)
-      )
-      for (const issue of matchingIssues) {
-        const project = allProjects.find((p) => p.id === issue.projectId)
-        if (!project || isCompletedStatus(issue.statusName)) continue
-        const statusField = allFields.find(
-          (f) => f.projectId === project.id && f.name.trim().toLowerCase() === 'status'
-        )
-        const doneOpt = statusField?.options.find((opt) => normalizeStatusKey(opt.name) === 'done')
-        if (doneOpt) {
-          this.updateIssueStatus({
-            projectId: project.id,
-            projectItemId: issue.projectItemId,
-            issueId: issue.issueId,
-            statusOptionId: doneOpt.id,
-            statusName: doneOpt.name
-          }, { issueAlreadyClosed: true })
-        }
-      }
+    if (repoName && !this.getEarliestRetryAt([input.accountLogin])) {
+      await this.readRepoPullRequests(input.accountLogin, repoName, { fresh: true }).catch(() => {})
     }
-
-    const activity = input.issueId
-      ? await this.readIssueActivity(input.accountLogin, input.issueId, 'changed')
-      : null
-
-    if (repoName) {
-      void this.readRepoPullRequests(input.accountLogin, repoName, { fresh: true })
-        .then(() => this.emitSnapshot())
-        .catch((err) => this.noteRateLimit(input.accountLogin, err))
-    }
-    if (input.projectId) {
-      // The board joins the PR list read above and leaves its other repositories alone.
-      void this.refreshProject(input.projectId, 'manual', {
-        forcePrs: false,
-        bypassCooldown: true
-      })
-    }
-
-    return { activity, affectedIssueIds: Array.from(targetIssueIds) }
+    this.emitSnapshot()
+    return { activity: null, affectedIssueIds }
   }
 
-  async checkProjectWorkflowSync(
-    projectId: string,
-    opts?: { force?: boolean }
-  ): Promise<ProjectWorkflowSyncStatus> {
-    const project = this.db.listProjects().find((p) => p.id === projectId)
-    if (!project) {
-      throw new Error('Project not found')
-    }
-    if (!project.defaultRepoNameWithOwner) {
-      return {
-        repoNameWithOwner: '',
-        hasWorkflow: false,
-        workflowUpToDate: false,
-        hasSecret: false,
-        configuredProjectNumber: null,
-        configuredProjectOwner: null,
-        projectNumberMatches: false,
-        ready: false
-      }
-    }
-    const login = project.accountLogin
-    const owner = project.url.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//)?.[1] ?? login
-    const repo = project.defaultRepoNameWithOwner
-    const key = `${projectId}:${repo}`
-    const known = this.workflowChecks.last(key)
-    // A failed check can be repeated by hand at once; opening the panel again waits a little.
-    const reuseMs = known?.error
-      ? opts?.force
-        ? 0
-        : FOCUS_SYNC_COOLDOWN_MS
-      : opts?.force
-        ? MANUAL_REFRESH_COOLDOWN_MS
-        : WORKFLOW_CHECK_REUSE_MS
-    if (known && this.workflowChecks.isFresh(key, reuseMs)) return known
-    if (this.isRestPaused(login)) {
-      return known && !known.error
-        ? known
-        : computeWorkflowSyncStatus({
-            repoNameWithOwner: repo,
-            hasWorkflow: false,
-            workflowUpToDate: false,
-            hasSecret: false,
-            configuredProjectNumber: null,
-            configuredProjectOwner: null,
-            expectedProjectNumber: project.number,
-            expectedOwner: owner,
-            error: REST_RATE_LIMIT_ERROR
-          })
-    }
-    return await this.workflowChecks.read(key, () =>
-      this.withToken(login, (token) =>
-        checkRepoWorkflowSync(token, repo, project.number, owner, this.restDeps(login))
-      )
-    )
-  }
-
-  /** REST has a quota of its own, so its pauses are kept apart from the GraphQL ones. */
-  private isRestPaused(login: string): boolean {
-    return Date.now() < (this.restPausedUntil.get(login) ?? 0)
-  }
-
-  private restDeps(login: string): WorkflowSyncRequestDeps {
-    return { onRateLimit: (retryAt) => this.restPausedUntil.set(login, retryAt) }
-  }
-
-  async setupProjectWorkflowSync(input: SetupWorkflowSyncInput): Promise<ProjectWorkflowSyncStatus> {
-    const project = this.db.listProjects().find((p) => p.id === input.projectId)
-    if (!project) {
-      throw new Error('Project not found')
-    }
-    if (!project.defaultRepoNameWithOwner) {
-      throw new Error('Bind a default repository before enabling auto-sync')
-    }
-    const login = project.accountLogin
-    const owner = project.url.match(/github\.com\/(?:users|orgs)\/([^/]+)\/projects\//)?.[1] ?? login
-    const repo = project.defaultRepoNameWithOwner
-    if (this.isRestPaused(login)) throw new Error(REST_RATE_LIMIT_ERROR)
-    return await this.once(`workflow:${project.id}`, () =>
-      this.withToken(login, (token) =>
-        setupRepoWorkflowSync(
-          {
-            token,
-            repoNameWithOwner: repo,
-            projectNumber: project.number,
-            projectOwner: owner,
-            customSecretToken: input.customSecretToken
-          },
-          this.restDeps(login)
-        )
-      ).finally(() => this.workflowChecks.forget(`${project.id}:${repo}`))
-    )
-  }
-
-  async markPullRequestReady(
-    input: MarkPullRequestReadyInput
-  ): Promise<IssueActivityPayload | null> {
+  async markPullRequestReady(input: MarkPullRequestReadyInput): Promise<IssueActivityPayload | null> {
     return await this.once(`ready:${input.pullRequestId}`, () =>
-      withApiUsage({ source: 'merge' }, () => this.confirmPullRequestReady(input))
+      withApiUsage({ source: 'merge' }, async () => {
+        const retryAt = this.getEarliestRetryAt([input.accountLogin])
+        if (retryAt) throw new Error('GitHub API rate limit exceeded')
+        try {
+          await this.withToken(input.accountLogin, (token) => markPullRequestReady(token, input.pullRequestId))
+        } catch (err) {
+          this.noteRateLimit(input.accountLogin, err)
+          throw err
+        }
+        this.db.updatePullRequestState(input.pullRequestId, { isDraft: false })
+        this.emitSnapshot()
+        return null
+      })
     )
-  }
-
-  private async confirmPullRequestReady(
-    input: MarkPullRequestReadyInput
-  ): Promise<IssueActivityPayload | null> {
-    this.assertNotPaused(input.accountLogin)
-    try {
-      await this.withToken(input.accountLogin, (token) =>
-        markPullRequestReady(token, input.pullRequestId)
-      )
-    } catch (err) {
-      this.noteRateLimit(input.accountLogin, err)
-      throw err
-    }
-    this.db.updatePullRequestState(input.pullRequestId, { isDraft: false })
-    this.emitSnapshot()
-    if (input.issueId) {
-      return await this.readIssueActivity(input.accountLogin, input.issueId, 'changed')
-    }
-    return null
-  }
-
-  // ---- Optimistic Mutations + Outbox ----
-
-  updateIssueStatus(input: UpdateIssueStatusInput, opts?: { issueAlreadyClosed?: boolean }): void {
-    const issue = this.db.listIssues().find((i) => i.projectItemId === input.projectItemId)
-    if (!issue) return
-
-    const norm = normalizeStatusKey(input.statusName)
-    let nextState: 'OPEN' | 'CLOSED' = 'OPEN'
-    let nextStateReason: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null = null
-
-    if (norm === 'done') {
-      nextState = 'CLOSED'
-      nextStateReason = 'COMPLETED'
-    } else if (norm === 'canceled') {
-      nextState = 'CLOSED'
-      nextStateReason = 'NOT_PLANNED'
-    } else if (issue.state === 'CLOSED') {
-      nextState = 'OPEN'
-      nextStateReason = 'REOPENED'
-    }
-
-    this.db.optimisticUpdateIssueStatus(
-      input.projectItemId,
-      input.statusOptionId,
-      input.statusName,
-      nextState,
-      nextStateReason
-    )
-
-    const project = this.db.listProjects().find((p) => p.id === input.projectId)
-    this.queueWrite(issue.accountLogin, 'update_status', {
-      projectId: input.projectId,
-      projectItemId: input.projectItemId,
-      issueId: input.issueId,
-      statusFieldId: project?.statusFieldId ?? null,
-      statusOptionId: input.statusOptionId,
-      prevState: opts?.issueAlreadyClosed ? 'CLOSED' : issue.state,
-      nextState,
-      nextStateReason
-    })
-
-    this.emitSnapshot()
-    void this.flushOutboxAndEmit()
-  }
-
-  updateIssuePriority(input: UpdateIssuePriorityInput): void {
-    const issue = this.db.listIssues().find((i) => i.projectItemId === input.projectItemId)
-    if (!issue) return
-
-    this.db.optimisticUpdateIssuePriority(
-      input.projectItemId,
-      input.priorityOptionId,
-      input.priorityName
-    )
-
-    const project = this.db.listProjects().find((p) => p.id === input.projectId)
-    this.queueWrite(issue.accountLogin, 'update_priority', {
-      projectId: input.projectId,
-      projectItemId: input.projectItemId,
-      priorityFieldId: project?.priorityFieldId ?? null,
-      priorityOptionId: input.priorityOptionId
-    })
-
-    this.emitSnapshot()
-    void this.flushOutboxAndEmit()
-  }
-
-  updateIssueAssignees(input: UpdateIssueAssigneesInput): void {
-    const issue = this.db
-      .listIssues()
-      .find((i) => i.issueId === input.issueId || i.projectItemId === input.projectItemId)
-    if (!issue) return
-
-    this.db.optimisticUpdateIssueAssignees(input.issueId, JSON.stringify(input.assignees))
-    this.queueWrite(issue.accountLogin, 'update_assignees', {
-      issueId: input.issueId,
-      logins: input.assignees.map((a) => a.login)
-    })
-
-    this.emitSnapshot()
-    void this.flushOutboxAndEmit()
-  }
-
-  updateIssueContent(input: UpdateIssueContentInput): void {
-    const issue = this.db.listIssues().find((i) => i.issueId === input.issueId)
-    if (!issue) return
-
-    this.db.optimisticUpdateIssueContent(input.issueId, input.title, input.body)
-    this.queueWrite(issue.accountLogin, 'update_issue_content', {
-      issueId: input.issueId,
-      title: input.title,
-      body: input.body
-    })
-
-    this.emitSnapshot()
-    void this.flushOutboxAndEmit()
-  }
-
-  createIssue(input: CreateIssueInput): RailIssue {
-    const now = new Date().toISOString()
-    const tempSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-    const tempProjectItemId = `temp-item-${tempSuffix}`
-    const tempIssueId = `temp-issue-${tempSuffix}`
-
-    const statusName = input.statusName || 'Todo'
-    const closed = isCompletedStatus(statusName)
-    const stateReason =
-      normalizeStatusKey(statusName) === 'canceled'
-        ? 'NOT_PLANNED'
-        : closed
-          ? 'COMPLETED'
-          : null
-
-    const tempIssue: RailIssue = {
-      projectItemId: tempProjectItemId,
-      issueId: tempIssueId,
-      projectId: input.projectId,
-      accountLogin: input.accountLogin,
-      repoId: input.repoId,
-      repoNameWithOwner: input.repoNameWithOwner,
-      number: 0,
-      title: input.title.trim(),
-      body: input.body ?? '',
-      url: '',
-      state: closed ? 'CLOSED' : 'OPEN',
-      stateReason,
-      statusOptionId: input.statusOptionId ?? null,
-      statusName,
-      priorityOptionId: input.priorityOptionId ?? null,
-      priorityName: input.priorityName ?? null,
-      parentIssueId: input.parentIssueId ?? null,
-      subIssuesTotal: 0,
-      subIssuesCompleted: 0,
-      commentsCount: 0,
-      labelsJson: '[]',
-      assigneesJson: '[]',
-      agentSessionsJson: JSON.stringify(extractAgentSessions(input.body ?? '')),
-      updatedAt: now,
-      pendingSync: true
-    }
-
-    this.db.optimisticInsertIssue(tempIssue)
-
-    const project = this.db.listProjects().find((p) => p.id === input.projectId)
-    this.queueWrite(input.accountLogin, 'create_issue', {
-      tempProjectItemId,
-      tempIssueId,
-      projectId: input.projectId,
-      accountLogin: input.accountLogin,
-      repoId: input.repoId,
-      repoNameWithOwner: input.repoNameWithOwner,
-      title: tempIssue.title,
-      body: tempIssue.body,
-      parentIssueId: tempIssue.parentIssueId,
-      statusFieldId: project?.statusFieldId ?? null,
-      statusOptionId: tempIssue.statusOptionId,
-      statusName: tempIssue.statusName,
-      priorityFieldId: project?.priorityFieldId ?? null,
-      priorityOptionId: tempIssue.priorityOptionId,
-      priorityName: tempIssue.priorityName
-    })
-
-    this.emitSnapshot()
-    void this.flushOutboxAndEmit()
-    return tempIssue
   }
 
   addComment(accountLogin: string, issueId: string, body: string): RailComment {
+    const tempId = `pending-${Date.now()}`
+    void this.withToken(accountLogin, (token) => addIssueComment(token, issueId, body))
+      .then(() => this.loadIssueComments(accountLogin, issueId, 'manual'))
+      .catch((err) => this.recordSyncError(accountLogin, err))
     const now = new Date().toISOString()
-    const tempId = `temp-comment-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-    const comment: RailComment = {
+    return {
       id: tempId,
       issueId,
       authorLogin: accountLogin,
@@ -1815,290 +1002,6 @@ export class RailSyncEngine {
       createdAt: now,
       updatedAt: now
     }
-
-    this.db.optimisticInsertComment(comment)
-    this.queueWrite(accountLogin, 'add_comment', {
-      tempId,
-      issueId,
-      body
-    })
-
-    this.emitSnapshot()
-    void this.flushOutboxAndEmit()
-    return comment
-  }
-
-  async projectRepositories(login: string): Promise<RepoSummary[]> {
-    if (!this.db.listAccounts().some(a => a.login === login && a.enabled)) throw new Error('Account unavailable')
-    this.assertNotPaused(login)
-    const known = this.repositoryLists.last(login)
-    if (known && this.repositoryLists.isFresh(login, MANUAL_REFRESH_COOLDOWN_MS)) return known
-    return this.repositoryLists.read(login, () => withApiUsage({ source: 'account' }, () =>
-      this.withToken(login, token => fetchViewerRepos(token, login))
-    )).catch(error => {
-      this.noteRateLimit(login, error)
-      throw error
-    })
-  }
-
-  private async newRepository(root: string, login: string, name: string, description?: string): Promise<RepositoryProjects> {
-    if (!/^[\w.-]{1,100}$/.test(name) || /^\.{1,2}$/.test(name)) throw new Error('Invalid repository name')
-    const account = this.db.listAccounts().find(a => a.login === login && a.enabled)
-    if (!account) throw new Error('Account unavailable')
-    const viewer = await this.withToken(login, token => fetchViewer(token))
-    if (viewer.login.toLowerCase() !== login.toLowerCase()) throw new Error('Account mismatch')
-    this.db.upsertAccount({ login, source: account.source, avatarUrl: viewer.avatarUrl, nodeId: viewer.id })
-    this.assertNotPaused(login)
-    const repo = await this.once(`repo:${login}:${name}`, () => withApiUsage({ source: 'write' }, () =>
-      this.withToken(login, token => {
-        readWorkspaceState(root)
-        return createPrivateRepository(token, login, name, description)
-      })
-    ))
-    this.repositoryLists.forget(login)
-    // createRepository without ownerId creates a personal repository for the verified viewer.
-    if (repo.nameWithOwner.toLowerCase() !== `${login}/${name}`.toLowerCase()) throw new Error('Repository owner mismatch')
-    return { repo, boards: [], projectOwnerId: viewer.id }
-  }
-
-  async projectOptions(login: string, repo: string): Promise<RepositoryProjects> {
-    const key = `${login}:${repo.toLowerCase()}`
-    const account = this.db.listAccounts().find(a => a.login === login && a.enabled)
-    if (!account) throw new Error('Account unavailable')
-    this.assertNotPaused(login)
-    const recent = this.repositoryProjects.last(key)
-    if (recent && this.repositoryProjects.isFresh(key, MANUAL_REFRESH_COOLDOWN_MS)) return recent
-    return this.repositoryProjects.read(key, () => withApiUsage({ source: 'account' }, () =>
-      this.withToken(login, async token => {
-        const viewer = await fetchViewer(token)
-        if (viewer.login.toLowerCase() !== login.toLowerCase()) throw new Error('Account mismatch')
-        this.db.upsertAccount({ login, source: account.source, avatarUrl: viewer.avatarUrl, nodeId: viewer.id })
-        this.emitSnapshot()
-        this.assertNotPaused(login)
-        return fetchRepositoryProjects(token, login, repo)
-      })
-    )).catch(error => {
-      this.noteRateLimit(login, error)
-      throw error
-    })
-  }
-
-  async createProjectReverse(input: CreateProjectInput): Promise<ProjectResult> {
-    const { accountLogin: login, repo, workspaceRoot, boardId } = input
-    this.assertNotPaused(login)
-    return this.once(`create:${login}:${repo}:${workspaceRoot}:${boardId || input.title}`, async () => {
-      const root = projectRoot(workspaceRoot)
-      readWorkspaceState(root)
-      const store = new WorkstreamStore({ workspaceRoot: root, followProjectHost: true, createIfMissing: false })
-      if (!input.title.trim() || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Invalid project')
-      if (input.newRepoName && (boardId || repo.toLowerCase() !== `${login}/${input.newRepoName}`.toLowerCase())) {
-        throw new Error('Invalid repository')
-      }
-      if (store.isInitialized()) store.assertTaskSourceSwitchable()
-      const options = input.newRepoName
-        ? await this.newRepository(root, login, input.newRepoName, input.description)
-        : await this.projectOptions(login, repo)
-      const account = this.db.listAccounts().find(a => a.enabled && a.login === login)
-      const selected = options.boards.find(b => b.id === boardId)
-      const cached = selected && this.db.listProjects().find(p => p.id === selected.id)
-      if (cached && cached.accountLogin !== login) throw new Error('Board belongs to another account')
-      if (!account || (boardId && !selected) || !input.title.trim() ||
-          options.repo.nameWithOwner.toLowerCase() !== repo.toLowerCase()) throw new Error('Invalid project')
-      this.assertNotPaused(login)
-      const title = input.title.trim()
-      // Keep the creation separate from subsequent reads, so a 401 retry cannot create twice.
-      const template = input.useTemplate && account.templateProjectId
-      const createBoard = async () => {
-        readWorkspaceState(root)
-        const ownerId = options.projectOwnerId
-        if (!ownerId) throw new Error('Project creation not permitted')
-        return withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
-          template
-            ? copyProjectFromTemplate(token, ownerId, template, title)
-            : createProject(token, ownerId, title)
-        ))
-      }
-      const board = selected ?? await createBoard()
-      readWorkspaceState(root)
-      const result: ProjectResult = { projectId: board.id, url: board.url }
-      if (!selected) {
-        this.repositoryProjects.forget(`${login}:${repo.toLowerCase()}`)
-        this.assertNotPaused(login)
-        try {
-          await withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
-            linkRepository(token, board.id, options.repo.id)))
-        } catch (error) {
-          this.noteRateLimit(login, error)
-          throw new Error('Repository link not confirmed', { cause: error })
-        }
-        readWorkspaceState(root)
-        const fieldId = template ? undefined : board.field?.id
-        if (!template && !fieldId) result.setupFailed = true
-        try {
-          this.assertNotPaused(login)
-          await withApiUsage({ source: 'write' }, () => this.withToken(login, token =>
-            configureNewProject(token, board.id, fieldId, input.description)))
-        } catch (error) {
-          this.noteRateLimit(login, error)
-          result.setupFailed = true
-        }
-      }
-      // Read precisely the selected board before publishing it to either store.
-      this.assertNotPaused(login)
-      const [metadata] = await this.bindingReads.read(`${login}:${board.id}`, () =>
-        withApiUsage({ source: 'write' }, () =>
-          this.withToken(login, token => fetchBoundProjects(token, [board.id]))), { fresh: true })
-      if (!metadata || metadata.closed || metadata.number !== board.number) throw new Error('Board unavailable')
-      const config = boardConfig(metadata, metadata.fields, options.repo.nameWithOwner, login)
-      if (!config.statusFieldId) throw new Error('Missing GitHub Status field')
-      const state = readWorkspaceState(root)
-      config.autoSyncOnTaskUpdate = projectAutoSync(state?.githubProject ?? state?.rail, board.id, config.projectOwner, board.number)
-      store.bindGitHubProject(config, title)
-      this.db.replaceAccountProjects(login, [metadata], 'upsert')
-      this.db.upsertRepo(options.repo)
-      this.db.setProjectDefaultRepo(board.id, options.repo.id, options.repo.nameWithOwner)
-      this.db.setRepoLocalPath(repo, root)
-      this.catalogs.forget(login)
-      const firstRead = await this.syncProject(board.id, { force: true, bypassCooldown: true, skipFlush: true })
-      if (firstRead.status !== 'refreshed') result.setupFailed = true
-      if (input.installSyncWorkflow) {
-        try {
-          this.assertNotPaused(login)
-          const status = await this.setupProjectWorkflowSync({ projectId: board.id })
-          result.workflowFailed = !status.ready
-        } catch {
-          result.workflowFailed = true
-        }
-      }
-      this.emitSnapshot()
-      return result
-    })
-  }
-
-  private queueWrite(
-    accountLogin: string,
-    opType: OutboxRecord['opType'],
-    payload: Record<string, unknown>
-  ): void {
-    this.db.enqueueOutbox(accountLogin, opType, payload, { sendingId: this.sendingWriteId })
-  }
-
-  private async flushOutboxAndEmit(): Promise<void> {
-    await this.flushOutbox()
-    this.emitSnapshot()
-  }
-
-  async flushOutbox(): Promise<void> {
-    if (this.outboxFlushPromise) {
-      this.outboxFlushQueued = true
-      await this.outboxFlushPromise
-      return
-    }
-    const run = (async () => {
-      do {
-        this.outboxFlushQueued = false
-        await withApiUsage({ source: 'write' }, () => this.flushPendingOutboxOnce())
-      } while (this.outboxFlushQueued)
-    })()
-    this.outboxFlushPromise = run
-    try {
-      await run
-    } finally {
-      this.outboxFlushPromise = null
-    }
-  }
-
-  private async flushPendingOutboxOnce(): Promise<void> {
-    for (const { id } of this.db.listOutbox()) {
-      // Read again: newer edits may have replaced this one, or its issue may exist by now.
-      const op = this.db.getOutboxRecord(id)
-      if (!op || op.state === 'failed') continue
-      // Paused accounts keep their edits queued; resumeAfterRateLimit pushes them in order.
-      if (this.isAccountBackedOff(op.accountLogin) || isWaitingForCreation(op)) continue
-      if (op.state === 'uncertain' && Date.now() - (op.attemptedAt ?? 0) < CONFIRM_AFTER_MS) continue
-
-      this.sendingWriteId = op.id
-      try {
-        const saved = await this.withToken(op.accountLogin, async (token) => {
-          if (op.state === 'uncertain') {
-            const outcome = await confirmWrite(this.db, token, op)
-            if (outcome === 'saved') return true
-            if (outcome === 'ambiguous') return false
-          }
-          await sendWrite(this.db, token, op)
-          return true
-        })
-        // Sending may have changed the record, for example its ids.
-        if (saved) {
-          const sent = this.db.getOutboxRecord(op.id) ?? op
-          this.db.completeWrite(sent)
-          // The issue's activity now shows this edit, so opening it next reads it again.
-          const { issueId, projectId, created } = JSON.parse(sent.payloadJson) as {
-            issueId?: string; projectId?: string; created?: { issueId: string }
-          }
-          if (issueId) this.issueActivity.forget(issueId)
-          if (sent.opType === 'create_issue' && projectId && created?.issueId) {
-            // Local publication failure must never retry a confirmed GitHub creation.
-            try {
-              publishCreatedIssue(this.db, projectId, created.issueId)
-            } catch (err) {
-              this.recordSyncError(sent.accountLogin, err)
-            }
-          }
-        }
-        else this.db.setOutboxState(op.id, 'uncertain')
-        // A new issue brings its first status and priority with it.
-        if (saved && op.opType === 'create_issue') this.outboxFlushQueued = true
-      } catch (err) {
-        this.noteFailedWrite(op, err)
-      } finally {
-        this.sendingWriteId = null
-      }
-    }
-  }
-
-  private noteFailedWrite(op: OutboxRecord, err: unknown): void {
-    const error = err instanceof Error ? err.message : String(err)
-    if (this.db.mergeIntoNewerEdit(op)) {
-      this.noteRateLimit(op.accountLogin, err)
-      return
-    }
-    // `sending` means that it went out, `uncertain` that the look on GitHub before that failed.
-    const current = this.db.getOutboxRecord(op.id) ?? op
-    if (isTransientWriteError(err)) {
-      // A creation whose fate is unknown is looked up before it is ever sent again.
-      const created = (JSON.parse(current.payloadJson) as { created?: unknown }).created
-      this.db.setOutboxState(op.id, isRepeatable(op.opType) || created ? 'pending' : 'uncertain', { error })
-      return
-    }
-    this.noteRateLimit(op.accountLogin, err)
-    if (current.state === 'uncertain' || this.isAccountBackedOff(op.accountLogin)) {
-      this.db.setOutboxState(op.id, current.state === 'uncertain' ? 'uncertain' : 'pending', { error })
-      return
-    }
-    const attempts = op.attempts + 1
-    this.db.setOutboxState(op.id, attempts >= MAX_WRITE_ATTEMPTS ? 'failed' : 'pending', { error, attempts })
-  }
-
-  /** Sends a stuck write again. For an unconfirmed creation the person has checked GitHub first. */
-  async retryWrite(id: number): Promise<void> {
-    if (!this.db.getOutboxRecord(id)) return
-    this.db.setOutboxState(id, 'pending', { attempts: 0 })
-    this.emitSnapshot()
-    await this.flushOutboxAndEmit()
-  }
-
-  /** Gives up on a stuck write and shows what GitHub has instead. */
-  async discardWrite(id: number): Promise<void> {
-    const op = this.db.getOutboxRecord(id)
-    if (!op || op.state === 'pending') return
-    const payload = JSON.parse(op.payloadJson) as { projectId?: string; issueId?: string }
-    const projectId =
-      payload.projectId ?? this.db.listIssues().find((i) => i.issueId === payload.issueId)?.projectId
-    this.db.discardWrite(op)
-    this.emitSnapshot()
-    if (projectId) await this.syncProject(projectId, { force: true, bypassCooldown: true })
-    else await this.refreshCurrentView('manual')
   }
 }
 

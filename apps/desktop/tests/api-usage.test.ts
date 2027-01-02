@@ -10,7 +10,6 @@ import {
   type GraphQLUsage
 } from '../src/main/api-usage'
 import { RailDatabase } from '../src/main/db'
-import { readBoard, type BoardSource } from '../src/main/board-read'
 import { fetchViewer } from '../src/main/github-graphql'
 import { RailSyncEngine } from '../src/main/sync-engine'
 
@@ -139,54 +138,5 @@ describe('usage history', () => {
       throw new TypeError('fetch failed')
     })
     expect((await engine.getApiUsage())[0].quota?.used).toBe(1000)
-  })
-})
-
-describe('lean board reads', () => {
-  const board: BoardSource = { id: 'PVT_1', accountLogin: 'alice', statusFieldId: 'F0', priorityFieldId: null }
-  const page = (fieldNames: string[], status: string | null, cursor: string | null = null) => ({
-    data: {
-      node: {
-        fields: { nodes: [{}, ...fieldNames.map((name, i) => ({ id: `F${i}`, name }))] },
-        items: {
-          pageInfo: { hasNextPage: cursor !== null, endCursor: cursor },
-          nodes: [
-            {
-              id: 'PVTI_1',
-              updatedAt: '2026-12-08T01:00:00Z',
-              status: status ? { name: status, optionId: 'OPT' } : null,
-              priority: null,
-              content: { __typename: 'Issue', id: 'I_1', number: 1, title: 'Task', state: 'OPEN', updatedAt: '2026-12-08T01:00:00Z' }
-            }
-          ]
-        }
-      }
-    }
-  })
-
-  it('reads the two fields by name and leaves linked PRs out when asked to', async () => {
-    const queries: string[] = []
-    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-      queries.push((JSON.parse(String(init.body)) as { query: string }).query)
-      return Response.json(page(['Status'], 'In Progress', queries.length === 1 ? 'c1' : null))
-    })
-    const { issues } = await readBoard('test-token', board, 'lean')
-    expect(issues[0]).toMatchObject({ statusName: 'In Progress', statusOptionId: 'OPT', priorityName: null })
-    expect(queries).toHaveLength(2)
-    for (const q of queries) expect(q).not.toMatch(/closedByPullRequestsReferences|fieldValues\(/)
-    expect(queries[0]).toContain('fields(first: 50)')
-    expect(queries[1]).not.toContain('fields(first: 50)')
-  })
-
-  it('follows a Status field that was renamed on GitHub instead of reading every card as empty', async () => {
-    const asked: unknown[] = []
-    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-      const { variables } = JSON.parse(String(init.body)) as { variables: { statusField: string } }
-      asked.push(variables.statusField)
-      return Response.json(page(['Stage'], variables.statusField === 'Stage' ? 'In Review' : null))
-    })
-    const { issues } = await readBoard('test-token', { ...board, statusFieldName: 'Status' }, 'index')
-    expect(asked).toEqual(['Status', 'Stage'])
-    expect(issues.map((i) => i.statusName)).toEqual(['In Review'])
   })
 })

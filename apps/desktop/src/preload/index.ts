@@ -1,13 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AccountApiUsage,
-  ActiveSyncContext,
+  AddWorkspaceRepoInput,
   BatchCleanupWorktreesResult,
-  CreateIssueInput,
-  CreateProjectInput,
-  ProjectResult,
-  RepositoryProjects,
-  RepoSummary,
   DispatchEnvironment,
   DispatchIssueInput,
   DispatchIssueResult,
@@ -20,51 +15,63 @@ import type {
   InstallAgentCliInput,
   InstallAgentCliResult,
   IssueActivityPayload,
-  LocalCandidateScanInput,
-  LocalRepoValidation,
+  LinkedIssueSummary,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
-  ProjectWorkflowSyncStatus,
-  RailComment,
-  RailIssue,
+  OneStepCreateWorkspaceInput,
+  OneStepCreateWorkspaceResult,
+  PullRequestSyncScope,
   RailSnapshot,
   RemoveWorktreeInput,
   RemoveWorktreeResult,
   RunningAppsResponse,
-  SetupWorkflowSyncInput,
   SyncRefreshResult,
+  TaskIssueLinkInput,
+  TaskIssueLinkResult,
+  TaskIssueListInput,
+  TaskIssueLookupInput,
+  TaskIssueRow,
+  TaskIssueUnlinkInput,
+  TaskIssueUnlinkResult,
   ThemePreference,
-  UpdateIssueAssigneesInput,
-  UpdateIssueContentInput,
-  UpdateIssuePriorityInput,
-  UpdateIssueStatusInput,
   WorkstreamApi,
   WorkstreamUpdate,
+  WorkspaceApi,
+  WorkspaceIdentityPatch,
+  WorkspaceRelocationResult,
   WorktreeLockInput,
   WorktreePreflightResult,
   WorktreeRuntimeStatus
 } from '../shared/types'
 import {
-  settingsApi, type GhWebLoginStartResult, type GhWebLoginStatus,
-  type HostPluginsApi, type WorkerClisApi, type WorkerProfilesApi
+  settingsApi,
+  type GhWebLoginStartResult,
+  type GhWebLoginStatus,
+  type HostPluginsApi,
+  type WorkerClisApi,
+  type WorkerProfilesApi
 } from '../shared/settings-api'
 import type { IssueReadTrigger } from '../shared/sync-policy'
 
 export interface RailApi {
   platform: string
-  projectAccounts(): Promise<RailSnapshot>
-  projectRepositories(login: string): Promise<RepoSummary[]>
-  projectOptions(login: string, root: string, repo: string): Promise<RepositoryProjects>
+  workspaces: WorkspaceApi
+  workstream: WorkstreamApi
   hostPlugins: HostPluginsApi
   workerClis: WorkerClisApi
   workerProfiles: WorkerProfilesApi
-  workstream: WorkstreamApi
   getSnapshot: () => Promise<RailSnapshot>
+  refreshAccounts: () => Promise<RailSnapshot>
   refreshCurrentView: () => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   syncAccount: (login: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
-  syncProject: (projectId: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
-  setActiveContext: (context: ActiveSyncContext, triggerImmediateSync?: boolean) => Promise<boolean>
+  syncPullRequests: (
+    scope?: PullRequestSyncScope
+  ) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   getIssueActivity: (issueId: string) => Promise<IssueActivityPayload>
+  listTaskIssues: (input: TaskIssueListInput) => Promise<TaskIssueRow[]>
+  lookupTaskIssue: (input: TaskIssueLookupInput) => Promise<LinkedIssueSummary>
+  linkTaskIssue: (input: TaskIssueLinkInput) => Promise<TaskIssueLinkResult>
+  unlinkTaskIssue: (input: TaskIssueUnlinkInput) => Promise<TaskIssueUnlinkResult>
   loadComments: (
     accountLogin: string,
     issueId: string,
@@ -76,42 +83,13 @@ export interface RailApi {
   markPullRequestReady: (
     input: MarkPullRequestReadyInput
   ) => Promise<{ activity: IssueActivityPayload | null; snapshot: RailSnapshot }>
-  syncPullRequests: (
-    projectId?: string | null
-  ) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
-  updateStatus: (input: UpdateIssueStatusInput) => Promise<RailSnapshot>
-  updatePriority: (input: UpdateIssuePriorityInput) => Promise<RailSnapshot>
-  updateAssignees: (input: UpdateIssueAssigneesInput) => Promise<RailSnapshot>
-  updateIssueContent: (input: UpdateIssueContentInput) => Promise<RailSnapshot>
-  createIssue: (input: CreateIssueInput) => Promise<{ issue: RailIssue; snapshot: RailSnapshot }>
-  addComment: (
-    accountLogin: string,
-    issueId: string,
-    body: string
-  ) => Promise<{ comment: RailComment; snapshot: RailSnapshot }>
-  createProject: (
-    input: CreateProjectInput
-  ) => Promise<ProjectResult & { snapshot: RailSnapshot }>
   setAccountEnabled: (login: string, enabled: boolean) => Promise<RailSnapshot>
-  setAccountTemplate: (login: string, projectId: string | null) => Promise<RailSnapshot>
-  setProjectDefaultRepo: (
-    projectId: string,
-    repoId: string | null,
-    repoName: string | null
-  ) => Promise<RailSnapshot>
-  checkProjectWorkflowSync: (
-    projectId: string,
-    force?: boolean
-  ) => Promise<ProjectWorkflowSyncStatus>
-  setupProjectWorkflowSync: (input: SetupWorkflowSyncInput) => Promise<ProjectWorkflowSyncStatus>
   addPatAccount: (token: string) => Promise<RailSnapshot>
   getApiUsage: () => Promise<AccountApiUsage[]>
-  resolveStuckWrite: (id: number, action: 'retry' | 'discard') => Promise<RailSnapshot>
   setWindowVisible: (visible: boolean) => void
   removeAccount: (login: string) => Promise<RailSnapshot>
   setTheme: (theme: ThemePreference) => Promise<RailSnapshot>
   setFontSize: (fontSize: FontSizePreference) => Promise<RailSnapshot>
-  toggleFavorite: (projectId: string) => Promise<RailSnapshot>
   openExternal: (url: string) => Promise<void>
   setAlwaysOnTop: (flag: boolean) => Promise<RailSnapshot>
   toggleCompactWidth: () => Promise<RailSnapshot>
@@ -125,13 +103,10 @@ export interface RailApi {
   onDockUpdated: (cb: (state: DockState) => void) => () => void
   getDispatchEnvironment: (forceRefresh?: boolean) => Promise<DispatchEnvironment>
   installAgentCli: (input: InstallAgentCliInput) => Promise<InstallAgentCliResult>
+  pickLocalDirectory: () => Promise<{ canceled: boolean; path?: string }>
   pickLocalRepoDir: (
     expectedRepo?: string
-  ) => Promise<{ canceled: boolean; path?: string; validation?: LocalRepoValidation }>
-  setRepoLocalPath: (
-    repoNameWithOwner: string,
-    localPath: string | null
-  ) => Promise<{ snapshot: RailSnapshot; validation?: LocalRepoValidation }>
+  ) => Promise<{ canceled: boolean; path?: string }>
   setDispatchPreferences: (prefs: DispatchPreferencesInput) => Promise<RailSnapshot>
   dispatchIssue: (
     input: DispatchIssueInput
@@ -158,13 +133,8 @@ export interface RailApi {
     action: 'finder' | 'terminal',
     terminalApp?: DispatchTerminalId
   ) => Promise<boolean>
-  // M5.4 Views
   getOsUsername: () => Promise<string>
-  getProjectIcons: () => Promise<Record<string, string>>
-  setProjectIcon: (projectKey: string, iconId: string) => Promise<Record<string, string>>
-  scanLocalCandidates: (input: LocalCandidateScanInput) => Promise<string[]>
   openLocalDirectory: (path: string) => Promise<boolean>
-  // M5.3 Settings
   startGhWebLogin: () => Promise<GhWebLoginStartResult>
   getGhWebLoginStatus: (sessionId: string) => Promise<GhWebLoginStatus>
   cancelGhWebLogin: () => Promise<void>
@@ -172,24 +142,40 @@ export interface RailApi {
 
 const api: RailApi = {
   platform: process.platform,
-  projectAccounts: () => ipcRenderer.invoke('rail:project-accounts'),
-  projectRepositories: login => ipcRenderer.invoke('rail:project-repositories', login),
-  projectOptions: (login, root, repo) => ipcRenderer.invoke('rail:project-options', login, root, repo),
   ...settingsApi((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
+  workspaces: {
+    list: () => ipcRenderer.invoke('rail:workspace-list'),
+    inspect: (path: string) => ipcRenderer.invoke('rail:workspace-inspect', path),
+    createOneStep: (input: OneStepCreateWorkspaceInput) =>
+      ipcRenderer.invoke('rail:workspace-create-one-step', input),
+    adoptWorkstreams: (root: string, ids: string[]) =>
+      ipcRenderer.invoke('rail:workspace-adopt', root, ids),
+    removeWorkstream: (root: string, workstreamId: string) =>
+      ipcRenderer.invoke('rail:workspace-remove-workstream', root, workstreamId),
+    setWorkspaceIdentity: (root: string, patch: WorkspaceIdentityPatch) =>
+      ipcRenderer.invoke('rail:workspace-set-identity', root, patch),
+    setWorkstreamIdentity: (root: string, workstreamId: string, patch) =>
+      ipcRenderer.invoke('rail:workspace-set-workstream-identity', root, workstreamId, patch),
+    addRepo: (root: string, input: AddWorkspaceRepoInput) =>
+      ipcRenderer.invoke('rail:workspace-add-repo', root, input),
+    removeRepo: (root: string, target: string) =>
+      ipcRenderer.invoke('rail:workspace-remove-repo', root, target),
+    remove: (root: string) => ipcRenderer.invoke('rail:workspace-remove', root),
+    relocate: (root: string, replacement: string): Promise<WorkspaceRelocationResult> =>
+      ipcRenderer.invoke('rail:workspace-relocate', root, replacement),
+    relocationCandidates: (root: string) =>
+      ipcRenderer.invoke('rail:workspace-relocation-candidates', root)
+  },
   workstream: {
-    inspectDirectory: path => ipcRenderer.invoke('rail:inspect-directory', path),
-    createPrivate: (path, title, description) => ipcRenderer.invoke('rail:create-private', path, title, description),
-    recoveries: () => ipcRenderer.invoke('rail:recoveries'),
-    repair: (path, replacement, repo) => ipcRenderer.invoke('rail:repair', path, replacement, repo),
-    relocate: (input) => ipcRenderer.invoke('rail:relocate-workspace', input),
-    callTool: (root, name, args, boardId) => ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, boardId),
-    getProjectBrief: (root, boardId) => ipcRenderer.invoke('rail:workstream-brief', root, boardId),
+    callTool: (root, name, args, workstreamId) =>
+      ipcRenderer.invoke('rail:workstream-call-tool', root, name, args, workstreamId),
+    getProjectBrief: (root, workstreamId) =>
+      ipcRenderer.invoke('rail:workstream-brief', root, workstreamId),
     getGlobalInbox: () => ipcRenderer.invoke('rail:workstream-inbox'),
-    listLocalProjects: () => ipcRenderer.invoke('rail:workstream-list'),
-    addLocalProject: (root, name) => ipcRenderer.invoke('rail:workstream-add', root, name),
-    removeLocalProject: (root) => ipcRenderer.invoke('rail:workstream-remove', root),
-    watchProject: (root, boardId) => ipcRenderer.invoke('rail:workstream-watch', root, boardId),
-    openLocalPath: (root, file, boardId) => ipcRenderer.invoke('rail:workstream-open', root, file, boardId),
+    watchProject: (root, workstreamId) =>
+      ipcRenderer.invoke('rail:workstream-watch', root, workstreamId),
+    openLocalPath: (root, file, workstreamId) =>
+      ipcRenderer.invoke('rail:workstream-open', root, file, workstreamId),
     onUpdated: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, update: WorkstreamUpdate) => callback(update)
       ipcRenderer.on('rail:workstream-updated', listener)
@@ -197,53 +183,34 @@ const api: RailApi = {
     }
   },
   getSnapshot: () => ipcRenderer.invoke('rail:get-snapshot'),
+  refreshAccounts: () => ipcRenderer.invoke('rail:refresh-accounts'),
   refreshCurrentView: () => ipcRenderer.invoke('rail:refresh-current'),
   syncAccount: (login) => ipcRenderer.invoke('rail:sync-account', login),
-  syncProject: (projectId) => ipcRenderer.invoke('rail:sync-project', projectId),
-  setActiveContext: (context, triggerImmediateSync) =>
-    ipcRenderer.invoke('rail:set-active-context', context, triggerImmediateSync),
+  syncPullRequests: (scope) => ipcRenderer.invoke('rail:sync-pull-requests', scope),
   getIssueActivity: (issueId) => ipcRenderer.invoke('rail:get-issue-activity', issueId),
+  listTaskIssues: (input) => ipcRenderer.invoke('rail:task-issue-list', input),
+  lookupTaskIssue: (input) => ipcRenderer.invoke('rail:task-issue-lookup', input),
+  linkTaskIssue: (input) => ipcRenderer.invoke('rail:task-issue-link', input),
+  unlinkTaskIssue: (input) => ipcRenderer.invoke('rail:task-issue-unlink', input),
   loadComments: (accountLogin, issueId, trigger) =>
     ipcRenderer.invoke('rail:load-comments', accountLogin, issueId, trigger),
   mergePullRequest: (input) => ipcRenderer.invoke('rail:merge-pr', input),
   markPullRequestReady: (input) => ipcRenderer.invoke('rail:mark-pr-ready', input),
-  syncPullRequests: (projectId) => ipcRenderer.invoke('rail:sync-pull-requests', projectId),
-  updateStatus: (input) => ipcRenderer.invoke('rail:update-status', input),
-  updatePriority: (input) => ipcRenderer.invoke('rail:update-priority', input),
-  updateAssignees: (input) => ipcRenderer.invoke('rail:update-assignees', input),
-  updateIssueContent: (input) => ipcRenderer.invoke('rail:update-issue-content', input),
-  createIssue: (input) => ipcRenderer.invoke('rail:create-issue', input),
-  addComment: (accountLogin, issueId, body) =>
-    ipcRenderer.invoke('rail:add-comment', accountLogin, issueId, body),
-  createProject: (input) => ipcRenderer.invoke('rail:create-project', input),
   setAccountEnabled: (login, enabled) =>
     ipcRenderer.invoke('rail:set-account-enabled', login, enabled),
-  setAccountTemplate: (login, projectId) =>
-    ipcRenderer.invoke('rail:set-account-template', login, projectId),
-  setProjectDefaultRepo: (projectId, repoId, repoName) =>
-    ipcRenderer.invoke('rail:set-project-default-repo', projectId, repoId, repoName),
-  checkProjectWorkflowSync: (projectId, force) =>
-    ipcRenderer.invoke('rail:check-workflow-sync', projectId, force),
-  setupProjectWorkflowSync: (input) => ipcRenderer.invoke('rail:setup-workflow-sync', input),
   addPatAccount: (token) => ipcRenderer.invoke('rail:add-pat-account', token),
   getApiUsage: () => ipcRenderer.invoke('rail:get-api-usage'),
-  resolveStuckWrite: (id, action) => ipcRenderer.invoke('rail:resolve-stuck-write', id, action),
   setWindowVisible: (visible) => ipcRenderer.send('rail:window-visible', visible),
   removeAccount: (login) => ipcRenderer.invoke('rail:remove-account', login),
   setTheme: (theme) => ipcRenderer.invoke('rail:set-theme', theme),
   setFontSize: (fontSize) => ipcRenderer.invoke('rail:set-font-size', fontSize),
-  toggleFavorite: (projectId) => ipcRenderer.invoke('rail:toggle-favorite', projectId),
   openExternal: (url) => ipcRenderer.invoke('rail:open-external', url),
   setAlwaysOnTop: (flag) => ipcRenderer.invoke('rail:set-always-on-top', flag),
   toggleCompactWidth: () => ipcRenderer.invoke('rail:toggle-compact-width'),
   onSyncUpdated: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, snapshot: RailSnapshot): void => {
-      cb(snapshot)
-    }
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: RailSnapshot): void => cb(snapshot)
     ipcRenderer.on('rail:sync-updated', listener)
-    return () => {
-      ipcRenderer.removeListener('rail:sync-updated', listener)
-    }
+    return () => ipcRenderer.removeListener('rail:sync-updated', listener)
   },
   getDockState: () => ipcRenderer.invoke('rail:dock-get-state'),
   listRunningApps: () => ipcRenderer.invoke('rail:dock-list-apps'),
@@ -252,20 +219,15 @@ const api: RailApi = {
   updateDockOptions: (opts) => ipcRenderer.invoke('rail:dock-update-options', opts),
   requestDockAccessibility: () => ipcRenderer.invoke('rail:dock-request-ax'),
   onDockUpdated: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, state: DockState): void => {
-      cb(state)
-    }
+    const listener = (_event: Electron.IpcRendererEvent, state: DockState): void => cb(state)
     ipcRenderer.on('rail:dock-updated', listener)
-    return () => {
-      ipcRenderer.removeListener('rail:dock-updated', listener)
-    }
+    return () => ipcRenderer.removeListener('rail:dock-updated', listener)
   },
   getDispatchEnvironment: (forceRefresh) =>
     ipcRenderer.invoke('rail:get-dispatch-env', forceRefresh),
   installAgentCli: (input) => ipcRenderer.invoke('rail:install-agent-cli', input),
+  pickLocalDirectory: () => ipcRenderer.invoke('rail:pick-local-repo-dir'),
   pickLocalRepoDir: (expectedRepo) => ipcRenderer.invoke('rail:pick-local-repo-dir', expectedRepo),
-  setRepoLocalPath: (repoNameWithOwner, localPath) =>
-    ipcRenderer.invoke('rail:set-repo-local-path', repoNameWithOwner, localPath),
   setDispatchPreferences: (prefs) => ipcRenderer.invoke('rail:set-dispatch-prefs', prefs),
   dispatchIssue: (input) => ipcRenderer.invoke('rail:dispatch-issue', input),
   listWorktreeStatuses: () => ipcRenderer.invoke('rail:list-worktree-statuses'),
@@ -275,24 +237,14 @@ const api: RailApi = {
   removeWorktree: (input) => ipcRenderer.invoke('rail:remove-worktree', input),
   cleanupCompletedWorktrees: () => ipcRenderer.invoke('rail:cleanup-completed-worktrees'),
   onWorktreesAutoCleaned: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, issueNumbers: number[]): void => {
-      cb(issueNumbers)
-    }
+    const listener = (_event: Electron.IpcRendererEvent, issueNumbers: number[]): void => cb(issueNumbers)
     ipcRenderer.on('rail:worktrees-auto-cleaned', listener)
-    return () => {
-      ipcRenderer.removeListener('rail:worktrees-auto-cleaned', listener)
-    }
+    return () => ipcRenderer.removeListener('rail:worktrees-auto-cleaned', listener)
   },
   openWorktreePath: (worktreePath, action, terminalApp) =>
     ipcRenderer.invoke('rail:open-worktree-path', worktreePath, action, terminalApp),
-  // M5.4 Views
   getOsUsername: () => ipcRenderer.invoke('rail:get-os-username'),
-  getProjectIcons: () => ipcRenderer.invoke('rail:get-project-icons'),
-  setProjectIcon: (projectKey, iconId) =>
-    ipcRenderer.invoke('rail:set-project-icon', projectKey, iconId),
-  scanLocalCandidates: (input) => ipcRenderer.invoke('rail:scan-local-candidates', input),
   openLocalDirectory: (path) => ipcRenderer.invoke('rail:open-local-directory', path),
-  // M5.3 Settings
   startGhWebLogin: () => ipcRenderer.invoke('rail:gh-web-login'),
   getGhWebLoginStatus: (sessionId) => ipcRenderer.invoke('rail:gh-web-login-status', sessionId),
   cancelGhWebLogin: () => ipcRenderer.invoke('rail:gh-web-login-cancel')

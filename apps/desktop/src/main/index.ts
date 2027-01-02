@@ -4,10 +4,9 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:f
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, join } from 'node:path'
 import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
+import { parseIssueReference } from '../shared/issue-reference'
 import type {
-  ActiveSyncContext,
-  CreateIssueInput,
-  CreateProjectInput,
+  AddWorkspaceRepoInput,
   DispatchIssueInput,
   DispatchPreferencesInput,
   DispatchTerminalId,
@@ -16,28 +15,25 @@ import type {
   DockState,
   FontSizePreference,
   InstallAgentCliInput,
-  LocalBoard,
-  LocalCandidateScanInput,
-  LocalRelocationInput,
+  LinkedIssueSummary,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
+  OneStepCreateWorkspaceInput,
+  PullRequestSyncScope,
   RemoveWorktreeInput,
-  SetupWorkflowSyncInput,
+  TaskIssueLinkInput,
+  TaskIssueListInput,
+  TaskIssueLookupInput,
+  TaskIssueUnlinkInput,
   ThemePreference,
-  UpdateIssueAssigneesInput,
-  UpdateIssueContentInput,
-  UpdateIssuePriorityInput,
-  UpdateIssueStatusInput,
+  WorkspaceIdentityPatch,
   WorktreeLockInput
 } from '../shared/types'
 import type { IssueReadTrigger } from '../shared/sync-policy'
 import { resolveHostsDir, settingsHandlers, workerTools } from './settings-ipc'
 import { HostPluginManager } from './host-plugins'
-import { inspectDirectory, recoveryCandidates } from './local-projects'
-import { migrateStoredProjectIcon } from './project-icons'
-import { isProjectIconId, parseProjectIcons } from '../shared/project-views'
-import { resolveLanguage, translate } from '../renderer/src/i18n/core'
 import { WorkstreamBridge } from './workstream-bridge'
+import { WorkspaceManager } from './workspace-manager'
 import { RailDatabase } from './db'
 import { buildGhWebLoginTerminalCommand, readGhWebLoginStatus } from './gh-auth'
 import { mergePullRequestAndCleanup, RailSyncEngine } from './sync-engine'
@@ -59,6 +55,7 @@ import {
 
 let mainWindow: BrowserWindow | null = null
 let db: RailDatabase
+let workspaceManager: WorkspaceManager
 let workstream: WorkstreamBridge
 let syncEngine: RailSyncEngine
 let dockManager: MacWindowDockManager | null = null
@@ -101,6 +98,17 @@ function notifyWorktreesAutoCleaned(numbers: number[]): void {
   if (numbers.length > 0 && win) {
     win.webContents.send('rail:worktrees-auto-cleaned', numbers)
   }
+}
+
+async function lookupTaskIssueReference(input: TaskIssueLookupInput): Promise<LinkedIssueSummary> {
+  if (!input || typeof input !== 'object' || typeof input.workspaceRoot !== 'string' ||
+      typeof input.reference !== 'string') {
+    throw new Error('Invalid Issue lookup request')
+  }
+  const workspace = workspaceManager.getWorkspace(input.workspaceRoot)
+  if (!workspace) throw new Error('Workspace not found')
+  const parsed = parseIssueReference(input.reference, workspace.githubRepos)
+  return await syncEngine.lookupGitHubIssue(parsed.owner, parsed.repo, parsed.number)
 }
 
 const getResolvedTheme = (): 'light' | 'dark' =>
@@ -191,34 +199,106 @@ function registerIpc(): void {
     })
   }
 
-  ipcMain.handle('rail:workstream-call-tool', (_e, root, name, args, boardId) => workstream.callTool(root, name, args, boardId))
-  ipcMain.handle('rail:workstream-brief', (_e, root, boardId) => workstream.getProjectBrief(root, boardId))
+  ipcMain.handle('rail:workstream-call-tool', (_e, root, name, args, workstreamId) =>
+    workstream.callTool(root, name, args, workstreamId))
+  ipcMain.handle('rail:workstream-brief', (_e, root, workstreamId) =>
+    workstream.getProjectBrief(root, workstreamId))
   ipcMain.handle('rail:workstream-inbox', () => workstream.getGlobalInbox())
-  ipcMain.handle('rail:inspect-directory', (_e, path) => inspectDirectory(path))
-  ipcMain.handle('rail:create-private', (_e, path, title, description) => workstream.createPrivate(path, title, description))
-  ipcMain.handle('rail:recoveries', () => workstream.recoveries())
-  ipcMain.handle('rail:repair', async (_e, path, replacement, repo) => {
-    await workstream.repair(path, replacement, repo)
-    return syncEngine.getSnapshot()
-  })
-  ipcMain.handle('rail:relocate-workspace', async (_e, raw: LocalRelocationInput) => {
-    const input = raw && typeof raw === 'object' ? raw : { replacement: '' }
-    const root = await workstream.relocate(input)
-    const oldPath = typeof input.currentPath === 'string' ? input.currentPath.trim() : ''
-    if (oldPath && oldPath !== root) migrateStoredProjectIcon(db, oldPath, root)
-    syncEngine.notifyAppearanceChanged()
-    return { root, snapshot: syncEngine.getSnapshot() }
-  })
-  ipcMain.handle('rail:workstream-list', () => workstream.listLocalProjects())
-  ipcMain.handle('rail:workstream-add', (_e, root, name) => workstream.addLocalProject(root, name))
-  ipcMain.handle('rail:workstream-remove', (_e, root) => workstream.removeLocalProject(root))
-  ipcMain.handle('rail:workstream-watch', (_e, root, boardId) => workstream.watchProject(root, boardId))
-  ipcMain.handle('rail:workstream-open', async (_e, root, file, boardId) => {
-    const path = workstream.resolveLocalPath(root, file, boardId)
-    return (await shell.openPath(path)) === ''
+  ipcMain.handle('rail:workstream-watch', (_e, root, workstreamId) =>
+    workstream.watchProject(root, workstreamId))
+  ipcMain.handle('rail:workstream-open', async (_e, root, file, workstreamId) => {
+    const target = workstream.resolveLocalPath(root, file, workstreamId)
+    return (await shell.openPath(target)) === ''
   })
 
+  ipcMain.handle('rail:workspace-list', () => workstream.listWorkspaces())
+  ipcMain.handle('rail:workspace-inspect', (_e, target: string) => workspaceManager.inspectWorkspace(target))
+  ipcMain.handle('rail:workspace-create-one-step', (_e, input: OneStepCreateWorkspaceInput) => {
+    const result = workspaceManager.createWorkspaceOneStep(input)
+    workstream.syncWorkspaceLayout(result.workspace.root)
+    workstream.listWorkspaces()
+    syncEngine.notifyAppearanceChanged()
+    return result
+  })
+  ipcMain.handle('rail:workspace-adopt', (_e, root: string, ids: string[]) => {
+    const workspaces = workspaceManager.adoptWorkstreams(root, ids)
+    workstream.syncWorkspaceLayout(root)
+    workstream.listWorkspaces()
+    syncEngine.notifyAppearanceChanged()
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-remove-workstream', (_e, root: string, workstreamId: string) => {
+    const workspaces = workspaceManager.removeWorkstream(root, workstreamId)
+    workstream.syncWorkspaceLayout(root)
+    workstream.listWorkspaces()
+    syncEngine.notifyAppearanceChanged()
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-set-identity', (_e, root: string, patch: WorkspaceIdentityPatch) => {
+    const workspaces = workspaceManager.setWorkspaceIdentity(root, patch)
+    workstream.syncWorkspaceLayout(root)
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-set-workstream-identity', (_e, root: string, workstreamId: string, patch: { icon?: string; color?: string }) => {
+    const workspaces = workspaceManager.setWorkstreamIdentity(root, workstreamId, patch)
+    workstream.syncWorkspaceLayout(root)
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-add-repo', (_e, root: string, input: AddWorkspaceRepoInput) => {
+    const workspaces = workspaceManager.addWorkspaceRepo(root, input)
+    workstream.syncWorkspaceLayout(root)
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-remove-repo', (_e, root: string, target: string) => {
+    const workspaces = workspaceManager.removeWorkspaceRepo(root, target)
+    workstream.syncWorkspaceLayout(root)
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-remove', (_e, root: string) => workspaceManager.removeWorkspace(root))
+  ipcMain.handle('rail:workspace-relocate', (_e, root: string, replacement: string) => {
+    const result = workspaceManager.relocateWorkspace(root, replacement)
+    workstream.syncWorkspaceLayout(result.root)
+    workstream.listWorkspaces()
+    syncEngine.notifyAppearanceChanged()
+    return result
+  })
+  ipcMain.handle('rail:workspace-relocation-candidates', (_e, root: string) =>
+    workspaceManager.relocationCandidates(root))
+
   ipcMain.handle('rail:get-snapshot', () => syncEngine.getSnapshot())
+
+  ipcMain.handle('rail:task-issue-list', (_e, input: TaskIssueListInput) => {
+    if (!input || typeof input !== 'object' || typeof input.workspaceRoot !== 'string') {
+      throw new Error('Invalid Issue list request')
+    }
+    return workstream.listTaskIssueRows(input.workspaceRoot, input.workstreamId)
+  })
+  ipcMain.handle('rail:task-issue-lookup', async (_e, input: TaskIssueLookupInput) =>
+    await lookupTaskIssueReference(input)
+  )
+  ipcMain.handle('rail:task-issue-link', async (_e, input: TaskIssueLinkInput) => {
+    if (!input || typeof input !== 'object' || typeof input.taskId !== 'string') {
+      throw new Error('Invalid Issue link request')
+    }
+    const taskExists = workstream
+      .listTaskIssueRows(input.workspaceRoot, input.workstreamId)
+      .some((task) => task.id === input.taskId)
+    if (!taskExists) throw new Error('Task not found')
+    const issue = await lookupTaskIssueReference(input)
+    const task = workstream.linkTaskIssue(
+      input.workspaceRoot,
+      input.workstreamId,
+      input.taskId,
+      { owner: issue.owner, repo: issue.repo, number: issue.number, url: issue.url }
+    )
+    return { task, issue }
+  })
+  ipcMain.handle('rail:task-issue-unlink', (_e, input: TaskIssueUnlinkInput) => {
+    if (!input || typeof input !== 'object' || typeof input.taskId !== 'string') {
+      throw new Error('Invalid Issue unlink request')
+    }
+    return { task: workstream.unlinkTaskIssue(input.workspaceRoot, input.workstreamId, input.taskId) }
+  })
 
   ipcMain.handle('rail:refresh-current', async () => {
     const result = await syncEngine.refreshCurrentView('manual')
@@ -230,28 +310,14 @@ function registerIpc(): void {
     return { result, snapshot: syncEngine.getSnapshot() }
   })
 
-  ipcMain.handle('rail:sync-project', async (_e, projectId: string) => {
-    const result = await syncEngine.syncProject(projectId, { force: true })
-    return { result, snapshot: syncEngine.getSnapshot() }
-  })
-
-  ipcMain.handle(
-    'rail:set-active-context',
-    (_e, context: ActiveSyncContext, triggerImmediateSync?: boolean) => {
-      syncEngine.setActiveContext(context, { triggerImmediateSync })
-      return true
-    }
-  )
-
   ipcMain.handle('rail:get-issue-activity', (_e, issueId: string) =>
     syncEngine.getIssueActivity(issueId)
   )
 
   ipcMain.handle(
     'rail:load-comments',
-    async (_e, accountLogin: string, issueId: string, trigger?: IssueReadTrigger) => {
-      return await syncEngine.loadIssueComments(accountLogin, issueId, trigger)
-    }
+    async (_e, accountLogin: string, issueId: string, trigger?: IssueReadTrigger) =>
+      syncEngine.loadIssueComments(accountLogin, issueId, trigger)
   )
 
   ipcMain.handle('rail:merge-pr', async (_e, input: MergePullRequestInput) => {
@@ -268,85 +334,20 @@ function registerIpc(): void {
     return { activity, snapshot: syncEngine.getSnapshot() }
   })
 
-  ipcMain.handle('rail:sync-pull-requests', async (_e, projectId?: string | null) => {
-    const result = await syncEngine.syncPullRequests(projectId)
+  ipcMain.handle('rail:sync-pull-requests', async (_e, scope?: PullRequestSyncScope) => {
+    const result = await syncEngine.syncPullRequests(scope ?? {})
     return { result, snapshot: syncEngine.getSnapshot() }
   })
 
-  ipcMain.handle('rail:update-status', (_e, input: UpdateIssueStatusInput) => {
-    syncEngine.updateIssueStatus(input)
-    return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle('rail:update-priority', (_e, input: UpdateIssuePriorityInput) => {
-    syncEngine.updateIssuePriority(input)
-    return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle('rail:update-assignees', (_e, input: UpdateIssueAssigneesInput) => {
-    syncEngine.updateIssueAssignees(input)
-    return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle('rail:update-issue-content', (_e, input: UpdateIssueContentInput) => {
-    syncEngine.updateIssueContent(input)
-    return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle('rail:create-issue', (_e, input: CreateIssueInput) => {
-    const created = syncEngine.createIssue(input)
-    return { issue: created, snapshot: syncEngine.getSnapshot() }
-  })
-
-  ipcMain.handle('rail:add-comment', (_e, accountLogin: string, issueId: string, body: string) => {
-    const comment = syncEngine.addComment(accountLogin, issueId, body)
-    return { comment, snapshot: syncEngine.getSnapshot() }
-  })
-
-  ipcMain.handle('rail:project-accounts', async () => {
+  ipcMain.handle('rail:refresh-accounts', async () => {
     await syncEngine.scanConfiguredAccounts()
     return syncEngine.getSnapshot()
-  })
-  ipcMain.handle('rail:project-repositories', (_e, login: string) => syncEngine.projectRepositories(login))
-  ipcMain.handle('rail:project-options', async (_e, login: string, path: string, repo: string) => {
-    await inspectDirectory(path)
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Invalid repository')
-    return syncEngine.projectOptions(login, repo)
-  })
-  ipcMain.handle('rail:create-project', async (_e, input: CreateProjectInput) => {
-    const { root } = await inspectDirectory(input.workspaceRoot)
-    const result = await syncEngine.createProjectReverse({ ...input, workspaceRoot: root })
-    workstream.listLocalProjects()
-    return { ...result, snapshot: syncEngine.getSnapshot() }
   })
 
   ipcMain.handle('rail:set-account-enabled', async (_e, login: string, enabled: boolean) => {
     db.setAccountEnabled(login, enabled)
-    if (enabled) {
-      await syncEngine.syncAccountCatalog(login)
-    }
+    if (enabled) await syncEngine.syncAccount(login)
     return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle('rail:set-account-template', (_e, login: string, projectId: string | null) => {
-    db.setAccountTemplateProject(login, projectId)
-    return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle(
-    'rail:set-project-default-repo',
-    (_e, projectId: string, repoId: string | null, repoName: string | null) => {
-      db.setProjectDefaultRepo(projectId, repoId, repoName)
-      return syncEngine.getSnapshot()
-    }
-  )
-
-  ipcMain.handle('rail:check-workflow-sync', async (_e, projectId: string, force?: boolean) => {
-    return await syncEngine.checkProjectWorkflowSync(projectId, { force })
-  })
-
-  ipcMain.handle('rail:setup-workflow-sync', async (_e, input: SetupWorkflowSyncInput) => {
-    return await syncEngine.setupProjectWorkflowSync(input)
   })
 
   ipcMain.handle('rail:add-pat-account', async (_e, token: string) => {
@@ -358,15 +359,6 @@ function registerIpc(): void {
     pageVisible = Boolean(visible)
     syncEngine.setWindowVisible(pageVisible && !screenLocked)
   })
-
-  ipcMain.handle(
-    'rail:resolve-stuck-write',
-    async (_e, id: number, action: 'retry' | 'discard') => {
-      if (action === 'discard') await syncEngine.discardWrite(id)
-      else await syncEngine.retryWrite(id)
-      return syncEngine.getSnapshot()
-    }
-  )
 
   ipcMain.handle('rail:get-api-usage', async () => await syncEngine.getApiUsage())
 
@@ -386,12 +378,6 @@ function registerIpc(): void {
 
   ipcMain.handle('rail:set-font-size', (_e, fontSize: FontSizePreference) => {
     db.setSetting('fontSize', fontSize)
-    syncEngine.notifyAppearanceChanged()
-    return syncEngine.getSnapshot()
-  })
-
-  ipcMain.handle('rail:toggle-favorite', (_e, projectId: string) => {
-    db.toggleFavoriteProject(projectId)
     syncEngine.notifyAppearanceChanged()
     return syncEngine.getSnapshot()
   })
@@ -558,7 +544,6 @@ function registerIpc(): void {
     (_e, repoNameWithOwner: string, localPath: string | null) => {
       if (!localPath || !localPath.trim()) {
         db.setRepoLocalPath(repoNameWithOwner, null)
-        workstream.refreshProjects()
         syncEngine.notifyAppearanceChanged()
         return { snapshot: syncEngine.getSnapshot() }
       }
@@ -576,7 +561,6 @@ function registerIpc(): void {
         }
       }
       db.setRepoLocalPath(repoNameWithOwner, validation.repoRoot)
-      workstream.refreshProjects()
       syncEngine.notifyAppearanceChanged()
       return { snapshot: syncEngine.getSnapshot(), validation }
     }
@@ -669,66 +653,12 @@ function registerIpc(): void {
     }
   )
 
-  // M5.4 Views
+  // Local desktop views
   ipcMain.handle('rail:get-os-username', () => {
     try {
       return userInfo().username
     } catch {
       return ''
-    }
-  })
-
-  ipcMain.handle('rail:get-project-icons', () =>
-    parseProjectIcons(db.getSetting('projectIcons', ''))
-  )
-
-  ipcMain.handle('rail:set-project-icon', (_e, projectKey: string, iconId: string) => {
-    if (typeof projectKey !== 'string' || !projectKey.trim() || projectKey.length > 1024) {
-      throw new Error('Invalid project key')
-    }
-    if (!isProjectIconId(iconId)) throw new Error('Invalid project icon')
-    const next = { ...parseProjectIcons(db.getSetting('projectIcons', '')), [projectKey]: iconId }
-    db.setSetting('projectIcons', JSON.stringify(next))
-    return next
-  })
-
-  ipcMain.handle('rail:scan-local-candidates', async (_e, raw: LocalCandidateScanInput) => {
-    const input = raw && typeof raw === 'object' ? raw : {}
-    const repo = typeof input.repo === 'string' ? input.repo.trim().toLowerCase() : ''
-    const currentPath = typeof input.currentPath === 'string' ? input.currentPath.trim() : ''
-    const name = typeof input.name === 'string' && input.name.trim()
-      ? input.name.trim()
-      : basename(currentPath || repo.split('/')[1] || 'project')
-    const fallbackPath = currentPath || join(homedir(), basename(repo || name))
-    const boardId = typeof input.boardId === 'string' ? input.boardId.trim() : ''
-    const boardOwner = typeof input.boardOwner === 'string' ? input.boardOwner.trim() : ''
-    const boardNumber = typeof input.boardNumber === 'number' &&
-      Number.isSafeInteger(input.boardNumber) && input.boardNumber > 0
-      ? input.boardNumber
-      : 0
-    const expectedBoard: LocalBoard | undefined = repo && (boardId || boardNumber || boardOwner)
-      ? {
-          id: boardId,
-          number: boardNumber,
-          ...(boardOwner ? { owner: boardOwner } : {}),
-          repo
-        }
-      : undefined
-    const known = Array.from(new Set([
-      ...workstream.registeredWorkspaceRoots(),
-      ...Object.values(db.listRepoLocalPaths()),
-      ...db.listLocalWorkstreamProjects().map(project => project.workspaceRoot)
-    ]))
-    try {
-      const candidates = await recoveryCandidates(
-        { path: fallbackPath, name, ...(repo ? { repo } : {}) },
-        known,
-        homedir(),
-        expectedBoard
-      )
-      return candidates.filter(path => path !== currentPath).slice(0, 8)
-    } catch {
-      return []
     }
   })
 
@@ -748,21 +678,15 @@ void app.whenReady().then(async () => {
   const dbPath = join(app.getPath('userData'), 'rail-v2.db')
   db = new RailDatabase(dbPath)
   await db.init()
+  workspaceManager = new WorkspaceManager(db)
   workstream = new WorkstreamBridge(db, (event) => {
     getLiveWindow(mainWindow)?.webContents.send('rail:workstream-updated', event)
-  }, undefined, (owner, logins) => {
-    const lang = resolveLanguage('system', app.getLocale())
-    const choice = dialog.showMessageBoxSync({
-      message: translate(lang, 'workspace.chooseAccount', { owner }),
-      buttons: [...logins, translate(lang, 'common.cancel')], cancelId: logins.length
-    })
-    return logins[choice]
-  })
+  }, workspaceManager)
 
   const initialTheme = db.getAppSettings().theme
   nativeTheme.themeSource = initialTheme
 
-  syncEngine = new RailSyncEngine(db, getResolvedTheme)
+  syncEngine = new RailSyncEngine(db, getResolvedTheme, workspaceManager)
   syncEngine.onSnapshot((snapshot) => {
     const win = getLiveWindow(mainWindow)
     if (win) {

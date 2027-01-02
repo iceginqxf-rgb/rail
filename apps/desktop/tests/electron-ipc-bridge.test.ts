@@ -8,7 +8,7 @@ const data = createFallbackSnapshot()
 data.state.workspaceRoot = root
 const snapshot = { structuredContent: { ...data } }
 
-function setup(boardId?: string) {
+function setup(workstreamId?: string) {
   const callTool = vi.fn<WorkstreamApi['callTool']>().mockResolvedValue(snapshot)
   const watchProject = vi.fn<WorkstreamApi['watchProject']>().mockResolvedValue(undefined)
   const listeners = new Set<(event: WorkstreamUpdate) => void>()
@@ -18,9 +18,9 @@ function setup(boardId?: string) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     }
-  }, boardId)
-  const push = () => listeners.forEach(listener => listener({
-    workspaceRoot: root, scope: 'project', changedAt: new Date().toISOString()
+  }, workstreamId)
+  const push = (overrideWorkstreamId: string | undefined = workstreamId) => listeners.forEach(listener => listener({
+    workspaceRoot: root, workstreamId: overrideWorkstreamId, scope: 'project', changedAt: new Date().toISOString()
   }))
   const receive = vi.fn()
   const off = bridge.onToolResult(receive)
@@ -28,26 +28,26 @@ function setup(boardId?: string) {
 }
 
 describe('Electron IPC snapshot connection', () => {
-  it('subscribes to the selected source and ignores updates from the other source at the same root', async () => {
-    const { bridge, callTool, watchProject, push, listeners, off } = setup('PVT_A')
+  it('subscribes to the selected workstream and ignores updates from another stream at the same root', async () => {
+    const { bridge, callTool, watchProject, push, listeners, off } = setup('ws_a')
     try {
       await bridge.connect()
-      expect(watchProject).toHaveBeenCalledWith(root, 'PVT_A')
-      push()
+      expect(watchProject).toHaveBeenCalledWith(root, 'ws_a')
+      push('ws_b')
       expect(callTool).toHaveBeenCalledTimes(1)
-      listeners.forEach(listener => listener({ workspaceRoot: root, scope: 'project', boardId: 'PVT_A', changedAt: '' }))
-      expect(callTool).toHaveBeenCalledTimes(2)
-      expect(callTool).toHaveBeenLastCalledWith(root, 'app_get_snapshot', {}, 'PVT_A')
+      listeners.forEach(listener => listener({ workspaceRoot: root, workstreamId: 'ws_a', scope: 'project', changedAt: '' }))
+      await vi.waitFor(() => expect(callTool).toHaveBeenCalledTimes(2))
+      expect(callTool).toHaveBeenLastCalledWith(root, 'app_get_snapshot', {}, 'ws_a')
     } finally { off() }
   })
 
-  it('keeps the board identity on snapshot and mutation requests', async () => {
-    const { bridge, callTool, off } = setup('PVT_A')
+  it('keeps the workstream identity on snapshot and mutation requests', async () => {
+    const { bridge, callTool, off } = setup('ws_a')
     try {
       await bridge.connect()
-      expect(callTool).toHaveBeenLastCalledWith(root, 'app_get_snapshot', {}, 'PVT_A')
+      expect(callTool).toHaveBeenLastCalledWith(root, 'app_get_snapshot', {}, 'ws_a')
       await bridge.callTool({ name: 'app_merge_pr', arguments: { expectedHeadOid: 'a'.repeat(40) } })
-      expect(callTool).toHaveBeenLastCalledWith(root, 'app_merge_pr', { expectedHeadOid: 'a'.repeat(40) }, 'PVT_A')
+      expect(callTool).toHaveBeenLastCalledWith(root, 'app_merge_pr', { expectedHeadOid: 'a'.repeat(40) }, 'ws_a')
     } finally {
       off()
     }

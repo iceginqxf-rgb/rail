@@ -3,15 +3,12 @@ export type GitHubErrorCategory =
   | 'network'
   | 'rate_limit'
   | 'auth_expired'
-  | 'workflow_scope'
   | 'permission'
   | 'not_found'
   | 'server'
-  | 'gh_cli'
   | 'unknown'
 
-export type WorkflowSyncErrorContext = 'workflow_check' | 'workflow_setup'
-export type UserErrorContext = WorkflowSyncErrorContext | 'account_sync' | 'mutation'
+export type UserErrorContext = 'account_sync' | 'mutation'
 
 export const UNCERTAIN_WRITE_ERROR_CODE = 'RAIL_UNCERTAIN_WRITE'
 
@@ -58,18 +55,6 @@ export function classifyGitHubError(raw: string | null | undefined): GitHubError
 
   if (/\[RAIL_UNCERTAIN_WRITE\]/i.test(cleaned)) {
     return 'uncertain_write'
-  }
-
-  if (
-    /workflow['"]?\s+scope/i.test(cleaned) ||
-    /Cannot write \.github\/workflows\//i.test(cleaned) ||
-    /creating or updating a workflow/i.test(cleaned)
-  ) {
-    return 'workflow_scope'
-  }
-
-  if (/Failed to invoke gh CLI|gh secret set exited/i.test(cleaned)) {
-    return 'gh_cli'
   }
 
   if (

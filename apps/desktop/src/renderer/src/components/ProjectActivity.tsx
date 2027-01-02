@@ -2,158 +2,84 @@ import React, { useEffect, useMemo, useState } from 'react'
 import type { WorkstreamBrief } from '@rail/core/brief'
 import {
   buildActivityProgress,
-  resolveProjectViewMode,
-  resolveViewerIdentity,
+  cleanLocalUsername,
   statusDisplayLabel,
   statusEntriesFromBrief,
-  statusEntriesFromIssues
+  statusFilterCondition
 } from '../../../shared/project-views'
-import type {
-  ProjectFieldOption,
-  RailIssue,
-  RailProject,
-  WorkstreamProject
-} from '../../../shared/types'
-import {
-  loadProjectActivityData,
-  subscribeProjectData,
-  type NativeTaskRow
-} from '../../../shared/project-workspace'
-import { boardAccountLogin } from '../../../shared/project-navigation'
+import { loadProjectActivityData, subscribeProjectData, type NativeTaskRow } from '../../../shared/project-workspace'
+import type { RailWorkspace, WorkspaceWorkstream } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
-import { AccountAvatar, PlatformIcon } from './AccountAvatar'
+import { PlatformIcon } from './AccountAvatar'
 import { formatShortDate, StatusIcon } from './StatusIcons'
 
 export function ProjectActivity({
-  project,
-  workspace = null,
-  issues,
-  statusOptions = [],
-  compact = false,
-  boardId
+  workspace,
+  workstream,
+  compact = false
 }: {
-  project: RailProject
-  workspace?: WorkstreamProject | null
-  issues: RailIssue[]
-  statusOptions?: ProjectFieldOption[]
+  workspace: RailWorkspace
+  workstream: WorkspaceWorkstream
   compact?: boolean
-  boardId?: string
 }): React.ReactElement {
-  const { t, resolvedLanguage: lang } = useI18n()
+  const { t, resolvedLanguage } = useI18n()
   const {
-    snapshot,
     localRevision,
-    selectIssue,
-    jumpToStatusFilter,
-    setActiveTab,
     osUsername,
-    loadOsIdentity
+    loadOsIdentity,
+    setActiveTab,
+    setFilters
   } = useRailStore()
   const [brief, setBrief] = useState<WorkstreamBrief | null>(null)
-  const [nativeTasks, setNativeTasks] = useState<NativeTaskRow[]>([])
-  const root = workspace?.workspaceRoot ?? null
+  const [tasks, setTasks] = useState<NativeTaskRow[]>([])
 
   useEffect(() => {
-    if (!root) {
-      setBrief(null)
-      setNativeTasks([])
-      return
-    }
     const api = window.rail.workstream
-    const clear = (): void => {
-      setBrief(null)
-      setNativeTasks([])
-    }
     return subscribeProjectData({
       api,
-      root,
-      boardId,
-      load: () => loadProjectActivityData(api, root, boardId),
+      root: workspace.root,
+      workstreamId: workstream.id,
+      load: () => loadProjectActivityData(api, workspace.root, workstream.id),
       onData: (data) => {
         setBrief(data.brief)
-        setNativeTasks(data.tasks)
+        setTasks(data.tasks)
       },
-      onError: clear,
-      onWatchError: clear
+      onError: () => {
+        setBrief(null)
+        setTasks([])
+      },
+      onWatchError: () => {
+        setBrief(null)
+        setTasks([])
+      }
     })
-  }, [root, boardId, localRevision])
-
-  const mode = resolveProjectViewMode({
-    taskSource: brief?.state?.taskSource,
-    project,
-    workspace
-  })
+  }, [workspace.root, workstream.id, localRevision])
 
   useEffect(() => {
-    if (mode === 'private' && !osUsername) void loadOsIdentity()
-  }, [mode, osUsername, loadOsIdentity])
+    if (!osUsername) void loadOsIdentity()
+  }, [osUsername, loadOsIdentity])
 
-  const hostBoard = workspace?.hostBoard ?? workspace?.board
-  const githubLogin =
-    project.accountLogin ||
-    (hostBoard
-      ? boardAccountLogin(hostBoard, snapshot?.projects ?? [], snapshot?.accounts ?? [])
-      : undefined) ||
-    workspace?.hostBoard?.accountLogin ||
-    workspace?.board?.accountLogin ||
-    ''
-  const avatarUrl =
-    snapshot?.accounts.find(
-      (account) => account.login.toLowerCase() === githubLogin.toLowerCase()
-    )?.avatarUrl ?? null
-  const identity = resolveViewerIdentity({
-    mode,
-    login: githubLogin,
-    avatarUrl,
-    localUsername: osUsername,
-    platform: typeof window !== 'undefined' ? window.rail?.platform : ''
-  })
-
-  const statusEntries = useMemo(() => {
-    if (mode === 'github' && issues.length > 0) {
-      return statusEntriesFromIssues(issues, statusOptions)
-    }
-    return statusEntriesFromBrief(brief?.board)
-  }, [mode, issues, statusOptions, brief?.board])
-
+  const statusEntries = useMemo(() => statusEntriesFromBrief(brief?.board), [brief?.board])
   const progress = useMemo(() => buildActivityProgress(statusEntries), [statusEntries])
-
-  const recentIssues = useMemo(
-    () =>
-      [...issues]
-        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-        .slice(0, 12),
-    [issues]
+  const recentTasks = useMemo(
+    () => [...tasks].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 12),
+    [tasks]
   )
+  const localUser = cleanLocalUsername(osUsername)
 
-  const recentNativeTasks = useMemo(
-    () =>
-      [...nativeTasks]
-        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-        .slice(0, 12),
-    [nativeTasks]
-  )
-
-  const isGithubView = mode === 'github'
+  const jumpToStatus = (label: string, key: string): void => {
+    setFilters([statusFilterCondition(label, key)])
+    setActiveTab('tasks')
+  }
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)]">
-      <div
-        className={`max-w-[680px] mx-auto ${
-          compact ? 'px-4 py-5 space-y-5' : 'px-6 py-8 space-y-6'
-        }`}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          {isGithubView ? (
-            <AccountAvatar login={identity.login ?? ''} avatarUrl={identity.avatarUrl ?? ''} />
-          ) : (
-            <PlatformIcon />
-          )}
-          <span className="text-[length:var(--fs-ui)] font-semibold text-[var(--text-primary)] truncate">
-            {isGithubView
-              ? identity.display
-              : identity.display || t('activity.localUser')}
+    <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-canvas)]">
+      <div className={`max-w-[680px] mx-auto ${compact ? 'px-4 py-5 space-y-5' : 'px-6 py-8 space-y-6'}`}>
+        <div className="flex items-center gap-2 min-w-0 text-[var(--text-primary)]">
+          <PlatformIcon />
+          <span className="text-[length:var(--fs-ui)] font-semibold truncate">
+            {localUser || t('activity.localUser')}
           </span>
         </div>
 
@@ -173,10 +99,7 @@ export function ProjectActivity({
                   {progress.completedPercent}%
                 </div>
                 <div className="mt-1 text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums">
-                  {t('activity.progressSummary', {
-                    done: progress.completed,
-                    total: progress.total
-                  })}
+                  {t('activity.progressSummary', { done: progress.completed, total: progress.total })}
                 </div>
               </div>
             )}
@@ -193,9 +116,7 @@ export function ProjectActivity({
                   <button
                     key={segment.key}
                     type="button"
-                    onClick={() =>
-                      jumpToStatusFilter(segment.label, segment.key, segment.hasClosed === true)
-                    }
+                    onClick={() => jumpToStatus(segment.label, segment.key)}
                     aria-label={t('activity.openTasksForStatus', { status: segment.label })}
                     title={`${segment.label} · ${segment.count} (${segment.percent}%)`}
                     className="h-full min-w-0 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:opacity-80"
@@ -209,9 +130,7 @@ export function ProjectActivity({
                   <button
                     key={segment.key}
                     type="button"
-                    onClick={() =>
-                      jumpToStatusFilter(segment.label, segment.key, segment.hasClosed === true)
-                    }
+                    onClick={() => jumpToStatus(segment.label, segment.key)}
                     title={t('activity.openTasksForStatus', { status: segment.label })}
                     className="flex items-center gap-2 min-w-0 px-2.5 h-[34px] rounded-[8px] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left transition-colors"
                   >
@@ -237,51 +156,32 @@ export function ProjectActivity({
           <div className="text-[length:var(--fs-meta)] font-semibold text-[var(--text-muted)] px-1">
             {t('activity.recentIssues')}
           </div>
-          {recentIssues.length > 0 ? (
+          {recentTasks.length > 0 ? (
             <div className="space-y-0.5">
-              {recentIssues.map((issue) => (
-                <button
-                  key={issue.projectItemId}
-                  onClick={() => selectIssue(issue.projectItemId)}
-                  className="w-full px-2 py-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-3 text-left transition-colors"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <StatusIcon statusName={issue.statusName} size={13} />
-                    <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
-                      #{issue.number}
+              {recentTasks.map((task) => {
+                const label = statusDisplayLabel(task.status)
+                return (
+                  <button
+                    key={task.id}
+                    type="button"
+                    onClick={() => setActiveTab('tasks')}
+                    className="w-full px-2 py-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-3 text-left transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <StatusIcon statusName={label} size={13} />
+                      <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
+                        {task.id}
+                      </span>
+                      <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
+                        {task.title}
+                      </span>
                     </span>
-                    <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
-                      {issue.title}
+                    <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
+                      {formatShortDate(task.updatedAt, resolvedLanguage)}
                     </span>
-                  </span>
-                  <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
-                    {formatShortDate(issue.updatedAt, lang)}
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : recentNativeTasks.length > 0 ? (
-            <div className="space-y-0.5">
-              {recentNativeTasks.map((task) => (
-                <button
-                  key={task.id}
-                  onClick={() => setActiveTab('tasks')}
-                  className="w-full px-2 py-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-3 text-left transition-colors"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <StatusIcon statusName={statusDisplayLabel(task.status)} size={13} />
-                    <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0">
-                      {task.id}
-                    </span>
-                    <span className="text-[length:var(--fs-ui)] font-medium text-[var(--text-primary)] truncate">
-                      {task.title}
-                    </span>
-                  </span>
-                  <span className="text-[length:var(--fs-meta)] text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
-                    {formatShortDate(task.updatedAt, lang)}
-                  </span>
-                </button>
-              ))}
+                  </button>
+                )
+              })}
             </div>
           ) : (
             <div className="px-2 py-2 text-[length:var(--fs-meta)] text-[var(--text-muted)]">

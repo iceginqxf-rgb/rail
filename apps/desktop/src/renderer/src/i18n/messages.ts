@@ -33,10 +33,10 @@ export const MESSAGES = {
     en: 'The GitHub quota is almost used up. Automatic refresh is paused; you can still sync by hand'
   },
   'app.syncTooltip': { zh: '刷新当前视图 (⌘R)', en: 'Refresh current view (⌘R)' },
-  'app.loadingProjects': { zh: '正在加载 GitHub 项目...', en: 'Loading GitHub Projects...' },
+  'app.loadingProjects': { zh: '正在加载本地工作区…', en: 'Loading local workspaces…' },
   'app.emptyProjectsHint': {
-    zh: '你可以在左侧选择已有项目，或点击「新建」同步创建 GitHub 项目',
-    en: 'Select an existing project on the left, or click "New" to create a GitHub Project'
+    zh: '在左侧选择已有工作区，或点击「新建」添加一个本地目录',
+    en: 'Select a workspace on the left, or click "New" to add a local folder'
   },
 
   // Time formatting
@@ -68,17 +68,17 @@ export const MESSAGES = {
   'header.inbox': { zh: '收件箱', en: 'Inbox' },
   'header.files': { zh: '文件', en: 'Files' },
   'header.more': { zh: '更多视图', en: 'More views' },
-  'sidebar.projects': { zh: '项目', en: 'Projects' },
+  'sidebar.projects': { zh: '工作区', en: 'Workspaces' },
   'sidebar.newProject': { zh: '新建', en: 'New' },
   'sidebar.newProjectTooltip': {
-    zh: '新建私有或 GitHub 项目',
-    en: 'Create a private or GitHub project'
+    zh: '新建工作区或工作流',
+    en: 'Create a workspace or workstream'
   },
   'sidebar.noEnabledAccountHint': {
     zh: '未检测到启用账号，请在左下角设置中检查 gh 登录或添加 PAT。',
     en: 'No active account found. Check gh CLI login or add a PAT in Settings.'
   },
-  'sidebar.noActiveProjects': { zh: '暂无本地绑定的看板', en: 'No locally linked boards' },
+  'sidebar.noActiveProjects': { zh: '暂无本地工作区', en: 'No local workspaces' },
   'sidebar.settings': { zh: '设置', en: 'Settings' },
   'sidebar.searchTooltip': { zh: '全局搜索与命令 (⌘K)', en: 'Search & commands (⌘K)' },
   'sidebar.newIssueTooltip': { zh: '新建任务 (C)', en: 'New Issue (C)' },
@@ -234,23 +234,6 @@ export const MESSAGES = {
   'properties.unboundRepo': { zh: '未绑定默认仓库', en: 'No default repo' },
   'properties.repoTooltip': { zh: '默认承载仓库', en: 'Default target repository' },
   'properties.github': { zh: 'GitHub', en: 'GitHub' },
-  'properties.autoSync': { zh: '自动同步', en: 'Auto-sync' },
-  'properties.autoSyncChecking': { zh: '检查中...', en: 'Checking...' },
-  'properties.autoSyncReady': { zh: '已开启', en: 'Active' },
-  'properties.autoSyncNeedsUpdate': { zh: '需更新', en: 'Update' },
-  'properties.autoSyncEnable': { zh: '一键开启', en: 'Enable' },
-  'properties.autoSyncEnabling': { zh: '配置中...', en: 'Setting up...' },
-  'properties.autoSyncRefreshTooltip': {
-    zh: '刷新 PROJECT_TOKEN 与自动同步 Workflow',
-    en: 'Refresh PROJECT_TOKEN & sync workflow'
-  },
-  'properties.autoSyncCustomPat': { zh: '自定义 PAT', en: 'Custom PAT' },
-  'properties.autoSyncPatPlaceholder': {
-    zh: '可选：填入独立 PAT（留空则复用当前账号 Token）',
-    en: 'Optional: dedicated PAT (blank reuses account token)'
-  },
-  'properties.autoSyncCreatePatLink': { zh: '去 GitHub 生成', en: 'Create on GitHub' },
-  'properties.autoSyncApply': { zh: '写入并开启', en: 'Apply' },
   'properties.milestones': { zh: '里程碑', en: 'Milestones' },
   'properties.newMilestoneTooltip': { zh: '新建父级里程碑任务', en: 'New parent milestone' },
   'properties.milestonesEmpty': {
@@ -296,9 +279,6 @@ export const MESSAGES = {
     en: 'No parent milestones with sub-issues yet. Add sub-issues in Issues to track progress.'
   },
   'overview.milestoneBadge': { zh: '里程碑', en: 'Milestone' },
-  'overview.autoSyncActive': { zh: '自动同步已开启', en: 'Auto-sync active' },
-  'overview.autoSyncEnable': { zh: '一键开启自动同步', en: 'Enable auto-sync' },
-  'overview.autoSyncUpdate': { zh: '更新自动同步', en: 'Update auto-sync' },
 
   // Project Activity
   'activity.update': { zh: '进展更新', en: 'Update' },
@@ -443,103 +423,12 @@ export const MESSAGES = {
   'createIssue.submit': { zh: '创建任务', en: 'Create Issue' },
 
   // Create Project Modal
-  'workspace.noPrivate': { zh: '暂无私有项目', en: 'No private projects' },
+  'workspace.noPrivate': { zh: '暂无工作区', en: 'No workspaces yet' },
   'workspace.missing': { zh: '{name} 路径失效', en: 'Missing path for {name}' },
-  'workspace.confirm': { zh: '确认使用 {path}', en: 'Use {path}' },
-  'workspace.chooseAccount': {
-    zh: '请选择访问 {owner} 看板的 GitHub 账号',
-    en: 'Choose a GitHub account to access projects owned by {owner}'
-  },
-  'workspace.hostRefreshFailed': {
-    zh: '无法读取已绑定的 GitHub 看板，请检查所有者、看板编号和账号权限。',
-    en: 'Cannot read the linked GitHub project. Check the owner, project number and account permissions.'
-  },
-  'workspace.rebindRequired': {
-    zh: '无法确认原项目绑定。请通过「新建」选择此目录并重新关联看板。',
-    en: 'Cannot confirm the previous binding. Use New to select this folder and link the board again.'
-  },
   'workspace.repairError': { zh: '目录不可用或仓库不匹配，请重新选择。', en: 'Folder unavailable or repository mismatch. Choose again.' },
-  'createProject.title': { zh: '新建项目', en: 'New project' },
-  'createProject.github': { zh: 'GitHub', en: 'GitHub' },
-  'createProject.private': { zh: '私有', en: 'Private' },
-  'createProject.main': { zh: '本地 main 目录（必选）', en: 'Local main folder (required)' },
-  'createProject.choose': { zh: '选择目录', en: 'Choose folder' },
-  'createProject.invalid': { zh: '请选择 main 分支的主目录，勿选子目录或关联工作树。', en: 'Choose the primary checkout on main. Subfolders and linked worktrees are unavailable.' },
-  'createProject.noOrigin': { zh: '未找到 GitHub origin，请选择已关联仓库的主目录。', en: 'No GitHub origin. Choose a linked checkout.' },
-  'createProject.scanError': { zh: '无法读取仓库或看板，请检查账号权限或重选目录。', en: 'Cannot load repository or boards. Check access or choose the folder again.' },
-  'createProject.unreadable': {
-    zh: '无法读取 .workstream/state.json，请先修复文件再接入。',
-    en: 'Cannot read .workstream/state.json. Repair the file before connecting.'
-  },
-  'createProject.chooseBoard': { zh: '请选择看板或新建', en: 'Choose a board or create one' },
-  'createProject.missingBoard': {
-    zh: '未找到原绑定看板。请检查账号和仓库，或明确选择其他看板或新建看板以替换原绑定。',
-    en: 'The linked board was not found. Check the account and repository, or choose another board or create one to replace the link.'
-  },
-  'createProject.existingWorkspace': {
-    zh: '已检测到现有 Workstream，确认后直接接入。', en: 'Existing Workstream detected. Confirm to connect this workspace.'
-  },
-  'createProject.creationDenied': {
-    zh: '当前账号无法为此仓库的所有者创建看板，请选择已有看板或更换账号。',
-    en: 'This account cannot create a project for the repository owner. Select an existing project or switch accounts.'
-  },
-  'createProject.linkFailed': {
-    zh: '看板已创建，但未能确认仓库关联。未保存本地绑定，请先在 GitHub 检查关联状态。',
-    en: 'Project created, but repository linking was not confirmed. No local binding was saved. Check the link on GitHub.'
-  },
-  'createProject.privateError': { zh: '无法创建私有项目，请检查目录权限及当前 Workstream 任务源。', en: 'Check folder permissions and the active Workstream task source.' },
-  'createProject.scanning': { zh: '正在查找关联看板…', en: 'Looking for linked boards…' },
-  'createProject.board': { zh: 'GitHub Projects v2 看板', en: 'GitHub Projects v2 board' },
-  'createProject.defaultBoard': { zh: '新建默认看板', en: 'Create a default board' },
-  'createProject.bind': { zh: '关联看板', en: 'Link board' },
-  'createProject.partial': { zh: '已保存本地绑定。请在 GitHub 检查看板字段与仓库关联，并在项目属性中检查同步工作流。', en: 'Local binding saved. Check the board fields and repository link on GitHub and the workflow in project properties.' },
-  'createProject.account': { zh: '归属 GitHub 账号', en: 'GitHub account' },
-  'createProject.name': { zh: '项目名称', en: 'Project name' },
-  'createProject.namePlaceholder': {
-    zh: '例如：Agent Flow 或 Core Roadmap',
-    en: 'e.g., Agent Flow or Core Roadmap'
-  },
-  'createProject.shortDesc': { zh: '简短说明（可选）', en: 'Short description (optional)' },
-  'createProject.shortDescPlaceholder': {
-    zh: '一句话介绍项目目标...',
-    en: 'One-line project goal...'
-  },
-  'createProject.cloneTemplate': {
-    zh: '从账号模板克隆',
-    en: 'Clone account template'
-  },
-  'createProject.cloneTemplateYes': {
-    zh: '将完整继承模板的 Backlog / Todo / In Progress / In Review / Staging / Done / Canceled 状态列与字段。',
-    en: 'Inherits Backlog / Todo / In Progress / In Review / Staging / Done / Canceled columns and fields.'
-  },
-  'createProject.cloneTemplateNo': {
-    zh: '当前账号尚未在设置中指定模板项目，将先使用标准模式创建。',
-    en: 'No template project configured for this account yet; creates via standard createProjectV2.'
-  },
-  'createProject.defaultRepo': {
-    zh: '默认承载任务的仓库（GitHub 任务需归属到仓库下）',
-    en: 'Default repository for issues (GitHub issues belong to a repo)'
-  },
-  'createProject.repository': { zh: 'GitHub 仓库', en: 'GitHub repository' },
-  'createProject.newRepoName': { zh: '新私有仓库名称', en: 'New private repository name' },
-  'createProject.keepRemote': { zh: '仅绑定任务仓库，不更改本地 Git 远程地址或推送代码。', en: 'Links the issue repository without changing Git remotes or pushing code.' },
-  'createProject.repoExisting': { zh: '绑定已有仓库', en: 'Existing repo' },
-  'createProject.repoCreatePrivate': { zh: '自动建私有库', en: 'Create private repo' },
-  'createProject.repoNone': { zh: '暂不绑定', en: 'None for now' },
-  'createProject.privateRepoPlaceholder': {
-    zh: '私有仓库名（留空则按项目名自动生成）',
-    en: 'Private repo name (leave blank to auto-generate)'
-  },
-  'createProject.autoSyncWorkflow': {
-    zh: '自动配置 GitHub Actions 看板同步',
-    en: 'Auto-setup GitHub Actions board sync'
-  },
-  'createProject.autoSyncWorkflowDesc': {
-    zh: '自动向仓库写入 rail-project-sync.yml、项目变量与 PROJECT_TOKEN（复用当前账号 Token，无需网页手配）。',
-    en: 'Installs rail-project-sync.yml, variables, and PROJECT_TOKEN using your account token — zero web setup.'
-  },
-  'createProject.submitting': { zh: '正在创建并同步...', en: 'Creating & syncing...' },
-  'createProject.submit': { zh: '创建项目', en: 'Create Project' },
+  'createProject.title': { zh: '新建', en: 'New' },
+  'createProject.scanning': { zh: '正在扫描目录与仓库…', en: 'Scanning folder and repositories…' },
+  'createProject.submitting': { zh: '正在创建…', en: 'Creating…' },
 
   // Settings Modal
   'settings.title': { zh: '偏好设置', en: 'Settings' },
@@ -605,8 +494,8 @@ export const MESSAGES = {
   },
   'settings.syncErrorPrefix': { zh: '同步报错：{msg}', en: 'Sync error: {msg}' },
   'settings.patPlaceholder': {
-    zh: '添加 GitHub PAT Token（需 repo + project 权限）...',
-    en: 'Add GitHub PAT Token (requires repo + project scopes)...'
+    zh: '添加 GitHub PAT Token（需 repo 权限）...',
+    en: 'Add GitHub PAT Token (requires repo scope)...'
   },
   'settings.usageTitle': { zh: 'GitHub API 用量', en: 'GitHub API usage' },
   'settings.usageResets': { zh: '{time} 重置', en: 'resets {time}' },
@@ -788,8 +677,8 @@ export const MESSAGES = {
     en: 'Just synced — try again in {sec}s'
   },
   'toast.syncListOnly': {
-    zh: 'GitHub 额度剩余不多，只更新了项目列表',
-    en: 'The GitHub quota is running low, so only the project list was updated'
+    zh: 'GitHub 同步未完全成功，请稍后重试',
+    en: 'GitHub sync did not fully complete — try again soon'
   },
   'toast.syncRateLimited': {
     zh: 'GitHub 限流中，预计 {time} 后恢复',
@@ -1003,67 +892,7 @@ export const MESSAGES = {
   'prs.jumpToProjectTooltip': { zh: '跳转到项目「{project}」的 PR 列表', en: 'Open project "{project}" PRs' },
 
   // User-facing Error Messages
-  'error.wfCheck.network': {
-    zh: '暂无法连接 GitHub 检测自动同步，请检查网络后重试',
-    en: "Couldn't reach GitHub to check auto-sync. Check your connection and retry."
-  },
-  'error.wfCheck.rateLimit': {
-    zh: 'GitHub API 请求频率受限，稍后可重试',
-    en: 'GitHub API rate limit reached. Try again shortly.'
-  },
-  'error.wfCheck.auth': {
-    zh: 'GitHub 登录凭证已失效，请重新授权后重试',
-    en: 'GitHub authentication expired. Re-authenticate and try again.'
-  },
-  'error.wfCheck.permission': {
-    zh: '当前账号缺少仓库 Actions 访问权限',
-    en: 'Missing GitHub Actions access permission for this repository.'
-  },
-  'error.wfCheck.notFound': {
-    zh: '未找到目标仓库或当前账号无访问权限',
-    en: 'Repository not found or inaccessible with this account.'
-  },
-  'error.wfCheck.server': {
-    zh: 'GitHub 服务暂时响应异常，请稍后重试',
-    en: 'GitHub is temporarily unavailable. Please try again shortly.'
-  },
-  'error.wfCheck.unknown': {
-    zh: '暂无法获取自动同步状态，请稍后重试',
-    en: "Couldn't check auto-sync status. Please try again."
-  },
 
-  'error.wfSetup.network': {
-    zh: '网络连接中断导致配置未完成，请重试',
-    en: 'Setup interrupted by a network issue. Please retry.'
-  },
-  'error.wfSetup.workflowScope': {
-    zh: '当前凭证缺少 workflow 权限，请填入含 workflow 权限的 PAT，或执行 gh auth refresh -s repo,project,workflow',
-    en: 'Token lacks the workflow scope. Use a PAT with repo, project, workflow scopes or run: gh auth refresh -s repo,project,workflow.'
-  },
-  'error.wfSetup.ghCli': {
-    zh: '写入仓库 Secret 失败，请确认本机 gh CLI 已正常登录',
-    en: "Couldn't save repository secret. Ensure gh CLI is signed in."
-  },
-  'error.wfSetup.auth': {
-    zh: 'GitHub 登录凭证已失效，请重新授权后再开启',
-    en: 'GitHub authentication expired. Re-authenticate and try again.'
-  },
-  'error.wfSetup.rateLimit': {
-    zh: 'GitHub API 请求频率受限，请稍后重试',
-    en: 'GitHub API rate limit reached. Please try again shortly.'
-  },
-  'error.wfSetup.permission': {
-    zh: '当前账号缺少修改该仓库 Actions 配置的权限',
-    en: 'Insufficient permission to configure Actions on this repository.'
-  },
-  'error.wfSetup.server': {
-    zh: 'GitHub 服务暂时响应异常，请稍后重试',
-    en: 'GitHub is temporarily unavailable. Please try again shortly.'
-  },
-  'error.wfSetup.unknown': {
-    zh: '自动同步配置未完成，请稍后重试',
-    en: "Auto-sync setup couldn't be completed. Please try again."
-  },
 
   'error.sync.network': {
     zh: '连接 GitHub 失败，请检查网络或代理后重试',
@@ -1078,8 +907,8 @@ export const MESSAGES = {
     en: 'GitHub credentials expired. Re-authenticate or update your PAT.'
   },
   'error.sync.permission': {
-    zh: '缺少必要的 GitHub 权限（需 repo 与 project 权限）',
-    en: 'Missing required GitHub scopes (repo and project).'
+    zh: '缺少必要的 GitHub 权限（需 repo 权限）',
+    en: 'Missing required GitHub scope (repo).'
   },
   'error.sync.server': {
     zh: 'GitHub 服务暂时响应异常，稍后将自动重试',
@@ -1093,22 +922,6 @@ export const MESSAGES = {
     zh: 'GitHub 限流中，这次没有执行，恢复后再试',
     en: 'GitHub is rate limiting this account. Nothing was changed; try again once it recovers.'
   },
-  'stuckWrites.pill': { zh: '{count} 项未保存', en: '{count} not saved' },
-  'stuckWrites.pillCompact': { zh: '{count}', en: '{count}' },
-  'stuckWrites.title': { zh: '有修改没有保存到 GitHub', en: 'Some changes were not saved to GitHub' },
-  'stuckWrites.uncertain': {
-    zh: '不确定 GitHub 是否已收到。稍后会自动核对，也可以先去 GitHub 看一眼。',
-    en: 'GitHub may or may not have received it. Rail checks again shortly, or look on GitHub first.'
-  },
-  'stuckWrites.retry': { zh: '重试', en: 'Try again' },
-  'stuckWrites.sendAgain': { zh: '重新提交', en: 'Send again' },
-  'stuckWrites.discard': { zh: '放弃这次修改', en: 'Discard change' },
-  'stuckWrites.kind.update_status': { zh: '状态', en: 'Status' },
-  'stuckWrites.kind.update_priority': { zh: '优先级', en: 'Priority' },
-  'stuckWrites.kind.update_assignees': { zh: '负责人', en: 'Assignees' },
-  'stuckWrites.kind.update_issue_content': { zh: '标题或正文', en: 'Title or description' },
-  'stuckWrites.kind.create_issue': { zh: '新任务', en: 'New issue' },
-  'stuckWrites.kind.add_comment': { zh: '评论', en: 'Comment' },
   'toast.writeStuck': {
     zh: '有修改没有保存到 GitHub，点右上角查看',
     en: 'A change was not saved to GitHub. See the notice at the top right.'
@@ -1139,16 +952,15 @@ export const MESSAGES = {
   'projectIcon.bolt': { zh: '闪电', en: 'Bolt' },
   'projectIcon.shield': { zh: '盾牌', en: 'Shield' },
   'projectIcon.gear': { zh: '齿轮', en: 'Gear' },
-  'overview.changeIcon': { zh: '更换项目图标', en: 'Change project icon' },
+  'overview.changeIcon': { zh: '更换图标与颜色', en: 'Change icon and color' },
   'overview.taskSource': { zh: '任务源', en: 'Task source' },
   'overview.modeGitHub': { zh: 'GitHub 模式', en: 'GitHub mode' },
   'overview.modePrivate': { zh: '私有模式', en: 'Private mode' },
   'overview.hostLabel': { zh: '当前编排宿主', en: 'Orchestrator host' },
   'overview.hostUnmanaged': { zh: '未接管', en: 'Unmanaged' },
-  'overview.workerLabel': { zh: '默认 Worker CLI 与模型', en: 'Default Worker CLI & model' },
+  'overview.workerLabel': { zh: '默认 Worker CLI & 模型', en: 'Default Worker CLI & model' },
   'overview.workerUnset': { zh: '未配置 Worker', en: 'No Worker configured' },
   'overview.boardLink': { zh: 'GitHub 看板', en: 'GitHub board' },
-  'overview.autoSyncOff': { zh: '自动同步未开启', en: 'Auto-sync off' },
   'activity.workDistribution': { zh: '任务分布', en: 'Where the work is' },
   'activity.totalTasks': { zh: '共 {total} 个任务', en: '{total} tasks total' },
   'activity.progressSummary': {
@@ -1251,7 +1063,83 @@ export const MESSAGES = {
     zh: '等待 GitHub 浏览器授权超时，请重试',
     en: 'Timed out waiting for GitHub browser authorization. Try again.'
   },
-  'settings.accountEnabled': { zh: '启用账号', en: 'Enable account' }
+  'settings.accountEnabled': { zh: '启用账号', en: 'Enable account' },
+
+  // Rail 2.0 workspace → workstream UI
+  'common.remove': { zh: '移除', en: 'Remove' },
+  'sidebar.workspaces': { zh: '工作区', en: 'Workspaces' },
+  'sidebar.newWorkstream': { zh: '新建工作流', en: 'New workstream' },
+  'sidebar.newWorkstreamTooltip': { zh: '在此工作区新建工作流', en: 'Create a workstream in this workspace' },
+  'sidebar.removeWorkstream': { zh: '从侧栏移除工作流（保留本地数据）', en: 'Remove workstream from sidebar (keeps local data)' },
+  'sidebar.missingDirectory': { zh: '目录失效', en: 'Folder missing' },
+  'sidebar.expandWorkspace': { zh: '展开工作区', en: 'Expand workspace' },
+  'sidebar.collapseWorkspace': { zh: '收起工作区', en: 'Collapse workspace' },
+  'workspace.missingHint': { zh: '可在右侧属性面板中重新定位本地目录，或从列表中移除。', en: 'Relocate the local folder or remove it from the list in the properties panel.' },
+  'workspace.noWorkstream': { zh: '此工作区还没有工作流', en: 'This workspace has no workstreams yet' },
+  'createProject.mainFolder': { zh: '本地主目录', en: 'Local main folder' },
+  'createProject.chooseFolder': { zh: '选择目录', en: 'Choose folder' },
+  'createProject.chooseFolderHint': { zh: '选择一个本地目录作为工作区', en: 'Choose a local folder as the workspace' },
+  'createProject.reposSection': { zh: '仓库检测', en: 'Repositories' },
+  'createProject.pureLocalWorkspace': { zh: '纯本地工作区', en: 'Pure local workspace' },
+  'createProject.associateMoreRepos': { zh: '关联更多仓库', en: 'Link more repositories' },
+  'createProject.associateMoreReposHint': { zh: '可选：追加关联本地仓库目录。', en: 'Optional: link additional local repository folders.' },
+  'createProject.addAnotherRepo': { zh: '选择仓库目录', en: 'Choose repository folder' },
+  'createProject.selectAllRepos': { zh: '全选子仓库', en: 'Select all repositories' },
+  'createProject.existingWorkstreams': { zh: '已有工作流', en: 'Existing workstreams' },
+  'createProject.adoptWorkstream': { zh: '一键采用', en: 'Adopt' },
+  'createProject.adoptSelectedWorkstreams': { zh: '采用所选工作流（{count}）', en: 'Adopt selected ({count})' },
+  'createProject.newWorkstream': { zh: '新建工作流', en: 'New workstream' },
+  'createProject.workstreamName': { zh: '工作流名称', en: 'Workstream name' },
+  'createProject.workstreamNamePlaceholder': { zh: '默认使用文件夹名称', en: 'Defaults to the folder name' },
+  'createProject.workstreamDesc': { zh: '描述（可选）', en: 'Description (optional)' },
+  'createProject.workstreamDescPlaceholder': { zh: '简短描述这个工作流的目标', en: 'Briefly describe this workstream' },
+  'createProject.duplicateWorkstream': { zh: '此工作区已存在同名工作流「{name}」', en: 'A workstream named "{name}" already exists in this workspace' },
+  'createProject.nameInvalid': { zh: '请输入 1–120 个字符的工作流名称', en: 'Enter a workstream name of 1–120 characters' },
+  'createProject.createAndEnter': { zh: '创建并进入', en: 'Create and open' },
+  'iconPicker.searchPlaceholder': { zh: '搜索中文或英文图标…', en: 'Search icons in Chinese or English…' },
+  'iconPicker.noResults': { zh: '没有匹配的图标', en: 'No matching icons' },
+  'iconPicker.colors': { zh: '颜色', en: 'Color' },
+  'iconPicker.chooseWorkspaceIcon': { zh: '选择工作区图标与颜色', en: 'Choose workspace icon and color' },
+  'iconPicker.chooseWorkstreamIcon': { zh: '选择工作流图标与颜色', en: 'Choose workstream icon and color' },
+  'iconPicker.defaultBackgroundHint': { zh: '未选颜色时使用图标默认背景', en: 'Uses the icon default background until a color is chosen' },
+  'overview.workspaceLabel': { zh: '所属工作区', en: 'Workspace' },
+  'overview.reposLabel': { zh: '关联仓库列表', en: 'Linked repositories' },
+  'overview.pureLocal': { zh: '纯本地', en: 'Pure local' },
+  'properties.workspace': { zh: '所属工作区', en: 'Workspace' },
+  'properties.owner': { zh: '负责人', en: 'Owner' },
+  'properties.repos': { zh: '关联仓库', en: 'Linked repositories' },
+  'properties.addLocalRepo': { zh: '添加本地仓库', en: 'Add local repository' },
+  'properties.addRepo': { zh: '关联', en: 'Link' },
+  'properties.removeRepo': { zh: '移除仓库', en: 'Remove repository' },
+  'properties.repoSlugPlaceholder': { zh: 'owner/repo', en: 'owner/repo' },
+  'properties.repoSlugInvalid': { zh: '请输入 owner/repo 格式的 GitHub 仓库', en: 'Enter a GitHub repository as owner/repo' },
+  'properties.removeFromList': { zh: '从列表移除', en: 'Remove from list' },
+  'properties.taskIssues': { zh: '任务关联 Issue', en: 'Task GitHub Issues' },
+  'properties.taskIssueTask': { zh: '本地任务', en: 'Local task' },
+  'properties.taskIssueTaskPlaceholder': { zh: '选择任务', en: 'Select a task' },
+  'properties.taskIssueRefPlaceholder': {
+    zh: 'Issue 链接、owner/repo#12 或 #12',
+    en: 'Issue URL, owner/repo#12, or #12'
+  },
+  'properties.taskIssueLookup': { zh: '查询', en: 'Look up' },
+  'properties.taskIssueLink': { zh: '关联', en: 'Link' },
+  'properties.taskIssueUnlink': { zh: '解除关联', en: 'Unlink' },
+  'properties.taskIssueEmpty': { zh: '当前工作流还没有本地任务', en: 'This workstream has no local tasks yet' },
+  'properties.taskIssueLinked': { zh: '已关联 #{number}', en: 'Linked #{number}' },
+  'properties.taskIssueLookupResult': { zh: '{title}（{state}）', en: '{title} ({state})' },
+  'properties.taskIssueStateOpen': { zh: '打开', en: 'Open' },
+  'properties.taskIssueStateClosed': { zh: '已关闭', en: 'Closed' },
+  'prs.globalTitle': { zh: '全局 PR', en: 'All pull requests' },
+  'prs.noReposTitle': { zh: '未关联 GitHub 仓库', en: 'No GitHub repositories linked' },
+  'prs.noReposDesc': { zh: '当前工作区未关联 GitHub 仓库，在右侧属性面板关联仓库后可聚合 PR。', en: 'This workspace has no linked GitHub repositories. Link one in the properties panel to aggregate pull requests.' },
+  'header.projectViews': { zh: '工作流视图', en: 'Workstream views' },
+  'cmd.searchPlaceholder': { zh: '搜索工作区、工作流、视图或命令…', en: 'Search workspaces, workstreams, views, or commands…' },
+  'cmd.viewsGroup': { zh: '当前视图', en: 'Views' },
+  'cmd.workspacesGroup': { zh: '工作区', en: 'Workspaces' },
+  'cmd.workstreamsGroup': { zh: '工作流', en: 'Workstreams' },
+  'cmd.newWorkspace': { zh: '新建工作区', en: 'New workspace' },
+  'cmd.newWorkstream': { zh: '新建工作流', en: 'New workstream' },
+
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

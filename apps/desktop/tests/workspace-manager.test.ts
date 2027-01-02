@@ -1,0 +1,607 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { WorkstreamStore, registerKnownProject } from '@rail/core/storage'
+import { RailDatabase } from '../src/main/db'
+import { WorkspaceManager } from '../src/main/workspace-manager'
+
+interface Fixture {
+  root: string
+  db: RailDatabase
+  manager: WorkspaceManager
+  registryDir: string
+}
+
+const fixtures: Fixture[] = []
+
+function makeGitRepo(dir: string): void {
+  fs.mkdirSync(path.join(dir, '.git'), { recursive: true })
+}
+
+async function setup(): Promise<Fixture> {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rail-workspace-manager-')))
+  const registryDir = path.join(root, 'registry')
+  const homeDir = path.join(root, 'home')
+  fs.mkdirSync(registryDir, { recursive: true })
+  fs.mkdirSync(homeDir, { recursive: true })
+  const db = new RailDatabase(path.join(root, 'rail.db'))
+  await db.init()
+  const manager = new WorkspaceManager(db, { homeDir, registryDirs: [registryDir] })
+  const fixture = { root, db, manager, registryDir }
+  fixtures.push(fixture)
+  return fixture
+}
+
+function writeJson(file: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, JSON.stringify(value, null, 2))
+}
+
+function readJson(file: string): Record<string, unknown> {
+  return JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>
+}
+
+function createStoredWorkspace(folder: string, name: string): WorkstreamStore {
+  fs.mkdirSync(folder, { recursive: true })
+  return new WorkstreamStore({
+    workspaceRoot: folder,
+    createIfMissing: false,
+    followProjectHost: true
+  })
+}
+
+afterEach(() => {
+  for (const fixture of fixtures.splice(0)) {
+    try {
+      fixture.db.close()
+    } catch {
+      // ignore double-close after a failed test
+    }
+    fs.rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+describe('WorkspaceManager one-step workspace and workstream flow', () => {
+  it('inspects multi-repo folders, creates with selected repos, and persists description/state', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'main')
+    fs.mkdirSync(folder, { recursive: true })
+    makeGitRepo(path.join(folder, 'alpha'))
+    makeGitRepo(path.join(folder, 'beta'))
+
+    const inspection = manager.inspectWorkspace(folder)
+    expect(inspection.initialized).toBe(false)
+    expect(inspection.repoDetection).toBe('multi')
+    expect(inspection.repoCount).toBe(2)
+    expect(inspection.repos.map((item) => item.name)).toEqual(['alpha', 'beta'])
+    expect(inspection.existingWorkstreams).toEqual([])
+    expect(inspection.isShown).toBe(false)
+
+    const alpha = inspection.repos.find((item) => item.name === 'alpha')!
+    const result = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [alpha.id],
+      workstreamName: 'Core',
+      workstreamDescription: 'Main delivery line'
+    })
+
+    expect(result.workspace.root).toBe(folder)
+    expect(result.workstream.name).toBe('Core')
+    expect(result.workstream.description).toBe('Main delivery line')
+    expect(result.workspace.repos).toHaveLength(1)
+    expect(result.workspace.repos[0].name).toBe('alpha')
+    expect(result.workspaces.some((workspace) => workspace.root === folder)).toBe(true)
+
+    const manifest = readJson(path.join(folder, '.workstream', 'workstreams.json'))
+    expect((manifest.repos as Array<{ id: string }>).map((item) => item.id)).toEqual([alpha.id])
+    const streams = manifest.streams as Array<{ id: string; name: string; description?: string }>
+    expect(streams).toHaveLength(1)
+    expect(streams[0]).toMatchObject({ name: 'Core', description: 'Main delivery line' })
+    const state = readJson(path.join(folder, '.workstream', 'streams', streams[0].id, 'state.json'))
+    expect(state.title).toBe('Core')
+    expect(state.description).toBe('Main delivery line')
+  })
+
+  it('rejects duplicate workstream names and only offers unshown streams for adoption', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'main')
+    fs.mkdirSync(folder, { recursive: true })
+    makeGitRepo(path.join(folder, 'alpha'))
+    makeGitRepo(path.join(folder, 'beta'))
+
+    const first = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [],
+      workstreamName: 'Core'
+    })
+    expect(first.workspace.repos).toEqual([])
+
+    expect(() => manager.createWorkspaceOneStep({
+      root: folder,
+      workstreamName: ' core '
+    })).toThrow(/already exists/)
+
+    const second = manager.createWorkspaceOneStep({
+      root: folder,
+      workstreamName: 'Launch'
+    })
+    expect(second.workstream.name).toBe('Launch')
+    expect(second.workstream.id).not.toBe(first.workstream.id)
+    expect(second.workspace.workstreams.map((stream) => stream.name)).toEqual(['Core', 'Launch'])
+    expect(second.workspace.activeWorkstreamId).toBe(second.workstream.id)
+
+    const shownInspection = manager.inspectWorkspace(folder)
+    expect(shownInspection.isShown).toBe(true)
+    expect(shownInspection.existingWorkstreams.every((stream) => stream.alreadyShown)).toBe(true)
+
+    // An unregistered existing multi-stream workspace offers its stream for one-click adoption.
+    const existingFolder = path.join(root, 'existing')
+    fs.mkdirSync(existingFolder, { recursive: true })
+    makeGitRepo(path.join(existingFolder, 'solo'))
+    const store = new WorkstreamStore({
+      workspaceRoot: existingFolder,
+      createIfMissing: false,
+      followProjectHost: true
+    })
+    const created = store.createWorkstream({ name: 'Legacy', description: 'Older work', activate: true })
+
+    const unshown = manager.inspectWorkspace(existingFolder)
+    expect(unshown.isShown).toBe(false)
+    expect(unshown.existingWorkstreams).toEqual([
+      expect.objectContaining({ id: created.stream.id, name: 'Legacy', alreadyShown: false })
+    ])
+
+    const adopted = manager.createWorkspaceOneStep({
+      root: existingFolder,
+      adoptWorkstreamIds: [created.stream.id],
+      activateWorkstreamId: created.stream.id
+    })
+    expect(adopted.workstream.id).toBe(created.stream.id)
+    expect(adopted.workstream.name).toBe('Legacy')
+    expect(adopted.workspace.workstreams).toHaveLength(1)
+    expect(manager.inspectWorkspace(existingFolder).existingWorkstreams[0].alreadyShown).toBe(true)
+  })
+
+  it('shows only adopted workstreams, offers the rest again, and removes without deleting data', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'selective')
+    const store = createStoredWorkspace(folder, 'Alpha')
+    const alpha = store.createWorkstream({ name: 'Alpha', activate: true })
+    const beta = store.createWorkstream({ name: 'Beta', activate: false })
+    const gamma = store.createWorkstream({ name: 'Gamma', activate: false })
+
+    const adopted = manager.createWorkspaceOneStep({
+      root: folder,
+      adoptWorkstreamIds: [beta.stream.id]
+    })
+    expect(adopted.workspace.workstreams.map((stream) => stream.id)).toEqual([beta.stream.id])
+    expect(adopted.workspace.activeWorkstreamId).toBe(beta.stream.id)
+
+    const inspection = manager.inspectWorkspace(folder)
+    const shown = Object.fromEntries(inspection.existingWorkstreams.map((stream) => [stream.id, stream.alreadyShown]))
+    expect(shown).toEqual({
+      [alpha.stream.id]: false,
+      [beta.stream.id]: true,
+      [gamma.stream.id]: false
+    })
+
+    manager.adoptWorkstreams(folder, [alpha.stream.id, gamma.stream.id])
+    let workspace = manager.getWorkspace(folder)!
+    expect(workspace.workstreams.map((stream) => stream.id)).toEqual([
+      alpha.stream.id,
+      beta.stream.id,
+      gamma.stream.id
+    ])
+    expect(workspace.activeWorkstreamId).toBe(alpha.stream.id)
+
+    manager.removeWorkstream(folder, gamma.stream.id)
+    workspace = manager.getWorkspace(folder)!
+    expect(workspace.workstreams.map((stream) => stream.id)).toEqual([alpha.stream.id, beta.stream.id])
+    expect(fs.existsSync(path.join(folder, '.workstream', 'streams', gamma.stream.id, 'state.json'))).toBe(true)
+    const manifestAfterRemove = readJson(path.join(folder, '.workstream', 'workstreams.json'))
+    expect((manifestAfterRemove.streams as Array<{ id: string }>).map((stream) => stream.id)).toContain(gamma.stream.id)
+    expect(manager.inspectWorkspace(folder).existingWorkstreams.find((stream) => stream.id === gamma.stream.id)?.alreadyShown).toBe(false)
+
+    manager.adoptWorkstreams(folder, [gamma.stream.id])
+    workspace = manager.getWorkspace(folder)!
+    expect(new Set(workspace.workstreams.map((stream) => stream.id))).toEqual(new Set([
+      alpha.stream.id,
+      beta.stream.id,
+      gamma.stream.id
+    ]))
+  })
+
+  it('refuses host-active switches while the active workstream has running workers', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'busy')
+    const store = createStoredWorkspace(folder, 'Alpha')
+    const alpha = store.createWorkstream({ name: 'Alpha', activate: true })
+    const beta = store.createWorkstream({ name: 'Beta', activate: false })
+    manager.createWorkspaceOneStep({
+      root: folder,
+      adoptWorkstreamIds: [alpha.stream.id],
+      activateWorkstreamId: alpha.stream.id
+    })
+
+    const runDir = path.join(folder, '.workstream', 'streams', alpha.stream.id, 'runs', 'run-1')
+    fs.mkdirSync(runDir, { recursive: true })
+    writeJson(path.join(runDir, 'meta.json'), {
+      workerId: 'worker-1',
+      taskId: 'task-1',
+      status: 'running'
+    })
+
+    expect(() => manager.adoptWorkstreams(folder, [beta.stream.id])).toThrow(/running or pending workers/)
+    expect(readJson(path.join(folder, '.workstream', 'workstreams.json')).activeWorkstreamId).toBe(alpha.stream.id)
+    expect(manager.inspectWorkspace(folder).existingWorkstreams.find((stream) => stream.id === beta.stream.id)?.alreadyShown).toBe(false)
+
+    expect(() => manager.createWorkspaceOneStep({
+      root: folder,
+      workstreamName: 'Blocked'
+    })).toThrow(/running or pending workers/)
+    const manifestAfterRefusal = readJson(path.join(folder, '.workstream', 'workstreams.json'))
+    expect(manifestAfterRefusal.activeWorkstreamId).toBe(alpha.stream.id)
+    expect((manifestAfterRefusal.streams as Array<{ name: string }>).map((stream) => stream.name)).toEqual(['Alpha', 'Beta'])
+
+    writeJson(path.join(runDir, 'meta.json'), {
+      workerId: 'worker-1',
+      taskId: 'task-1',
+      status: 'done'
+    })
+    manager.adoptWorkstreams(folder, [beta.stream.id])
+    expect(readJson(path.join(folder, '.workstream', 'workstreams.json')).activeWorkstreamId).toBe(beta.stream.id)
+    const created = manager.createWorkspaceOneStep({ root: folder, workstreamName: 'After' })
+    expect(created.workstream.name).toBe('After')
+    expect(created.workspace.workstreams.map((stream) => stream.name)).toEqual(['Alpha', 'Beta', 'After'])
+  })
+
+  it('shows only explicitly claimed streams on first direct adoption of an unregistered or hidden workspace', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'direct-adopt')
+    const store = createStoredWorkspace(folder, 'Alpha')
+    const alpha = store.createWorkstream({ name: 'Alpha', activate: true })
+    const beta = store.createWorkstream({ name: 'Beta', activate: false })
+    const gamma = store.createWorkstream({ name: 'Gamma', activate: false })
+
+    manager.adoptWorkstreams(folder, [beta.stream.id])
+    let workspace = manager.getWorkspace(folder)!
+    expect(workspace.workstreams.map((stream) => stream.id)).toEqual([beta.stream.id])
+    expect(workspace.activeWorkstreamId).toBe(beta.stream.id)
+    const firstInspection = manager.inspectWorkspace(folder)
+    expect(Object.fromEntries(firstInspection.existingWorkstreams.map((stream) => [stream.id, stream.alreadyShown]))).toEqual({
+      [alpha.stream.id]: false,
+      [beta.stream.id]: true,
+      [gamma.stream.id]: false
+    })
+
+    manager.adoptWorkstreams(folder, [alpha.stream.id, gamma.stream.id])
+    workspace = manager.getWorkspace(folder)!
+    expect(new Set(workspace.workstreams.map((stream) => stream.id))).toEqual(new Set([
+      alpha.stream.id,
+      beta.stream.id,
+      gamma.stream.id
+    ]))
+
+    // A hidden workspace previously showing every stream must not reveal the
+    // other streams again when it is explicitly re-adopted.
+    manager.removeWorkspace(folder)
+    manager.adoptWorkstreams(folder, [gamma.stream.id])
+    workspace = manager.getWorkspace(folder)!
+    expect(workspace.workstreams.map((stream) => stream.id)).toEqual([gamma.stream.id])
+    expect(workspace.activeWorkstreamId).toBe(gamma.stream.id)
+  })
+
+  it('refuses icon updates when state.json is corrupt without overwriting it', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'corrupt-state')
+    const store = createStoredWorkspace(folder, 'Alpha')
+    const stream = store.createWorkstream({ name: 'Alpha', activate: true })
+    const stateFile = path.join(folder, '.workstream', 'streams', stream.stream.id, 'state.json')
+    const corrupt = '{"initialized": true, "title": "Alpha", broken'
+    fs.writeFileSync(stateFile, corrupt)
+    const before = fs.readFileSync(stateFile)
+
+    expect(() => manager.setWorkstreamIdentity(folder, stream.stream.id, {
+      icon: 'discussion',
+      color: 'rose'
+    })).toThrow(/state\.json.*corrupt/i)
+    expect(fs.readFileSync(stateFile)).toEqual(before)
+    expect(fs.readFileSync(stateFile, 'utf8')).toBe(corrupt)
+  })
+
+  it('refuses one-step creation when flat state.json is corrupt and preserves its bytes', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'corrupt-flat-create')
+    const dataDir = path.join(folder, '.workstream')
+    fs.mkdirSync(dataDir, { recursive: true })
+    const stateFile = path.join(dataDir, 'state.json')
+    const corrupt = '{"initialized": true, "title": "Broken", "tasks": ['
+    fs.writeFileSync(stateFile, corrupt)
+    const before = fs.readFileSync(stateFile)
+
+    expect(() => manager.createWorkspaceOneStep({
+      root: folder,
+      workstreamName: 'Should Not Overwrite'
+    })).toThrow(/state\.json.*corrupt/i)
+    expect(fs.readFileSync(stateFile)).toEqual(before)
+    expect(fs.readFileSync(stateFile, 'utf8')).toBe(corrupt)
+    expect(fs.existsSync(path.join(dataDir, 'workstreams.json'))).toBe(false)
+    expect(manager.listWorkspaces().some((workspace) => workspace.root === folder)).toBe(false)
+  })
+
+  it('adopts multiple selected workstreams in one request and keeps unselected ones adoptable', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'multi-adopt')
+    const store = createStoredWorkspace(folder, 'Alpha')
+    const alpha = store.createWorkstream({ name: 'Alpha', activate: true })
+    const beta = store.createWorkstream({ name: 'Beta', activate: false })
+    const gamma = store.createWorkstream({ name: 'Gamma', activate: false })
+
+    const adopted = manager.createWorkspaceOneStep({
+      root: folder,
+      adoptWorkstreamIds: [alpha.stream.id, beta.stream.id],
+      activateWorkstreamId: beta.stream.id
+    })
+    expect(adopted.workspace.workstreams.map((stream) => stream.id)).toEqual([
+      alpha.stream.id,
+      beta.stream.id
+    ])
+    expect(adopted.workspace.activeWorkstreamId).toBe(beta.stream.id)
+    const inspection = manager.inspectWorkspace(folder)
+    expect(Object.fromEntries(inspection.existingWorkstreams.map((stream) => [stream.id, stream.alreadyShown]))).toEqual({
+      [alpha.stream.id]: true,
+      [beta.stream.id]: true,
+      [gamma.stream.id]: false
+    })
+  })
+
+  it('persists workspace/workstream icons and colors to manifest, state.json, and desktop cache', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'studio')
+    fs.mkdirSync(folder, { recursive: true })
+    const result = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [],
+      workstreamName: 'Studio'
+    })
+    const streamId = result.workstream.id
+
+    manager.setWorkspaceIdentity(folder, { icon: 'terminal', color: 'teal' })
+    let manifest = readJson(path.join(folder, '.workstream', 'workstreams.json'))
+    expect(manifest.icon).toBe('terminal')
+    expect(manifest.color).toBe('teal')
+    let listed = manager.listWorkspaces().find((workspace) => workspace.root === folder)!
+    expect(listed).toMatchObject({ icon: 'terminal', color: 'teal' })
+
+    manager.setWorkspaceIdentity(folder, { color: 'forest' })
+    manifest = readJson(path.join(folder, '.workstream', 'workstreams.json'))
+    expect(manifest.icon).toBe('terminal')
+    expect(manifest.color).toBe('forest')
+
+    manager.setWorkstreamIdentity(folder, streamId, { icon: 'discussion', color: 'rose' })
+    const state = readJson(path.join(folder, '.workstream', 'streams', streamId, 'state.json'))
+    expect(state.icon).toBe('discussion')
+    expect(state.color).toBe('rose')
+    listed = manager.listWorkspaces().find((workspace) => workspace.root === folder)!
+    expect(listed.workstreams.find((stream) => stream.id === streamId)).toMatchObject({
+      icon: 'discussion',
+      color: 'rose'
+    })
+
+    // The desktop cache keeps the last identity when the directory disappears.
+    fs.renameSync(folder, `${folder}-moved`)
+    const missing = manager.listWorkspaces().find((workspace) => workspace.root === folder)!
+    expect(missing.missing).toBe(true)
+    expect(missing).toMatchObject({ icon: 'terminal', color: 'forest' })
+    expect(missing.workstreams.find((stream) => stream.id === streamId)).toMatchObject({
+      icon: 'discussion',
+      color: 'rose'
+    })
+  })
+})
+
+describe('WorkspaceManager properties repositories and workspace list', () => {
+  it('adds/removes extra repositories and removes a workspace from the list without deleting files', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'local')
+    fs.mkdirSync(folder, { recursive: true })
+    const created = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [],
+      workstreamName: 'Local'
+    })
+    expect(created.workspace.repos).toEqual([])
+
+    const extra = path.join(folder, 'extra')
+    fs.mkdirSync(extra, { recursive: true })
+    makeGitRepo(extra)
+
+    manager.addWorkspaceRepo(folder, { path: extra })
+    let workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos).toHaveLength(1)
+    expect(workspace.repos[0]).toMatchObject({ name: 'extra', path: 'extra' })
+
+    manager.addWorkspaceRepo(folder, { path: extra })
+    expect(manager.getWorkspace(folder)!.repos).toHaveLength(1)
+
+    manager.addWorkspaceRepo(folder, { github: { owner: 'org', repo: 'shared' } })
+    workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos).toHaveLength(2)
+    expect(workspace.githubRepos).toEqual(['org/shared'])
+
+    manager.removeWorkspaceRepo(folder, 'extra')
+    workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos.map((item) => item.id)).toEqual(['org-shared'])
+    manager.removeWorkspaceRepo(folder, 'org/shared')
+    expect(manager.getWorkspace(folder)!.repos).toEqual([])
+
+    const manifestPath = path.join(folder, '.workstream', 'workstreams.json')
+    expect(fs.existsSync(manifestPath)).toBe(true)
+    const afterRemove = manager.removeWorkspace(folder)
+    expect(afterRemove.some((item) => item.root === folder)).toBe(false)
+    expect(manager.getWorkspace(folder)).toBeNull()
+    expect(fs.existsSync(manifestPath)).toBe(true)
+  })
+
+  it('distinguishes remote repositories by normalized owner/repo even when short names and paths collide', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'remote-repos')
+    fs.mkdirSync(folder, { recursive: true })
+    manager.createWorkspaceOneStep({ root: folder, repoIds: [], workstreamName: 'Remote' })
+
+    manager.addWorkspaceRepo(folder, { github: { owner: 'org-a', repo: 'api' } })
+    manager.addWorkspaceRepo(folder, { github: { owner: 'org-b', repo: 'api' } })
+    let workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos.map((repo) => repo.id)).toEqual(['org-a-api', 'org-b-api'])
+    expect(workspace.repos.map((repo) => repo.path)).toEqual(['api', 'api'])
+    expect(workspace.githubRepos).toEqual(['org-a/api', 'org-b/api'])
+
+    manager.addWorkspaceRepo(folder, { github: { owner: 'ORG-A', repo: 'API' } })
+    expect(manager.getWorkspace(folder)!.repos).toHaveLength(2)
+
+    const localFolder = path.join(root, 'local-remote-ids')
+    fs.mkdirSync(localFolder, { recursive: true })
+    manager.createWorkspaceOneStep({ root: localFolder, repoIds: [], workstreamName: 'Local Remote' })
+    const localA = path.join(localFolder, 'checkout-a')
+    const localB = path.join(localFolder, 'checkout-b')
+    for (const [dir, remote] of [
+      [localA, 'git@github.com:org-a/api.git'],
+      [localB, 'git@github.com:org-b/api.git']
+    ] as const) {
+      fs.mkdirSync(dir, { recursive: true })
+      execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main'], { stdio: 'pipe' })
+      execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', remote], { stdio: 'pipe' })
+    }
+    manager.addWorkspaceRepo(localFolder, { path: localA })
+    manager.addWorkspaceRepo(localFolder, { path: localB })
+    workspace = manager.getWorkspace(localFolder)!
+    expect(workspace.repos.map((repo) => repo.id)).toEqual(['org-a-api', 'org-b-api'])
+    expect(workspace.githubRepos).toEqual(['org-a/api', 'org-b/api'])
+  })
+
+  it('surfaces a registered missing directory as a lightweight missing workspace', async () => {
+    const { root, manager, registryDir } = await setup()
+    const missingRoot = path.join(root, 'gone')
+    writeJson(path.join(registryDir, 'projects.json'), {
+      projects: [{ workspaceRoot: missingRoot, title: 'Lost Workspace' }]
+    })
+    const listed = manager.listWorkspaces()
+    const missing = listed.find((workspace) => workspace.root === missingRoot)
+    expect(missing).toMatchObject({
+      name: 'Lost Workspace',
+      missing: true,
+      workstreams: [],
+      repos: []
+    })
+  })
+
+  it('finds one-click relocation candidates and moves registration to the new directory', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'relocate-me')
+    fs.mkdirSync(folder, { recursive: true })
+    manager.createWorkspaceOneStep({ root: folder, repoIds: [], workstreamName: 'Move' })
+    const moved = path.join(root, 'relocate-me-new')
+    fs.renameSync(folder, moved)
+
+    const candidates = manager.relocationCandidates(folder)
+    expect(candidates).toContain(moved)
+    const result = manager.relocateWorkspace(folder, moved)
+    expect(result.root).toBe(moved)
+    expect(result.workspaces.some((workspace) => workspace.root === moved)).toBe(true)
+    expect(result.workspaces.some((workspace) => workspace.root === folder)).toBe(false)
+    expect(manager.getWorkspace(moved)?.workstreams[0].name).toBe('Move')
+  })
+
+  it('excludes empty and unrelated folders from relocation candidates', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'relocate-me')
+    fs.mkdirSync(folder, { recursive: true })
+    manager.createWorkspaceOneStep({ root: folder, repoIds: [], workstreamName: 'Move' })
+
+    const emptyLookalike = path.join(root, 'home', 'dev', 'relocate-me')
+    fs.mkdirSync(emptyLookalike, { recursive: true })
+    const unrelated = path.join(root, 'unrelated')
+    createStoredWorkspace(unrelated, 'Other').createWorkstream({ name: 'Elsewhere', activate: true })
+
+    const moved = path.join(root, 'relocate-me-moved')
+    fs.renameSync(folder, moved)
+    const candidates = manager.relocationCandidates(folder)
+    expect(candidates).toContain(moved)
+    expect(candidates).not.toContain(emptyLookalike)
+    expect(candidates).not.toContain(unrelated)
+  })
+
+  it('keeps the original registration and cache when relocation validation fails', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'relocate-guard')
+    fs.mkdirSync(folder, { recursive: true })
+    manager.createWorkspaceOneStep({ root: folder, repoIds: [], workstreamName: 'Guarded' })
+    manager.setWorkspaceIdentity(folder, { icon: 'terminal', color: 'teal' })
+
+    const emptyTarget = path.join(root, 'empty-target')
+    fs.mkdirSync(emptyTarget, { recursive: true })
+    const unrelatedTarget = path.join(root, 'unrelated-target')
+    createStoredWorkspace(unrelatedTarget, 'Unrelated').createWorkstream({ name: 'Other', activate: true })
+
+    const moved = path.join(root, 'relocate-guard-moved')
+    fs.renameSync(folder, moved)
+    expect(() => manager.relocateWorkspace(folder, emptyTarget)).toThrow(/not an initialized workspace|unreadable|no workstream/i)
+    expect(() => manager.relocateWorkspace(folder, unrelatedTarget)).toThrow(/does not match this workspace|belongs to another workspace/i)
+
+    const stillRegistered = manager.listWorkspaces().find((workspace) => workspace.root === folder)
+    expect(stillRegistered).toMatchObject({ name: 'relocate-guard', missing: true, icon: 'terminal', color: 'teal' })
+    expect(manager.listWorkspaces().some((workspace) => workspace.root === moved)).toBe(false)
+
+    const result = manager.relocateWorkspace(folder, moved)
+    expect(result.root).toBe(moved)
+    expect(manager.getWorkspace(moved)?.workstreams[0].name).toBe('Guarded')
+    expect(manager.getWorkspace(moved)).toMatchObject({ icon: 'terminal', color: 'teal' })
+  })
+})
+
+describe('WorkspaceManager host registries and corruption isolation', () => {
+  it('discovers top-level array registries from all four host layouts', async () => {
+    const { root, db } = await setup()
+    const home = path.join(root, 'host-home')
+    fs.mkdirSync(home, { recursive: true })
+    const hostDirs = [
+      path.join(home, '.gemini', 'antigravity', 'plugin_data', 'harness-workstream'),
+      path.join(home, '.gemini', 'config', 'plugin-data', 'harness-workstream'),
+      path.join(home, '.config', 'harness-workstream', 'grok-bot'),
+      path.join(home, '.claude', 'plugins', 'data', 'claude-plugin'),
+      path.join(home, '.codex', 'plugins', 'data', 'agent-plugins', 'codex-plugin')
+    ]
+    const roots: string[] = []
+    hostDirs.forEach((hostDir, index) => {
+      const folder = path.join(root, `host-ws-${index}`)
+      createStoredWorkspace(folder, `Host ${index}`).createWorkstream({ name: `Host ${index}`, activate: true })
+      registerKnownProject(hostDir, { workspaceRoot: folder, title: `Host ${index}` })
+      const registry = JSON.parse(fs.readFileSync(path.join(hostDir, 'projects.json'), 'utf8')) as unknown
+      expect(Array.isArray(registry)).toBe(true)
+      roots.push(folder)
+    })
+
+    const manager = new WorkspaceManager(db, { homeDir: home })
+    const discovered = manager.listWorkspaces().map((workspace) => workspace.root)
+    for (const expected of roots) expect(discovered).toContain(expected)
+  })
+
+  it('keeps listing healthy workspaces when one registered manifest is corrupt', async () => {
+    const { root, manager, registryDir } = await setup()
+    const corrupt = path.join(root, 'corrupt-workspace')
+    fs.mkdirSync(path.join(corrupt, '.workstream'), { recursive: true })
+    fs.writeFileSync(path.join(corrupt, '.workstream', 'workstreams.json'), '{ not valid json')
+    const healthy = path.join(root, 'healthy-workspace')
+    createStoredWorkspace(healthy, 'Healthy').createWorkstream({ name: 'Healthy', activate: true })
+    writeJson(path.join(registryDir, 'projects.json'), [
+      { workspaceRoot: corrupt, title: 'Corrupt' },
+      { workspaceRoot: healthy, title: 'Healthy' }
+    ])
+
+    const listed = manager.listWorkspaces()
+    expect(listed.some((workspace) => workspace.root === healthy)).toBe(true)
+    expect(listed.some((workspace) => workspace.root === corrupt)).toBe(false)
+  })
+})

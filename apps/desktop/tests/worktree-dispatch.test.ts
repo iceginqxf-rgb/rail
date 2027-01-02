@@ -417,21 +417,6 @@ describe('worktree-dispatch integration', () => {
       avatarUrl: '',
       source: 'gh'
     })
-    db.replaceAccountProjects('alice', [
-      {
-        id: 'PVT_1',
-        number: 1,
-        title: 'Sample',
-        shortDescription: '',
-        url: 'https://github.com/users/alice/projects/1',
-        closed: false,
-        statusFieldId: null,
-        priorityFieldId: null,
-        updatedAt: '2026-12-08T00:00:00Z',
-        fields: []
-      }
-    ])
-
     const makeIssue = (
       num: number,
       state: 'OPEN' | 'CLOSED',
@@ -463,7 +448,7 @@ describe('worktree-dispatch integration', () => {
       pendingSync: false
     })
 
-    db.replaceProjectIssues('PVT_1', [
+    db.replaceCachedIssues([
       makeIssue(20, 'CLOSED', 'Done'), // clean -> should be removed
       makeIssue(21, 'OPEN', 'In Progress'), // open -> untouched
       makeIssue(22, 'CLOSED', 'Done'), // dirty -> skipped
@@ -689,7 +674,7 @@ describe('worktree-dispatch integration', () => {
   }
 
   function applyDependencyState(issue: RailIssue) {
-    db.replaceProjectIssues('PVT_1', [issue])
+    db.replaceCachedIssues([issue])
     return syncWorktreeLocksForIssues(db, [issue])
   }
 
@@ -841,7 +826,7 @@ describe('worktree-dispatch integration', () => {
     const copyToClipboard = vi.fn()
     const opts = { homeDir, copyToClipboard, skipLaunch: true, fetchOrigin: false }
 
-    db.replaceProjectIssues('PVT_1', [dependencyIssue([50, 52])])
+    db.replaceCachedIssues([dependencyIssue([50, 52])])
     expect(() => dispatchIssueFromDesktop(db, input, opts)).toThrow('Dispatch blocked by #50, #52')
     expect(() => dispatchIssueFromDesktop(db, { ...input, confirmedBlockerIds: ['I_50'] }, opts))
       .toThrow('Confirm the current dependencies')
@@ -857,7 +842,7 @@ describe('worktree-dispatch integration', () => {
     expect(confirmed.worktree).toMatchObject({ locked: true, nativeLocked: true })
     expect(nativeLockLine(confirmed.worktree.worktreePath)).toMatch(/^locked Rail hold /)
 
-    db.replaceProjectIssues('PVT_1', [unblocked])
+    db.replaceCachedIssues([unblocked])
     expect(dispatchIssueFromDesktop(db, input, opts).worktree.nativeLocked).toBe(false)
     expect(nativeLockLine(confirmed.worktree.worktreePath)).toBeUndefined()
   })

@@ -608,7 +608,7 @@ describe('GitHub browser login completion handling', () => {
   }) {
     let now = 0
     const statusQueue = [...(options.statuses ?? [])]
-    const projectAccounts = vi.fn(async () => ({
+    const refreshAccounts = vi.fn(async () => ({
       accounts: options.accounts ?? options.snapshotAccounts ?? []
     }))
     const startGhWebLogin = vi.fn(options.start ?? (async () => ({ started: true })))
@@ -616,7 +616,7 @@ describe('GitHub browser login completion handling', () => {
     const window = {
       rail: {
         startGhWebLogin,
-        projectAccounts,
+        refreshAccounts,
         getGhWebLoginStatus
       },
       setTimeout: (fn: () => void, ms: number) => {
@@ -642,7 +642,7 @@ describe('GitHub browser login completion handling', () => {
     }
     await vm.runInNewContext(`${loginSource}; handleGhBrowserLogin()`, sandbox)
     return {
-      window, projectAccounts, getGhWebLoginStatus, setGhLoginBusy,
+      window, refreshAccounts, getGhWebLoginStatus, setGhLoginBusy,
       setGhLoginWaiting, setPatError, setSnapshot, showToast
     }
   }
@@ -655,7 +655,7 @@ describe('GitHub browser login completion handling', () => {
         snapshotAccounts: existing ? [account] : [],
         accounts: [account]
       })
-      expect(result.projectAccounts).toHaveBeenCalledTimes(1)
+      expect(result.refreshAccounts).toHaveBeenCalledTimes(1)
       expect(result.setSnapshot).toHaveBeenCalledWith({ accounts: [account] })
       expect(result.showToast).toHaveBeenCalledWith('settings.ghLoginSuccess')
       expect(result.setGhLoginWaiting).toHaveBeenLastCalledWith(false)
@@ -674,7 +674,7 @@ describe('GitHub browser login completion handling', () => {
       })
       expect(result.getGhWebLoginStatus).toHaveBeenCalledTimes(2)
       expect(result.getGhWebLoginStatus).toHaveBeenCalledWith('s1')
-      expect(result.projectAccounts).toHaveBeenCalledTimes(1)
+      expect(result.refreshAccounts).toHaveBeenCalledTimes(1)
       expect(result.setSnapshot).toHaveBeenCalledWith({ accounts: [account] })
       expect(result.showToast).toHaveBeenCalledWith('settings.ghLoginSuccess')
     }
@@ -685,7 +685,7 @@ describe('GitHub browser login completion handling', () => {
       start: async () => ({ started: true, sessionId: 's2' }),
       statuses: [{ status: 'pending' }, { status: 'failed', exitCode: 1 }]
     })
-    expect(result.projectAccounts).not.toHaveBeenCalled()
+    expect(result.refreshAccounts).not.toHaveBeenCalled()
     expect(result.showToast).toHaveBeenCalledWith('settings.ghLoginFailed', 'waiting')
     expect(result.showToast).not.toHaveBeenCalledWith('settings.ghLoginSuccess')
   })
@@ -695,7 +695,7 @@ describe('GitHub browser login completion handling', () => {
       start: async () => ({ started: true, sessionId: 's3' }),
       statuses: [{ status: 'cancelled' }]
     })
-    expect(result.projectAccounts).not.toHaveBeenCalled()
+    expect(result.refreshAccounts).not.toHaveBeenCalled()
     expect(result.showToast).toHaveBeenCalledWith('settings.ghLoginCanceled', 'waiting')
     expect(result.showToast).not.toHaveBeenCalledWith('settings.ghLoginSuccess')
   })
@@ -706,7 +706,7 @@ describe('GitHub browser login completion handling', () => {
       statuses: []
     })
     expect(result.getGhWebLoginStatus).toHaveBeenCalledTimes(200)
-    expect(result.projectAccounts).not.toHaveBeenCalled()
+    expect(result.refreshAccounts).not.toHaveBeenCalled()
     expect(result.showToast).toHaveBeenCalledWith('settings.ghLoginTimeout', 'waiting')
   })
 
@@ -714,7 +714,7 @@ describe('GitHub browser login completion handling', () => {
     const result = await runLogin({
       start: async () => ({ started: false, error: 'gh CLI not found' })
     })
-    expect(result.projectAccounts).not.toHaveBeenCalled()
+    expect(result.refreshAccounts).not.toHaveBeenCalled()
     expect(result.setPatError).toHaveBeenCalledWith('settings.ghLoginFailed: gh CLI not found')
     expect(result.showToast).not.toHaveBeenCalledWith('settings.ghLoginSuccess')
   })

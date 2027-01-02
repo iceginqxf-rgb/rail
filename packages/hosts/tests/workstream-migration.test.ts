@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -86,6 +86,8 @@ describe('multi-stream migration', () => {
       links: [
         { pr_url: 'https://github.com/other/repo/pull/9', repo: 'other/repo' },
         { document: { path: 'tasks/TASK-1/plan.md', label: 'plan.md' } },
+        { document: { path: path.join(dataDir, 'tasks', 'TASK-1', 'plan.md'), label: 'absolute plan' } },
+        { experiment: { path: path.join(dataDir, 'tasks', 'TASK-1', 'notes.txt'), label: 'notes' } },
         { issue: { owner: 'other', repo: 'repo', number: 3, url: 'https://github.com/other/repo/issues/3' } },
       ],
     });
@@ -125,7 +127,8 @@ describe('multi-stream migration', () => {
     }]);
     fs.writeFileSync(path.join(dataDir, 'threads.jsonl'), JSON.stringify({
       id: 'p1', threadId: 't1', author: 'orchestrator', text: 'TASK-5 is blocked on TASK-1',
-      taskIds: ['TASK-1', 'TASK-5'], attachments: ['tasks/TASK-5/plan.md'],
+      taskIds: ['TASK-1', 'TASK-5'],
+      attachments: ['tasks/TASK-5/plan.md', path.join(dataDir, 'tasks', 'TASK-5', 'plan.md')],
       createdAt: '2024-01-03T00:00:00.000Z',
     }) + '\n');
     writeJson(path.join(dataDir, 'ledger', 'progress.json'), {
@@ -213,6 +216,8 @@ describe('multi-stream migration', () => {
     assert.deepEqual(third.links, [
       { pr_url: 'https://github.com/other/repo/pull/9', repo: 'other/repo' },
       { document: { path: 'tasks/TASK-3/plan.md', label: 'plan.md' } },
+      { document: { path: path.join(streamDir, 'tasks', 'TASK-3', 'plan.md'), label: 'absolute plan' } },
+      { experiment: { path: path.join(streamDir, 'tasks', 'TASK-3', 'notes.txt'), label: 'notes' } },
       { issue: { owner: 'other', repo: 'repo', number: 3, url: 'https://github.com/other/repo/issues/3' } },
     ]);
     assert.match(fs.readFileSync(path.join(tasksDir, 'TASK-3', 'plan.md'), 'utf8'), /^# TASK-3: Morning/);
@@ -241,7 +246,10 @@ describe('multi-stream migration', () => {
 
     const thread = JSON.parse(fs.readFileSync(path.join(streamDir, 'threads.jsonl'), 'utf8').trim()) as Record<string, any>;
     assert.deepEqual(thread.taskIds, ['TASK-3', 'TASK-2']);
-    assert.deepEqual(thread.attachments, ['tasks/TASK-2/plan.md']);
+    assert.deepEqual(thread.attachments, [
+      'tasks/TASK-2/plan.md',
+      path.join(streamDir, 'tasks', 'TASK-2', 'plan.md'),
+    ]);
     assert.equal(thread.text, 'TASK-2 is blocked on TASK-3');
 
     const ledger = JSON.parse(fs.readFileSync(path.join(streamDir, 'ledger', 'progress.json'), 'utf8')) as Record<string, any>;
@@ -308,6 +316,108 @@ describe('multi-stream migration', () => {
     const backupName = fs.readdirSync(path.join(dataDir, 'backups')).find(entry => entry.startsWith('pre-v2-single-mode-'));
     assert.ok(backupName);
     assert.equal(fs.statSync(path.join(dataDir, 'backups', backupName, 'state.json')).mode & 0o222, 0);
+  });
+
+  it('rolls back and restores writable flat data when a critical worker meta write fails', (t) => {
+    const { base, root, dataDir } = legacyFixture('ws-migrate-readonly-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    writeLegacyTask(root, 'TASK-1', { title: 'Readonly worker' });
+    const metaFile = path.join(dataDir, 'runs', 'wrk_ro', 'meta.json');
+    writeJson(metaFile, {
+      workerId: 'wrk_ro', taskId: 'TASK-1', taskSource: 'github_project', status: 'completed',
+      handoffPath: path.join(dataDir, 'handoffs', 'wrk_ro.json'),
+      createdAt: '2024-01-03T00:00:00.000Z', updatedAt: '2024-01-03T00:00:00.000Z',
+    });
+    writeJson(path.join(dataDir, 'handoffs', 'wrk_ro.json'), {
+      workerId: 'wrk_ro', taskId: 'TASK-1', timestamp: '2024-01-03T00:00:00.000Z',
+      successState: 'success', returnToOrchestrator: true,
+      handoff: {
+        whatWasImplemented: 'Finished the requested work for TASK-1 with verified tests and docs.',
+        whatWasLeftUndone: '', verification: { commandsRun: [] }, discoveredIssues: [],
+        salientSummary: 'Completed TASK-1',
+      },
+    });
+    fs.chmodSync(metaFile, 0o444);
+    const stateBefore = fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8');
+    const taskBefore = fs.readFileSync(path.join(dataDir, 'tasks', 'TASK-1', 'task.json'), 'utf8');
+    const metaBefore = fs.readFileSync(metaFile, 'utf8');
+
+    assert.throws(() => migrateWorkspaceToMultiStream(root));
+    assert.equal(fs.existsSync(path.join(dataDir, 'workstreams.json')), false);
+    assert.equal(fs.existsSync(path.join(dataDir, 'streams')), false);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'), stateBefore);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'tasks', 'TASK-1', 'task.json'), 'utf8'), taskBefore);
+    assert.equal(fs.readFileSync(metaFile, 'utf8'), metaBefore);
+    fs.accessSync(metaFile, fs.constants.W_OK);
+    const backupName = fs.readdirSync(path.join(dataDir, 'backups'))
+      .find(entry => entry.startsWith('pre-v2-single-mode-'));
+    assert.ok(backupName);
+    assert.equal(fs.statSync(path.join(dataDir, 'backups', backupName, 'runs', 'wrk_ro', 'meta.json')).mode & 0o222, 0);
+  });
+
+  it('auto upgrade rewrites moved paths and watch-worker resolves the handoff', (t) => {
+    const { base, root, dataDir } = legacyFixture('ws-upgrade-paths-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const oldPlan = path.join(dataDir, 'tasks', 'TASK-1', 'plan.md');
+    writeLegacyTask(root, 'TASK-1', {
+      title: 'Auto worker',
+      links: [
+        { document: { path: oldPlan, label: 'plan.md' } },
+        { experiment: { path: path.join(dataDir, 'tasks', 'TASK-1', 'notes.txt'), label: 'notes' } },
+      ],
+    });
+    writeJson(path.join(dataDir, 'runs', 'wrk_auto', 'meta.json'), {
+      workerId: 'wrk_auto', taskId: 'TASK-1', taskSource: 'github_project', status: 'completed',
+      provider: 'codex', model: 'm', branchName: 'ws/wrk_auto', latestActivity: 'Done',
+      handoffPath: path.join(dataDir, 'handoffs', 'wrk_auto.json'),
+      createdAt: '2024-01-03T00:00:00.000Z', updatedAt: '2024-01-03T00:00:01.000Z',
+      orchestratorNotified: false,
+    });
+    writeJson(path.join(dataDir, 'handoffs', 'wrk_auto.json'), {
+      workerId: 'wrk_auto', taskId: 'TASK-1', timestamp: '2024-01-03T00:00:01.000Z',
+      successState: 'success', returnToOrchestrator: true,
+      handoff: {
+        whatWasImplemented: 'Finished the requested work for TASK-1 with verified tests and docs.',
+        whatWasLeftUndone: '', verification: { commandsRun: [] }, discoveredIssues: [],
+        salientSummary: 'Auto upgrade done.',
+      },
+    });
+    writeJson(path.join(dataDir, 'attention-requests.json'), [{
+      id: 'att_auto', note: 'Review plan', target: oldPlan, resolvedPath: oldPlan,
+      taskId: 'TASK-1', dismissed: false, createdAt: '2024-01-03T00:00:00.000Z',
+    }]);
+    fs.writeFileSync(path.join(dataDir, 'threads.jsonl'), JSON.stringify({
+      id: 'p_auto', threadId: 't_auto', author: 'orchestrator', text: 'Plan ready',
+      taskIds: ['TASK-1'], attachments: [oldPlan], createdAt: '2024-01-03T00:00:00.000Z',
+    }) + '\n');
+
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: path.join(base, 'plugin-data') });
+    const created = store.createWorkstream({ name: 'Second' });
+    assert.equal(created.created, true);
+    const streamDir = path.join(dataDir, 'streams', DEFAULT_STREAM_ID);
+    const movedPlan = path.join(streamDir, 'tasks', 'TASK-1', 'plan.md');
+    const movedNotes = path.join(streamDir, 'tasks', 'TASK-1', 'notes.txt');
+    const movedHandoff = path.join(streamDir, 'handoffs', 'wrk_auto.json');
+
+    const task = JSON.parse(fs.readFileSync(path.join(streamDir, 'tasks', 'TASK-1', 'task.json'), 'utf8')) as Record<string, any>;
+    assert.deepEqual(task.links, [
+      { document: { path: movedPlan, label: 'plan.md' } },
+      { experiment: { path: movedNotes, label: 'notes' } },
+    ]);
+    const run = JSON.parse(fs.readFileSync(path.join(streamDir, 'runs', 'wrk_auto', 'meta.json'), 'utf8')) as Record<string, any>;
+    assert.equal(run.handoffPath, movedHandoff);
+    const attention = JSON.parse(fs.readFileSync(path.join(streamDir, 'attention-requests.json'), 'utf8')) as Array<Record<string, any>>;
+    assert.equal(attention[0].resolvedPath, movedPlan);
+    assert.equal(attention[0].target, movedPlan);
+    const thread = JSON.parse(fs.readFileSync(path.join(streamDir, 'threads.jsonl'), 'utf8').trim()) as Record<string, any>;
+    assert.deepEqual(thread.attachments, [movedPlan]);
+
+    const script = path.resolve(import.meta.dirname, '../../core/scripts/watch-worker.mjs');
+    const watched = spawnSync(process.execPath, [
+      script, 'wrk_auto', '--workspace', root, '--interval-ms', '50', '--timeout-sec', '5',
+    ], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(watched.status, 0, watched.stderr);
+    assert.match(watched.stdout, new RegExp(`^HANDOFF_PATH=${movedHandoff.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
   });
 
   it('refuses migration before any move or backup when a worker is running or pending', (t) => {

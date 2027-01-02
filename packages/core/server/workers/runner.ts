@@ -10,7 +10,7 @@ import { serviceTierFields, supportsServiceTier } from '../service-tier.js';
 import { isNativeWorker } from '../types.js';
 import { HANDOFF_JSON_SCHEMA, HandoffSubmissionSchema, WorkerSkillsSchema } from '../schemas.js';
 import { isSameRealPath, type WorkstreamStore } from '../storage.js';
-import { resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
+import { resolveTargetRepo, resolveWorkerRepoRoot, workspaceDataDir } from '../workstreams.js';
 import type {
   CodexServiceTier,
   DelegationMode,
@@ -583,30 +583,42 @@ export class WorkerRunner {
     return this.releasing;
   }
 
-  private sharesWriteSlot(meta: WorkerRunMeta): boolean {
+  private sharedWriteDirectory(meta: WorkerRunMeta): string | null {
     // A workspace can gain a first commit between dispatch and resume. Use the
     // actual checkout of this worker, not the workspace's current capabilities.
-    if (!isWritingRole(meta.role)) return false;
-    if (!meta.worktreePath) return true;
+    if (!isWritingRole(meta.role)) return null;
     const repoRoot = resolveWorkerRepoRoot(this.store.workspaceRoot, meta.targetRepo);
-    return isSameRealPath(meta.worktreePath, this.store.workspaceRoot) ||
-      isSameRealPath(meta.worktreePath, repoRoot);
+    if (!meta.worktreePath) return repoRoot;
+    if (isSameRealPath(meta.worktreePath, this.store.workspaceRoot)) return this.store.workspaceRoot;
+    if (isSameRealPath(meta.worktreePath, repoRoot)) return repoRoot;
+    return null;
   }
 
-  /** Called under the workspace lock, immediately before publishing running. */
-  private assertWriteSlot(workerId: string, allowDrain = true): void | Promise<void> {
-    const holder = this.store.listAllWorkers().find(w =>
-      w.workerId !== workerId && this.sharesWriteSlot(w) && (
+  private lockWriteSlot(sharedDir: string) {
+    const lockRoot = this.store.workstreamId ? workspaceDataDir(this.store.workspaceRoot) : this.store.workstreamDir;
+    if (isSameRealPath(sharedDir, this.store.workspaceRoot)) return lockWorkspaceWriteSlot(lockRoot);
+    const canonical = (() => {
+      try { return fs.realpathSync(sharedDir); } catch { return path.resolve(sharedDir); }
+    })();
+    const key = crypto.createHash('sha1').update(canonical).digest('hex').slice(0, 12);
+    return lockWorkspaceWriteSlot(lockRoot, key);
+  }
+
+  /** Called under the shared-directory lock, immediately before publishing running. */
+  private assertWriteSlot(workerId: string, sharedDir: string, allowDrain = true): void | Promise<void> {
+    const holder = this.store.listWorkspaceWorkerRecords().find(({ worker: w, runDir }) => {
+      const holderDir = this.sharedWriteDirectory(w);
+      return w.workerId !== workerId && holderDir !== null && isSameRealPath(holderDir, sharedDir) && (
         w.status === 'running' || w.status === 'pending' ||
         this.processes.has(w.workerId) || this.stoppingWorkers.has(w.workerId) ||
-        readHost(this.store.workerRunDir(w.workerId)) !== null || hasLiveInterruptedCli(w)
-      )
-    );
+        readHost(runDir) !== null || hasLiveInterruptedCli(w)
+      );
+    })?.worker;
     if (!holder) return;
     // A handoff or interrupt can precede CLI exit. Give a promptly stopping
     // child a chance to close its streams, then recheck both PID and owner.
     const draining = holder.status !== 'running' && holder.status !== 'pending';
-    if (draining && allowDrain) return delay(200).then(() => this.assertWriteSlot(workerId, false));
+    if (draining && allowDrain) return delay(200).then(() => this.assertWriteSlot(workerId, sharedDir, false));
     throw new Error(
       `No Git worktree isolation in this workspace, so writing workers run one at a time. ${holder.workerId} (${this.store.taskLabel(holder.taskId)}) is still ${draining ? 'stopping' : holder.status}. ` +
         'Wait for it to finish or stop it with interrupt_worker, then retry. Read-only research/review workers can run in parallel.'
@@ -756,10 +768,11 @@ export class WorkerRunner {
       meta.latestActivity = `Starting ${adapter.label} (${model} · ${reasoningEffort})...`;
     }
 
-    const slot = available && this.sharesWriteSlot(meta) ? lockWorkspaceWriteSlot(this.store.workstreamDir) : undefined;
+    const writeDir = available ? this.sharedWriteDirectory(meta) : null;
+    const slot = writeDir ? this.lockWriteSlot(writeDir) : undefined;
     const unlock = slot instanceof Promise ? await slot : slot;
     try {
-      const drain = unlock && this.assertWriteSlot(workerId);
+      const drain = unlock ? this.assertWriteSlot(workerId, writeDir!, true) : undefined;
       if (drain) await drain;
       if (spec) (this.claim ?? claimServer)(paths.runDir);
       this.store.updateTask(opts.taskId, {
@@ -998,12 +1011,13 @@ export class WorkerRunner {
       archive?.rollback();
       if (archive) meta.handoffPath = fs.existsSync(paths.handoffOutputPath) ? paths.handoffOutputPath : null;
     };
-    const slot = this.sharesWriteSlot(meta) ? lockWorkspaceWriteSlot(this.store.workstreamDir) : undefined;
+    const writeDir = this.sharedWriteDirectory(meta);
+    const slot = writeDir ? this.lockWriteSlot(writeDir) : undefined;
     let unlock = slot instanceof Promise ? await slot : slot;
     let started = false;
     try {
       if (!isCurrent()) return this.store.requireActiveWorker(workerId);
-      const drain = unlock && this.assertWriteSlot(workerId);
+      const drain = unlock ? this.assertWriteSlot(workerId, writeDir!, true) : undefined;
       if (drain) await drain;
       if (slot instanceof Promise || drain) {
         const current = this.store.requireActiveWorker(workerId);

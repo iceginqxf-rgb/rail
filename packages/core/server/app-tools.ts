@@ -578,7 +578,7 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
       let set = input.questionSetId ? readCard() : undefined;
       if (set && hasMergeAction(set)) {
         if (!input.prNumbers?.length) throw new Error('A mergeAction card requires PR targets.');
-        const current = await runtime.github.prRepo();
+        const current = await runtime.github.prRepo(input.expectedRepo);
         if (!current || `${current.owner}/${current.repo}`.toLowerCase() !== input.expectedRepo?.toLowerCase()) {
           throw new Error('GitHub repository changed. Refresh before merging.');
         }

@@ -353,12 +353,25 @@ export function matchWorkspaceRepo(
 ): WorkspaceRepo | null {
   const needle = target.trim().toLowerCase();
   if (!needle) return null;
-  return repos.find((repo) => repo.id.toLowerCase() === needle) ??
-    repos.find((repo) => repo.name.toLowerCase() === needle) ??
-    repos.find((repo) => repo.path.toLowerCase() === needle) ??
-    repos.find((repo) => repo.path !== '.' && path.basename(repo.path).toLowerCase() === needle) ??
-    repos.find((repo) => repo.github && `${repo.github.owner}/${repo.github.repo}`.toLowerCase() === needle) ??
-    null;
+  const tiers: Array<(repo: WorkspaceRepo) => boolean> = [
+    (repo) => repo.id.toLowerCase() === needle,
+    (repo) => repo.name.toLowerCase() === needle,
+    (repo) => repo.path.toLowerCase() === needle,
+    (repo) => repo.path !== '.' && path.basename(repo.path).toLowerCase() === needle,
+    (repo) => !!repo.github && `${repo.github.owner}/${repo.github.repo}`.toLowerCase() === needle,
+  ];
+  for (const matches of tiers) {
+    const found = repos.filter(matches);
+    if (found.length === 1) return found[0];
+    if (found.length > 1) {
+      const ids = [...new Set(found.map((repo) => repo.id))];
+      throw new Error(
+        `Ambiguous targetRepo "${target}": matches multiple repositories (${ids.join(', ')}). ` +
+          `Use one of these unique repository IDs: ${ids.join(', ')}.`
+      );
+    }
+  }
+  return null;
 }
 
 export interface ResolvedTargetRepo {
@@ -622,6 +635,120 @@ export interface UpgradeLayoutResult {
   backupDir: string | null;
 }
 
+function rewriteMovedPath(value: unknown, oldDataDir: string, streamDir: string): unknown {
+  if (typeof value !== 'string') return value;
+  const prefix = `${oldDataDir}${path.sep}`;
+  if (!value.startsWith(prefix)) return value;
+  const relative = value.slice(prefix.length);
+  const top = relative.split(path.sep)[0];
+  if (!(STREAM_ENTRIES as readonly string[]).includes(top)) return value;
+  return path.join(streamDir, relative);
+}
+
+function rewriteJsonPaths(
+  file: string,
+  mutate: (record: Record<string, unknown>) => void
+): void {
+  if (!fs.existsSync(file)) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    // Unreadable non-critical artifacts stay untouched.
+    return;
+  }
+  const before = JSON.stringify(parsed);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+  const record = parsed as Record<string, unknown>;
+  mutate(record);
+  if (JSON.stringify(record) !== before) {
+    fs.writeFileSync(file, JSON.stringify(record, null, 2) + '\n', 'utf8');
+  }
+}
+
+/**
+ * Rewrite absolute references into moved stream entries after a flat layout
+ * upgrade. Shared roots (`worktrees`, `backups`, `streams`) are left intact.
+ */
+export function rewriteMovedStreamPaths(streamDir: string): void {
+  const oldDataDir = path.dirname(path.dirname(streamDir));
+  const rewrite = (value: unknown) => rewriteMovedPath(value, oldDataDir, streamDir);
+
+  const tasksDir = path.join(streamDir, 'tasks');
+  if (fs.existsSync(tasksDir)) {
+    for (const entry of fs.readdirSync(tasksDir)) {
+      rewriteJsonPaths(path.join(tasksDir, entry, 'task.json'), (record) => {
+        if (!Array.isArray(record.links)) return;
+        for (const link of record.links) {
+          if (!link || typeof link !== 'object') continue;
+          const item = link as Record<string, unknown>;
+          for (const key of ['document', 'experiment']) {
+            const target = item[key];
+            if (target && typeof target === 'object' && typeof (target as { path?: unknown }).path === 'string') {
+              (target as { path: unknown }).path = rewrite((target as { path: string }).path);
+            }
+          }
+        }
+      });
+    }
+  }
+
+  for (const name of ['attention-requests.json', 'attention.json', 'pending-questions.json']) {
+    const file = path.join(streamDir, name);
+    if (!fs.existsSync(file)) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed)) continue;
+    let changed = false;
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      for (const key of ['resolvedPath', 'target']) {
+        if (typeof record[key] !== 'string') continue;
+        const next = rewrite(record[key]) as string;
+        if (next !== record[key]) {
+          record[key] = next;
+          changed = true;
+        }
+      }
+    }
+    if (changed) fs.writeFileSync(file, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+  }
+
+  const threadsFile = path.join(streamDir, 'threads.jsonl');
+  if (fs.existsSync(threadsFile)) {
+    let changed = false;
+    const lines = fs.readFileSync(threadsFile, 'utf8').split('\n').map((line) => {
+      if (!line.trim()) return line;
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        if (!Array.isArray(parsed.attachments)) return line;
+        const original = parsed.attachments;
+        const attachments = original.map((attachment) => rewrite(attachment));
+        if (attachments.every((attachment, index) => attachment === original[index])) return line;
+        changed = true;
+        return JSON.stringify({ ...parsed, attachments });
+      } catch {
+        return line;
+      }
+    });
+    if (changed) fs.writeFileSync(threadsFile, lines.join('\n'), 'utf8');
+  }
+
+  const runsDir = path.join(streamDir, 'runs');
+  if (fs.existsSync(runsDir)) {
+    for (const entry of fs.readdirSync(runsDir)) {
+      rewriteJsonPaths(path.join(runsDir, entry, 'meta.json'), (record) => {
+        if (typeof record.handoffPath === 'string') record.handoffPath = rewrite(record.handoffPath);
+      });
+    }
+  }
+}
+
 /**
  * Move flat `.workstream/*` stream data into `.workstream/streams/ws_default/`
  * without touching task contents. Used by the migration tool and when a second
@@ -697,6 +824,7 @@ export function upgradeFlatLayoutToMultiStream(
     }
     options?.cleanState?.(nextState, streamDir);
     writeJsonAtomic(path.join(streamDir, 'state.json'), nextState);
+    rewriteMovedStreamPaths(streamDir);
     writeWorkspaceManifest(root, manifest);
     if (fs.existsSync(flatStatePath)) fs.rmSync(flatStatePath, { force: true });
     return { manifest, moved: movedEntries, createdDefaultState, backupDir };

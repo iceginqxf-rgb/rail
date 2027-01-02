@@ -15,6 +15,7 @@ import {
   manifestPathFor,
   readWorkspaceManifest,
   restoreWorkspaceDataBackup,
+  rewriteMovedStreamPaths,
   streamDirFor,
   upgradeFlatLayoutToMultiStream,
   workspaceDataDir,
@@ -173,15 +174,18 @@ function updateJsonTextFile(
   mutate: (parsed: unknown, replace: (text: string) => string) => unknown
 ): void {
   if (!fs.existsSync(file)) return;
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const before = JSON.stringify(parsed);
-    const next = mutate(parsed, replace);
-    if (JSON.stringify(next) !== before) {
-      fs.writeFileSync(file, JSON.stringify(next, null, 2) + '\n', 'utf8');
-    }
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
-    // Leave unreadable artifacts untouched.
+    // Leave unreadable artifacts untouched; critical records are validated later.
+    return;
+  }
+  const before = JSON.stringify(parsed);
+  const next = mutate(parsed, replace);
+  if (JSON.stringify(next) !== before) {
+    // Migration writes are critical: a failure must reach the caller for rollback.
+    fs.writeFileSync(file, JSON.stringify(next, null, 2) + '\n', 'utf8');
   }
 }
 
@@ -205,13 +209,9 @@ function updateJsonlThreadText(file: string, replace: (text: string) => string):
   if (changed) fs.writeFileSync(file, next.join('\n'), 'utf8');
 }
 
-/** Human prose and moved paths that renumberTasks does not rewrite on its own. */
+/** Human prose that renumberTasks does not rewrite on its own. */
 function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRename>): void {
   const replace = tokenReplacer(mapping);
-  const oldDataDir = path.dirname(path.dirname(streamDir));
-  const movedPath = (value: string) => value.startsWith(`${oldDataDir}${path.sep}`)
-    ? path.join(streamDir, value.slice(oldDataDir.length + 1))
-    : value;
   const replaceStrings = (value: unknown): unknown => {
     if (typeof value === 'string') return replace(value);
     if (Array.isArray(value)) return value.map(replaceStrings);
@@ -264,10 +264,6 @@ function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRen
       for (const item of parsed as Array<Record<string, unknown>>) {
         if (!item || typeof item !== 'object') continue;
         if (typeof item.note === 'string') item.note = replace(item.note);
-        if (typeof item.resolvedPath === 'string') item.resolvedPath = movedPath(item.resolvedPath);
-        if (typeof item.target === 'string' && item.target.startsWith(`${oldDataDir}${path.sep}`)) {
-          item.target = movedPath(item.target);
-        }
       }
       return parsed;
     });
@@ -292,7 +288,6 @@ function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRen
         const record = parsed as Record<string, unknown>;
         if (typeof record.latestActivity === 'string') record.latestActivity = replace(record.latestActivity);
         if (typeof record.title === 'string') record.title = replace(record.title);
-        if (typeof record.handoffPath === 'string') record.handoffPath = movedPath(record.handoffPath);
         record.taskSource = 'native';
         return record;
       });
@@ -302,6 +297,46 @@ function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRen
 
 function manifestExistsAndClean(workspaceRoot: string): boolean {
   return fs.existsSync(manifestPathFor(workspaceRoot));
+}
+
+function validateMigratedStream(streamDir: string): void {
+  const tasksDir = path.join(streamDir, 'tasks');
+  if (fs.existsSync(tasksDir)) {
+    for (const entry of fs.readdirSync(tasksDir)) {
+      const file = path.join(tasksDir, entry, 'task.json');
+      if (!fs.existsSync(file)) continue;
+      const task = JSON.parse(fs.readFileSync(file, 'utf8')) as TaskRecord;
+      if (task.taskSource !== 'native') {
+        throw new Error(`Migration validation failed: task ${entry} has taskSource ${String(task.taskSource)}.`);
+      }
+      if (task.id !== entry) {
+        throw new Error(`Migration validation failed: task ${entry} contains mismatched id ${String(task.id)}.`);
+      }
+    }
+  }
+  const runsDir = path.join(streamDir, 'runs');
+  if (!fs.existsSync(runsDir)) return;
+  const oldDataDir = path.dirname(path.dirname(streamDir));
+  const oldHandoffsPrefix = `${path.join(oldDataDir, 'handoffs')}${path.sep}`;
+  for (const entry of fs.readdirSync(runsDir)) {
+    const file = path.join(runsDir, entry, 'meta.json');
+    if (!fs.existsSync(file)) continue;
+    const meta = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (meta.taskSource !== 'native') {
+      throw new Error(`Migration validation failed: worker ${entry} retained taskSource ${String(meta.taskSource)}.`);
+    }
+    if (typeof meta.taskId !== 'string' || !fs.existsSync(path.join(tasksDir, meta.taskId, 'task.json'))) {
+      throw new Error(`Migration validation failed: worker ${entry} references missing task ${String(meta.taskId)}.`);
+    }
+    if (typeof meta.handoffPath === 'string' && meta.handoffPath) {
+      if (meta.handoffPath.startsWith(oldHandoffsPrefix)) {
+        throw new Error(`Migration validation failed: worker ${entry} still references the flat handoff path.`);
+      }
+      if (!fs.existsSync(meta.handoffPath)) {
+        throw new Error(`Migration validation failed: worker ${entry} references missing handoff ${meta.handoffPath}.`);
+      }
+    }
+  }
 }
 
 /**
@@ -417,11 +452,13 @@ export function migrateWorkspaceToMultiStream(
     }
 
     const taskMapping = mapping.filter((entry) => entry.from !== entry.to);
+    rewriteMovedStreamPaths(streamDir);
     replaceTextReferences(streamDir, taskMapping);
     if (taskMapping.length > 0) {
       const ids = new Map(taskMapping.map((entry) => [entry.from, entry.to]));
       renumberTasks(streamDir, ids, { absoluteTaskPaths: true });
     }
+    validateMigratedStream(streamDir);
     const manifest = readWorkspaceManifest(root) ?? upgraded.manifest;
     return {
       success: true,

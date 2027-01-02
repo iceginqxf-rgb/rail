@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { TaskLinkSchema } from '../../core/server/schemas.js';
 import { WorkstreamStore } from '../../core/server/storage.js';
+import { GitHubProjectSync } from '../../core/server/github/github-sync.js';
 import type { WorkerRunMeta } from '../../core/server/types.js';
 import {
   detectWorkspaceRepos,
@@ -83,6 +84,32 @@ describe('multi-repo target dispatch and task links', () => {
     assert.equal(resolveTargetRepo(multi, 'api').repo?.id, 'api');
     assert.throws(() => resolveTargetRepo(multi, 'missing'), /Unknown targetRepo.*Available repositories:.*api.*web/i);
     assert.equal(resolveWorkerRepoRoot(multi, 'api'), path.join(multi, 'api'));
+  });
+
+  it('refuses an ambiguous repository target and lists the unique repository IDs', async (t) => {
+    const base = makeDir('ws-target-ambiguous-');
+    const root = path.join(base, 'workspace');
+    fs.mkdirSync(root);
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    initCommittedRepo(path.join(root, 'one'), 'git@github.com:acme/widget.git');
+    initCommittedRepo(path.join(root, 'two'), 'git@github.com:acme/widget.git');
+    assert.throws(
+      () => resolveTargetRepo(root, 'acme/widget'),
+      /Ambiguous targetRepo "acme\/widget".*widget, widget-2.*unique repository IDs/i
+    );
+
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: path.join(base, 'data') });
+    store.initializeProject('Duplicate remotes');
+    const task = store.createTask({ title: 'Ambiguous target' });
+    const runner = new WorkerRunner(store);
+    await assert.rejects(
+      runner.spawnWorker({
+        taskId: task.id, title: 'impl', provider: 'antigravity', prompt: 'Implement.',
+        targetRepo: 'acme/widget',
+      }),
+      /Ambiguous targetRepo "acme\/widget".*widget, widget-2/i
+    );
+    assert.equal(store.listAllWorkers().length, 0);
   });
 
   it('records targetRepo and creates worktrees in the selected repository', async (t) => {
@@ -213,6 +240,7 @@ describe('multi-repo target dispatch and task links', () => {
     const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
     store.initializeProject('Multi');
     const task = store.createTask({ title: 'Ship api under web PR' });
+    store.updateTask(task.id, { addLinks: [{ pr_url: 'https://github.com/acme/web/pull/7' }] });
     const createdAt = '2026-01-01T00:00:00.000Z';
     store.saveWorkerMeta({
       workerId: 'wrk_api', taskId: task.id, taskSource: 'native', title: task.title, role: 'implementation',
@@ -228,13 +256,15 @@ describe('multi-repo target dispatch and task links', () => {
     });
     const commands: string[] = [];
     let mergeCalls = 0;
+    let cleanupCalls = 0;
     deps.mergePullRequest = async ({ prNumber }) => {
       mergeCalls += 1;
       return { merged: true, headRefName: 'ws/wrk_api', headSha: 'a'.repeat(40), taskId: task.id, prNumber } as never;
     };
-    deps.cleanupWorktreesForTask = (taskId) => ({
-      taskId, worktree: { status: 'removed' }, branch: { status: 'removed' },
-    });
+    deps.cleanupWorktreesForTask = (taskId) => {
+      cleanupCalls += 1;
+      return { taskId, worktree: { status: 'removed' }, branch: { status: 'removed' } };
+    };
     deps.runCommand = async (command, args, { cwd }) => {
       commands.push(`${path.basename(cwd)}:${command} ${args.join(' ')}`);
       return { exitCode: 0, stdout: 'ok', stderr: '' };
@@ -243,13 +273,53 @@ describe('multi-repo target dispatch and task links', () => {
     const mismatch = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'acme/web', prNumbers: [7] });
     assert.equal(mismatch.ok, false);
     assert.match(mismatch.error!, /resolves to web.*linked worker targets api/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(cleanupCalls, 0);
     assert.equal(commands.length, 0);
 
     mergeCalls = 0;
+    cleanupCalls = 0;
     const unknown = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'acme/unknown', prNumbers: [8] });
     assert.equal(unknown.ok, false);
     assert.match(unknown.error!, /unique workspace repository/i);
     assert.equal(mergeCalls, 0);
+    assert.equal(cleanupCalls, 0);
     assert.equal(commands.length, 0);
+  });
+
+  it('resolves an expected GitHub repository from an unbound multi-repo parent', async (t) => {
+    const { base, root, data } = makeMultiWorkspace('ws-merge-prrepo-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    store.initializeProject('Multi');
+    const github = new GitHubProjectSync(store);
+    assert.deepEqual(await github.prRepo('acme/web'), { owner: 'acme', repo: 'web' });
+    assert.deepEqual(await github.prRepo('acme/api'), { owner: 'acme', repo: 'api' });
+    assert.equal(await github.prRepo('acme/unknown'), null);
+    assert.equal(await github.prRepo(), null);
+
+    const calls: string[][] = [];
+    const head = 'a'.repeat(40);
+    t.mock.method(github as unknown as { runGh: (args: string[]) => Promise<string> }, 'runGh', async (args: string[]) => {
+      calls.push(args);
+      if (args[1] === 'merge') return '';
+      if (args[1] === 'view') {
+        return JSON.stringify({
+          state: 'MERGED', headRefName: 'ws/wrk_web', headRefOid: head, isCrossRepository: false,
+          headRepository: { id: 'R_web', nameWithOwner: 'acme/web' }, body: '',
+          closingIssuesReferences: [], url: 'https://github.com/acme/web/pull/3',
+        });
+      }
+      throw new Error('unexpected gh ' + args.join(' '));
+    });
+    const result = await github.mergePullRequest({
+      prNumber: 3, expectedRepo: 'acme/web', expectedHeadOid: head, deleteBranch: false,
+    });
+    assert.equal(result.merged, true);
+    assert.ok(calls.some((args) => args[1] === 'merge' && args.includes('acme/web')));
+    await assert.rejects(
+      github.mergePullRequest({ prNumber: 3, expectedRepo: 'acme/unknown', deleteBranch: false }),
+      /Could not infer GitHub owner\/repo/
+    );
   });
 });

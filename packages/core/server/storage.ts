@@ -735,6 +735,12 @@ export function readLocalInbox(workspaceRoot: string) {
   };
 }
 
+export interface WorkspaceWorkerRecord {
+  worker: WorkerRunMeta;
+  workstreamId: string;
+  runDir: string;
+}
+
 export class WorkstreamStore {
   readonly workspaceRoot: string;
   workstreamDir: string;
@@ -1819,6 +1825,42 @@ export class WorkstreamStore {
     reconcileWorkers(this, workers.filter(w => w.taskSource === active && w.status === 'running'));
     workers.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return workers;
+  }
+
+  private streamStores(): Array<{ workstreamId: string; store: WorkstreamStore }> {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (!manifest) {
+      return [{ workstreamId: this.workstreamId ?? DEFAULT_STREAM_ID, store: this }];
+    }
+    return manifest.streams.map((stream) => ({
+      workstreamId: stream.id,
+      store: stream.id === this.workstreamId
+        ? this
+        : new WorkstreamStore({
+            workspaceRoot: this.workspaceRoot,
+            pluginDataDir: this.pluginDataDir,
+            workstreamId: stream.id,
+            createIfMissing: false,
+          }),
+    }));
+  }
+
+  /** Every stream's workers, across both task sources. */
+  listWorkspaceWorkerRecords(): WorkspaceWorkerRecord[] {
+    return this.streamStores().flatMap(({ workstreamId, store }) =>
+      store.listAllWorkers().map((worker) => ({
+        worker,
+        workstreamId,
+        runDir: store.workerRunDir(worker.workerId),
+      })));
+  }
+
+  /** State of every stream in this workspace, in manifest order. */
+  listWorkspaceStreamStates(): Array<{ workstreamId: string; state: WorkstreamState }> {
+    return this.streamStores().map(({ workstreamId, store }) => ({
+      workstreamId,
+      state: store.getState(),
+    }));
   }
 
   // A terminal task may still have active workers. Respect explicit unarchives too.

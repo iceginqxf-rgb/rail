@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOST, isDisallowedWorkspaceRoot } from './data-dir.js';
+import { HOST, isDisallowedWorkspaceRoot, type OrchestratorHost } from './data-dir.js';
 import { lockFile } from './file-lock.js';
 import { jsonResult } from './mcp-result.js';
 import { evaluatePickerLock } from './orchestrator.js';
 import { readPickerBinding, WorkstreamStore, writePickerBinding } from './storage.js';
-import type { PickerState, WorkerRunMeta } from './types.js';
+import type { PickerState, WorkerRunMeta, WorkstreamState } from './types.js';
 
 export const SELECT_PROJECT_HINT = '未连接有效工作区，请先用 select_project 选择工作区根目录。';
 
@@ -74,7 +74,20 @@ export class ProjectPicker {
   snapshot(store?: WorkstreamStore, workers: WorkerRunMeta[] = []): PickerState {
     const { workspaceRoot, bindingVersion } = readPickerBinding(this.dataDir);
     if (store && store.workspaceRoot !== workspaceRoot) throw new Error('项目已切换，请刷新。');
-    const { reason, ...lock } = evaluatePickerLock(HOST, !!store, store?.getState(), workers);
+    let state: WorkstreamState | undefined = store?.getState();
+    let lockWorkers = workers;
+    if (store) {
+      const records = store.listWorkspaceWorkerRecords().map((record) => record.worker);
+      lockWorkers = store.workstreamId === undefined && workers.length > 0 ? workers : records;
+      if (!state?.orchestratorHost) {
+        const hosts = store.listWorkspaceStreamStates()
+          .map(({ state: streamState }) => streamState.orchestratorHost)
+          .filter((host): host is OrchestratorHost => !!host);
+        const inherited = hosts.includes(HOST) ? HOST : hosts[0] ?? null;
+        if (state && inherited) state = { ...state, orchestratorHost: inherited };
+      }
+    }
+    const { reason, ...lock } = evaluatePickerLock(HOST, !!store, state, lockWorkers);
     return { selectedWorkspaceRoot: workspaceRoot, bindingVersion, lockReason: reason, ...lock };
   }
 

@@ -181,6 +181,119 @@ describe('RailSyncEngine lightweight pull request sync', () => {
     expect(calls.map((call) => call.token)).toEqual(['token-alice'])
   })
 
+  it('isolates PR cache and Issue lookup across workspaces linked to different accounts for one repository', async () => {
+    addAccount('alice', 'token-alice')
+    addAccount('bob', 'token-bob')
+    const shared = (accountLogin: string) => [{
+      id: 'R_shared',
+      accountLogin,
+      nameWithOwner: 'org/shared',
+      isPrivate: false,
+      updatedAt: '2027-01-01T00:00:00.000Z'
+    }]
+    db.replaceAccountRepos('alice', shared('alice'))
+    db.replaceAccountRepos('bob', shared('bob'))
+    const rootA = path.join(dir, 'workspace-a')
+    const rootB = path.join(dir, 'workspace-b')
+    engine.setWorkspaceReposProvider({
+      allGithubRepos: () => ['org/shared'],
+      workspaceGithubRepos: () => ['org/shared'],
+      repoAccountLogins: (workspaceRoot) => workspaceRoot === rootB
+        ? { 'org/shared': 'bob' }
+        : { 'org/shared': 'alice' }
+    })
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers as HeadersInit | undefined)
+      const auth = headers.get('authorization') ?? ''
+      const token = auth.replace(/^bearer\s+/i, '')
+      if (String(url).includes('/repos/')) {
+        calls.push({ token, repo: 'org/shared#1' })
+        return Response.json({
+          number: 1,
+          title: `issue-${token}`,
+          state: 'open',
+          html_url: 'https://github.com/org/shared/issues/1',
+          node_id: 'I_1'
+        })
+      }
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        query?: string
+        variables?: { owner?: string; name?: string }
+      }
+      if (!parsed.query?.includes('query RailPullRequests')) return Response.json({ data: {} })
+      const repo = `${parsed.variables?.owner ?? ''}/${parsed.variables?.name ?? ''}`
+      calls.push({ token, repo })
+      const suffix = token.replace(/^token-/, '')
+      return Response.json({
+        data: {
+          repository: {
+            pullRequests: {
+              nodes: [{
+                id: `PR_${suffix}`,
+                number: 1,
+                title: `PR ${suffix}`,
+                body: '',
+                url: 'https://github.com/org/shared/pull/1',
+                state: 'OPEN',
+                isDraft: false,
+                mergeable: 'MERGEABLE',
+                mergeStateStatus: 'CLEAN',
+                headRefName: 'feature',
+                headRefOid: 'a'.repeat(40),
+                baseRefName: 'main',
+                additions: 1,
+                deletions: 0,
+                changedFiles: 1,
+                reviewDecision: null,
+                createdAt: '2027-01-01T00:00:00Z',
+                updatedAt: '2027-01-01T00:00:00Z',
+                mergedAt: null,
+                author: { login: 'dev', avatarUrl: '' },
+                closingIssuesReferences: { nodes: [] },
+                commits: { nodes: [] }
+              }]
+            }
+          },
+          rateLimit: {
+            cost: 1,
+            limit: 5000,
+            remaining: 4000,
+            resetAt: new Date(nowMs + 3_600_000).toISOString()
+          }
+        }
+      })
+    }))
+
+    expect(await engine.syncPullRequests({ workspaceRoot: rootA })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-alice'])
+    expect(db.listPullRequests().map((pr) => ({ id: pr.id, accountLogin: pr.accountLogin }))).toEqual([
+      { id: 'PR_alice', accountLogin: 'alice' }
+    ])
+
+    calls = []
+    expect(await engine.syncPullRequests({ workspaceRoot: rootB })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-bob'])
+    expect(db.listPullRequests().map((pr) => ({ id: pr.id, accountLogin: pr.accountLogin }))).toEqual([
+      { id: 'PR_bob', accountLogin: 'bob' }
+    ])
+
+    calls = []
+    expect(await engine.syncPullRequests({ workspaceRoot: rootA })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-alice'])
+    expect(db.listPullRequests().map((pr) => ({ id: pr.id, accountLogin: pr.accountLogin }))).toEqual([
+      { id: 'PR_alice', accountLogin: 'alice' }
+    ])
+
+    calls = []
+    expect(await engine.syncPullRequests({ workspaceRoot: rootA })).toEqual({ status: 'refreshed' })
+    expect(calls).toEqual([])
+
+    calls = []
+    expect((await engine.lookupGitHubIssue('org', 'shared', 1, rootA)).title).toBe('issue-token-alice')
+    expect((await engine.lookupGitHubIssue('org', 'shared', 1, rootB)).title).toBe('issue-token-bob')
+    expect(calls.map((call) => call.token)).toEqual(['token-alice', 'token-bob'])
+  })
+
   it('makes no request at all for a pure local workspace without GitHub repositories', async () => {
     addAccount('alice', 'token-alice')
     engine.setWorkspaceReposProvider({

@@ -173,7 +173,7 @@ export function App(): React.ReactElement {
 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        if (modalOpen || hasActiveModalLayer()) return
+        if (modalOpen || hasActiveModalLayer() || commandPaletteOpen) return
         dismissNonModalLayers()
         setCommandPaletteOpen(true)
         return
@@ -217,6 +217,7 @@ export function App(): React.ReactElement {
   }, [
     activeNav,
     activeTab,
+    commandPaletteOpen,
     fontSize,
     modalOpen,
     refreshCurrentView,

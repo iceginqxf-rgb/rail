@@ -63,20 +63,6 @@ export function ProjectPropertiesPanel({
     setPendingRemote([])
   }, [workspace.root])
 
-  const addLocalRepo = async (): Promise<void> => {
-    const picked = await window.rail.pickLocalDirectory()
-    if (picked.canceled || !picked.path) return
-    setRepoBusy(true)
-    setRepoError(null)
-    try {
-      await addWorkspaceRepo(workspace.root, { path: picked.path })
-    } catch (error) {
-      setRepoError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setRepoBusy(false)
-    }
-  }
-
   const addGithubRepos = async (): Promise<void> => {
     if (pendingRemote.length === 0 || repoBusy) return
     setRepoBusy(true)
@@ -242,15 +228,6 @@ export function ProjectPropertiesPanel({
             )}
 
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={repoBusy}
-                onClick={() => void addLocalRepo()}
-                className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
-              >
-                <Plus className="w-3 h-3" />
-                {t('properties.addLocalRepo')}
-              </button>
               <button
                 type="button"
                 disabled={repoBusy}

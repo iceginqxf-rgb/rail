@@ -420,7 +420,7 @@ describe('WorkspaceManager one-step workspace and workstream flow', () => {
 })
 
 describe('WorkspaceManager properties repositories and workspace list', () => {
-  it('adds/removes extra repositories and removes a workspace from the list without deleting files', async () => {
+  it('adds/removes authorized remote repositories and removes a workspace from the list without deleting files', async () => {
     const { root, db, manager } = await setup()
     grantRepos(db, 'alice', ['org/shared'])
     const folder = path.join(root, 'local')
@@ -435,23 +435,19 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
     const extra = path.join(folder, 'extra')
     fs.mkdirSync(extra, { recursive: true })
     makeGitRepo(extra)
-
-    manager.addWorkspaceRepo(folder, { path: extra })
-    let workspace = manager.getWorkspace(folder)!
-    expect(workspace.repos).toHaveLength(1)
-    expect(workspace.repos[0]).toMatchObject({ name: 'extra', path: 'extra' })
-
-    manager.addWorkspaceRepo(folder, { path: extra })
-    expect(manager.getWorkspace(folder)!.repos).toHaveLength(1)
+    expect(() => manager.addWorkspaceRepo(folder, { path: extra }))
+      .toThrow(/local repository folders is not supported/i)
+    expect(manager.getWorkspace(folder)!.repos).toEqual([])
 
     manager.addWorkspaceRepo(folder, { github: { owner: 'org', repo: 'shared' } })
-    workspace = manager.getWorkspace(folder)!
-    expect(workspace.repos).toHaveLength(2)
+    let workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos).toHaveLength(1)
+    expect(workspace.repos[0]).toMatchObject({ name: 'shared', github: { owner: 'org', repo: 'shared' } })
     expect(workspace.githubRepos).toEqual(['org/shared'])
 
-    manager.removeWorkspaceRepo(folder, 'extra')
-    workspace = manager.getWorkspace(folder)!
-    expect(workspace.repos.map((item) => item.id)).toEqual(['org-shared'])
+    manager.addWorkspaceRepo(folder, { github: { owner: 'org', repo: 'shared' } })
+    expect(manager.getWorkspace(folder)!.repos).toHaveLength(1)
+
     manager.removeWorkspaceRepo(folder, 'org/shared')
     expect(manager.getWorkspace(folder)!.repos).toEqual([])
 
@@ -461,6 +457,29 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
     expect(afterRemove.some((item) => item.root === folder)).toBe(false)
     expect(manager.getWorkspace(folder)).toBeNull()
     expect(fs.existsSync(manifestPath)).toBe(true)
+  })
+
+  it('rejects external local path additions that would bypass remote repository authorization', async () => {
+    const { root, db, manager } = await setup()
+    grantRepos(db, 'alice', ['org/allowed'])
+    const folder = path.join(root, 'path-guard')
+    fs.mkdirSync(folder, { recursive: true })
+    manager.createWorkspaceOneStep({ root: folder, repoIds: [], workstreamName: 'Guarded' })
+    const external = path.join(root, 'external-checkout')
+    fs.mkdirSync(external, { recursive: true })
+    execFileSync('git', ['-C', external, 'init', '-q', '-b', 'main'], { stdio: 'pipe' })
+    execFileSync('git', ['-C', external, 'remote', 'add', 'origin', 'git@github.com:org/unlisted.git'], { stdio: 'pipe' })
+
+    expect(() => manager.addWorkspaceRepo(folder, { path: external }))
+      .toThrow(/local repository folders is not supported/i)
+    expect(() => manager.addWorkspaceRepo(folder, {
+      path: external,
+      github: { owner: 'org', repo: 'unlisted', accountLogin: 'alice' }
+    })).toThrow(/local repository folders is not supported/i)
+    expect(() => manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'unlisted', accountLogin: 'alice' }
+    })).toThrow(/authorized repository catalog/i)
+    expect(manager.getWorkspace(folder)!.repos).toEqual([])
   })
 
   it('creates workspaces with remote repositories atomically and preserves manifest color and remote metadata', async () => {
@@ -563,10 +582,27 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
       execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main'], { stdio: 'pipe' })
       execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', remote], { stdio: 'pipe' })
     }
-    manager.addWorkspaceRepo(localFolder, { path: localA })
-    manager.addWorkspaceRepo(localFolder, { path: localB })
+    // Historical manifests may still contain multiple local checkouts with colliding short names.
+    const legacyManifestPath = path.join(localFolder, '.workstream', 'workstreams.json')
+    const legacyManifest = readJson(legacyManifestPath)
+    legacyManifest.repos = [
+      {
+        id: 'org-a-api',
+        name: 'api',
+        path: 'checkout-a',
+        github: { owner: 'org-a', repo: 'api', provider: 'github' }
+      },
+      {
+        id: 'org-b-api',
+        name: 'api',
+        path: 'checkout-b',
+        github: { owner: 'org-b', repo: 'api', provider: 'github' }
+      }
+    ]
+    writeJson(legacyManifestPath, legacyManifest)
     workspace = manager.getWorkspace(localFolder)!
     expect(workspace.repos.map((repo) => repo.id)).toEqual(['org-a-api', 'org-b-api'])
+    expect(workspace.repos.map((repo) => repo.path)).toEqual(['checkout-a', 'checkout-b'])
     expect(workspace.githubRepos).toEqual(['org-a/api', 'org-b/api'])
   })
 

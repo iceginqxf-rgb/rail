@@ -109,7 +109,7 @@ async function lookupTaskIssueReference(input: TaskIssueLookupInput): Promise<Li
   const workspace = workspaceManager.getWorkspace(input.workspaceRoot)
   if (!workspace) throw new Error('Workspace not found')
   const parsed = parseIssueReference(input.reference, workspace.githubRepos)
-  return await syncEngine.lookupGitHubIssue(parsed.owner, parsed.repo, parsed.number)
+  return await syncEngine.lookupGitHubIssue(parsed.owner, parsed.repo, parsed.number, workspace.root)
 }
 
 const getResolvedTheme = (): 'light' | 'dark' =>

@@ -264,6 +264,318 @@ function renderContextMenuHook(onClose: () => void): {
   return { calls }
 }
 
+interface LifecycleAppHarness {
+  state: Record<string, unknown>
+  dispatchKeydown: (event: Record<string, unknown>) => void
+  dispose: () => void
+}
+
+function renderAppWithEscapeLifecycle(): LifecycleAppHarness {
+  const windowListeners = new Map<string, Array<{ listener: (event: unknown) => void; capture: boolean }>>()
+  const addWindowListener = (type: string, listener: (event: unknown) => void, options?: unknown): void => {
+    const capture = typeof options === 'boolean'
+      ? options
+      : Boolean(options && typeof options === 'object' && (options as { capture?: boolean }).capture)
+    const entries = windowListeners.get(type) ?? []
+    entries.push({ listener, capture })
+    windowListeners.set(type, entries)
+  }
+  const removeWindowListener = (type: string, listener: (event: unknown) => void): void => {
+    windowListeners.set(type, (windowListeners.get(type) ?? []).filter((entry) => entry.listener !== listener))
+  }
+
+  interface EffectSlot {
+    deps?: unknown[]
+    cleanup?: () => void
+  }
+  interface HookSlot {
+    value?: unknown
+    effect?: EffectSlot
+  }
+  interface ComponentHooks {
+    slots: HookSlot[]
+    cursor: number
+    pendingEffects: Array<{ index: number; callback: () => void | (() => void); deps?: unknown[] }>
+  }
+  const componentHooks = new Map<string, ComponentHooks>()
+  let activeComponent = ''
+  let rendering = false
+  let rerenderPending = false
+  let AppComponent: () => unknown = () => null
+
+  const currentHooks = (): ComponentHooks => {
+    let entry = componentHooks.get(activeComponent)
+    if (!entry) {
+      entry = { slots: [], cursor: 0, pendingEffects: [] }
+      componentHooks.set(activeComponent, entry)
+    }
+    return entry
+  }
+  const depsChanged = (previous: unknown[] | undefined, next: unknown[] | undefined): boolean => {
+    if (!next || !previous || previous.length !== next.length) return true
+    return next.some((value, index) => !Object.is(value, previous[index]))
+  }
+  const reactModule = {
+    useState: (initial: unknown) => {
+      const entry = currentHooks()
+      const index = entry.cursor++
+      let slot = entry.slots[index]
+      if (!slot) {
+        slot = {
+          value: typeof initial === 'function' ? (initial as () => unknown)() : initial
+        }
+        entry.slots[index] = slot
+      }
+      const setValue = (next: unknown): void => {
+        const value = typeof next === 'function'
+          ? (next as (previous: unknown) => unknown)(slot.value)
+          : next
+        if (Object.is(slot.value, value)) return
+        slot.value = value
+        scheduleRender()
+      }
+      return [slot.value, setValue]
+    },
+    useEffect: (callback: () => void | (() => void), deps?: unknown[]) => {
+      const entry = currentHooks()
+      const index = entry.cursor++
+      entry.pendingEffects.push({ index, callback, deps })
+    },
+    useMemo: (factory: () => unknown, deps?: unknown[]) => {
+      const entry = currentHooks()
+      const index = entry.cursor++
+      const slot = entry.slots[index]
+      const previous = slot?.value as { deps?: unknown[]; memo: unknown } | undefined
+      if (!previous || depsChanged(previous.deps, deps)) {
+        const next = { deps, memo: factory() }
+        entry.slots[index] = { value: next }
+        return next.memo
+      }
+      return previous.memo
+    },
+    useRef: (initial: unknown) => {
+      const entry = currentHooks()
+      const index = entry.cursor++
+      if (!entry.slots[index]) entry.slots[index] = { value: { current: initial } }
+      return entry.slots[index].value
+    }
+  }
+  const renderComponent = (name: string, component: () => unknown): unknown => {
+    const entry = currentHooksFor(name)
+    entry.cursor = 0
+    entry.pendingEffects = []
+    activeComponent = name
+    const result = component()
+    activeComponent = ''
+    for (const effect of entry.pendingEffects) {
+      const slot = entry.slots[effect.index] ?? {}
+      entry.slots[effect.index] = slot
+      const previous = slot.effect
+      if (!depsChanged(previous?.deps, effect.deps)) continue
+      previous?.cleanup?.()
+      const cleanup = effect.callback()
+      slot.effect = {
+        deps: effect.deps,
+        cleanup: typeof cleanup === 'function' ? cleanup : undefined
+      }
+    }
+    return result
+  }
+  const currentHooksFor = (name: string): ComponentHooks => {
+    let entry = componentHooks.get(name)
+    if (!entry) {
+      entry = { slots: [], cursor: 0, pendingEffects: [] }
+      componentHooks.set(name, entry)
+    }
+    return entry
+  }
+
+  let state: Record<string, unknown> = {}
+  const scheduleRender = (): void => {
+    if (rendering) {
+      rerenderPending = true
+      return
+    }
+    renderAll()
+  }
+  const setCommandPaletteOpen = vi.fn((next: unknown) => {
+    if (state.commandPaletteOpen === next) return
+    state.commandPaletteOpen = next
+    scheduleRender()
+  })
+  state = {
+    snapshot: {
+      accounts: [],
+      repos: [],
+      repoLocalPaths: {},
+      settings: { resolvedTheme: 'dark', fontSize: 'md' },
+      syncStatus: { syncing: false }
+    },
+    workspaces: [],
+    activeNav: 'inbox',
+    selectedWorkspaceRoot: null,
+    selectedWorkstreamId: null,
+    activeTab: 'overview',
+    showRightPanel: false,
+    createProjectOpen: false,
+    workspaceSettingsRoot: null,
+    settingsOpen: false,
+    commandPaletteOpen: false,
+    toastMessage: null,
+    toastTone: 'done',
+    init: vi.fn(async () => {}),
+    setSnapshot: vi.fn(),
+    setDockState: vi.fn(),
+    refreshCurrentView: vi.fn(async () => {}),
+    refreshWorkspaces: vi.fn(async () => {}),
+    loadGlobalInbox: vi.fn(async () => {}),
+    bumpLocalRevision: vi.fn(),
+    setActiveTab: vi.fn(),
+    setCommandPaletteOpen,
+    setCreateProjectOpen: vi.fn(),
+    setFontSize: vi.fn(),
+    showToast: vi.fn(),
+    loadOsIdentity: vi.fn(async () => {})
+  }
+  const useRailStore = Object.assign(() => state, { getState: () => state })
+  const component = (name: string): string => name
+  const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  const documentStub = {
+    visibilityState: 'visible',
+    documentElement: {
+      classList: { toggle: vi.fn() },
+      dataset: {} as Record<string, string>,
+      lang: ''
+    },
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn()
+  }
+  const windowStub: Record<string, unknown> = {
+    innerWidth: 1200,
+    innerHeight: 900,
+    addEventListener: addWindowListener,
+    removeEventListener: removeWindowListener,
+    clearTimeout: vi.fn(),
+    setTimeout: vi.fn(() => 1),
+    rail: {
+      workstream: { onUpdated: () => () => {} },
+      onSyncUpdated: () => () => {},
+      onDockUpdated: () => () => {},
+      onWorktreesAutoCleaned: () => () => {},
+      setWindowVisible: vi.fn()
+    }
+  }
+  const hookSandbox: Record<string, unknown> = {
+    exports: {},
+    require: (name: string) => {
+      if (name === 'react') return reactModule
+      if (name === '../../../shared/escape-stack') return escapeStack
+      throw new Error(`Unexpected useEscapeLayer import: ${name}`)
+    },
+    window: windowStub
+  }
+  vm.runInNewContext(
+    transpile(readFileSync(resolve(rendererDir, 'hooks/useEscapeLayer.ts'), 'utf8')),
+    hookSandbox,
+    { filename: 'useEscapeLayer.ts' }
+  )
+  const useEscapeLayer = (hookSandbox.exports as {
+    useEscapeLayer: (active: boolean, onEscape: () => void, isModal?: boolean) => void
+  }).useEscapeLayer
+
+  const modules: Record<string, unknown> = {
+    react: reactModule,
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    'lucide-react': {
+      Check: component('Check'),
+      PanelLeft: component('PanelLeft'),
+      Plus: component('Plus'),
+      RefreshCw: component('RefreshCw')
+    },
+    '../../shared/escape-stack': escapeStack,
+    '../../shared/workspace-model': workspaceModel,
+    './components/CommandPalette': { CommandPalette: component('CommandPalette') },
+    './components/CreateProjectModal': { CreateProjectModal: component('CreateProjectModal') },
+    './components/DockPopover': { DockPopover: component('DockPopover') },
+    './components/ProjectActivity': { ProjectActivity: component('ProjectActivity') },
+    './components/ProjectHeader': { ProjectHeader: component('ProjectHeader') },
+    './components/ProjectOverview': { ProjectOverview: component('ProjectOverview') },
+    './components/ProjectPropertiesPanel': { ProjectPropertiesPanel: component('ProjectPropertiesPanel') },
+    './components/PullRequestListView': { PullRequestListView: component('PullRequestListView') },
+    './components/SettingsModal': { SettingsModal: component('SettingsModal') },
+    './components/Sidebar': { Sidebar: component('Sidebar') },
+    './components/WorkspaceSettingsModal': { WorkspaceSettingsModal: component('WorkspaceSettingsModal') },
+    './components/WorkstreamViews': {
+      GlobalInboxView: component('GlobalInboxView'),
+      WorkstreamViews: component('WorkstreamViews')
+    },
+    './hooks/useEscapeLayer': { useEscapeLayer },
+    './i18n': { useI18n: () => ({ resolvedLanguage: 'en', t: (key: string) => key }) },
+    './store/useRailStore': { useRailStore }
+  }
+  const appSandbox: Record<string, unknown> = {
+    exports: {},
+    require: (name: string) => modules[name],
+    window: windowStub,
+    document: documentStub,
+    HTMLElement: class HTMLElement {}
+  }
+  vm.runInNewContext(
+    transpile(readFileSync(resolve(rendererDir, 'App.tsx'), 'utf8')),
+    appSandbox,
+    { filename: 'App.tsx' }
+  )
+  AppComponent = (appSandbox.exports as { App: () => unknown }).App
+
+  function renderAll(): void {
+    if (rendering) {
+      rerenderPending = true
+      return
+    }
+    rendering = true
+    try {
+      do {
+        rerenderPending = false
+        renderComponent('App', () => AppComponent())
+        renderComponent('CommandPaletteHook', () => {
+          useEscapeLayer(Boolean(state.commandPaletteOpen), () => setCommandPaletteOpen(false))
+          return null
+        })
+      } while (rerenderPending)
+    } finally {
+      rendering = false
+    }
+  }
+  renderAll()
+
+  return {
+    state,
+    dispatchKeydown: (event) => {
+      let stopped = false
+      const wrapped = {
+        ...event,
+        stopPropagation: () => {
+          stopped = true
+        },
+        stopImmediatePropagation: () => {
+          stopped = true
+        }
+      }
+      const entries = [...(windowListeners.get('keydown') ?? [])]
+        .sort((a, b) => Number(b.capture) - Number(a.capture))
+      for (const entry of entries) {
+        entry.listener(wrapped)
+        if (stopped) break
+      }
+    },
+    dispose: () => {
+      for (const componentHooksEntry of componentHooks.values()) {
+        for (const slot of componentHooksEntry.slots) slot.effect?.cleanup?.()
+      }
+    }
+  }
+}
+
 afterEach(() => escapeStack.resetEscapeLayersForTests())
 
 describe('App command palette shortcut', () => {
@@ -293,6 +605,50 @@ describe('App command palette shortcut', () => {
     const harness = renderApp({ settingsOpen: true, commandPaletteOpen: true })
     expect(harness.setCommandPaletteOpen).toHaveBeenCalledWith(false)
     expect(findNodes(harness.tree, (node) => node.type === 'CommandPalette')).toHaveLength(0)
+  })
+
+  it('keeps Escape working after pressing Cmd/Ctrl+K twice with the real hook lifecycle', () => {
+    const closeMenu = vi.fn()
+    const harness = renderAppWithEscapeLifecycle()
+    const removeMenu = escapeStack.pushEscapeLayer(closeMenu)
+    try {
+      const firstPrevent = vi.fn()
+      harness.dispatchKeydown({
+        key: 'k',
+        metaKey: true,
+        ctrlKey: false,
+        repeat: false,
+        target: { tagName: 'DIV', isContentEditable: false },
+        preventDefault: firstPrevent
+      })
+      expect(firstPrevent).toHaveBeenCalledTimes(1)
+      expect(closeMenu).toHaveBeenCalledTimes(1)
+      expect(harness.state.commandPaletteOpen).toBe(true)
+      expect(escapeStack.escapeLayerCount()).toBe(1)
+
+      const secondPrevent = vi.fn()
+      harness.dispatchKeydown({
+        key: 'k',
+        metaKey: true,
+        ctrlKey: false,
+        repeat: false,
+        target: { tagName: 'DIV', isContentEditable: false },
+        preventDefault: secondPrevent
+      })
+      expect(secondPrevent).toHaveBeenCalledTimes(1)
+      expect(closeMenu).toHaveBeenCalledTimes(1)
+      expect(harness.state.commandPaletteOpen).toBe(true)
+      expect(escapeStack.escapeLayerCount()).toBe(1)
+
+      const preventEscape = vi.fn()
+      harness.dispatchKeydown({ key: 'Escape', preventDefault: preventEscape })
+      expect(preventEscape).toHaveBeenCalledTimes(1)
+      expect(harness.state.commandPaletteOpen).toBe(false)
+      expect(escapeStack.escapeLayerCount()).toBe(0)
+    } finally {
+      removeMenu()
+      harness.dispose()
+    }
   })
 
   it('closes an open context menu before opening the command palette so Escape closes the palette', () => {

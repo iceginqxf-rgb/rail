@@ -1011,6 +1011,16 @@ export class RailDatabase {
     this.schedulePersist()
   }
 
+  getRepoPullRequestAccount(repoNameWithOwner: string): string | null {
+    const repoKey = normalizeRepoKey(repoNameWithOwner)
+    if (!repoKey) return null
+    const rows = this.queryAll<{ account_login: string }>(
+      'SELECT DISTINCT account_login FROM pull_requests WHERE LOWER(repo_name) = ? LIMIT 2',
+      [repoKey]
+    )
+    return rows.length === 1 ? rows[0].account_login || null : null
+  }
+
   listPullRequests(): RailPullRequest[] {
     const rows = this.queryAll<{
       id: string

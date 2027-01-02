@@ -82,6 +82,7 @@ export class RailSyncEngine {
   private lastRefreshAtByAccount = new Map<string, number>()
   private lastCatalogAtByAccount = new Map<string, number>()
   private repoPullRequests = new ReadGate<void>()
+  private repoPullRequestAccounts = new Map<string, string>()
   private issueActivity = new ReadGate<IssueActivityPayload>()
   private quotaReads = new ReadGate<void>()
   private apiQuotaByLogin = new Map<string, AccountApiQuota>()
@@ -814,6 +815,15 @@ export class RailSyncEngine {
     return { status: 'refreshed' }
   }
 
+  private repoPullRequestCacheOwner(repoName: string): string | null {
+    const repoKey = repoName.trim().toLowerCase()
+    const tracked = this.repoPullRequestAccounts.get(repoKey)
+    if (tracked) return tracked
+    const cached = this.db.getRepoPullRequestAccount(repoName)?.trim().toLowerCase() ?? null
+    if (cached) this.repoPullRequestAccounts.set(repoKey, cached)
+    return cached
+  }
+
   private async readRepoPullRequests(
     login: string,
     repoName: string,
@@ -821,16 +831,19 @@ export class RailSyncEngine {
   ): Promise<void> {
     const pausedUntil = this.getEarliestRetryAt([login])
     if (pausedUntil) throw new AccountPausedError(login, pausedUntil)
+    const repoKey = repoName.trim().toLowerCase()
     const key = `${login}:${repoName}`.toLowerCase()
     const fresh = 'fresh' in opts
-    if (!fresh && this.repoPullRequests.isFresh(key, opts.reuseMs)) return
+    const cacheMatchesAccount = this.repoPullRequestCacheOwner(repoKey) === login.toLowerCase()
+    if (!fresh && cacheMatchesAccount && this.repoPullRequests.isFresh(key, opts.reuseMs)) return
     await this.repoPullRequests.read(
       key,
       async () => {
         const prs = await this.withToken(login, (token) => fetchRepoPullRequests(token, login, repoName))
         this.db.replaceRepoPullRequests(login, repoName, prs)
+        this.repoPullRequestAccounts.set(repoKey, login.toLowerCase())
       },
-      { fresh }
+      { fresh: fresh || !cacheMatchesAccount }
     )
   }
 
@@ -867,7 +880,12 @@ export class RailSyncEngine {
    * account. Accounts are tried in the same order as repository sync, so a
    * successful org repository mapping is reused and failures fall back.
    */
-  async lookupGitHubIssue(owner: string, repo: string, number: number): Promise<LinkedIssueSummary> {
+  async lookupGitHubIssue(
+    owner: string,
+    repo: string,
+    number: number,
+    workspaceRoot?: string | null
+  ): Promise<LinkedIssueSummary> {
     const repoName = `${owner}/${repo}`
     const accounts = this.db.listAccounts().filter((account) => account.enabled)
     if (accounts.length === 0) throw new Error('No enabled GitHub account is configured')
@@ -881,7 +899,7 @@ export class RailSyncEngine {
       accounts.map((account) => ({ login: account.login, enabled: account.enabled })),
       ownedReposByLogin
     )
-    const preferredLogin = this.repoAccountLogins()[repoName.toLowerCase()]
+    const preferredLogin = this.repoAccountLogins({ workspaceRoot })[repoName.toLowerCase()]
     const candidates = this.candidateAccountsForRepo(
       repoName,
       enabledLogins,

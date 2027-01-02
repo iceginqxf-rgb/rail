@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import {
   existsSync,
   lstatSync,
@@ -11,9 +10,8 @@ import {
   writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { discoverHostProjectRegistries, isDisallowedWorkspaceRoot, isTemporaryWorkspacePath } from '@rail/core/data-dir'
-import { parseGitHubRemote } from '@rail/core/github/github-sync'
 import {
   DEFAULT_STREAM_ID,
   DEFAULT_STREAM_NAME,
@@ -166,27 +164,6 @@ function uniqueId(base: string, used: Set<string>): string {
   for (let n = 2; used.has(id); n += 1) id = `${slugify(base)}-${n}`
   used.add(id)
   return id
-}
-
-function readGitRemoteUrl(repoRoot: string): string | undefined {
-  try {
-    const output = execFileSync('git', ['-C', repoRoot, 'remote', '-v'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 4000
-    })
-    for (const line of output.split(/\r?\n/)) {
-      const match = /^(\S+)\s+(.+) \((fetch|push)\)/.exec(line)
-      if (match && match[1] === 'origin' && match[3] === 'fetch') return match[2]
-    }
-    for (const line of output.split(/\r?\n/)) {
-      const match = /^(\S+)\s+(.+) \((fetch|push)\)/.exec(line)
-      if (match && match[3] === 'fetch') return match[2]
-    }
-  } catch {
-    // Not a git checkout or git is unavailable.
-  }
-  return undefined
 }
 
 function readStateJson(file: string): Record<string, unknown> | null {
@@ -1372,35 +1349,15 @@ export class WorkspaceManager {
     const used = new Set(workspace.repos.map((repo) => repo.id.toLowerCase()))
     let repoInput: WorkspaceRepoRef | null = null
     if (stringValue(input.path)) {
-      const rawPath = stringValue(input.path)!
-      const target = isAbsolute(rawPath) ? rawPath : resolve(root, rawPath)
-      if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error('Repository directory does not exist')
-      const realTarget = realpathSync.native(target)
-      const remoteUrl = readGitRemoteUrl(realTarget)
-      const parsed = remoteUrl ? parseGitHubRemote(remoteUrl) : null
-      const effectiveGithub = parsed
-        ? { owner: parsed.owner, repo: parsed.repo, ...(remoteUrl ? { remoteUrl } : {}) }
-        : input.github
-      const githubFull = effectiveGithub?.owner && effectiveGithub?.repo
-        ? `${effectiveGithub.owner}/${effectiveGithub.repo}`
-        : null
-      const relativePath = (() => {
-        const rel = relative(root, realTarget)
-        if (!rel.startsWith('..') && !isAbsolute(rel)) return rel || '.'
-        return realTarget
-      })()
-      const name = parsed?.repo ?? stringValue(input.name) ?? effectiveGithub?.repo ?? basename(realTarget)
-      repoInput = normalizeWorkspaceRepo({
-        id: stringValue(input.id) ?? uniqueId(githubFull ?? basename(realTarget), used),
-        name,
-        path: relativePath,
-        ...(effectiveGithub ? { github: effectiveGithub } : {})
-      })
-    } else if (input.github?.owner && input.github?.repo) {
+      throw new Error(
+        'Adding local repository folders is not supported. Link an authorized GitHub repository instead.'
+      )
+    }
+    if (input.github?.owner && input.github?.repo) {
       this.assertAuthorizedRemoteRepoInput(input)
       repoInput = this.remoteRepoInput(input, used)
     }
-    if (!repoInput) throw new Error('Repository path or GitHub owner/name is required')
+    if (!repoInput) throw new Error('GitHub owner/name is required')
     const merged = addWorkspaceRepoEntry(workspace.repos, repoInput)
     if (!merged.added) return this.listWorkspaces()
     this.updateManifest(root, (raw) => {

@@ -19,6 +19,8 @@ import {
   copyWorkspaceDataForBackup,
   createBackupDir,
   detectWorkspaceRepos,
+  gitHubRemoteForCheckout,
+  isGitCheckoutDirectory,
   manifestPathFor,
   readWorkspaceManifest,
   streamDirFor,
@@ -37,19 +39,19 @@ import {
   normalizeIconId
 } from '../shared/icon-kit'
 import {
-  addWorkspaceRepoEntry,
   aggregateWorkspaceGithubRepos,
   buildWorkspaceTree,
   duplicateWorkstreamNameError,
+  findWorkspaceRepoEntryIndex,
   isDuplicateWorkstreamName,
   isValidWorkstreamName,
   listAdoptableWorkstreams,
   markFoundWorkstreams,
   normalizeWorkspace,
   normalizeWorkspaceRepo,
-  removeWorkspaceRepoEntry,
   repoCountKind,
   sortWorkspaces,
+  upsertWorkspaceRepoEntry,
   workspaceRepoNameWithOwner,
   type WorkspaceTreeEntry
 } from '../shared/workspace-model'
@@ -1113,10 +1115,25 @@ export class WorkspaceManager {
           : null
         let merged = selected ? base.filter((repo) => selected.has(repo.id)) : base
         const used = new Set(merged.map((repo) => repo.id.toLowerCase()))
+        const mainRemote = this.mainCheckoutRemote(root)
         for (const input of remoteInputs) {
-          const remote = this.remoteRepoInput(input, used)
+          let remote = this.remoteRepoInput(input, used)
           if (!remote) continue
-          merged = addWorkspaceRepoEntry(merged, remote).repos
+          const remoteGithub = remote.github
+          if (mainRemote && remoteGithub && this.sameGithubRepo(remoteGithub, mainRemote)) {
+            remote = normalizeWorkspaceRepo({
+              ...remote,
+              path: '.',
+              github: {
+                ...remoteGithub,
+                ...(mainRemote.remoteUrl && !remoteGithub.remoteUrl
+                  ? { remoteUrl: mainRemote.remoteUrl }
+                  : {})
+              }
+            })
+          }
+          if (!remote) continue
+          merged = upsertWorkspaceRepoEntry(merged, remote).repos
         }
         raw.repos = merged
       }
@@ -1278,6 +1295,24 @@ export class WorkspaceManager {
     })
   }
 
+  private mainCheckoutRemote(root: string): { owner: string; repo: string; remoteUrl?: string } | null {
+    if (!isGitCheckoutDirectory(root)) return null
+    const github = gitHubRemoteForCheckout(root)
+    const owner = stringValue(github?.owner)
+    const repo = stringValue(github?.repo)
+    if (!owner || !repo) return null
+    return { owner, repo, ...(github?.remoteUrl ? { remoteUrl: github.remoteUrl } : {}) }
+  }
+
+  private sameGithubRepo(
+    github: WorkspaceRepoRef['github'] | undefined,
+    mainRemote: { owner: string; repo: string } | null
+  ): boolean {
+    if (!github || !mainRemote) return false
+    return github.owner.trim().toLowerCase() === mainRemote.owner.toLowerCase() &&
+      github.repo.trim().toLowerCase() === mainRemote.repo.toLowerCase()
+  }
+
   setWorkspaceIdentity(rootInput: string, patch: WorkspaceIdentityPatch): RailWorkspace[] {
     const root = this.resolveDirectory(rootInput)
     if (!patch || typeof patch !== 'object') throw new Error('Invalid icon update')
@@ -1358,8 +1393,23 @@ export class WorkspaceManager {
       repoInput = this.remoteRepoInput(input, used)
     }
     if (!repoInput) throw new Error('GitHub owner/name is required')
-    const merged = addWorkspaceRepoEntry(workspace.repos, repoInput)
-    if (!merged.added) return this.listWorkspaces()
+    const mainRemote = this.mainCheckoutRemote(root)
+    const repoInputGithub = repoInput.github
+    if (mainRemote && repoInputGithub && this.sameGithubRepo(repoInputGithub, mainRemote)) {
+      repoInput = normalizeWorkspaceRepo({
+        ...repoInput,
+        path: '.',
+        github: {
+          ...repoInputGithub,
+          ...(mainRemote.remoteUrl && !repoInputGithub.remoteUrl
+            ? { remoteUrl: mainRemote.remoteUrl }
+            : {})
+        }
+      })
+      if (!repoInput) throw new Error('GitHub owner/name is required')
+    }
+    const merged = upsertWorkspaceRepoEntry(workspace.repos, repoInput)
+    if (!merged.changed) return this.listWorkspaces()
     this.updateManifest(root, (raw) => {
       raw.repos = merged.repos
     })
@@ -1372,10 +1422,28 @@ export class WorkspaceManager {
     if (typeof target !== 'string' || !target.trim()) throw new Error('Invalid repository')
     this.ensureManifest(root)
     const workspace = this.getWorkspace(root) ?? this.inspectCurrentOrThrow(root)
-    const merged = removeWorkspaceRepoEntry(workspace.repos, target)
-    if (!merged.removed) return this.listWorkspaces()
+    const matchedIndex = findWorkspaceRepoEntryIndex(workspace.repos, target)
+    if (matchedIndex === null) return this.listWorkspaces()
+    const removed = workspace.repos[matchedIndex]
+    const mainRemote = this.mainCheckoutRemote(root)
+    const removedFull = workspaceRepoNameWithOwner(removed)?.toLowerCase() ?? null
+    const rootFull = mainRemote ? `${mainRemote.owner}/${mainRemote.repo}`.toLowerCase() : null
+    const protectsMainCheckout = Boolean(mainRemote) && (
+      removed.path === '.' ||
+      (removedFull !== null && removedFull === rootFull)
+    )
+    const hasOtherMainEntry = workspace.repos.some(
+      (repo, index) => index !== matchedIndex && repo.path === '.'
+    )
+    const nextRepos = protectsMainCheckout
+      ? hasOtherMainEntry
+        ? workspace.repos.filter((_, index) => index !== matchedIndex)
+        : workspace.repos.map((repo, index) => index === matchedIndex
+            ? { id: repo.id, name: repo.name, path: '.' }
+            : { ...repo })
+      : workspace.repos.filter((_, index) => index !== matchedIndex)
     this.updateManifest(root, (raw) => {
-      raw.repos = merged.repos
+      raw.repos = nextRepos
     })
     this.refreshCache(root)
     return this.listWorkspaces()

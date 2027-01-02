@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { PROJECT_VIEWS, type ProjectView } from '../../../shared/project-navigation'
 import { findWorkspace } from '../../../shared/workspace-model'
+import { ESCAPE_PRIORITY } from '../../../shared/escape-stack'
 import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useI18n, type MessageKey } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -66,7 +67,7 @@ export function CommandPalette(): React.ReactElement | null {
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const theme = snapshot?.settings.resolvedTheme ?? 'light'
-  useEscapeLayer(commandPaletteOpen, () => closePalette(false))
+  useEscapeLayer(commandPaletteOpen, () => closePalette(false), { priority: ESCAPE_PRIORITY.popover })
 
   useEffect(() => {
     if (!commandPaletteOpen) return

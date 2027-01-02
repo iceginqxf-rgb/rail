@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { WorkstreamStore, registerKnownProject } from '@rail/core/storage'
+import { listLocalWorkspaceRepos, resolveTargetRepo } from '@rail/core/workstreams'
 import { RailDatabase } from '../src/main/db'
 import { WorkspaceManager } from '../src/main/workspace-manager'
 
@@ -18,6 +19,15 @@ const fixtures: Fixture[] = []
 
 function makeGitRepo(dir: string): void {
   fs.mkdirSync(path.join(dir, '.git'), { recursive: true })
+}
+
+function initRealGitCheckout(dir: string, remote: string): void {
+  fs.mkdirSync(dir, { recursive: true })
+  execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main'], { stdio: 'pipe' })
+  execFileSync('git', ['-C', dir, 'config', 'user.email', 'test@example.com'], { stdio: 'pipe' })
+  execFileSync('git', ['-C', dir, 'config', 'user.name', 'Test User'], { stdio: 'pipe' })
+  execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', remote], { stdio: 'pipe' })
+  execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '-q', '-m', 'Initial commit'], { stdio: 'pipe' })
 }
 
 function grantRepos(db: RailDatabase, login: string, repos: string[], enabled = true): void {
@@ -604,6 +614,108 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
     expect(workspace.repos.map((repo) => repo.id)).toEqual(['org-a-api', 'org-b-api'])
     expect(workspace.repos.map((repo) => repo.path)).toEqual(['checkout-a', 'checkout-b'])
     expect(workspace.githubRepos).toEqual(['org-a/api', 'org-b/api'])
+  })
+
+  it('preserves main checkout path, switches accounts in place, and survives unlinking the remote', async () => {
+    const { root, db, manager } = await setup()
+    grantRepos(db, 'alice', ['org/shared'])
+    grantRepos(db, 'bob', ['org/shared'])
+
+    const folder = path.join(root, 'main-checkout')
+    initRealGitCheckout(folder, 'git@github.com:org/shared.git')
+    const inspection = manager.inspectWorkspace(folder)
+    expect(inspection.repos).toHaveLength(1)
+    expect(inspection.repos[0]).toMatchObject({ path: '.', github: { owner: 'org', repo: 'shared' } })
+    const created = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [inspection.repos[0].id],
+      workstreamName: 'Main'
+    })
+    expect(created.workspace.repos[0].path).toBe('.')
+
+    manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })
+    let workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos).toHaveLength(1)
+    expect(workspace.repos[0]).toMatchObject({
+      path: '.',
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })
+    expect(listLocalWorkspaceRepos(folder).map((repo) => repo.path)).toEqual(['.'])
+    expect(resolveTargetRepo(folder, workspace.repos[0].id).capabilities.hasGitWorktree).toBe(true)
+
+    manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'shared', accountLogin: 'bob' }
+    })
+    workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos).toHaveLength(1)
+    expect(workspace.repos[0]).toMatchObject({
+      path: '.',
+      github: { owner: 'org', repo: 'shared', accountLogin: 'bob' }
+    })
+    expect(resolveTargetRepo(folder, workspace.repos[0].id).capabilities.hasGitWorktree).toBe(true)
+
+    manager.removeWorkspaceRepo(folder, workspace.repos[0].id)
+    workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos).toHaveLength(1)
+    expect(workspace.repos[0].path).toBe('.')
+    expect(workspace.repos[0].github).toBeUndefined()
+    expect(workspace.githubRepos).toEqual([])
+    expect(listLocalWorkspaceRepos(folder)).toHaveLength(1)
+    expect(resolveTargetRepo(folder, workspace.repos[0].id).capabilities.hasGitWorktree).toBe(true)
+
+    manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })
+    workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos).toHaveLength(1)
+    expect(workspace.repos[0]).toMatchObject({
+      path: '.',
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })
+    expect(resolveTargetRepo(folder, workspace.repos[0].id).capabilities.hasGitWorktree).toBe(true)
+    const manifest = readJson(path.join(folder, '.workstream', 'workstreams.json'))
+    expect((manifest.repos as Array<{ path?: string }>)[0].path).toBe('.')
+
+    const bareFolder = path.join(root, 'bare-checkout')
+    initRealGitCheckout(bareFolder, 'https://github.com/org/shared.git')
+    manager.createWorkspaceOneStep({
+      root: bareFolder,
+      repoIds: [],
+      workstreamName: 'Bare'
+    })
+    expect(manager.getWorkspace(bareFolder)!.repos).toEqual([])
+    manager.addWorkspaceRepo(bareFolder, {
+      github: { owner: 'org', repo: 'shared', accountLogin: 'bob' }
+    })
+    const bareWorkspace = manager.getWorkspace(bareFolder)!
+    expect(bareWorkspace.repos).toHaveLength(1)
+    expect(bareWorkspace.repos[0]).toMatchObject({
+      path: '.',
+      github: { owner: 'org', repo: 'shared', accountLogin: 'bob' }
+    })
+    expect(resolveTargetRepo(bareFolder, bareWorkspace.repos[0].id).capabilities.hasGitWorktree).toBe(true)
+
+    const createRemoteFolder = path.join(root, 'create-remote-checkout')
+    initRealGitCheckout(createRemoteFolder, 'git@github.com:org/shared.git')
+    const createdRemote = manager.createWorkspaceOneStep({
+      root: createRemoteFolder,
+      repoIds: [],
+      workstreamName: 'Create Remote',
+      remoteRepos: [{
+        github: { owner: 'org', repo: 'shared', accountLogin: 'bob', provider: 'github' }
+      }]
+    })
+    expect(createdRemote.workspace.repos).toHaveLength(1)
+    expect(createdRemote.workspace.repos[0]).toMatchObject({
+      path: '.',
+      github: { owner: 'org', repo: 'shared', accountLogin: 'bob' }
+    })
+    expect(resolveTargetRepo(
+      createRemoteFolder,
+      createdRemote.workspace.repos[0].id
+    ).capabilities.hasGitWorktree).toBe(true)
   })
 
   it('only accepts newly linked remote repositories from enabled authorized account catalogs', async () => {

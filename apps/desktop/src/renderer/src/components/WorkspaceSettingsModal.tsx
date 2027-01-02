@@ -450,7 +450,7 @@ export function WorkspaceSettingsModal(): React.ReactElement | null {
                   repoLocalPaths={snapshot?.repoLocalPaths}
                   selected={pendingRemote}
                   onChange={setPendingRemote}
-                  linkedRepos={workspace.githubRepos}
+                  linkedRepos={workspace.repos}
                   onRefresh={async (login) => { await refreshAccountRepos(login) }}
                   onOpenSettings={() => setSettingsOpen(true)}
                   disabled={repoBusy}

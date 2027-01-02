@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Check, PanelLeft, Plus, RefreshCw } from 'lucide-react'
-import { dismissNonModalLayers, hasActiveModalLayer } from '../../shared/escape-stack'
+import { dismissNonModalLayers, ESCAPE_PRIORITY, hasActiveModalLayer } from '../../shared/escape-stack'
 import type { FontSizePreference } from '../../shared/types'
 import { findWorkstream } from '../../shared/workspace-model'
 import { CommandPalette } from './components/CommandPalette'
@@ -57,7 +57,11 @@ export function App(): React.ReactElement {
   const modalOpen = settingsOpen || createProjectOpen || Boolean(workspaceSettingsRoot)
   const { resolvedLanguage, t } = useI18n()
 
-  useEscapeLayer(compact && !sidebarCollapsed, () => setSidebarCollapsed(true))
+  useEscapeLayer(
+    compact && !sidebarCollapsed,
+    () => setSidebarCollapsed(true),
+    { priority: ESCAPE_PRIORITY.sidebar }
+  )
 
   useEffect(() => {
     if ((modalOpen || hasActiveModalLayer()) && commandPaletteOpen) setCommandPaletteOpen(false)
@@ -185,6 +189,7 @@ export function App(): React.ReactElement {
       }
       if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
         event.preventDefault()
+        if (modalOpen || hasActiveModalLayer()) return
         setSidebarCollapsed((value) => !value)
         return
       }

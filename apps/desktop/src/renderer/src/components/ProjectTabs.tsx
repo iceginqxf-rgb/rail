@@ -10,6 +10,7 @@ import {
   ListTodo
 } from 'lucide-react'
 import { projectTabs, type ProjectView } from '../../../shared/project-navigation'
+import { ESCAPE_PRIORITY } from '../../../shared/escape-stack'
 import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -36,7 +37,7 @@ export function ProjectTabs({ width }: { width: number }): React.ReactElement {
   useEscapeLayer(open, () => {
     setOpen(false)
     menu.current?.querySelector('button')?.focus()
-  })
+  }, { priority: ESCAPE_PRIORITY.menu })
   useEffect(() => {
     if (!open) return
     const outside = (event: MouseEvent): void => {

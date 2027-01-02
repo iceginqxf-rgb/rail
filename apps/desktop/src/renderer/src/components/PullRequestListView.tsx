@@ -23,8 +23,9 @@ import {
 import type { PullRequestMergeMethod, RailPullRequest, RailWorkspace } from '../../../shared/types'
 import {
   aggregateWorkspaceGithubRepos,
-  filterPullRequestsByRepos
+  filterPullRequestsForWorkspace
 } from '../../../shared/workspace-model'
+import { ESCAPE_PRIORITY } from '../../../shared/escape-stack'
 import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { describeActionError, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -45,6 +46,10 @@ function relativeTime(iso: string | undefined, t: ReturnType<typeof useI18n>['t'
 
 function repoShort(repo: string): string {
   return repo.split('/').pop() ?? repo
+}
+
+function pullRequestRowKey(pr: RailPullRequest): string {
+  return `${pr.accountLogin.trim().toLowerCase()}:${pr.repoNameWithOwner.trim().toLowerCase()}:${pr.number}:${pr.id}`
 }
 
 function stateIcon(pr: RailPullRequest): React.ReactNode {
@@ -69,6 +74,7 @@ export function PullRequestListView({
   const {
     snapshot,
     workspaces,
+    selectedWorkspaceRoot,
     prRepoFilter,
     setPrRepoFilter,
     syncPullRequests,
@@ -81,9 +87,13 @@ export function PullRequestListView({
     if (mode === 'workspace') return workspace ? aggregateWorkspaceGithubRepos([workspace]) : []
     return aggregateWorkspaceGithubRepos(workspaces)
   }, [mode, workspace, workspaces])
+  const accountWorkspace = useMemo(() => {
+    if (mode === 'workspace') return workspace ?? null
+    return workspaces.find((item) => item.root === selectedWorkspaceRoot) ?? null
+  }, [mode, workspace, workspaces, selectedWorkspaceRoot])
   const scopedPullRequests = useMemo(
-    () => filterPullRequestsByRepos(allPullRequests, scopeRepos),
-    [allPullRequests, scopeRepos]
+    () => filterPullRequestsForWorkspace(allPullRequests, scopeRepos, accountWorkspace),
+    [allPullRequests, scopeRepos, accountWorkspace]
   )
 
   const [filterMode, setFilterMode] = useState<PrFilterMode>('open')
@@ -94,7 +104,11 @@ export function PullRequestListView({
   const [errorByPrId, setErrorByPrId] = useState<Record<string, string>>({})
   const [openMethodMenuPrId, setOpenMethodMenuPrId] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
-  useEscapeLayer(Boolean(openMethodMenuPrId), () => setOpenMethodMenuPrId(null))
+  useEscapeLayer(
+    Boolean(openMethodMenuPrId),
+    () => setOpenMethodMenuPrId(null),
+    { priority: ESCAPE_PRIORITY.menu }
+  )
   const searchRef = useRef<HTMLInputElement | null>(null)
   const syncing = Boolean(snapshot?.syncStatus.syncing) || refreshing
 
@@ -193,18 +207,19 @@ export function PullRequestListView({
   }
 
   const markReady = async (pr: RailPullRequest): Promise<void> => {
-    setBusyPrId(pr.id)
+    const rowKey = pullRequestRowKey(pr)
+    setBusyPrId(rowKey)
     setErrorByPrId((prev) => {
       const next = { ...prev }
-      delete next[pr.id]
+      delete next[rowKey]
       return next
     })
     try {
       await markPrReadyFromList(pr)
     } catch (error) {
-      setErrorByPrId((prev) => ({ ...prev, [pr.id]: describeActionError(error, t) }))
+      setErrorByPrId((prev) => ({ ...prev, [rowKey]: describeActionError(error, t) }))
     } finally {
-      setBusyPrId((current) => current === pr.id ? null : current)
+      setBusyPrId((current) => current === rowKey ? null : current)
     }
   }
 
@@ -214,19 +229,20 @@ export function PullRequestListView({
       number: pr.number,
       oid: headRefOid
     }))) return
+    const rowKey = pullRequestRowKey(pr)
     setOpenMethodMenuPrId(null)
-    setBusyPrId(pr.id)
+    setBusyPrId(rowKey)
     setErrorByPrId((prev) => {
       const next = { ...prev }
-      delete next[pr.id]
+      delete next[rowKey]
       return next
     })
     try {
       await mergePrFromList(pr, method)
     } catch (error) {
-      setErrorByPrId((prev) => ({ ...prev, [pr.id]: describeActionError(error, t) }))
+      setErrorByPrId((prev) => ({ ...prev, [rowKey]: describeActionError(error, t) }))
     } finally {
-      setBusyPrId((current) => current === pr.id ? null : current)
+      setBusyPrId((current) => current === rowKey ? null : current)
     }
   }
 
@@ -365,13 +381,14 @@ export function PullRequestListView({
                 </h2>
                 <div className="space-y-2">
                   {section.items.map((pr) => {
-                    const expanded = Boolean(expandedIds[pr.id])
-                    const busy = busyPrId === pr.id
-                    const error = errorByPrId[pr.id]
+                    const rowKey = pullRequestRowKey(pr)
+                    const expanded = Boolean(expandedIds[rowKey])
+                    const busy = busyPrId === rowKey
+                    const error = errorByPrId[rowKey]
                     const [owner] = pr.repoNameWithOwner.split('/')
                     return (
                       <article
-                        key={pr.id}
+                        key={rowKey}
                         className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)] px-3.5 py-3 space-y-2"
                       >
                         <div className="flex items-start gap-2.5">
@@ -453,7 +470,7 @@ export function PullRequestListView({
                             {pr.body && (
                               <button
                                 type="button"
-                                onClick={() => setExpandedIds((prev) => ({ ...prev, [pr.id]: !prev[pr.id] }))}
+                                onClick={() => setExpandedIds((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))}
                                 className="inline-flex items-center gap-1 h-[24px] px-2 rounded-md text-[length:var(--fs-xs)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                 title={t('prs.toggleDetails')}
                               >
@@ -476,13 +493,13 @@ export function PullRequestListView({
                                 <button
                                   type="button"
                                   disabled={busy || !isPullRequestHeadOid(pr.headRefOid)}
-                                  onClick={() => setOpenMethodMenuPrId((current) => current === pr.id ? null : pr.id)}
+                                  onClick={() => setOpenMethodMenuPrId((current) => current === rowKey ? null : rowKey)}
                                   className="inline-flex items-center gap-1 h-[24px] px-2.5 rounded-md bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-xs)] font-semibold disabled:opacity-45"
                                 >
                                   {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <GitMerge className="w-3 h-3" />}
                                   {t('prs.readyToMerge')}
                                 </button>
-                                {openMethodMenuPrId === pr.id && (
+                                {openMethodMenuPrId === rowKey && (
                                   <div className="absolute right-0 top-full mt-1 w-[190px] p-1 rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] z-30">
                                     {(
                                       [

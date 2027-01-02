@@ -113,7 +113,11 @@ export function Sidebar({
     if (overlay) onClose?.()
   }
 
-  const openPrCount = (snapshot.pullRequests ?? []).filter((pr) => pr.state === 'OPEN').length
+  const openPrCount = new Set(
+    (snapshot.pullRequests ?? [])
+      .filter((pr) => pr.state === 'OPEN')
+      .map((pr) => `${pr.repoNameWithOwner.trim().toLowerCase()}#${pr.number}`)
+  ).size
 
   const openWorkspacePicker = (workspace: RailWorkspace, event: React.MouseEvent<HTMLButtonElement>): void => {
     event.stopPropagation()

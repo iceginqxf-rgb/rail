@@ -73,6 +73,43 @@ describe('desktop Escape top-of-stack manager', () => {
     expect(escapeLayerCount()).toBe(0)
   })
 
+  it('closes the highest-priority layer regardless of registration order and breaks ties by newest', () => {
+    const sidebar = vi.fn()
+    const popover = vi.fn()
+    const modal = vi.fn()
+    const menu = vi.fn()
+    const menuNewest = vi.fn()
+    const removeModal = pushEscapeLayer(modal, { isModal: true, priority: 30 })
+    const removeSidebar = pushEscapeLayer(sidebar, { priority: 10 })
+    const removePopover = pushEscapeLayer(popover, { priority: 20 })
+    const removeMenu = pushEscapeLayer(menu, { priority: 40 })
+    const removeNewest = pushEscapeLayer(menuNewest, { priority: 40 })
+
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(menuNewest).toHaveBeenCalledTimes(1)
+    expect(menu).not.toHaveBeenCalled()
+    expect(sidebar).not.toHaveBeenCalled()
+
+    removeNewest()
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(menu).toHaveBeenCalledTimes(1)
+
+    removeMenu()
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(modal).toHaveBeenCalledTimes(1)
+    expect(popover).not.toHaveBeenCalled()
+
+    removeModal()
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(popover).toHaveBeenCalledTimes(1)
+    expect(sidebar).not.toHaveBeenCalled()
+
+    removePopover()
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(sidebar).toHaveBeenCalledTimes(1)
+    removeSidebar()
+  })
+
   it('ignores IME composition, repeated keydowns and already-handled events', () => {
     const handler = vi.fn()
     pushEscapeLayer(handler)

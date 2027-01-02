@@ -11,6 +11,7 @@ import {
   type IconKitKind
 } from '../../../shared/icon-kit'
 import { useI18n } from '../i18n'
+import { ESCAPE_PRIORITY } from '../../../shared/escape-stack'
 import { useEscapeLayer } from '../hooks/useEscapeLayer'
 
 export function WorkspaceBadgeIcon({
@@ -157,7 +158,7 @@ export function IconPicker({
   const theme = useRailTheme()
   const zh = resolvedLanguage === 'zh-CN'
   const selectedColor = isIconColor(colorId) ? colorId : null
-  useEscapeLayer(true, onClose)
+  useEscapeLayer(true, onClose, { priority: ESCAPE_PRIORITY.menu })
 
   useEffect(() => {
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0)

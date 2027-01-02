@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react'
+import { ESCAPE_PRIORITY } from '../../../shared/escape-stack'
 import { useEscapeLayer } from '../hooks/useEscapeLayer'
 
 export interface ContextMenuItem {
@@ -25,7 +26,7 @@ export function ContextMenu({
   ariaLabel?: string
 }): React.ReactElement {
   const ref = useRef<HTMLDivElement>(null)
-  useEscapeLayer(true, onClose)
+  useEscapeLayer(true, onClose, { priority: ESCAPE_PRIORITY.menu })
 
   useEffect(() => {
     const onPointerDown = (event: MouseEvent): void => {

@@ -212,4 +212,49 @@ describe('RemoteRepoPicker authorized catalog only', () => {
     expect(findNodes(duplicates, (node) =>
       node.type === 'button' && node.props?.['aria-label'] === 'common.remove')).toHaveLength(1)
   })
+
+  it('keeps same-repository accounts selectable when the linked main checkout uses another account', () => {
+    const onChange = vi.fn()
+    const accounts = [
+      { login: 'alice', avatarUrl: '', enabled: true },
+      { login: 'bob', avatarUrl: '', enabled: true }
+    ]
+    const repos = [
+      { id: 'R_alice', accountLogin: 'alice', nameWithOwner: 'org/shared', isPrivate: false },
+      { id: 'R_bob', accountLogin: 'bob', nameWithOwner: 'org/shared', isPrivate: false }
+    ]
+    const tree = renderPicker({
+      accounts,
+      repos,
+      linkedRepos: [{
+        id: 'org-shared',
+        name: 'shared',
+        path: '.',
+        github: { owner: 'org', repo: 'shared', accountLogin: 'alice', provider: 'github' }
+      }],
+      onChange
+    })
+    const checkboxes = findNodes(tree, (node) =>
+      node.type === 'input' && node.props?.type === 'checkbox')
+    expect(checkboxes.map((node) => ({
+      checked: node.props?.checked,
+      disabled: node.props?.disabled
+    }))).toEqual([
+      { checked: true, disabled: true },
+      { checked: false, disabled: false }
+    ])
+    ;(checkboxes[1].props?.onChange as () => void)()
+    expect(onChange).toHaveBeenLastCalledWith([{
+      owner: 'org',
+      repo: 'shared',
+      name: 'shared',
+      accountLogin: 'bob',
+      isPrivate: false
+    }])
+
+    const legacyTree = renderPicker({ accounts, repos, linkedRepos: ['org/shared'], onChange })
+    const legacyCheckboxes = findNodes(legacyTree, (node) =>
+      node.type === 'input' && node.props?.type === 'checkbox')
+    expect(legacyCheckboxes.map((node) => node.props?.disabled)).toEqual([false, false])
+  })
 })

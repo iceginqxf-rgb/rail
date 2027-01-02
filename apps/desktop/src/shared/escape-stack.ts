@@ -1,7 +1,8 @@
 /**
  * Pure Node-safe top-of-stack Escape manager shared by every desktop overlay.
- * Escape closes only the topmost registered layer and ignores IME composition
- * confirmations, key repeat, and already-handled events.
+ * Escape closes only the layer with the highest visual priority (latest
+ * registered wins ties) and ignores IME composition confirmations, key repeat,
+ * and already-handled events.
  */
 export interface EscapeKeyEventLike {
   key?: string
@@ -11,14 +12,23 @@ export interface EscapeKeyEventLike {
   defaultPrevented?: boolean
 }
 
+export const ESCAPE_PRIORITY = {
+  sidebar: 10,
+  popover: 20,
+  modal: 30,
+  menu: 40
+} as const
+
 interface EscapeLayer {
   id: number
   onEscape: () => void
   isModal: boolean
+  priority: number
 }
 
 export interface EscapeLayerOptions {
   isModal?: boolean
+  priority?: number
 }
 
 const layers: EscapeLayer[] = []
@@ -31,7 +41,11 @@ export function isEscapeKeyEvent(event: EscapeKeyEventLike | null | undefined): 
 }
 
 export function pushEscapeLayer(onEscape: () => void, options: EscapeLayerOptions = {}): () => void {
-  const layer: EscapeLayer = { id: nextLayerId++, onEscape, isModal: options.isModal === true }
+  const isModal = options.isModal === true
+  const priority = typeof options.priority === 'number' && Number.isFinite(options.priority)
+    ? options.priority
+    : isModal ? ESCAPE_PRIORITY.modal : 0
+  const layer: EscapeLayer = { id: nextLayerId++, onEscape, isModal, priority }
   layers.push(layer)
   let active = true
   return () => {
@@ -61,9 +75,23 @@ export function dismissNonModalLayers(): number {
   return targets.length
 }
 
+function topEscapeLayer(): EscapeLayer | undefined {
+  let top: EscapeLayer | undefined
+  for (const layer of layers) {
+    if (
+      !top ||
+      layer.priority > top.priority ||
+      (layer.priority === top.priority && layer.id > top.id)
+    ) {
+      top = layer
+    }
+  }
+  return top
+}
+
 export function handleEscapeKeyEvent(event: EscapeKeyEventLike | null | undefined): boolean {
   if (!isEscapeKeyEvent(event)) return false
-  const top = layers[layers.length - 1]
+  const top = topEscapeLayer()
   if (!top) return false
   top.onEscape()
   return true

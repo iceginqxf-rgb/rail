@@ -36,6 +36,7 @@ import {
   type LanguagePreference
 } from '../i18n/core'
 import type { ProjectView as ActiveTab } from '../../../shared/project-navigation'
+import { workspaceRepoAccountBindings } from '../../../shared/workspace-model'
 
 export type ToastTone = 'done' | 'waiting'
 export type NavMode = 'inbox' | 'pull_requests' | 'workspace'
@@ -176,8 +177,8 @@ interface RailState {
   removeAccount: (login: string) => Promise<void>
   mergePullRequest: (input: MergePullRequestInput) => Promise<RailSnapshot>
   markPullRequestReady: (input: MarkPullRequestReadyInput) => Promise<RailSnapshot>
-  mergePrFromList: (pr: { id: string; accountLogin: string; headRefOid?: string | null; state?: string; isDraft?: boolean }, method: 'MERGE' | 'SQUASH' | 'REBASE') => Promise<void>
-  markPrReadyFromList: (pr: { id: string; accountLogin: string; isDraft?: boolean }) => Promise<void>
+  mergePrFromList: (pr: { id: string; accountLogin: string; repoNameWithOwner?: string; headRefOid?: string | null; state?: string; isDraft?: boolean }, method: 'MERGE' | 'SQUASH' | 'REBASE') => Promise<void>
+  markPrReadyFromList: (pr: { id: string; accountLogin: string; repoNameWithOwner?: string; isDraft?: boolean }) => Promise<void>
   setTheme: (theme: ThemePreference) => Promise<void>
   setFontSize: (fontSize: FontSizePreference) => Promise<void>
   setLanguage: (language: LanguagePreference) => void
@@ -213,6 +214,25 @@ const lastSelection = loadLastSelection()
 
 function translateError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function preferredPullRequestAccount(
+  state: Pick<RailState, 'workspaces' | 'selectedWorkspaceRoot' | 'snapshot'>,
+  pr: { id: string; accountLogin: string; repoNameWithOwner?: string }
+): string {
+  const workspace = state.workspaces.find((item) => item.root === state.selectedWorkspaceRoot)
+  if (!workspace) return pr.accountLogin
+  const bindings = workspaceRepoAccountBindings(workspace.repos)
+  let repoKey = pr.repoNameWithOwner?.trim().toLowerCase()
+  if (!repoKey) {
+    const candidates = state.snapshot?.pullRequests.filter((candidate) => candidate.id === pr.id) ?? []
+    const matched = candidates.find(
+      (candidate) => candidate.accountLogin.trim().toLowerCase() === pr.accountLogin.trim().toLowerCase()
+    ) ?? candidates[0]
+    repoKey = matched?.repoNameWithOwner.trim().toLowerCase()
+  }
+  if (!repoKey) return pr.accountLogin
+  return bindings[repoKey] ?? pr.accountLogin
 }
 
 export const useRailStore = create<RailState>((set, get) => {
@@ -591,7 +611,7 @@ export const useRailStore = create<RailState>((set, get) => {
     mergePrFromList: async (pr, method) => {
       try {
         await get().mergePullRequest({
-          accountLogin: pr.accountLogin,
+          accountLogin: preferredPullRequestAccount(get(), pr),
           pullRequestId: pr.id,
           mergeMethod: method,
           expectedHeadOid: pr.headRefOid ?? ''
@@ -604,7 +624,7 @@ export const useRailStore = create<RailState>((set, get) => {
     markPrReadyFromList: async (pr) => {
       try {
         await get().markPullRequestReady({
-          accountLogin: pr.accountLogin,
+          accountLogin: preferredPullRequestAccount(get(), pr),
           pullRequestId: pr.id
         })
       } catch (error) {

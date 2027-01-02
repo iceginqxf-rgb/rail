@@ -364,6 +364,57 @@ export function filterPullRequestsByRepos<T extends { repoNameWithOwner: string 
   return pullRequests.filter((pr) => allowed.has(pr.repoNameWithOwner.trim().toLowerCase()))
 }
 
+/**
+ * Workspace-level repository account bindings keyed by lowercase owner/repo.
+ * Repositories linked without an explicit account are intentionally omitted so
+ * callers fall back to the un-scoped behavior.
+ */
+export function workspaceRepoAccountBindings(
+  repos: ReadonlyArray<Pick<WorkspaceRepoRef, 'github'>> | null | undefined
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const repo of repos ?? []) {
+    const full = repoGithubFullName(repo as WorkspaceRepoRef)?.trim().toLowerCase()
+    const login = repo.github?.accountLogin?.trim()
+    if (!full || !login || full in out) continue
+    out[full] = login
+  }
+  return out
+}
+
+/**
+ * Filter PR rows by repository scope and, when a workspace explicitly links a
+ * repository to an account, prefer rows synchronized by that account. Rows for
+ * repositories without an account binding keep the legacy repo-only fallback.
+ */
+export function filterPullRequestsForWorkspace<
+  T extends { repoNameWithOwner: string; accountLogin: string }
+>(
+  pullRequests: readonly T[],
+  repos: ReadonlyArray<string> | null | undefined,
+  workspaceOrBindings?:
+    | Pick<RailWorkspace, 'repos'>
+    | Readonly<Record<string, string | null | undefined>>
+    | null
+): T[] {
+  const scoped = filterPullRequestsByRepos(pullRequests, repos)
+  if (!workspaceOrBindings) return scoped
+  const rawRepos = (workspaceOrBindings as Pick<RailWorkspace, 'repos'>).repos
+  const bindings = Array.isArray(rawRepos)
+    ? workspaceRepoAccountBindings(rawRepos)
+    : Object.fromEntries(
+        Object.entries(workspaceOrBindings as Readonly<Record<string, string | null | undefined>>)
+          .map(([repo, login]) => [repo.trim().toLowerCase(), typeof login === 'string' ? login.trim() : ''])
+          .filter(([repo, login]) => Boolean(repo && login))
+      )
+  if (Object.keys(bindings).length === 0) return scoped
+  return scoped.filter((pr) => {
+    const preferred = bindings[pr.repoNameWithOwner.trim().toLowerCase()]
+    if (!preferred) return true
+    return pr.accountLogin.trim().toLowerCase() === preferred.toLowerCase()
+  })
+}
+
 export function addWorkspaceRepoEntry(
   repos: ReadonlyArray<WorkspaceRepoRef>,
   input: WorkspaceRepoRef
@@ -397,28 +448,81 @@ export function addWorkspaceRepoEntry(
   return { repos: [...repos.map((repo) => ({ ...repo })), entry], added: true }
 }
 
+export function upsertWorkspaceRepoEntry(
+  repos: ReadonlyArray<WorkspaceRepoRef>,
+  input: WorkspaceRepoRef
+): { repos: WorkspaceRepoRef[]; changed: boolean } {
+  const normalized = normalizeWorkspaceRepo(input)
+  if (!normalized) return { repos: [...repos], changed: false }
+  const incomingFull = repoGithubFullName(normalized)?.toLowerCase() ?? null
+  const duplicateIndex = repos.findIndex((repo) => {
+    const existingFull = repoGithubFullName(repo)?.toLowerCase() ?? null
+    if (incomingFull && existingFull) {
+      if (incomingFull === existingFull) return true
+      // The workspace root can only be one repository even if a manifest still
+      // carries stale remote metadata on its `path: "."` entry.
+      return Boolean(
+        repo.path &&
+        normalized.path &&
+        normalizePathForCompare(repo.path) === '.' &&
+        normalizePathForCompare(normalized.path) === '.'
+      )
+    }
+    if (repo.id.toLowerCase() === normalized.id.toLowerCase()) return true
+    return Boolean(
+      repo.path &&
+      normalized.path &&
+      normalizePathForCompare(repo.path) === normalizePathForCompare(normalized.path)
+    )
+  })
+  if (duplicateIndex < 0) {
+    const added = addWorkspaceRepoEntry(repos, normalized)
+    return { repos: added.repos, changed: added.added }
+  }
+  const existing = repos[duplicateIndex]
+  const mergedGithub = normalized.github
+    ? { ...(existing.github ?? {}), ...normalized.github }
+    : existing.github
+  const mergedPath = normalized.path ?? existing.path
+  const merged = normalizeWorkspaceRepo({
+    id: existing.id,
+    name: existing.github || !normalized.github ? existing.name : normalized.name,
+    ...(mergedPath ? { path: mergedPath } : {}),
+    ...(mergedGithub ? { github: mergedGithub } : {})
+  })
+  if (!merged) return { repos: [...repos], changed: false }
+  return {
+    repos: repos.map((repo, index) => index === duplicateIndex ? merged : { ...repo }),
+    changed: JSON.stringify(existing) !== JSON.stringify(merged)
+  }
+}
+
+export function findWorkspaceRepoEntryIndex(
+  repos: ReadonlyArray<WorkspaceRepoRef>,
+  target: string
+): number | null {
+  const needle = target.trim().toLowerCase()
+  if (!needle) return null
+  const idMatches = repos
+    .map((repo, index) => ({ repo, index }))
+    .filter(({ repo }) => repo.id.toLowerCase() === needle)
+  if (idMatches.length === 1) return idMatches[0].index
+  if (idMatches.length > 0) return null
+  const nameOrPathMatches = repos
+    .map((repo, index) => ({ repo, index }))
+    .filter(({ repo }) =>
+      repo.name.toLowerCase() === needle ||
+      repo.path?.toLowerCase() === needle ||
+      (repoGithubFullName(repo)?.toLowerCase() ?? '') === needle
+    )
+  return nameOrPathMatches.length === 1 ? nameOrPathMatches[0].index : null
+}
+
 export function removeWorkspaceRepoEntry(
   repos: ReadonlyArray<WorkspaceRepoRef>,
   target: string
 ): { repos: WorkspaceRepoRef[]; removed: boolean } {
-  const needle = target.trim().toLowerCase()
-  if (!needle) return { repos: [...repos], removed: false }
-  const idMatches = repos
-    .map((repo, index) => ({ repo, index }))
-    .filter(({ repo }) => repo.id.toLowerCase() === needle)
-  let matchedIndex: number | null = null
-  if (idMatches.length === 1) {
-    matchedIndex = idMatches[0].index
-  } else if (idMatches.length === 0) {
-    const nameOrPathMatches = repos
-      .map((repo, index) => ({ repo, index }))
-      .filter(({ repo }) =>
-        repo.name.toLowerCase() === needle ||
-        repo.path?.toLowerCase() === needle ||
-        (repoGithubFullName(repo)?.toLowerCase() ?? '') === needle
-      )
-    if (nameOrPathMatches.length === 1) matchedIndex = nameOrPathMatches[0].index
-  }
+  const matchedIndex = findWorkspaceRepoEntryIndex(repos, target)
   if (matchedIndex === null) return { repos: [...repos], removed: false }
   return {
     repos: repos.filter((_, index) => index !== matchedIndex),

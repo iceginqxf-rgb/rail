@@ -82,7 +82,6 @@ export class RailSyncEngine {
   private lastRefreshAtByAccount = new Map<string, number>()
   private lastCatalogAtByAccount = new Map<string, number>()
   private repoPullRequests = new ReadGate<void>()
-  private repoPullRequestAccounts = new Map<string, string>()
   private issueActivity = new ReadGate<IssueActivityPayload>()
   private quotaReads = new ReadGate<void>()
   private apiQuotaByLogin = new Map<string, AccountApiQuota>()
@@ -815,15 +814,6 @@ export class RailSyncEngine {
     return { status: 'refreshed' }
   }
 
-  private repoPullRequestCacheOwner(repoName: string): string | null {
-    const repoKey = repoName.trim().toLowerCase()
-    const tracked = this.repoPullRequestAccounts.get(repoKey)
-    if (tracked) return tracked
-    const cached = this.db.getRepoPullRequestAccount(repoName)?.trim().toLowerCase() ?? null
-    if (cached) this.repoPullRequestAccounts.set(repoKey, cached)
-    return cached
-  }
-
   private async readRepoPullRequests(
     login: string,
     repoName: string,
@@ -831,19 +821,16 @@ export class RailSyncEngine {
   ): Promise<void> {
     const pausedUntil = this.getEarliestRetryAt([login])
     if (pausedUntil) throw new AccountPausedError(login, pausedUntil)
-    const repoKey = repoName.trim().toLowerCase()
-    const key = `${login}:${repoName}`.toLowerCase()
+    const key = `${login.trim().toLowerCase()}:${repoName.trim().toLowerCase()}`
     const fresh = 'fresh' in opts
-    const cacheMatchesAccount = this.repoPullRequestCacheOwner(repoKey) === login.toLowerCase()
-    if (!fresh && cacheMatchesAccount && this.repoPullRequests.isFresh(key, opts.reuseMs)) return
+    if (!fresh && this.repoPullRequests.isFresh(key, opts.reuseMs)) return
     await this.repoPullRequests.read(
       key,
       async () => {
         const prs = await this.withToken(login, (token) => fetchRepoPullRequests(token, login, repoName))
         this.db.replaceRepoPullRequests(login, repoName, prs)
-        this.repoPullRequestAccounts.set(repoKey, login.toLowerCase())
       },
-      { fresh: fresh || !cacheMatchesAccount }
+      { fresh }
     )
   }
 
@@ -1011,7 +998,7 @@ export class RailSyncEngine {
     activity: IssueActivityPayload | null
     affectedIssueIds: string[]
   }> {
-    return await this.once(`merge:${input.pullRequestId}`, () =>
+    return await this.once(`merge:${input.accountLogin.trim().toLowerCase()}:${input.pullRequestId}`, () =>
       withApiUsage({ source: 'merge' }, () => this.confirmAndMergePullRequest(input))
     )
   }
@@ -1025,7 +1012,10 @@ export class RailSyncEngine {
     }
     const retryAt = this.getEarliestRetryAt([input.accountLogin])
     if (retryAt) throw new Error(`GitHub API rate limit exceeded`)
-    const pr = this.db.listPullRequests().find((candidate) => candidate.id === input.pullRequestId)
+    const matchingPrs = this.db.listPullRequests().filter((candidate) => candidate.id === input.pullRequestId)
+    const pr = matchingPrs.find(
+      (candidate) => candidate.accountLogin.trim().toLowerCase() === input.accountLogin.trim().toLowerCase()
+    ) ?? matchingPrs[0]
     const repoName = pr?.repoNameWithOwner
     let mergeRes
     try {
@@ -1051,6 +1041,10 @@ export class RailSyncEngine {
       state: 'MERGED',
       isDraft: false,
       mergedAt: mergeRes.mergedAt
+    }, {
+      accountLogin: input.accountLogin,
+      ...(repoName ? { repoNameWithOwner: repoName } : {}),
+      ...(pr ? { number: pr.number } : {})
     })
     const affectedIssueIds = await this.withToken(input.accountLogin, (token) =>
       fetchIssuesClosedByMerge(token, mergeRes)
@@ -1064,7 +1058,7 @@ export class RailSyncEngine {
   }
 
   async markPullRequestReady(input: MarkPullRequestReadyInput): Promise<IssueActivityPayload | null> {
-    return await this.once(`ready:${input.pullRequestId}`, () =>
+    return await this.once(`ready:${input.accountLogin.trim().toLowerCase()}:${input.pullRequestId}`, () =>
       withApiUsage({ source: 'merge' }, async () => {
         const retryAt = this.getEarliestRetryAt([input.accountLogin])
         if (retryAt) throw new Error('GitHub API rate limit exceeded')
@@ -1074,7 +1068,9 @@ export class RailSyncEngine {
           this.noteRateLimit(input.accountLogin, err)
           throw err
         }
-        this.db.updatePullRequestState(input.pullRequestId, { isDraft: false })
+        this.db.updatePullRequestState(input.pullRequestId, { isDraft: false }, {
+          accountLogin: input.accountLogin
+        })
         this.emitSnapshot()
         return null
       })

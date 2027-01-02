@@ -13,6 +13,46 @@ function repoKey(owner: string, repo: string): string {
   return `${owner}/${repo}`.trim().toLowerCase()
 }
 
+export interface RemotePickerLinkedRepo {
+  nameWithOwner?: string
+  owner?: string
+  repo?: string
+  accountLogin?: string
+  github?: {
+    owner?: string
+    repo?: string
+    accountLogin?: string
+  }
+}
+
+interface LinkedRepoBinding {
+  accounts: Set<string>
+  legacy: boolean
+}
+
+function parseLinkedRepo(item: string | RemotePickerLinkedRepo): {
+  key: string
+  account: string | null
+  legacy: boolean
+} | null {
+  if (typeof item === 'string') {
+    const key = item.trim().toLowerCase()
+    if (!/^[\w.-]+\/[\w.-]+$/.test(key)) return null
+    return { key, account: null, legacy: true }
+  }
+  if (!item || typeof item !== 'object') return null
+  let owner = (item.owner ?? item.github?.owner ?? '').trim()
+  let repo = (item.repo ?? item.github?.repo ?? '').trim()
+  if ((!owner || !repo) && item.nameWithOwner) {
+    const [ownerPart, repoPart] = item.nameWithOwner.trim().split('/')
+    owner = ownerPart?.trim() ?? ''
+    repo = repoPart?.trim() ?? ''
+  }
+  if (!owner || !repo) return null
+  const account = (item.accountLogin ?? item.github?.accountLogin ?? '').trim().toLowerCase()
+  return { key: repoKey(owner, repo), account: account || null, legacy: false }
+}
+
 function uniquePending(items: PendingRemoteRepo[]): PendingRemoteRepo[] {
   const seen = new Set<string>()
   const out: PendingRemoteRepo[] = []
@@ -41,7 +81,7 @@ export function RemoteRepoPicker({
   repoLocalPaths?: Record<string, string>
   selected: PendingRemoteRepo[]
   onChange: (next: PendingRemoteRepo[]) => void
-  linkedRepos?: ReadonlyArray<string>
+  linkedRepos?: ReadonlyArray<string | RemotePickerLinkedRepo>
   onRefresh?: (login: string) => Promise<void>
   onOpenSettings?: () => void
   disabled?: boolean
@@ -59,10 +99,42 @@ export function RemoteRepoPicker({
     () => listRemoteRepoOptions({ repos, accounts, repoLocalPaths, query }),
     [repos, accounts, repoLocalPaths, query]
   )
-  const linkedSet = useMemo(
-    () => new Set(linkedRepos.map((name) => name.trim().toLowerCase()).filter(Boolean)),
-    [linkedRepos]
-  )
+  const linkedBindings = useMemo(() => {
+    const map = new Map<string, LinkedRepoBinding>()
+    for (const item of linkedRepos) {
+      const parsed = parseLinkedRepo(item)
+      if (!parsed) continue
+      let binding = map.get(parsed.key)
+      if (!binding) {
+        binding = { accounts: new Set<string>(), legacy: false }
+        map.set(parsed.key, binding)
+      }
+      if (parsed.account) binding.accounts.add(parsed.account)
+      if (parsed.legacy) binding.legacy = true
+    }
+    return map
+  }, [linkedRepos])
+  const optionAccountsByRepo = useMemo(() => {
+    const map = new Map<string, Set<string>>()
+    for (const option of options) {
+      const key = repoKey(option.owner, option.repo)
+      const accounts = map.get(key) ?? new Set<string>()
+      accounts.add(option.accountLogin.trim().toLowerCase())
+      map.set(key, accounts)
+    }
+    return map
+  }, [options])
+  const isOptionLinked = (option: (typeof options)[number]): boolean => {
+    const key = repoKey(option.owner, option.repo)
+    const binding = linkedBindings.get(key)
+    if (!binding) return false
+    const account = option.accountLogin.trim().toLowerCase()
+    if (binding.accounts.has(account)) return true
+    // Legacy string-only callers cannot say which account owns the link. Keep
+    // the familiar locked row for a single account, but allow switching when
+    // another enabled account also has the same repository.
+    return binding.legacy && (optionAccountsByRepo.get(key)?.size ?? 0) <= 1
+  }
   const selectedByKey = useMemo(() => {
     const map = new Map<string, PendingRemoteRepo>()
     for (const item of selected) {
@@ -91,7 +163,7 @@ export function RemoteRepoPicker({
   const toggleOption = (option: (typeof options)[number]): void => {
     if (disabled) return
     const key = repoKey(option.owner, option.repo)
-    if (linkedSet.has(key)) return
+    if (isOptionLinked(option)) return
     const current = selectedByKey.get(key)
     if (current) {
       const sameAccount =
@@ -165,7 +237,7 @@ export function RemoteRepoPicker({
             ) : (
               options.map((option) => {
                 const key = repoKey(option.owner, option.repo)
-                const linked = linkedSet.has(key)
+                const linked = isOptionLinked(option)
                 const current = selectedByKey.get(key)
                 const checked = linked || Boolean(
                   current &&

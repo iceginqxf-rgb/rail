@@ -194,10 +194,18 @@ function pressCommandK(harness: AppHarness): { preventDefault: ReturnType<typeof
   return { preventDefault }
 }
 
-function renderRenameDialogHook(open: boolean, onClose: () => void): {
-  calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean }>
+function escapeLayerMockArguments(options?: boolean | { isModal?: boolean; priority?: number }): {
+  isModal?: boolean
+  priority?: number
 } {
-  const calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean }> = []
+  if (typeof options === 'boolean') return { isModal: options }
+  return { isModal: options?.isModal, priority: options?.priority }
+}
+
+function renderRenameDialogHook(open: boolean, onClose: () => void): {
+  calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean; priority?: number }>
+} {
+  const calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean; priority?: number }> = []
   const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
   const modules: Record<string, unknown> = {
     react: {
@@ -207,8 +215,12 @@ function renderRenameDialogHook(open: boolean, onClose: () => void): {
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     '../hooks/useEscapeLayer': {
-      useEscapeLayer: (active: boolean, onEscape: () => void, isModal?: boolean) => {
-        calls.push({ active, onEscape, isModal })
+      useEscapeLayer: (
+        active: boolean,
+        onEscape: () => void,
+        options?: boolean | { isModal?: boolean; priority?: number }
+      ) => {
+        calls.push({ active, onEscape, ...escapeLayerMockArguments(options) })
       }
     },
     '../i18n': { useI18n: () => ({ t: (key: string) => key }) }
@@ -234,9 +246,9 @@ function renderRenameDialogHook(open: boolean, onClose: () => void): {
 }
 
 function renderContextMenuHook(onClose: () => void): {
-  calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean }>
+  calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean; priority?: number }>
 } {
-  const calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean }> = []
+  const calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean; priority?: number }> = []
   const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
   const modules: Record<string, unknown> = {
     react: {
@@ -244,9 +256,14 @@ function renderContextMenuHook(onClose: () => void): {
       useRef: (initial: unknown) => ({ current: initial })
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
+    '../../../shared/escape-stack': escapeStack,
     '../hooks/useEscapeLayer': {
-      useEscapeLayer: (active: boolean, onEscape: () => void, isModal?: boolean) => {
-        calls.push({ active, onEscape, isModal })
+      useEscapeLayer: (
+        active: boolean,
+        onEscape: () => void,
+        options?: boolean | { isModal?: boolean; priority?: number }
+      ) => {
+        calls.push({ active, onEscape, ...escapeLayerMockArguments(options) })
       }
     }
   }
@@ -266,11 +283,12 @@ function renderContextMenuHook(onClose: () => void): {
 
 interface LifecycleAppHarness {
   state: Record<string, unknown>
+  getTree: () => unknown
   dispatchKeydown: (event: Record<string, unknown>) => void
   dispose: () => void
 }
 
-function renderAppWithEscapeLifecycle(): LifecycleAppHarness {
+function renderAppWithEscapeLifecycle(options?: { innerWidth?: number }): LifecycleAppHarness {
   const windowListeners = new Map<string, Array<{ listener: (event: unknown) => void; capture: boolean }>>()
   const addWindowListener = (type: string, listener: (event: unknown) => void, options?: unknown): void => {
     const capture = typeof options === 'boolean'
@@ -451,7 +469,7 @@ function renderAppWithEscapeLifecycle(): LifecycleAppHarness {
     removeEventListener: vi.fn()
   }
   const windowStub: Record<string, unknown> = {
-    innerWidth: 1200,
+    innerWidth: options?.innerWidth ?? 1200,
     innerHeight: 900,
     addEventListener: addWindowListener,
     removeEventListener: removeWindowListener,
@@ -480,7 +498,11 @@ function renderAppWithEscapeLifecycle(): LifecycleAppHarness {
     { filename: 'useEscapeLayer.ts' }
   )
   const useEscapeLayer = (hookSandbox.exports as {
-    useEscapeLayer: (active: boolean, onEscape: () => void, isModal?: boolean) => void
+    useEscapeLayer: (
+      active: boolean,
+      onEscape: () => void,
+      options?: boolean | { isModal?: boolean; priority?: number }
+    ) => void
   }).useEscapeLayer
 
   const modules: Record<string, unknown> = {
@@ -527,6 +549,7 @@ function renderAppWithEscapeLifecycle(): LifecycleAppHarness {
   )
   AppComponent = (appSandbox.exports as { App: () => unknown }).App
 
+  let appTree: unknown = null
   function renderAll(): void {
     if (rendering) {
       rerenderPending = true
@@ -536,9 +559,13 @@ function renderAppWithEscapeLifecycle(): LifecycleAppHarness {
     try {
       do {
         rerenderPending = false
-        renderComponent('App', () => AppComponent())
+        appTree = renderComponent('App', () => AppComponent())
         renderComponent('CommandPaletteHook', () => {
-          useEscapeLayer(Boolean(state.commandPaletteOpen), () => setCommandPaletteOpen(false))
+          useEscapeLayer(
+            Boolean(state.commandPaletteOpen),
+            () => setCommandPaletteOpen(false),
+            { priority: escapeStack.ESCAPE_PRIORITY.popover }
+          )
           return null
         })
       } while (rerenderPending)
@@ -550,6 +577,7 @@ function renderAppWithEscapeLifecycle(): LifecycleAppHarness {
 
   return {
     state,
+    getTree: () => appTree,
     dispatchKeydown: (event) => {
       let stopped = false
       const wrapped = {
@@ -657,7 +685,11 @@ describe('App command palette shortcut', () => {
     const hook = calls.find((call) => call.active)
     expect(hook).toBeDefined()
     expect(hook?.isModal).not.toBe(true)
-    const removeMenu = escapeStack.pushEscapeLayer(hook!.onEscape, { isModal: hook!.isModal })
+    expect(hook?.priority).toBe(escapeStack.ESCAPE_PRIORITY.menu)
+    const removeMenu = escapeStack.pushEscapeLayer(hook!.onEscape, {
+      isModal: hook!.isModal,
+      priority: hook!.priority
+    })
     const harness = renderApp()
     try {
       const { preventDefault } = pressCommandK(harness)
@@ -680,13 +712,100 @@ describe('App command palette shortcut', () => {
     }
   })
 
+  it('closes the command palette before the compact sidebar when Cmd+K, Cmd+\\ then Escape are pressed', () => {
+    const harness = renderAppWithEscapeLifecycle({ innerWidth: 600 })
+    try {
+      expect(findNodes(harness.getTree(), (node) => node.type === 'Sidebar')).toHaveLength(0)
+      expect(escapeStack.escapeLayerCount()).toBe(0)
+
+      harness.dispatchKeydown({
+        key: 'k',
+        metaKey: true,
+        ctrlKey: false,
+        repeat: false,
+        target: { tagName: 'DIV', isContentEditable: false },
+        preventDefault: vi.fn()
+      })
+      expect(harness.state.commandPaletteOpen).toBe(true)
+      expect(escapeStack.escapeLayerCount()).toBe(1)
+
+      const openSidebarPrevent = vi.fn()
+      harness.dispatchKeydown({
+        key: '\\',
+        metaKey: true,
+        ctrlKey: false,
+        repeat: false,
+        target: { tagName: 'DIV', isContentEditable: false },
+        preventDefault: openSidebarPrevent
+      })
+      expect(openSidebarPrevent).toHaveBeenCalledTimes(1)
+      expect(findNodes(harness.getTree(), (node) => node.type === 'Sidebar')).toHaveLength(1)
+      expect(escapeStack.escapeLayerCount()).toBe(2)
+
+      const firstEscape = vi.fn()
+      harness.dispatchKeydown({ key: 'Escape', preventDefault: firstEscape })
+      expect(firstEscape).toHaveBeenCalledTimes(1)
+      expect(harness.state.commandPaletteOpen).toBe(false)
+      expect(findNodes(harness.getTree(), (node) => node.type === 'Sidebar')).toHaveLength(1)
+      expect(escapeStack.escapeLayerCount()).toBe(1)
+
+      const secondEscape = vi.fn()
+      harness.dispatchKeydown({ key: 'Escape', preventDefault: secondEscape })
+      expect(secondEscape).toHaveBeenCalledTimes(1)
+      expect(findNodes(harness.getTree(), (node) => node.type === 'Sidebar')).toHaveLength(0)
+      expect(escapeStack.escapeLayerCount()).toBe(0)
+    } finally {
+      harness.dispose()
+    }
+  })
+
+  it('blocks Cmd+\\ while a modal Escape layer is active', () => {
+    const harness = renderAppWithEscapeLifecycle({ innerWidth: 600 })
+    const removeModal = escapeStack.pushEscapeLayer(vi.fn(), {
+      isModal: true,
+      priority: escapeStack.ESCAPE_PRIORITY.modal
+    })
+    try {
+      const blockedPrevent = vi.fn()
+      harness.dispatchKeydown({
+        key: '\\',
+        metaKey: true,
+        ctrlKey: false,
+        repeat: false,
+        target: { tagName: 'DIV', isContentEditable: false },
+        preventDefault: blockedPrevent
+      })
+      expect(blockedPrevent).toHaveBeenCalledTimes(1)
+      expect(findNodes(harness.getTree(), (node) => node.type === 'Sidebar')).toHaveLength(0)
+
+      removeModal()
+      harness.dispatchKeydown({
+        key: '\\',
+        metaKey: true,
+        ctrlKey: false,
+        repeat: false,
+        target: { tagName: 'DIV', isContentEditable: false },
+        preventDefault: vi.fn()
+      })
+      expect(findNodes(harness.getTree(), (node) =>
+        node.type === 'Sidebar' && node.props?.collapsed === false
+      )).toHaveLength(1)
+    } finally {
+      removeModal()
+      harness.dispose()
+    }
+  })
+
   it('blocks Cmd/Ctrl+K and closes RenameDialog with Escape while its modal layer is active', () => {
     const onClose = vi.fn()
     const { calls } = renderRenameDialogHook(true, onClose)
     const hook = calls.find((call) => call.active)
     expect(hook?.isModal).toBe(true)
     expect(hook).toBeDefined()
-    const remove = escapeStack.pushEscapeLayer(hook!.onEscape, { isModal: hook!.isModal })
+    const remove = escapeStack.pushEscapeLayer(hook!.onEscape, {
+      isModal: hook!.isModal,
+      priority: hook!.priority
+    })
     try {
       expect(escapeStack.hasActiveModalLayer()).toBe(true)
       const harness = renderApp()

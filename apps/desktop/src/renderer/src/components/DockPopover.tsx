@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Magnet, Pin, RefreshCw, Search, ShieldAlert, X } from 'lucide-react'
 import { classifyDockTarget, sortDockApps } from '../../../shared/dock-targets'
 import type { RunningAppInfo } from '../../../shared/types'
+import { ESCAPE_PRIORITY } from '../../../shared/escape-stack'
 import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -56,7 +57,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([])
-  useEscapeLayer(open, () => setOpen(false))
+  useEscapeLayer(open, () => setOpen(false), { priority: ESCAPE_PRIORITY.popover })
 
   useEffect(() => {
     if (!open) return

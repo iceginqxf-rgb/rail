@@ -246,7 +246,7 @@ export function ProjectPropertiesPanel({
                   repoLocalPaths={snapshot?.repoLocalPaths}
                   selected={pendingRemote}
                   onChange={setPendingRemote}
-                  linkedRepos={workspace.githubRepos}
+                  linkedRepos={workspace.repos}
                   onRefresh={refreshAccountRepos
                     ? async (login) => { await refreshAccountRepos(login) }
                     : undefined}

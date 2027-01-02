@@ -273,15 +273,22 @@ describe('RailSyncEngine lightweight pull request sync', () => {
     calls = []
     expect(await engine.syncPullRequests({ workspaceRoot: rootB })).toEqual({ status: 'refreshed' })
     expect(calls.map((call) => call.token)).toEqual(['token-bob'])
-    expect(db.listPullRequests().map((pr) => ({ id: pr.id, accountLogin: pr.accountLogin }))).toEqual([
+    expect(db.listPullRequests().map((pr) => ({ id: pr.id, accountLogin: pr.accountLogin })).sort((a, b) =>
+      a.accountLogin.localeCompare(b.accountLogin)
+    )).toEqual([
+      { id: 'PR_alice', accountLogin: 'alice' },
       { id: 'PR_bob', accountLogin: 'bob' }
     ])
 
     calls = []
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS + 1_000
     expect(await engine.syncPullRequests({ workspaceRoot: rootA })).toEqual({ status: 'refreshed' })
     expect(calls.map((call) => call.token)).toEqual(['token-alice'])
-    expect(db.listPullRequests().map((pr) => ({ id: pr.id, accountLogin: pr.accountLogin }))).toEqual([
-      { id: 'PR_alice', accountLogin: 'alice' }
+    expect(db.listPullRequests().map((pr) => ({ id: pr.id, accountLogin: pr.accountLogin })).sort((a, b) =>
+      a.accountLogin.localeCompare(b.accountLogin)
+    )).toEqual([
+      { id: 'PR_alice', accountLogin: 'alice' },
+      { id: 'PR_bob', accountLogin: 'bob' }
     ])
 
     calls = []
@@ -292,6 +299,116 @@ describe('RailSyncEngine lightweight pull request sync', () => {
     expect((await engine.lookupGitHubIssue('org', 'shared', 1, rootA)).title).toBe('issue-token-alice')
     expect((await engine.lookupGitHubIssue('org', 'shared', 1, rootB)).title).toBe('issue-token-bob')
     expect(calls.map((call) => call.token)).toEqual(['token-alice', 'token-bob'])
+  })
+
+  it('keeps concurrent out-of-order responses and focus refreshes isolated per account', async () => {
+    addAccount('alice', 'token-alice')
+    addAccount('bob', 'token-bob')
+    const shared = (accountLogin: string) => [{
+      id: 'R_shared',
+      accountLogin,
+      nameWithOwner: 'org/shared',
+      isPrivate: false,
+      updatedAt: '2027-01-01T00:00:00.000Z'
+    }]
+    db.replaceAccountRepos('alice', shared('alice'))
+    db.replaceAccountRepos('bob', shared('bob'))
+    const rootA = path.join(dir, 'workspace-a')
+    const rootB = path.join(dir, 'workspace-b')
+    engine.setWorkspaceReposProvider({
+      allGithubRepos: () => ['org/shared'],
+      workspaceGithubRepos: () => ['org/shared'],
+      repoAccountLogins: (workspaceRoot) => workspaceRoot === rootB
+        ? { 'org/shared': 'bob' }
+        : { 'org/shared': 'alice' }
+    })
+
+    const resolvers = new Map<string, () => void>()
+    let deferResponses = true
+    const graphqlResponse = (suffix: string, title: string): Response => Response.json({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [{
+              id: `PR_${suffix}`,
+              number: 1,
+              title,
+              body: '',
+              url: 'https://github.com/org/shared/pull/1',
+              state: 'OPEN',
+              isDraft: false,
+              mergeable: 'MERGEABLE',
+              mergeStateStatus: 'CLEAN',
+              headRefName: 'feature',
+              headRefOid: 'a'.repeat(40),
+              baseRefName: 'main',
+              additions: 1,
+              deletions: 0,
+              changedFiles: 1,
+              reviewDecision: null,
+              createdAt: '2027-01-01T00:00:00Z',
+              updatedAt: '2027-01-01T00:00:00Z',
+              mergedAt: null,
+              author: { login: 'dev', avatarUrl: '' },
+              closingIssuesReferences: { nodes: [] },
+              commits: { nodes: [] }
+            }]
+          }
+        },
+        rateLimit: {
+          cost: 1,
+          limit: 5000,
+          remaining: 4000,
+          resetAt: new Date(nowMs + 3_600_000).toISOString()
+        }
+      }
+    })
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers as HeadersInit | undefined)
+      const auth = headers.get('authorization') ?? ''
+      const token = auth.replace(/^bearer\s+/i, '')
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as { query?: string }
+      if (!parsed.query?.includes('query RailPullRequests')) return Response.json({ data: {} })
+      const suffix = token.replace(/^token-/, '')
+      calls.push({ token, repo: 'org/shared' })
+      if (!deferResponses) return graphqlResponse(suffix, `PR ${suffix} focus`)
+      return await new Promise<Response>((resolve) => {
+        resolvers.set(token, () => resolve(graphqlResponse(suffix, `PR ${suffix} concurrent`)))
+      })
+    }))
+
+    const syncA = engine.syncPullRequests({ workspaceRoot: rootA })
+    const syncB = engine.syncPullRequests({ workspaceRoot: rootB })
+    await vi.waitFor(() => {
+      expect([...resolvers.keys()].sort()).toEqual(['token-alice', 'token-bob'])
+    })
+
+    // Bob's response lands first even though Alice's request started first.
+    resolvers.get('token-bob')!()
+    expect(await syncB).toEqual({ status: 'refreshed' })
+    expect(db.listPullRequests().map((pr) => [pr.id, pr.accountLogin])).toEqual([
+      ['PR_bob', 'bob']
+    ])
+    resolvers.get('token-alice')!()
+    expect(await syncA).toEqual({ status: 'refreshed' })
+    expect(db.listPullRequests()
+      .map((pr) => [pr.id, pr.accountLogin, pr.title])
+      .sort((a, b) => String(a[1]).localeCompare(String(b[1])))).toEqual([
+      ['PR_alice', 'alice', 'PR alice concurrent'],
+      ['PR_bob', 'bob', 'PR bob concurrent']
+    ])
+
+    deferResponses = false
+    calls = []
+    nowMs += FOCUS_SYNC_COOLDOWN_MS + 1_000
+    expect(await engine.refreshCurrentView('focus')).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-alice'])
+    expect(db.listPullRequests()
+      .map((pr) => [pr.id, pr.accountLogin, pr.title])
+      .sort((a, b) => String(a[1]).localeCompare(String(b[1])))).toEqual([
+      ['PR_alice', 'alice', 'PR alice focus'],
+      ['PR_bob', 'bob', 'PR bob concurrent']
+    ])
   })
 
   it('makes no request at all for a pure local workspace without GitHub repositories', async () => {

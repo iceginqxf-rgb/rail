@@ -113,13 +113,6 @@ export function CreateProjectModal(): React.ReactElement | null {
     return null
   }, [inspection, workstreamName, t])
 
-  const linkedGithubRepos = useMemo(
-    () => (inspection?.repos ?? [])
-      .map((repo) => repo.github ? `${repo.github.owner}/${repo.github.repo}` : '')
-      .filter(Boolean),
-    [inspection]
-  )
-
   const close = (): void => {
     if (!busy) setCreateProjectOpen(false)
   }
@@ -342,7 +335,7 @@ export function CreateProjectModal(): React.ReactElement | null {
                       repoLocalPaths={snapshot?.repoLocalPaths}
                       selected={selectedRemoteRepos}
                       onChange={setSelectedRemoteRepos}
-                      linkedRepos={linkedGithubRepos}
+                      linkedRepos={inspection?.repos ?? []}
                       onRefresh={refreshAccountRepos
                         ? async (login) => { await refreshAccountRepos(login) }
                         : undefined}

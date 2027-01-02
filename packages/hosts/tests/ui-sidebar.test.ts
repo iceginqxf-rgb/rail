@@ -683,8 +683,13 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
       await click('[data-action="new-workstream"]');
       check(!document.querySelector('.ws-popover'), 'menu remained open for new workstream');
       check(document.querySelector('.ws-workstream-dialog'), 'create dialog missing');
+      const modal = document.querySelector('.ws-workstream-dialog');
+      check(modal instanceof HTMLDialogElement && modal.open && modal.matches(':modal'),
+        'create dialog is not a native modal dialog');
       await escape();
       check(!document.querySelector('.ws-workstream-dialog'), 'Esc did not close create dialog');
+      check(document.activeElement === document.querySelector('.ws-plus-wrap > button'),
+        'Esc did not restore focus to plus button');
 
       window.createGate = () => new Promise(resolve => { window.resolveCreate = resolve; });
       await openMenu();
@@ -735,6 +740,36 @@ if (hasChrome) it('isolates workstream inbox and session state and drops stale s
       check(document.querySelector('.ws-popover [data-workstream-id="ws_a"]'),
         'workstream group hidden after initialization');
       await closeMenu();
+
+      // Regression: modal create dialog over a pending inbox question must trap focus and never answer it.
+      await click('.ws-dtab', 2);
+      check(document.querySelector('.ws-decision-confirm'), 'pending decision card missing');
+      await openMenu();
+      await click('[data-action="new-workstream"]');
+      const trapModal = document.querySelector('.ws-workstream-dialog');
+      check(trapModal instanceof HTMLDialogElement && trapModal.open && trapModal.matches(':modal'),
+        'create dialog is not modal over pending inbox');
+      const trapInput = document.querySelector('#ws-workstream-name');
+      check(document.activeElement === trapInput, 'create dialog did not focus name input');
+      setValue(trapInput, 'FocusTrap');
+      await tick();
+      const answersBefore = window.answerCalls.length;
+      trapInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      trapInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+      await tick();
+      const backgroundConfirm = document.querySelector('.ws-decision-confirm');
+      backgroundConfirm.focus();
+      check(document.activeElement !== backgroundConfirm, 'background decision received focus while create dialog open');
+      check(trapModal.contains(document.activeElement), 'focus escaped create dialog');
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await tick(120);
+      check(window.answerCalls.length === answersBefore,
+        'background inbox received app_answer_question while create dialog open');
+      check(window.createCalls.at(-1)?.name === 'FocusTrap', 'Enter did not submit create dialog');
+      check(!document.querySelector('.ws-workstream-dialog'), 'create dialog stayed open after Enter submit');
+      check(document.activeElement === document.querySelector('.ws-plus-wrap > button'),
+        'submit did not restore focus to plus button');
       return 'PASS';
     }
     window.addEventListener('ready', () => run().catch(String).then(result => document.body.textContent = result));
@@ -802,8 +837,8 @@ it('keeps the workstream switcher out of the top bar and maps server errors', as
       onDismissError: noop,
     }),
   }));
-  assert.ok(dialog.includes('class="ws-workstream-dialog-layer"'));
-  assert.ok(dialog.includes('class="ws-workstream-dialog"') && dialog.includes('role="dialog"'));
+  assert.ok(dialog.includes('<dialog') && dialog.includes('class="ws-workstream-dialog"') &&
+    dialog.includes('role="dialog"'));
   assert.ok(dialog.includes('id="ws-workstream-name"') && dialog.includes('data-action="dismiss-workstream-error"'));
   assert.ok(dialog.includes('Could not update workstreams: disk full'));
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { UiHostBridge, UiToolResult } from '../bridge/types';
 import { useI18n, type MessageKey } from '../i18n';
 import type { ActiveWorkstreamInfo, WorkstreamSnapshot, WorkstreamSummary } from '../types';
@@ -68,11 +68,24 @@ export function WorkstreamCreateDialog({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [activate, setActivate] = useState(true);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const pressedBackdrop = useRef(false);
+
+  // Mount-only: showModal() makes the rest of the page inert and traps focus.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      document.querySelector<HTMLButtonElement>('.ws-plus-wrap > button')?.focus();
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || submitting) return;
+      if (event.key !== 'Escape' || event.isComposing || submitting) return;
       event.preventDefault();
       event.stopPropagation();
       onCancel();
@@ -96,18 +109,27 @@ export function WorkstreamCreateDialog({
   };
 
   return (
-    <div
-      className="ws-workstream-dialog-layer"
+    <dialog
+      ref={dialogRef}
+      className="ws-workstream-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ws-workstream-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!submitting) onCancel();
+      }}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onCancel();
+        pressedBackdrop.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        if (pressedBackdrop.current && event.target === event.currentTarget && !submitting) onCancel();
+        pressedBackdrop.current = false;
       }}
     >
       <form
         ref={formRef}
-        className="ws-workstream-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="ws-workstream-dialog-title"
+        className="ws-workstream-dialog-form"
         onSubmit={submit}
         onKeyDown={handleKeyDown}
       >
@@ -175,7 +197,7 @@ export function WorkstreamCreateDialog({
           </button>
         </div>
       </form>
-    </div>
+    </dialog>
   );
 }
 

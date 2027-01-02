@@ -545,9 +545,13 @@ const probe = `
     await click('[data-action="new-workstream"]');
     check(!document.querySelector('.ws-popover'), 'menu remained open for create');
     check(document.querySelector('.ws-workstream-dialog'), 'create dialog open');
+    const modal = document.querySelector('.ws-workstream-dialog');
+    check(modal instanceof HTMLDialogElement && modal.open && modal.matches(':modal'), 'create dialog not modal');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await tick();
     check(!document.querySelector('.ws-workstream-dialog'), 'Esc did not close create dialog');
+    check(document.activeElement === document.querySelector('.ws-plus-wrap > button'),
+      'Esc did not restore focus to plus button');
     await click('.ws-plus-wrap > button');
     await click('[data-action="new-workstream"]');
     check(document.querySelector('.ws-workstream-dialog'), 'create dialog reopen');

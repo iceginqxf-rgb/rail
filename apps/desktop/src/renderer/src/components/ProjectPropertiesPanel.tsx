@@ -15,6 +15,7 @@ import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { PlatformIcon } from './AccountAvatar'
 import { WorkspaceBadgeIcon } from './ProjectIcon'
+import { TaskIssueLinker } from './TaskIssueLinker'
 
 export function ProjectPropertiesPanel({
   workspace,
@@ -273,6 +274,8 @@ export function ProjectPropertiesPanel({
           </div>
         </div>
       </section>
+
+      <TaskIssueLinker workspace={workspace} workstreamId={workstream.id || undefined} />
 
       <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">

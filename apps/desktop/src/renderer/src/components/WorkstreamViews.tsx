@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { ChevronRight, Inbox } from 'lucide-react'
 import { App as WorkstreamApp } from '@rail/ui/App'
 import styles from '@rail/ui/styles.css?inline'
@@ -12,7 +12,27 @@ import { useRailStore } from '../store/useRailStore'
 // Native @scope keeps popover positioning and document event handlers intact.
 const scopedStyles = `@scope (.rail-workstream) {
   ${styles.replaceAll(':root', ':scope').replace(/html,\s*body,\s*#root/g, ':scope')}
-}`
+}
+
+/* Desktop settings own these screens; hide the embedded copy until it is redirected. */
+.rail-workstream .ws-content .ws-pane-pad:has(fieldset) {
+  visibility: hidden;
+}
+`
+
+function restoreEmbeddedSettings(host: ParentNode): boolean {
+  const pane = host.querySelector('.ws-content .ws-pane-pad')
+  if (!pane || !pane.querySelector('fieldset')) return false
+  useRailStore.getState().setSettingsOpen(true)
+  const buttons = host.querySelectorAll('.ws-inline-callout button')
+  for (const button of buttons) {
+    if ((button.textContent ?? '').trim().startsWith('←')) {
+      ;(button as HTMLButtonElement).click()
+      break
+    }
+  }
+  return true
+}
 
 export function GlobalInboxView(): React.ReactElement {
   const { t, resolvedLanguage } = useI18n()
@@ -69,10 +89,22 @@ export function WorkstreamViews({
   const { t } = useI18n()
   const theme = useRailStore((s) => s.snapshot?.settings.resolvedTheme)
   const select = useRailStore((s) => s.setActiveTab)
-  const revision = useRailStore((s) => s.localRevision)
   const filters = useRailStore((s) => s.filters)
   const setFilters = useRailStore((s) => s.setFilters)
+  const hostRef = useRef<HTMLDivElement>(null)
   const bridge = useMemo(() => new ElectronIpcBridge(root, workstreamId), [root, workstreamId])
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const intercept = (): void => {
+      restoreEmbeddedSettings(host)
+    }
+    intercept()
+    if (typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(intercept)
+    observer.observe(host, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [root, workstreamId])
   const statusSelection = useMemo(() => workstreamStatusSelections(filters), [filters])
   const controlledStatusKeys = useMemo(
     () => statusSelection.filter((item) => item.operator !== 'is_not').map((item) => item.key),
@@ -84,10 +116,10 @@ export function WorkstreamViews({
   )
   if (view === 'overview' || view === 'activity') return null
   return (
-    <div className="rail-workstream min-h-0 h-full" data-theme={theme}>
+    <div ref={hostRef} className="rail-workstream min-h-0 h-full" data-theme={theme}>
       <style>{scopedStyles}</style>
       <WorkstreamApp
-        key={`${root}:${workstreamId ?? ''}:${revision}`}
+        key={`${root}::${workstreamId ?? ''}`}
         bridge={bridge}
         embeddedTab={view}
         onNavigate={select}

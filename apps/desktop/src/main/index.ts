@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:f
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, join } from 'node:path'
 import { isDispatchAgentCliId, isDispatchTerminalId, shellSingleQuote } from '../shared/agent-dispatch'
+import { parseIssueReference } from '../shared/issue-reference'
 import type {
   AddWorkspaceRepoInput,
   DispatchIssueInput,
@@ -14,11 +15,16 @@ import type {
   DockState,
   FontSizePreference,
   InstallAgentCliInput,
+  LinkedIssueSummary,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
   OneStepCreateWorkspaceInput,
   PullRequestSyncScope,
   RemoveWorktreeInput,
+  TaskIssueLinkInput,
+  TaskIssueListInput,
+  TaskIssueLookupInput,
+  TaskIssueUnlinkInput,
   ThemePreference,
   WorkspaceIdentityPatch,
   WorktreeLockInput
@@ -92,6 +98,17 @@ function notifyWorktreesAutoCleaned(numbers: number[]): void {
   if (numbers.length > 0 && win) {
     win.webContents.send('rail:worktrees-auto-cleaned', numbers)
   }
+}
+
+async function lookupTaskIssueReference(input: TaskIssueLookupInput): Promise<LinkedIssueSummary> {
+  if (!input || typeof input !== 'object' || typeof input.workspaceRoot !== 'string' ||
+      typeof input.reference !== 'string') {
+    throw new Error('Invalid Issue lookup request')
+  }
+  const workspace = workspaceManager.getWorkspace(input.workspaceRoot)
+  if (!workspace) throw new Error('Workspace not found')
+  const parsed = parseIssueReference(input.reference, workspace.githubRepos)
+  return await syncEngine.lookupGitHubIssue(parsed.owner, parsed.repo, parsed.number)
 }
 
 const getResolvedTheme = (): 'light' | 'dark' =>
@@ -198,33 +215,49 @@ function registerIpc(): void {
   ipcMain.handle('rail:workspace-inspect', (_e, target: string) => workspaceManager.inspectWorkspace(target))
   ipcMain.handle('rail:workspace-create-one-step', (_e, input: OneStepCreateWorkspaceInput) => {
     const result = workspaceManager.createWorkspaceOneStep(input)
+    workstream.syncWorkspaceLayout(result.workspace.root)
     workstream.listWorkspaces()
     syncEngine.notifyAppearanceChanged()
     return result
   })
   ipcMain.handle('rail:workspace-adopt', (_e, root: string, ids: string[]) => {
     const workspaces = workspaceManager.adoptWorkstreams(root, ids)
+    workstream.syncWorkspaceLayout(root)
     workstream.listWorkspaces()
     syncEngine.notifyAppearanceChanged()
     return workspaces
   })
   ipcMain.handle('rail:workspace-remove-workstream', (_e, root: string, workstreamId: string) => {
     const workspaces = workspaceManager.removeWorkstream(root, workstreamId)
+    workstream.syncWorkspaceLayout(root)
     workstream.listWorkspaces()
     syncEngine.notifyAppearanceChanged()
     return workspaces
   })
-  ipcMain.handle('rail:workspace-set-identity', (_e, root: string, patch: WorkspaceIdentityPatch) =>
-    workspaceManager.setWorkspaceIdentity(root, patch))
-  ipcMain.handle('rail:workspace-set-workstream-identity', (_e, root: string, workstreamId: string, patch: { icon?: string; color?: string }) =>
-    workspaceManager.setWorkstreamIdentity(root, workstreamId, patch))
-  ipcMain.handle('rail:workspace-add-repo', (_e, root: string, input: AddWorkspaceRepoInput) =>
-    workspaceManager.addWorkspaceRepo(root, input))
-  ipcMain.handle('rail:workspace-remove-repo', (_e, root: string, target: string) =>
-    workspaceManager.removeWorkspaceRepo(root, target))
+  ipcMain.handle('rail:workspace-set-identity', (_e, root: string, patch: WorkspaceIdentityPatch) => {
+    const workspaces = workspaceManager.setWorkspaceIdentity(root, patch)
+    workstream.syncWorkspaceLayout(root)
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-set-workstream-identity', (_e, root: string, workstreamId: string, patch: { icon?: string; color?: string }) => {
+    const workspaces = workspaceManager.setWorkstreamIdentity(root, workstreamId, patch)
+    workstream.syncWorkspaceLayout(root)
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-add-repo', (_e, root: string, input: AddWorkspaceRepoInput) => {
+    const workspaces = workspaceManager.addWorkspaceRepo(root, input)
+    workstream.syncWorkspaceLayout(root)
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-remove-repo', (_e, root: string, target: string) => {
+    const workspaces = workspaceManager.removeWorkspaceRepo(root, target)
+    workstream.syncWorkspaceLayout(root)
+    return workspaces
+  })
   ipcMain.handle('rail:workspace-remove', (_e, root: string) => workspaceManager.removeWorkspace(root))
   ipcMain.handle('rail:workspace-relocate', (_e, root: string, replacement: string) => {
     const result = workspaceManager.relocateWorkspace(root, replacement)
+    workstream.syncWorkspaceLayout(result.root)
     workstream.listWorkspaces()
     syncEngine.notifyAppearanceChanged()
     return result
@@ -233,6 +266,39 @@ function registerIpc(): void {
     workspaceManager.relocationCandidates(root))
 
   ipcMain.handle('rail:get-snapshot', () => syncEngine.getSnapshot())
+
+  ipcMain.handle('rail:task-issue-list', (_e, input: TaskIssueListInput) => {
+    if (!input || typeof input !== 'object' || typeof input.workspaceRoot !== 'string') {
+      throw new Error('Invalid Issue list request')
+    }
+    return workstream.listTaskIssueRows(input.workspaceRoot, input.workstreamId)
+  })
+  ipcMain.handle('rail:task-issue-lookup', async (_e, input: TaskIssueLookupInput) =>
+    await lookupTaskIssueReference(input)
+  )
+  ipcMain.handle('rail:task-issue-link', async (_e, input: TaskIssueLinkInput) => {
+    if (!input || typeof input !== 'object' || typeof input.taskId !== 'string') {
+      throw new Error('Invalid Issue link request')
+    }
+    const taskExists = workstream
+      .listTaskIssueRows(input.workspaceRoot, input.workstreamId)
+      .some((task) => task.id === input.taskId)
+    if (!taskExists) throw new Error('Task not found')
+    const issue = await lookupTaskIssueReference(input)
+    const task = workstream.linkTaskIssue(
+      input.workspaceRoot,
+      input.workstreamId,
+      input.taskId,
+      { owner: issue.owner, repo: issue.repo, number: issue.number, url: issue.url }
+    )
+    return { task, issue }
+  })
+  ipcMain.handle('rail:task-issue-unlink', (_e, input: TaskIssueUnlinkInput) => {
+    if (!input || typeof input !== 'object' || typeof input.taskId !== 'string') {
+      throw new Error('Invalid Issue unlink request')
+    }
+    return { task: workstream.unlinkTaskIssue(input.workspaceRoot, input.workstreamId, input.taskId) }
+  })
 
   ipcMain.handle('rail:refresh-current', async () => {
     const result = await syncEngine.refreshCurrentView('manual')

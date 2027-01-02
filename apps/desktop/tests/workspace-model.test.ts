@@ -268,6 +268,42 @@ describe('properties multi-repo mutations', () => {
     expect(removeWorkspaceRepoEntry(added.repos, 'missing').removed).toBe(false)
   })
 
+  it('removes same-name repositories precisely without deleting the other repository', () => {
+    const repos = [
+      repo({
+        id: 'repo-a',
+        name: 'api',
+        path: 'org-a/api',
+        github: { owner: 'org-a', repo: 'api' }
+      }),
+      repo({
+        id: 'repo-b',
+        name: 'api',
+        path: 'org-b/api',
+        github: { owner: 'org-b', repo: 'api' }
+      })
+    ]
+
+    const ambiguous = removeWorkspaceRepoEntry(repos, 'api')
+    expect(ambiguous.removed).toBe(false)
+    expect(ambiguous.repos.map((item) => item.id)).toEqual(['repo-a', 'repo-b'])
+
+    const removedByName = removeWorkspaceRepoEntry(repos, 'org-a/api')
+    expect(removedByName.removed).toBe(true)
+    expect(removedByName.repos.map((item) => item.id)).toEqual(['repo-b'])
+
+    const removedById = removeWorkspaceRepoEntry(repos, 'repo-b')
+    expect(removedById.removed).toBe(true)
+    expect(removedById.repos.map((item) => item.id)).toEqual(['repo-a'])
+
+    const uniquePath = removeWorkspaceRepoEntry([
+      repo({ id: 'repo-a', name: 'api', path: 'services/a' }),
+      repo({ id: 'repo-b', name: 'api', path: 'services/b' })
+    ], 'services/a')
+    expect(uniquePath.removed).toBe(true)
+    expect(uniquePath.repos.map((item) => item.id)).toEqual(['repo-b'])
+  })
+
   it('resolves absolute paths for workspace repo entries', () => {
     const resolved = workspaceReposByPath([
       repo({ path: '.' }),

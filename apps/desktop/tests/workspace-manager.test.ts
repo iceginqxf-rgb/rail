@@ -256,6 +256,60 @@ describe('WorkspaceManager one-step workspace and workstream flow', () => {
     expect(created.workspace.workstreams.map((stream) => stream.name)).toEqual(['Alpha', 'Beta', 'After'])
   })
 
+  it('shows only explicitly claimed streams on first direct adoption of an unregistered or hidden workspace', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'direct-adopt')
+    const store = createStoredWorkspace(folder, 'Alpha')
+    const alpha = store.createWorkstream({ name: 'Alpha', activate: true })
+    const beta = store.createWorkstream({ name: 'Beta', activate: false })
+    const gamma = store.createWorkstream({ name: 'Gamma', activate: false })
+
+    manager.adoptWorkstreams(folder, [beta.stream.id])
+    let workspace = manager.getWorkspace(folder)!
+    expect(workspace.workstreams.map((stream) => stream.id)).toEqual([beta.stream.id])
+    expect(workspace.activeWorkstreamId).toBe(beta.stream.id)
+    const firstInspection = manager.inspectWorkspace(folder)
+    expect(Object.fromEntries(firstInspection.existingWorkstreams.map((stream) => [stream.id, stream.alreadyShown]))).toEqual({
+      [alpha.stream.id]: false,
+      [beta.stream.id]: true,
+      [gamma.stream.id]: false
+    })
+
+    manager.adoptWorkstreams(folder, [alpha.stream.id, gamma.stream.id])
+    workspace = manager.getWorkspace(folder)!
+    expect(new Set(workspace.workstreams.map((stream) => stream.id))).toEqual(new Set([
+      alpha.stream.id,
+      beta.stream.id,
+      gamma.stream.id
+    ]))
+
+    // A hidden workspace previously showing every stream must not reveal the
+    // other streams again when it is explicitly re-adopted.
+    manager.removeWorkspace(folder)
+    manager.adoptWorkstreams(folder, [gamma.stream.id])
+    workspace = manager.getWorkspace(folder)!
+    expect(workspace.workstreams.map((stream) => stream.id)).toEqual([gamma.stream.id])
+    expect(workspace.activeWorkstreamId).toBe(gamma.stream.id)
+  })
+
+  it('refuses icon updates when state.json is corrupt without overwriting it', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'corrupt-state')
+    const store = createStoredWorkspace(folder, 'Alpha')
+    const stream = store.createWorkstream({ name: 'Alpha', activate: true })
+    const stateFile = path.join(folder, '.workstream', 'streams', stream.stream.id, 'state.json')
+    const corrupt = '{"initialized": true, "title": "Alpha", broken'
+    fs.writeFileSync(stateFile, corrupt)
+    const before = fs.readFileSync(stateFile)
+
+    expect(() => manager.setWorkstreamIdentity(folder, stream.stream.id, {
+      icon: 'discussion',
+      color: 'rose'
+    })).toThrow(/state\.json.*corrupt/i)
+    expect(fs.readFileSync(stateFile)).toEqual(before)
+    expect(fs.readFileSync(stateFile, 'utf8')).toBe(corrupt)
+  })
+
   it('persists workspace/workstream icons and colors to manifest, state.json, and desktop cache', async () => {
     const { root, manager } = await setup()
     const folder = path.join(root, 'studio')

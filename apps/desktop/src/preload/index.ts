@@ -15,6 +15,7 @@ import type {
   InstallAgentCliInput,
   InstallAgentCliResult,
   IssueActivityPayload,
+  LinkedIssueSummary,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
   OneStepCreateWorkspaceInput,
@@ -25,6 +26,13 @@ import type {
   RemoveWorktreeResult,
   RunningAppsResponse,
   SyncRefreshResult,
+  TaskIssueLinkInput,
+  TaskIssueLinkResult,
+  TaskIssueListInput,
+  TaskIssueLookupInput,
+  TaskIssueRow,
+  TaskIssueUnlinkInput,
+  TaskIssueUnlinkResult,
   ThemePreference,
   WorkstreamApi,
   WorkstreamUpdate,
@@ -60,6 +68,10 @@ export interface RailApi {
     scope?: PullRequestSyncScope
   ) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   getIssueActivity: (issueId: string) => Promise<IssueActivityPayload>
+  listTaskIssues: (input: TaskIssueListInput) => Promise<TaskIssueRow[]>
+  lookupTaskIssue: (input: TaskIssueLookupInput) => Promise<LinkedIssueSummary>
+  linkTaskIssue: (input: TaskIssueLinkInput) => Promise<TaskIssueLinkResult>
+  unlinkTaskIssue: (input: TaskIssueUnlinkInput) => Promise<TaskIssueUnlinkResult>
   loadComments: (
     accountLogin: string,
     issueId: string,
@@ -176,6 +188,10 @@ const api: RailApi = {
   syncAccount: (login) => ipcRenderer.invoke('rail:sync-account', login),
   syncPullRequests: (scope) => ipcRenderer.invoke('rail:sync-pull-requests', scope),
   getIssueActivity: (issueId) => ipcRenderer.invoke('rail:get-issue-activity', issueId),
+  listTaskIssues: (input) => ipcRenderer.invoke('rail:task-issue-list', input),
+  lookupTaskIssue: (input) => ipcRenderer.invoke('rail:task-issue-lookup', input),
+  linkTaskIssue: (input) => ipcRenderer.invoke('rail:task-issue-link', input),
+  unlinkTaskIssue: (input) => ipcRenderer.invoke('rail:task-issue-unlink', input),
   loadComments: (accountLogin, issueId, trigger) =>
     ipcRenderer.invoke('rail:load-comments', accountLogin, issueId, trigger),
   mergePullRequest: (input) => ipcRenderer.invoke('rail:merge-pr', input),

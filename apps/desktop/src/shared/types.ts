@@ -355,6 +355,65 @@ export interface IssueActivityPayload {
   result: SyncRefreshResult
 }
 
+export interface LinkedIssueSummary {
+  owner: string
+  repo: string
+  number: number
+  url: string
+  title: string
+  state: 'open' | 'closed'
+  nodeId?: string
+}
+
+export interface LinkedTaskIssueRef {
+  owner: string
+  repo: string
+  number: number
+  url: string
+}
+
+export interface TaskIssueRow {
+  id: string
+  title: string
+  status: string
+  updatedAt: string
+  githubIssue?: LinkedTaskIssueRef | null
+}
+
+export interface TaskIssueLinkInput {
+  workspaceRoot: string
+  workstreamId?: string
+  taskId: string
+  reference: string
+}
+
+export interface TaskIssueListInput {
+  workspaceRoot: string
+  workstreamId?: string
+}
+
+export interface TaskIssueLookupInput {
+  workspaceRoot: string
+  workstreamId?: string
+  taskId?: string
+  reference: string
+}
+
+export interface TaskIssueUnlinkInput {
+  workspaceRoot: string
+  workstreamId?: string
+  taskId: string
+}
+
+export interface TaskIssueLinkResult {
+  task: TaskIssueRow
+  issue: LinkedIssueSummary
+}
+
+export interface TaskIssueUnlinkResult {
+  task: TaskIssueRow
+}
+
 export interface RepoSummary {
   id: string
   accountLogin: string

@@ -21,6 +21,7 @@ import type {
   BudgetTier,
   GitHubAccount,
   IssueActivityPayload,
+  LinkedIssueSummary,
   MarkPullRequestReadyInput,
   MergePullRequestInput,
   PullRequestSyncScope,
@@ -42,6 +43,7 @@ import {
   markPullRequestReady,
   mergePullRequest
 } from './github-graphql'
+import { assertRestResponseOk, githubRest, REST_RATE_LIMIT_ERROR } from './github-rest'
 import { ReadGate } from './read-gate'
 import { cleanupCompletedWorktrees } from './worktree-dispatch'
 
@@ -532,7 +534,7 @@ export class RailSyncEngine {
   private candidateAccountsForRepo(
     repoNameWithOwner: string,
     enabledLogins: string[],
-    matchedLogin: string | undefined,
+    matchedLogin: string | null | undefined,
     repoCache: Record<string, string>
   ): string[] {
     const out: string[] = []
@@ -596,6 +598,25 @@ export class RailSyncEngine {
     const failedRepos: string[] = []
     const failedErrors = new Map<string, unknown>()
     const skippedBackoffLogins = new Set<string>()
+    const batchEligibleLogins = new Set(enabledLogins)
+    const batchRefreshStarts = new Map<string, number>()
+
+    if (automatic) {
+      for (const login of enabledLogins) {
+        const block = this.automaticAccountBlock(login, trigger, nowMs)
+        if (!block.blocked) continue
+        batchEligibleLogins.delete(login)
+        budgetBlocked = true
+        if (block.waitMs > 0) {
+          minBudgetWait = minBudgetWait > 0 ? Math.min(minBudgetWait, block.waitMs) : block.waitMs
+        }
+      }
+    }
+
+    const recordBatchStart = (login: string, startedAt: number): void => {
+      const previous = batchRefreshStarts.get(login)
+      if (previous === undefined || startedAt < previous) batchRefreshStarts.set(login, startedAt)
+    }
 
     for (const repoNameWithOwner of repos) {
       const candidates = this.candidateAccountsForRepo(
@@ -607,16 +628,16 @@ export class RailSyncEngine {
       const eligible: string[] = []
       for (const login of candidates) {
         if (automatic) {
-          const block = this.automaticAccountBlock(login, trigger, nowMs)
-          if (block.blocked) {
+          if (!batchEligibleLogins.has(login)) continue
+          // Quota usage is refreshed after each repository read; pause remaining repos
+          // for this account as soon as the batch reaches the critical tier.
+          const tier = this.tierOf(login)
+          if (refreshCooldownMs(trigger, 'pull_requests', tier) === null) {
             budgetBlocked = true
-            if (block.waitMs > 0) {
-              minBudgetWait = minBudgetWait > 0 ? Math.min(minBudgetWait, block.waitMs) : block.waitMs
-            }
             continue
           }
         }
-        if (this.isAccountBackedOff(login, nowMs)) {
+        if (this.isAccountBackedOff(login, Date.now())) {
           skippedBackoffLogins.add(login)
           continue
         }
@@ -628,15 +649,14 @@ export class RailSyncEngine {
       const attemptedErrors: Array<{ login: string; err: unknown }> = []
       for (const login of eligible) {
         const startedAt = Date.now()
+        recordBatchStart(login, startedAt)
         try {
           await this.readRepoPullRequests(login, repoNameWithOwner, { reuseMs: MANUAL_REFRESH_COOLDOWN_MS })
-          this.lastRefreshAtByAccount.set(login, startedAt)
           this.rememberRepoAccount(repoNameWithOwner, login)
           repoOk = true
           anySuccess = true
           break
         } catch (err) {
-          this.lastRefreshAtByAccount.set(login, startedAt)
           this.noteRateLimit(login, err)
           attemptedErrors.push({ login, err })
         }
@@ -646,6 +666,11 @@ export class RailSyncEngine {
         failedRepos.push(repoNameWithOwner)
         for (const { login, err } of attemptedErrors) failedErrors.set(login, err)
       }
+    }
+
+    for (const [login, startedAt] of batchRefreshStarts) {
+      const previous = this.lastRefreshAtByAccount.get(login) ?? 0
+      if (startedAt > previous) this.lastRefreshAtByAccount.set(login, startedAt)
     }
 
     if (failedErrors.size > 0) {
@@ -707,6 +732,87 @@ export class RailSyncEngine {
       ownedReposByLogin
     )
     return accounts.find((account) => account.login === login) ?? null
+  }
+
+  /**
+   * Fetch one GitHub Issue with a minimal REST call using an enabled configured
+   * account. Accounts are tried in the same order as repository sync, so a
+   * successful org repository mapping is reused and failures fall back.
+   */
+  async lookupGitHubIssue(owner: string, repo: string, number: number): Promise<LinkedIssueSummary> {
+    const repoName = `${owner}/${repo}`
+    const accounts = this.db.listAccounts().filter((account) => account.enabled)
+    if (accounts.length === 0) throw new Error('No enabled GitHub account is configured')
+    const enabledLogins = accounts.map((account) => account.login)
+    const ownedReposByLogin: Record<string, string[]> = {}
+    for (const cached of this.db.listRepos()) {
+      ;(ownedReposByLogin[cached.accountLogin] ??= []).push(cached.nameWithOwner)
+    }
+    const matchedLogin = matchRepoAccount(
+      repoName,
+      accounts.map((account) => ({ login: account.login, enabled: account.enabled })),
+      ownedReposByLogin
+    )
+    const candidates = this.candidateAccountsForRepo(
+      repoName,
+      enabledLogins,
+      matchedLogin,
+      this.repoAccountCache()
+    )
+    if (candidates.length === 0) throw new Error('No enabled GitHub account can read this repository')
+    const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}`
+    let lastError: unknown = null
+    for (const login of candidates) {
+      if (this.isAccountBackedOff(login, Date.now())) {
+        lastError = new Error(REST_RATE_LIMIT_ERROR)
+        continue
+      }
+      try {
+        const res = await withApiUsage({ source: 'issue' }, () =>
+          this.withToken(login, (token) => githubRest(token, path, undefined, {
+            onRateLimit: (until) => {
+              const previous = this.rateLimitBackoffUntil.get(login) ?? 0
+              if (until > previous) this.rateLimitBackoffUntil.set(login, until)
+            }
+          }))
+        )
+        if (res.rateLimited) {
+          lastError = new Error(REST_RATE_LIMIT_ERROR)
+          continue
+        }
+        if (res.status === 404) {
+          lastError = new Error(`Issue ${repoName}#${number} was not found or the configured account lacks repo access`)
+          continue
+        }
+        assertRestResponseOk(res)
+        const json = res.json
+        if (!json) throw new Error('GitHub returned an empty Issue response')
+        if (json.pull_request) {
+          lastError = new Error(`${repoName}#${number} is a pull request, not an issue`)
+          continue
+        }
+        const url = typeof json.html_url === 'string' && json.html_url.trim()
+          ? json.html_url.trim()
+          : `https://github.com/${owner}/${repo}/issues/${number}`
+        const state = typeof json.state === 'string' && json.state.toLowerCase() === 'closed' ? 'closed' : 'open'
+        const title = typeof json.title === 'string' && json.title.trim() ? json.title : `Issue #${number}`
+        const nodeId = typeof json.node_id === 'string' && json.node_id ? json.node_id : undefined
+        this.rememberRepoAccount(repoName, login)
+        return {
+          owner,
+          repo,
+          number,
+          url,
+          title,
+          state,
+          ...(nodeId ? { nodeId } : {})
+        }
+      } catch (err) {
+        lastError = err
+        if (err instanceof Error && isRateLimitMessage(err.message)) this.noteRateLimit(login, err)
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(`Could not load Issue ${repoName}#${number}`)
   }
 
   getIssueActivity(

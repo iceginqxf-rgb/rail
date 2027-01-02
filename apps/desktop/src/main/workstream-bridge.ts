@@ -17,9 +17,32 @@ import { INBOX_FILES, WorkstreamStore } from '@rail/core/storage'
 import { readWorkspaceManifest, streamDirFor, workspaceDataDir } from '@rail/core/workstreams'
 import type { UiToolResult } from '@rail/ui/bridge/types'
 import type { AttentionItem, PendingQuestionSet } from '@rail/core/types'
-import type { GlobalInbox, GlobalInboxItem, WorkstreamUpdate } from '../shared/types'
+import type { GlobalInbox, GlobalInboxItem, LinkedTaskIssueRef, TaskIssueRow, WorkstreamUpdate } from '../shared/types'
 import type { RailDatabase } from './db'
 import type { WorkspaceManager } from './workspace-manager'
+
+function toTaskIssueRow(task: {
+  id: string
+  title: string
+  status: string
+  updatedAt: string
+  githubIssue?: { owner: string; repo: string; number: number; url: string } | null
+}): TaskIssueRow {
+  return {
+    id: task.id,
+    title: task.title,
+    status: task.status,
+    updatedAt: task.updatedAt,
+    githubIssue: task.githubIssue
+      ? {
+          owner: task.githubIssue.owner,
+          repo: task.githubIssue.repo,
+          number: task.githubIssue.number,
+          url: task.githubIssue.url
+        }
+      : null
+  }
+}
 
 const FORBIDDEN_GITHUB_PROJECT_TOOLS = new Set([
   'app_trigger_github_sync',
@@ -237,7 +260,13 @@ export class WorkstreamWatcher {
 
 export class WorkstreamBridge {
   private watcher: WorkstreamWatcher
-  private tools = new Map<string, ReturnType<typeof createProjectTools>>()
+  private tools = new Map<string, {
+    tools: ReturnType<typeof createProjectTools>
+    signature: string
+  }>()
+  private layouts = new Map<string, string>()
+  private activeWatch?: { root: string; workstreamId?: string }
+  private readonly unsubscribeLayout: () => void
 
   constructor(
     private readonly db: RailDatabase,
@@ -245,12 +274,24 @@ export class WorkstreamBridge {
     readonly manager: WorkspaceManager
   ) {
     this.watcher = new WorkstreamWatcher(emit)
+    this.unsubscribeLayout = this.manager.onWorkspaceLayoutChanged((root) => {
+      this.syncWorkspaceLayout(root)
+    })
   }
 
   listWorkspaces() {
     const workspaces = this.manager.listWorkspaces()
     this.watcher.watchInbox(workspaces.filter((workspace) => !workspace.missing).map((workspace) => workspace.root))
     return workspaces
+  }
+
+  private canonicalRoot(input: string): string {
+    const root = resolve(input)
+    try {
+      return realpathSync.native(root)
+    } catch {
+      return root
+    }
   }
 
   private root(input: string): string {
@@ -260,25 +301,76 @@ export class WorkstreamBridge {
     return realpathSync.native(root)
   }
 
+  private layoutSignature(root: string): string {
+    try {
+      const manifest = readWorkspaceManifest(root)
+      if (!manifest) return 'legacy'
+      return `multi:${manifest.activeWorkstreamId}:${manifest.streams
+        .map((stream) => `${stream.id}:${stream.archived ? '1' : '0'}`)
+        .join(',')}`
+    } catch {
+      return 'unreadable'
+    }
+  }
+
+  private clearToolsForRoot(root: string): void {
+    const prefix = `${root}\u0000`
+    for (const key of [...this.tools.keys()]) {
+      if (key.startsWith(prefix)) this.tools.delete(key)
+    }
+  }
+
+  /**
+   * Rebuild cached project tools and the active file watcher whenever the
+   * workspace layout or active stream changes. Returns true when a change was
+   * observed after the initial layout registration.
+   */
+  syncWorkspaceLayout(path: string, _workstreamId?: string): boolean {
+    const root = this.canonicalRoot(path)
+    const signature = this.layoutSignature(root)
+    const previous = this.layouts.get(root)
+    if (previous === signature) return false
+    this.layouts.set(root, signature)
+    this.clearToolsForRoot(root)
+    if (previous !== undefined && this.activeWatch?.root === root) {
+      this.watcher.watchProject(root, this.activeWatch.workstreamId)
+    }
+    return previous !== undefined
+  }
+
   private openStore(root: string, workstreamId?: string): WorkstreamStore {
+    const manifest = (() => {
+      try {
+        return readWorkspaceManifest(root)
+      } catch {
+        return null
+      }
+    })()
     const store = new WorkstreamStore({
       workspaceRoot: root,
       ...(workstreamId && workstreamId.trim() ? { workstreamId: workstreamId.trim() } : {}),
       createIfMissing: false,
       followProjectHost: true,
-      sourceView: 'native'
+      // Legacy flat workspaces have a single source; keep their stored source
+      // visible until the complete single-source migration normalizes it.
+      ...(manifest ? { sourceView: 'native' as const } : {})
     })
     return store
   }
 
   private toolsFor(root: string, workstreamId?: string): ReturnType<typeof createProjectTools> {
+    this.syncWorkspaceLayout(root, workstreamId)
     const key = `${root}\u0000${workstreamId ?? ''}`
-    let tools = this.tools.get(key)
-    if (!tools) {
-      tools = createProjectTools(this.openStore(root, workstreamId))
-      this.tools.set(key, tools)
+    const signature = this.layouts.get(root) ?? this.layoutSignature(root)
+    let entry = this.tools.get(key)
+    if (!entry || entry.signature !== signature) {
+      entry = {
+        tools: createProjectTools(this.openStore(root, workstreamId)),
+        signature
+      }
+      this.tools.set(key, entry)
     }
-    return tools
+    return entry.tools
   }
 
   getProjectBrief(path: string, workstreamId?: string): WorkstreamBrief {
@@ -289,9 +381,10 @@ export class WorkstreamBridge {
       return buildWorkstreamBrief(undefined, false, typeof path === 'string' ? path : '')
     }
     try {
+      this.syncWorkspaceLayout(root, workstreamId)
       const store = this.openStore(root, workstreamId)
       const key = `${root}\u0000${workstreamId ?? ''}`
-      return buildWorkstreamBrief(store, this.tools.get(key)?.isSyncing())
+      return buildWorkstreamBrief(store, this.tools.get(key)?.tools.isSyncing())
     } catch {
       return buildWorkstreamBrief(undefined, false, root)
     }
@@ -400,7 +493,10 @@ export class WorkstreamBridge {
       }
       const tools = this.toolsFor(root, workstreamId)
       const result = await tools.callTool(name, args)
-      if (name === 'app_init_workstream' && !result.isError) this.watcher.projectInitialized(root)
+      if (!result.isError) {
+        if (name === 'app_init_workstream') this.watcher.projectInitialized(root)
+        this.syncWorkspaceLayout(root, workstreamId)
+      }
       return {
         structuredContent: result.structuredContent,
         text: result.content[0]?.text,
@@ -411,6 +507,55 @@ export class WorkstreamBridge {
     }
   }
 
+  private taskStore(root: string, workstreamId?: string): WorkstreamStore {
+    this.manager.ensureLegacyLayoutMigrated(root)
+    this.syncWorkspaceLayout(root, workstreamId)
+    return this.openStore(root, workstreamId)
+  }
+
+  listTaskIssueRows(rootInput: string, workstreamId?: string): TaskIssueRow[] {
+    const root = this.root(rootInput)
+    const store = this.taskStore(root, workstreamId)
+    return store.listTasks().tasks.map(toTaskIssueRow)
+  }
+
+  linkTaskIssue(
+    rootInput: string,
+    workstreamId: string | undefined,
+    taskId: string,
+    issue: LinkedTaskIssueRef
+  ): TaskIssueRow {
+    if (typeof taskId !== 'string' || !taskId.trim()) throw new Error('Invalid task ID')
+    if (!issue || typeof issue.owner !== 'string' || typeof issue.repo !== 'string' ||
+        !Number.isSafeInteger(issue.number) || issue.number <= 0 ||
+        typeof issue.url !== 'string' || !issue.url.startsWith('https://github.com/')) {
+      throw new Error('Invalid GitHub Issue reference')
+    }
+    const root = this.root(rootInput)
+    const store = this.taskStore(root, workstreamId)
+    const updated = store.updateTask(taskId.trim(), {
+      githubIssue: {
+        owner: issue.owner,
+        repo: issue.repo,
+        number: issue.number,
+        url: issue.url
+      }
+    })
+    return toTaskIssueRow(updated)
+  }
+
+  unlinkTaskIssue(
+    rootInput: string,
+    workstreamId: string | undefined,
+    taskId: string
+  ): TaskIssueRow {
+    if (typeof taskId !== 'string' || !taskId.trim()) throw new Error('Invalid task ID')
+    const root = this.root(rootInput)
+    const store = this.taskStore(root, workstreamId)
+    const updated = store.updateTask(taskId.trim(), { githubIssue: null })
+    return toTaskIssueRow(updated)
+  }
+
   resolveLocalPath(path: string, file: string, workstreamId?: string): string {
     const root = this.root(path)
     return this.localFile(root, file, workstreamId)
@@ -418,20 +563,27 @@ export class WorkstreamBridge {
 
   watchProject(path: string | null, workstreamId?: string): void {
     if (path === null) {
+      this.activeWatch = undefined
       this.watcher.watchProject(null)
       return
     }
     try {
       const root = this.root(path)
+      this.activeWatch = { root, workstreamId }
+      this.syncWorkspaceLayout(root, workstreamId)
       this.toolsFor(root, workstreamId)
       this.watcher.watchProject(root, workstreamId)
     } catch {
+      this.activeWatch = undefined
       this.watcher.watchProject(null)
     }
   }
 
   dispose(): void {
+    this.unsubscribeLayout()
     this.watcher.dispose()
     this.tools.clear()
+    this.layouts.clear()
+    this.activeWatch = undefined
   }
 }

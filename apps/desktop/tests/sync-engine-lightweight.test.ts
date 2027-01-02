@@ -194,6 +194,42 @@ describe('RailSyncEngine lightweight pull request sync', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('refreshes every repository for one account in an automatic batch before applying cooldown', async () => {
+    addAccount('alice', 'token-alice')
+    const repos = ['org/a', 'org/b', 'org/c']
+    engine.setWorkspaceReposProvider({
+      allGithubRepos: () => repos,
+      workspaceGithubRepos: () => repos
+    })
+    stubFetch((call) => prResponse(call.repo))
+
+    expect(await engine.refreshCurrentView('startup')).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.repo)).toEqual(repos)
+
+    calls = []
+    expect(await engine.refreshCurrentView('focus')).toMatchObject({ status: 'cooldown' })
+    expect(calls).toEqual([])
+
+    nowMs += FOCUS_SYNC_COOLDOWN_MS + 1_000
+    calls = []
+    expect(await engine.refreshCurrentView('focus')).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.repo)).toEqual(repos)
+  })
+
+  it('stops the rest of an automatic batch once quota turns critical mid-batch', async () => {
+    addAccount('alice', 'token-alice')
+    const repos = ['org/a', 'org/b', 'org/c']
+    engine.setWorkspaceReposProvider({
+      allGithubRepos: () => repos,
+      workspaceGithubRepos: () => repos
+    })
+    stubFetch((call) => prResponse(call.repo, { remaining: 300, resetAtMs: nowMs + 3_600_000 }))
+
+    expect(await engine.refreshCurrentView('startup')).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.repo)).toEqual(['org/a'])
+    expect(engine.getSnapshot().syncStatus.budgetTier).toBe('critical')
+  })
+
   it('reports partial repository failure instead of claiming a full refresh', async () => {
     addAccount('alice', 'token-alice')
     stubFetch((call) => {

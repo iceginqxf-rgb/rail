@@ -22,9 +22,9 @@ import {
   manifestPathFor,
   readWorkspaceManifest,
   streamDirFor,
-  upgradeFlatLayoutToMultiStream,
   workspaceDataDir
 } from '@rail/core/workstreams'
+import { migrateWorkspaceToMultiStream } from '@rail/core/migration'
 import { WorkstreamStore } from '@rail/core/storage'
 import type { WorkspaceManifest, WorkspaceRepo } from '@rail/core/types'
 import {
@@ -186,6 +186,27 @@ function readStateJson(file: string): Record<string, unknown> | null {
   return readJsonObject(file)
 }
 
+/** Distinguishes an absent state file from an unreadable or corrupted one before writing. */
+function readStateJsonForWrite(file: string): Record<string, unknown> | null {
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw new Error(`Cannot update workstream: state.json is unreadable (${error instanceof Error ? error.message : String(error)})`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw new Error(`Cannot update workstream: state.json is corrupt (${error instanceof Error ? error.message : String(error)})`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Cannot update workstream: state.json is corrupt (expected a JSON object)')
+  }
+  return parsed as Record<string, unknown>
+}
+
 function statePathForStream(root: string, streamId: string): string {
   if (existsSync(manifestPathFor(root))) return join(streamDirFor(root, streamId), 'state.json')
   return join(workspaceDataDir(root), 'state.json')
@@ -238,11 +259,29 @@ export class WorkspaceManager {
   private readonly homeDir: string
   private readonly explicitRegistryDirs?: string[]
   private readonly now: () => string
+  private readonly layoutListeners = new Set<(root: string) => void>()
 
   constructor(private readonly db: RailDatabase, options: WorkspaceManagerOptions = {}) {
     this.homeDir = options.homeDir ?? homedir()
     this.explicitRegistryDirs = options.registryDirs
     this.now = options.now ?? (() => new Date().toISOString())
+  }
+
+  onWorkspaceLayoutChanged(listener: (root: string) => void): () => void {
+    this.layoutListeners.add(listener)
+    return () => {
+      this.layoutListeners.delete(listener)
+    }
+  }
+
+  private notifyWorkspaceLayoutChanged(root: string): void {
+    for (const listener of this.layoutListeners) {
+      try {
+        listener(root)
+      } catch {
+        // A stale consumer must not block a workspace mutation.
+      }
+    }
   }
 
   private allowsTemporaryFixtures(): boolean {
@@ -452,17 +491,70 @@ export class WorkspaceManager {
     return nextManifest
   }
 
-  private ensureManifest(root: string, fallbackName?: string): WorkspaceManifest {
+  /**
+   * Upgrade a legacy flat workspace using Core's complete single-source migration.
+   * This preserves tasks and Issue/PR links, normalizes the task source to native,
+   * and writes a read-only backup before moving any data.
+   */
+  ensureLegacyLayoutMigrated(rootInput: string, fallbackName?: string): WorkspaceManifest | null {
+    const root = resolve(rootInput)
     const existing = readWorkspaceManifest(root)
     if (existing) return existing
-    const flatState = readStateJson(join(workspaceDataDir(root), 'state.json'))
-    if (flatState && flatState.initialized !== false) {
-      const result = upgradeFlatLayoutToMultiStream(root, {
-        streamName: stringValue(flatState.title) ?? fallbackName ?? basename(root)
-      })
-      return result.manifest
-    }
+    const flatState = readStateJsonForWrite(join(workspaceDataDir(root), 'state.json'))
+    if (!flatState || flatState.initialized === false) return null
+    const result = migrateWorkspaceToMultiStream(root, {
+      streamName: stringValue(flatState.title) ?? fallbackName ?? basename(root)
+    })
+    this.notifyWorkspaceLayoutChanged(root)
+    return result.manifest
+  }
+
+  private ensureManifest(root: string, fallbackName?: string): WorkspaceManifest {
+    const migrated = this.ensureLegacyLayoutMigrated(root, fallbackName)
+    if (migrated) return migrated
     throw new Error('Workspace is not initialized')
+  }
+
+  private workspaceShownInDesktop(root: string): boolean {
+    return !this.hidden(root) && this.collectRoots().has(resolve(root))
+  }
+
+  /**
+   * Shared shown-workstream calculation for one-step creation and direct adoption.
+   * A workspace that is not currently listed starts empty, so first-time adoption
+   * never exposes unrelated streams that were not explicitly claimed.
+   */
+  private nextShownWorkstreamIds(
+    root: string,
+    streams: ReadonlyArray<{ id: string; archived?: boolean }>,
+    activeId: string | null | undefined,
+    options: { isShown: boolean; claimIds?: readonly string[]; createdId?: string | null }
+  ): string[] {
+    const next: string[] = []
+    const add = (id: string | null | undefined): void => {
+      if (!id || next.includes(id)) return
+      if (!streams.some((stream) => stream.id === id)) return
+      next.push(id)
+    }
+    if (options.isShown) {
+      const stored = this.readShownWorkstreamIds(root)
+      const base = stored === null
+        ? new Set(streams
+            .filter((stream) => stream.archived !== true || stream.id === activeId)
+            .map((stream) => stream.id))
+        : new Set(stored)
+      for (const stream of streams) {
+        if (base.has(stream.id)) add(stream.id)
+      }
+    }
+    for (const id of options.claimIds ?? []) add(id)
+    add(options.createdId)
+    if (!options.isShown && next.length === 0) {
+      for (const stream of streams) {
+        if (stream.archived !== true || stream.id === activeId) add(stream.id)
+      }
+    }
+    return next
   }
 
   private loadWorkspace(rootInput: string, hint: { name?: string; fromLocalList?: boolean; registered?: boolean } = {}): RailWorkspace | null {
@@ -754,7 +846,7 @@ export class WorkspaceManager {
     if (!rawInput || typeof rawInput !== 'object') throw new Error('Invalid create request')
     const root = this.resolveDirectory(rawInput.root)
     const inspection = this.inspectWorkspace(root)
-    const manifestBefore = readWorkspaceManifest(root)
+    let manifestBefore = readWorkspaceManifest(root)
     const rawManifestBeforeCore = this.readRawManifest(root)
     const legacyState = manifestBefore ? null : readStateJson(join(workspaceDataDir(root), 'state.json'))
     const legacyInitialized = Boolean(legacyState && legacyState.initialized !== false)
@@ -801,6 +893,10 @@ export class WorkspaceManager {
       if (!isValidWorkstreamName(fallbackNewName)) throw new Error('Invalid workstream name')
     }
 
+    if (!manifestBefore && legacyInitialized) {
+      manifestBefore = this.ensureManifest(root, existingStreams[0]?.name)
+    }
+
     const requestedActiveId = stringValue(rawInput.activateWorkstreamId)
     const validRequestedActive = requestedActiveId &&
       existingStreams.some((stream) => stream.id === requestedActiveId)
@@ -810,7 +906,7 @@ export class WorkspaceManager {
       adoptIds[0] ??
       undefined
     let createdStreamId: string | null = null
-    let activeStreamId: string | null = manifestBefore?.activeWorkstreamId ?? (legacyInitialized ? DEFAULT_STREAM_ID : null)
+    let activeStreamId: string | null = manifestBefore?.activeWorkstreamId ?? null
 
     if (manifestBefore) {
       const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: false, followProjectHost: true })
@@ -847,29 +943,6 @@ export class WorkspaceManager {
         if (desiredActiveId !== currentActive) store.switchWorkstream(desiredActiveId)
         activeStreamId = desiredActiveId
       }
-    } else if (legacyInitialized) {
-      if (shouldCreateNew && fallbackNewName) {
-        const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: true, followProjectHost: true })
-        if (desiredActiveId === DEFAULT_STREAM_ID) {
-          const created = store.createWorkstream({
-            name: fallbackNewName,
-            description: stringValue(rawInput.workstreamDescription),
-            activate: false
-          })
-          createdStreamId = created.stream.id
-          activeStreamId = DEFAULT_STREAM_ID
-        } else {
-          const created = store.createWorkstream({
-            name: fallbackNewName,
-            description: stringValue(rawInput.workstreamDescription),
-            activate: true
-          })
-          createdStreamId = created.stream.id
-          activeStreamId = created.stream.id
-        }
-      } else {
-        activeStreamId = DEFAULT_STREAM_ID
-      }
     } else {
       const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: false, followProjectHost: true })
       const created = store.createWorkstream({
@@ -898,20 +971,12 @@ export class WorkspaceManager {
       }
     })
 
-    const nextShown: string[] = []
-    const addShown = (id: string | null | undefined): void => {
-      if (id && !nextShown.includes(id)) nextShown.push(id)
-    }
-    if (inspection.isShown) {
-      for (const stream of inspection.existingWorkstreams) {
-        if (stream.alreadyShown) addShown(stream.id)
-      }
-    }
-    for (const id of adoptIds) addShown(id)
-    addShown(createdStreamId)
-    if (!inspection.isShown && nextShown.length === 0) {
-      for (const stream of existingStreams) addShown(stream.id)
-    }
+    const nextShown = this.nextShownWorkstreamIds(
+      root,
+      manifest.streams,
+      manifest.activeWorkstreamId,
+      { isShown: inspection.isShown, claimIds: adoptIds, createdId: createdStreamId }
+    )
     if (nextShown.length > 0 || inspection.isShown) {
       this.writeShownWorkstreamIds(root, nextShown)
     }
@@ -928,11 +993,13 @@ export class WorkspaceManager {
       workspace.workstreams.find((stream) => stream.id === workspace.activeWorkstreamId) ??
       workspace.workstreams[0]
     if (!workstream) throw new Error('Workstream was not created')
+    this.notifyWorkspaceLayoutChanged(root)
     return { workspace, workstream, workspaces: this.listWorkspaces() }
   }
 
   adoptWorkstreams(rootInput: string, ids: string[]): RailWorkspace[] {
     const root = this.resolveDirectory(rootInput)
+    const wasShown = this.workspaceShownInDesktop(root)
     const manifest = this.ensureManifest(root)
     const wanted = new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
     if (wanted.size === 0) throw new Error('No workstreams selected')
@@ -943,14 +1010,18 @@ export class WorkspaceManager {
       const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: false, followProjectHost: true })
       store.switchWorkstream(valid[0])
     }
-    const currentShown = this.shownIdsForStreams(root, manifest.streams, manifest.activeWorkstreamId)
-    const nextShown = manifest.streams
-      .map((stream) => stream.id)
-      .filter((id) => currentShown.has(id) || valid.includes(id))
+    const currentManifest = readWorkspaceManifest(root) ?? manifest
+    const nextShown = this.nextShownWorkstreamIds(
+      root,
+      currentManifest.streams,
+      currentManifest.activeWorkstreamId,
+      { isShown: wasShown, claimIds: valid }
+    )
     this.writeShownWorkstreamIds(root, nextShown)
     this.setHidden(root, false)
-    this.db.upsertLocalWorkstreamProject(root, manifest.name ?? basename(root))
+    this.db.upsertLocalWorkstreamProject(root, currentManifest.name ?? basename(root))
     this.refreshCache(root)
+    this.notifyWorkspaceLayoutChanged(root)
     return this.listWorkspaces()
   }
 
@@ -967,6 +1038,7 @@ export class WorkspaceManager {
       .filter((id) => id !== streamId && currentShown.has(id))
     this.writeShownWorkstreamIds(root, nextShown)
     this.refreshCache(root)
+    this.notifyWorkspaceLayoutChanged(root)
     return this.listWorkspaces()
   }
 
@@ -1011,7 +1083,7 @@ export class WorkspaceManager {
     const stream = manifest.streams.find((candidate) => candidate.id === streamId)
     if (!stream) throw new Error('Workstream not found')
     const stateFile = join(streamDirFor(root, stream.id), 'state.json')
-    const state = readStateJson(stateFile) ?? {}
+    const state = readStateJsonForWrite(stateFile) ?? {}
     const currentIcon = isIconId('workstream', state.icon) ? state.icon : DEFAULT_WORKSTREAM_ICON
     const currentColor = isIconColor(state.color) ? state.color : ''
     const icon = patch.icon !== undefined

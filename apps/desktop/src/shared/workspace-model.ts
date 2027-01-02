@@ -379,13 +379,27 @@ export function removeWorkspaceRepoEntry(
 ): { repos: WorkspaceRepoRef[]; removed: boolean } {
   const needle = target.trim().toLowerCase()
   if (!needle) return { repos: [...repos], removed: false }
-  const match = (repo: WorkspaceRepoRef): boolean =>
-    repo.id.toLowerCase() === needle ||
-    repo.name.toLowerCase() === needle ||
-    repo.path.toLowerCase() === needle ||
-    (repoGithubFullName(repo)?.toLowerCase() ?? '') === needle
-  const next = repos.filter((repo) => !match(repo))
-  return { repos: next, removed: next.length !== repos.length }
+  const idMatches = repos
+    .map((repo, index) => ({ repo, index }))
+    .filter(({ repo }) => repo.id.toLowerCase() === needle)
+  let matchedIndex: number | null = null
+  if (idMatches.length === 1) {
+    matchedIndex = idMatches[0].index
+  } else if (idMatches.length === 0) {
+    const nameOrPathMatches = repos
+      .map((repo, index) => ({ repo, index }))
+      .filter(({ repo }) =>
+        repo.name.toLowerCase() === needle ||
+        repo.path.toLowerCase() === needle ||
+        (repoGithubFullName(repo)?.toLowerCase() ?? '') === needle
+      )
+    if (nameOrPathMatches.length === 1) matchedIndex = nameOrPathMatches[0].index
+  }
+  if (matchedIndex === null) return { repos: [...repos], removed: false }
+  return {
+    repos: repos.filter((_, index) => index !== matchedIndex),
+    removed: true
+  }
 }
 
 export function workspaceReposByPath(

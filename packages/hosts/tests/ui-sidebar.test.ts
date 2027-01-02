@@ -30,7 +30,7 @@ const noop = () => {};
 const snapshot = (...workers: WorkerRunMeta[]): WorkstreamSnapshot => ({
   state: {
     active: true, title: 'Demo', workspaceRoot: '/demo', workstreamDir: '/demo/.workstream',
-    taskSource: 'native', githubProject: { enabled: false, autoSyncOnTaskUpdate: false },
+    initialized: true, taskSource: 'native', githubProject: { enabled: false, autoSyncOnTaskUpdate: false },
   },
   tasks: [task], workers, waitingTaskIds: [], handoffs: {}, pendingQuestions: [], attentionItems: [],
   threads: [], sharedFiles: [], detectedClis: [],
@@ -472,6 +472,200 @@ if (hasChrome) it('opens canonical plans and retries only undelivered Inbox mess
   assert.match(html.slice(0, 500), /<body>PASS<\/body>/);
 });
 
+if (hasChrome) it('isolates workstream inbox and session state and drops stale switcher responses in the shared UI', async t => {
+  const { build } = await import('vite');
+  const { default: fs } = await import('node:fs');
+  const { default: path } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const tmp = fs.mkdtempSync(path.join(tmpdir(), 'ws-workstream-ui-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
+  const stream = (id: string, name: string, active: boolean) => ({
+    id, name, active, createdAt: '', updatedAt: '', incompleteTasks: 1, completedTasks: 0, totalTasks: 1, runningWorkers: 0,
+  });
+  const base = snapshot();
+  const pending = (id: string) => ({
+    id, taskId: 'TASK-1', owner: 'orchestrator', status: 'pending',
+    questions: [{ header: 'Scope', question: `Size ${id}?`, context: 'Because', options: ['Small', 'Large'] }],
+  });
+  const snapA = {
+    ...base,
+    workstream: { id: 'ws_a', name: 'Alpha' },
+    workstreams: [stream('ws_a', 'Alpha', true), stream('ws_b', 'Beta', false)],
+    tasks: [{ ...task, id: 'TASK-1', title: 'Alpha task' }],
+    workers: [{ ...worker, workerId: 'w1', taskId: 'TASK-1', title: 'Run A' }],
+    pendingQuestions: [pending('q1'), pending('q2')],
+  };
+  const snapB = {
+    ...base,
+    workstream: { id: 'ws_b', name: 'Beta' },
+    workstreams: [stream('ws_a', 'Alpha', false), stream('ws_b', 'Beta', true)],
+    tasks: [{ ...task, id: 'TASK-1', title: 'Beta task' }],
+    workers: [],
+    pendingQuestions: [],
+  };
+  const snapOther = {
+    ...base,
+    state: { ...base.state, workspaceRoot: '/other', title: 'Other', workstreamDir: '/other/.workstream' },
+    workstream: { id: 'ws_other', name: 'Other stream' },
+    workstreams: [stream('ws_other', 'Other stream', true)],
+    tasks: [{ ...task, id: 'TASK-1', title: 'Other task' }],
+    workers: [],
+    pendingQuestions: [],
+  };
+  const bridge = `
+    export const applyDocumentTheme = () => {}, applyHostStyleVariables = () => {};
+    export class App {
+      async connect() { window.bridge = this; window.dispatchEvent(new Event('ready')); }
+      getHostContext() { return { locale: 'en' }; }
+      getHostCapabilities() { return { message: {} }; }
+      request() {}
+      sendMessage({ content }) { return window.send(content[0].text); }
+      callServerTool({ name, arguments: args }) {
+        if (name === 'app_answer_question') {
+          window.answerCalls.push(args);
+          if (window.answerGate) return window.answerGate();
+          return { structuredContent: { ok: true } };
+        }
+        if (name === 'app_switch_workstream') {
+          window.switchCalls.push(args);
+          if (window.switchGate) return window.switchGate();
+          const next = args.workstreamId === 'ws_b' ? window.snapB : window.snapA;
+          window.live = structuredClone(next);
+          return { structuredContent: structuredClone(next) };
+        }
+        if (name === 'app_create_workstream') {
+          window.createCalls.push(args);
+          if (window.createGate) return window.createGate();
+          return { structuredContent: structuredClone(window.live) };
+        }
+        if (name === 'app_get_snapshot') return { structuredContent: structuredClone(window.live) };
+        return { structuredContent: {} };
+      }
+    }`;
+  const probe = `
+    import '../../ui/main';
+    const snapA = window.snapA = ${JSON.stringify(snapA)};
+    const snapB = window.snapB = ${JSON.stringify(snapB)};
+    const snapOther = window.snapOther = ${JSON.stringify(snapOther)};
+    window.live = structuredClone(snapA);
+    window.sent = [], window.answerCalls = [], window.switchCalls = [], window.createCalls = [];
+    window.send = text => { window.sent.push(text); return {}; };
+    const tick = (ms = 80) => new Promise(resolve => setTimeout(resolve, ms));
+    const check = (ok, name) => { if (!ok) throw Error(name + ' ' + document.body.innerText.slice(-220)); };
+    const click = async (selector, index = 0) => {
+      const el = document.querySelectorAll(selector)[index];
+      check(el, selector);
+      el.click();
+      await tick();
+    };
+    const show = async (snap) => {
+      window.live = structuredClone(snap);
+      window.bridge.ontoolresult({ structuredContent: structuredClone(snap) });
+      await tick(120);
+    };
+    const selectWorkstream = async (id) => {
+      const select = document.querySelector('.ws-workstream-select');
+      check(select, 'missing workstream select');
+      select.value = id;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await tick(120);
+    };
+    const setValue = (el, value) => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    async function run() {
+      await show(snapA);
+      check(document.querySelector('.ws-workstream-select')?.value === 'ws_a', 'alpha current');
+      await click('.ws-agent-pill-mini');
+      check(document.querySelector('.ws-dtab.active')?.textContent.includes('Run A'), 'session tab opened');
+      check(document.querySelectorAll('.ws-dtab-close').length === 1, 'session tab missing close');
+      await click('.ws-dtab', 2);
+      await click('.ws-decision-confirm');
+      check(document.querySelector('.ws-inbox-batch-bar'), 'answer was not buffered');
+      check(window.sent.length === 0, 'buffered answer sent early');
+      await selectWorkstream('ws_b');
+      check(window.sent.length === 0, 'old workstream answer auto-sent into empty workstream');
+      check(!document.querySelector('.ws-inbox-batch-bar'), 'old batch bar remained');
+      check(!document.querySelector('.ws-dtab-close'), 'old worker session tab remained');
+      check(!document.body.innerText.includes('Run A'), 'old worker title remained');
+      check(document.querySelector('.ws-workstream-select')?.value === 'ws_b', 'beta not selected');
+      await click('.ws-dtab', 0);
+      check(document.body.innerText.includes('Beta task'), 'empty workstream not shown');
+
+      await selectWorkstream('ws_a');
+      check(document.querySelector('.ws-workstream-select')?.value === 'ws_a', 'back to alpha');
+      await click('.ws-dtab', 2);
+      window.answerGate = () => new Promise(resolve => { window.resolveAnswer = resolve; });
+      await click('.ws-decision-confirm');
+      check(window.resolveAnswer, 'in-flight answer not sent');
+      await selectWorkstream('ws_b');
+      window.resolveAnswer({ structuredContent: { ok: true } });
+      window.answerGate = null;
+      await tick(120);
+      check(window.sent.length === 0, 'stale answer flushed after workstream switch');
+      check(!document.querySelector('.ws-inbox-batch-bar'), 'stale answer reappeared');
+
+      window.switchGate = () => new Promise(resolve => { window.resolveSwitch = resolve; });
+      document.querySelector('.ws-workstream-select').value = 'ws_a';
+      document.querySelector('.ws-workstream-select').dispatchEvent(new Event('change', { bubbles: true }));
+      await tick();
+      check(window.resolveSwitch, 'pending switch response missing');
+      await show(snapOther);
+      check(document.body.innerText.includes('Other task'), 'new workspace not shown');
+      window.resolveSwitch({ structuredContent: structuredClone(snapA) });
+      window.switchGate = null;
+      await tick(120);
+      check(document.body.innerText.includes('Other task') && !document.body.innerText.includes('Alpha task'),
+        'stale switch response overwrote new workspace');
+      check(document.querySelector('.ws-workstream-current')?.textContent.includes('Other stream'), 'other stream label');
+
+      window.createGate = () => new Promise(resolve => { window.resolveCreate = resolve; });
+      await click('.ws-workstream-new');
+      setValue(document.querySelector('#ws-workstream-name'), 'Gamma');
+      await tick();
+      await click('.ws-workstream-dialog-actions .primary');
+      check(window.resolveCreate, 'pending create response missing');
+      await show(snapA);
+      check(!document.querySelector('.ws-workstream-dialog'), 'create dialog remained after workspace change');
+      window.resolveCreate({ structuredContent: structuredClone({ ...snapOther,
+        workstream: { id: 'ws_gamma', name: 'Gamma' },
+        workstreams: [...snapOther.workstreams, { ...${JSON.stringify(stream('ws_gamma', 'Gamma', true))}, active: false }],
+      }) });
+      window.createGate = null;
+      await tick(120);
+      check(document.querySelector('.ws-workstream-select')?.value === 'ws_a', 'stale create response changed workspace');
+      check(!document.body.innerText.includes('Gamma'), 'stale create response applied');
+
+      await show({ ...snapA, state: { ...snapA.state, initialized: false } });
+      check(!document.querySelector('.ws-workstream-switcher'), 'switcher visible before initialization');
+      await show({ ...snapA, requiresProjectConfirmation: true });
+      check(!document.querySelector('.ws-workstream-switcher'), 'switcher visible for confirmation');
+      await show(snapA);
+      check(document.querySelector('.ws-workstream-select'), 'switcher hidden after initialization');
+      return 'PASS';
+    }
+    window.addEventListener('ready', () => run().catch(String).then(result => document.body.textContent = result));
+  `;
+  const entry = path.resolve(import.meta.dirname, 'workstream-probe.tsx');
+  const output = await build({
+    configFile: false, logLevel: 'error', define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{
+      name: 'workstream-probe', enforce: 'pre',
+      resolveId: id => id === entry || id === '@modelcontextprotocol/ext-apps' ? id : null,
+      load: id => id === entry ? probe : id === '@modelcontextprotocol/ext-apps' ? bridge : null,
+    }],
+    build: { write: false, lib: { entry, formats: ['iife'], name: 'WorkstreamProbe' } },
+  });
+  assert.ok(Array.isArray(output));
+  const page = path.join(tmp, 'probe.html');
+  fs.writeFileSync(path.join(tmp, 'probe.js'), output[0].output[0].code);
+  fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="probe.js"></script>');
+  const html = dumpDom(page, 30000, '--virtual-time-budget=12000');
+  assert.match(html.slice(0, 500), /<body>PASS<\/body>/);
+});
+
 it('shows the workstream switcher only with a bound workspace and maps server errors', async () => {
   const { WorkstreamSwitcher, describeWorkstreamError } = await import('../../ui/components/WorkstreamSwitcher.js');
   const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('en', key, vars);
@@ -518,6 +712,8 @@ it('shows the workstream switcher only with a bound workspace and maps server er
   assert.equal(renderSwitcher(withOne, { embedded: true }), '');
   assert.equal(renderSwitcher({ ...withOne, workstream: undefined, workstreams: [] }), '');
   assert.equal(renderSwitcher({ ...withOne, state: { ...withOne.state, workspaceRoot: '' } }), '');
+  assert.equal(renderSwitcher({ ...withOne, state: { ...withOne.state, initialized: false } }), '');
+  assert.equal(renderSwitcher({ ...withOne, requiresProjectConfirmation: true }), '');
 });
 
 it('shows compact single-repo links and repo badges for cross-repo links', async () => {

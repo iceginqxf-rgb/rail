@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { UiHostBridge, UiToolResult } from '../bridge/types';
 import { useI18n, type MessageKey } from '../i18n';
 import type { WorkstreamSnapshot, WorkstreamSummary } from '../types';
@@ -6,12 +6,21 @@ import type { WorkstreamSnapshot, WorkstreamSummary } from '../types';
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 type BridgeClient = Pick<UiHostBridge, 'callTool'>;
 
+export interface WorkstreamRequestScope {
+  workspaceRoot: string;
+  bindingVersion?: number;
+  bindingToken?: string | number;
+  workstreamId: string;
+}
+
 interface WorkstreamSwitcherProps {
   snapshot: WorkstreamSnapshot;
   bridge: BridgeClient;
-  onSnapshot?: (snapshot: WorkstreamSnapshot) => void;
-  onRefresh?: () => void;
+  onSnapshot?: (snapshot: WorkstreamSnapshot) => boolean | void;
+  onRefresh?: () => boolean | void;
   onNotice?: (message: string) => void;
+  /** Changes when the owning panel rebinds or disconnects. */
+  bindingToken?: string | number;
   /** Desktop's left rail owns the active workstream when the sidebar is embedded. */
   embedded?: boolean;
 }
@@ -51,6 +60,8 @@ interface WorkstreamCreateDialogProps {
   bridge: BridgeClient;
   onCreated: (snapshot: WorkstreamSnapshot | null, name: string) => void;
   onCancel: () => void;
+  requestScope?: () => WorkstreamRequestScope;
+  isRequestCurrent?: (scope: WorkstreamRequestScope) => boolean;
 }
 
 export function WorkstreamCreateDialog({
@@ -59,6 +70,8 @@ export function WorkstreamCreateDialog({
   bridge,
   onCreated,
   onCancel,
+  requestScope,
+  isRequestCurrent,
 }: WorkstreamCreateDialogProps) {
   const { t } = useI18n();
   const [name, setName] = useState('');
@@ -66,6 +79,10 @@ export function WorkstreamCreateDialog({
   const [activate, setActivate] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => () => {
+    mounted.current = false;
+  }, []);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -79,6 +96,7 @@ export function WorkstreamCreateDialog({
       setError(t('workstream.error.duplicate', { name: trimmed }));
       return;
     }
+    const scope = requestScope?.() ?? { workspaceRoot, workstreamId: '' };
     setSubmitting(true);
     setError(null);
     try {
@@ -91,13 +109,29 @@ export function WorkstreamCreateDialog({
           ...(workspaceRoot ? { workspaceRoot } : {}),
         },
       });
+      if (!mounted.current) return;
+      if (isRequestCurrent && !isRequestCurrent(scope)) {
+        setSubmitting(false);
+        return;
+      }
       if (res.isError) {
         setError(describeWorkstreamError(res.text, t, trimmed));
         setSubmitting(false);
         return;
       }
-      onCreated(snapshotFromToolResult(res), trimmed);
+      const next = snapshotFromToolResult(res);
+      if (next && (next.state.workspaceRoot !== scope.workspaceRoot ||
+          (scope.bindingVersion !== undefined && next.pickerState?.bindingVersion !== scope.bindingVersion))) {
+        setSubmitting(false);
+        return;
+      }
+      onCreated(next, trimmed);
     } catch (err) {
+      if (!mounted.current) return;
+      if (isRequestCurrent && !isRequestCurrent(scope)) {
+        setSubmitting(false);
+        return;
+      }
       setError(describeWorkstreamError(err instanceof Error ? err.message : String(err), t, trimmed));
       setSubmitting(false);
     }
@@ -170,18 +204,56 @@ export function WorkstreamSwitcher({
   onSnapshot,
   onRefresh,
   onNotice,
+  bindingToken,
   embedded,
 }: WorkstreamSwitcherProps) {
   const { t } = useI18n();
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-
-  if (embedded) return null;
+  const latest = useRef({ snapshot, bindingToken });
+  latest.current = { snapshot, bindingToken };
+  const requestSeq = useRef(0);
   const workspaceRoot = snapshot.state.workspaceRoot;
   const listed = snapshot.workstreams ?? [];
   const active = snapshot.workstream ?? listed.find((stream) => stream.active);
-  if (!workspaceRoot || !active) return null;
+  const editable = Boolean(workspaceRoot) && snapshot.state.initialized === true &&
+    !snapshot.requiresProjectConfirmation;
+  const scopeKey = [
+    workspaceRoot,
+    snapshot.pickerState?.bindingVersion ?? '',
+    bindingToken ?? '',
+    snapshot.workstream?.id ?? '',
+    snapshot.state.initialized === true,
+    Boolean(snapshot.requiresProjectConfirmation),
+  ].join('\0');
+  useEffect(() => {
+    requestSeq.current += 1;
+    setSwitching(false);
+    setError(null);
+    setCreating(false);
+  }, [scopeKey]);
+
+  const currentScope = (): WorkstreamRequestScope => {
+    const current = latest.current.snapshot;
+    return {
+      workspaceRoot: current.state.workspaceRoot,
+      bindingVersion: current.pickerState?.bindingVersion,
+      bindingToken: latest.current.bindingToken,
+      workstreamId: current.workstream?.id ?? '',
+    };
+  };
+  const isScopeCurrent = (scope: WorkstreamRequestScope) => {
+    const { snapshot: current, bindingToken: currentToken } = latest.current;
+    return current.state.workspaceRoot === scope.workspaceRoot &&
+      current.pickerState?.bindingVersion === scope.bindingVersion &&
+      currentToken === scope.bindingToken &&
+      (current.workstream?.id ?? '') === scope.workstreamId &&
+      current.state.initialized === true &&
+      !current.requiresProjectConfirmation;
+  };
+
+  if (embedded || !editable || !workspaceRoot || !active) return null;
 
   const streams = listed.length > 0
     ? listed
@@ -200,33 +272,51 @@ export function WorkstreamSwitcher({
 
   const switchTo = async (workstreamId: string, name: string) => {
     if (switching || workstreamId === active.id) return;
+    const request = ++requestSeq.current;
+    const scope = currentScope();
     setSwitching(true);
     setError(null);
     try {
       const res = await bridge.callTool({
         name: 'app_switch_workstream',
-        arguments: { workstreamId, ...(workspaceRoot ? { workspaceRoot } : {}) },
+        arguments: { workstreamId, ...(scope.workspaceRoot ? { workspaceRoot: scope.workspaceRoot } : {}) },
       });
+      if (request !== requestSeq.current || !isScopeCurrent(scope)) return;
       if (res.isError) {
         setError(describeWorkstreamError(res.text, t, name));
         return;
       }
       const next = snapshotFromToolResult(res);
-      if (next) onSnapshot?.(next);
-      else onRefresh?.();
+      if (next && (next.state.workspaceRoot !== scope.workspaceRoot ||
+          (scope.bindingVersion !== undefined && next.pickerState?.bindingVersion !== scope.bindingVersion))) {
+        return;
+      }
+      if (next) {
+        if (onSnapshot?.(next) === false) return;
+      } else if (onRefresh?.() === false) {
+        return;
+      }
       onNotice?.(t('workstream.switched', { name }));
     } catch (err) {
+      if (request !== requestSeq.current || !isScopeCurrent(scope)) return;
       setError(describeWorkstreamError(err instanceof Error ? err.message : String(err), t, name));
     } finally {
-      setSwitching(false);
+      if (request === requestSeq.current) setSwitching(false);
     }
   };
 
   const created = (next: WorkstreamSnapshot | null, name: string) => {
+    const scope = currentScope();
+    if (!isScopeCurrent(scope)) return;
+    if (next && (next.state.workspaceRoot !== scope.workspaceRoot ||
+        (scope.bindingVersion !== undefined && next.pickerState?.bindingVersion !== scope.bindingVersion))) return;
     setCreating(false);
     setError(null);
-    if (next) onSnapshot?.(next);
-    else onRefresh?.();
+    if (next) {
+      if (onSnapshot?.(next) === false) return;
+    } else if (onRefresh?.() === false) {
+      return;
+    }
     onNotice?.(t('workstream.created', { name }));
   };
 
@@ -280,6 +370,8 @@ export function WorkstreamSwitcher({
           workstreams={streams}
           workspaceRoot={workspaceRoot}
           bridge={bridge}
+          requestScope={currentScope}
+          isRequestCurrent={isScopeCurrent}
           onCreated={created}
           onCancel={() => setCreating(false)}
         />

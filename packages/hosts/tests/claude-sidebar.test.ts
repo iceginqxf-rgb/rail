@@ -2096,6 +2096,188 @@ describe('Claude Code sidebar: PRs and settings', () => {
     assert.ok(show().get('settings-ws:switch:' + 'ws_2'));
   });
 
+  const withFeatureStream = (snap: WorkstreamSnapshot) => {
+    const streams = snap.workstreams ?? [{
+      id: 'ws_default', name: 'Default', active: true, createdAt: AT, updatedAt: AT,
+      incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0,
+    }];
+    snap.workstreams = [
+      ...streams,
+      {
+        id: 'ws_feature', name: 'Feature', active: false, createdAt: AT, updatedAt: AT,
+        incompleteTasks: 1, completedTasks: 0, totalTasks: 1, runningWorkers: 0,
+      },
+    ].map((stream) => ({ ...stream, active: stream.id === (snap.workstream?.id ?? 'ws_default') }));
+    return snap;
+  };
+
+  it('isolates buffered replies and worker sessions by workstream id when both streams have TASK-1', async () => {
+    const { host, sb } = await start(withFeatureStream(full()));
+    sb.openSession(host.snapshot.workers[0]!);
+    await settle();
+    assert.ok(sb.tabs.some((tab) => tab.id === 'agent:w1'));
+    sb.select('inbox');
+    await sb.answer(sb.snapshot.pendingQuestions[0]!, [
+      { header: 'Scope', question: 'Question q1?', answer: 'Large' },
+    ]);
+    assert.equal(sb.buffered.length, 1);
+    assert.equal(host.said.length, 0);
+
+    host.snapshot.pendingQuestions = [];
+    await sb.switchWorkstream('ws_feature');
+    assert.equal(sb.snapshot.workstream?.id, 'ws_feature');
+    assert.ok(sb.snapshot.tasks.some((t) => t.id === 'TASK-1'));
+    assert.equal(sb.buffered.length, 0);
+    assert.equal(sb.tabs.some((tab) => tab.kind === 'session'), false);
+    assert.equal(sb.sessions.size, 0);
+    assert.equal(host.said.length, 0);
+    await sb.tick(0);
+    assert.equal(host.said.length, 0);
+  });
+
+  it('drops in-flight answers and stale polls after switching workstreams', async () => {
+    const snap = withFeatureStream(full());
+    const { host, sb } = await start(snap);
+    let finishAnswer: ((value: ToolResult) => void) | undefined;
+    let finishPoll: ((value: ToolResult) => void) | undefined;
+    host.answers.app_answer_question = () => new Promise((resolve) => { finishAnswer = resolve; });
+    host.answers.app_get_snapshot = () => new Promise((resolve) => { finishPoll = resolve; });
+    const answering = sb.answer(sb.snapshot.pendingQuestions[0]!, [
+      { header: 'Scope', question: 'Question q1?', answer: 'Large' },
+    ]);
+    const polling = sb.refresh();
+    await settle();
+    assert.ok(finishAnswer && finishPoll);
+
+    host.snapshot.pendingQuestions = [];
+    await sb.switchWorkstream('ws_feature');
+    finishPoll({ structuredContent: structuredClone(snap) });
+    finishAnswer({ structuredContent: { ok: true } });
+    await Promise.all([polling, answering]);
+    await settle();
+    assert.equal(sb.snapshot.workstream?.id, 'ws_feature');
+    assert.equal(sb.buffered.length, 0);
+    assert.equal(host.said.length, 0);
+  });
+
+  it('does not restore refused answers into a newly selected workstream', async () => {
+    const snap = withFeatureStream(project({ pendingQuestions: [question('q1')] }));
+    const { host, sb } = await start(snap);
+    let finishSay: ((value: string | null) => void) | undefined;
+    host.say = () => new Promise((resolve) => { finishSay = resolve; });
+    sb.select('inbox');
+    const answering = sb.answer(sb.snapshot.pendingQuestions[0]!, [
+      { header: 'Scope', question: 'Question q1?', answer: 'Small (Recommended)' },
+    ]);
+    await settle();
+    assert.ok(finishSay);
+    host.snapshot.pendingQuestions = [];
+    await sb.switchWorkstream('ws_feature');
+    finishSay('the session was stopped');
+    await answering;
+    await settle();
+    assert.equal(sb.snapshot.workstream?.id, 'ws_feature');
+    assert.equal(sb.buffered.length, 0);
+    assert.equal(host.said.length, 0);
+    assert.equal(host.toasts.includes('the session was stopped'), false);
+  });
+
+  it('discards switch and create responses after disconnect or workspace change', async () => {
+    const first = withFeatureStream(full());
+    const a = await start(first);
+    let finishSwitch: ((value: ToolResult) => void) | undefined;
+    a.host.answers.app_switch_workstream = () => new Promise((resolve) => { finishSwitch = resolve; });
+    const switching = a.sb.switchWorkstream('ws_feature');
+    await settle();
+    assert.ok(finishSwitch);
+    a.sb.disconnect();
+    finishSwitch({
+      structuredContent: {
+        ...structuredClone(first),
+        workstream: { id: 'ws_feature', name: 'Feature' },
+        workstreams: (first.workstreams ?? []).map((stream) => ({
+          ...stream, active: stream.id === 'ws_feature',
+        })),
+      },
+    });
+    await switching;
+    assert.equal(a.sb.snapshot.state.workspaceRoot, '');
+    assert.notEqual(a.sb.snapshot.workstream?.id, 'ws_feature');
+    assert.equal(a.host.toasts.some((toast) => toast.includes('Feature')), false);
+
+    const second = withFeatureStream(full());
+    const b = await start(second);
+    let finishCreate: ((value: ToolResult) => void) | undefined;
+    b.host.answers.app_create_workstream = () => new Promise((resolve) => { finishCreate = resolve; });
+    const creating = b.sb.createWorkstream('Release', 'Ship');
+    await settle();
+    assert.ok(finishCreate);
+    const other = project({
+      workstream: { id: 'ws_other', name: 'Other' },
+      workstreams: [{
+        id: 'ws_other', name: 'Other', active: true, createdAt: AT, updatedAt: AT,
+        incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0,
+      }],
+    });
+    other.state = {
+      ...other.state, workspaceRoot: '/work/other', title: 'Other', workstreamDir: '/work/other/.workstream',
+    };
+    b.host.snapshot = other;
+    await b.sb.bind('/work/other');
+    assert.equal(b.sb.snapshot.state.workspaceRoot, '/work/other');
+    finishCreate({
+      structuredContent: {
+        ...structuredClone(second),
+        workstream: { id: 'ws_release', name: 'Release' },
+        workstreams: [
+          ...(second.workstreams ?? []),
+          {
+            id: 'ws_release', name: 'Release', active: true, createdAt: AT, updatedAt: AT,
+            incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0,
+          },
+        ].map((stream) => ({ ...stream, active: stream.id === 'ws_release' })),
+      },
+    });
+    await creating;
+    assert.equal(b.sb.snapshot.state.workspaceRoot, '/work/other');
+    assert.equal(b.sb.snapshot.workstream?.id, 'ws_other');
+    assert.equal(b.host.toasts.some((toast) => toast.includes('Release')), false);
+  });
+
+  it('invalidates in-flight polls when creating an inactive workstream', async () => {
+    const snap = project();
+    const { host, sb } = await start(snap);
+    let finishPoll: ((value: ToolResult) => void) | undefined;
+    host.answers.app_get_snapshot = () => new Promise((resolve) => { finishPoll = resolve; });
+    const polling = sb.refresh();
+    await settle();
+    assert.ok(finishPoll);
+    await sb.createWorkstream('Later', '', false);
+    assert.ok(sb.snapshot.workstreams?.some((stream) => stream.name === 'Later'));
+    finishPoll({ structuredContent: structuredClone(snap) });
+    await polling;
+    await settle();
+    assert.ok(sb.snapshot.workstreams?.some((stream) => stream.name === 'Later'));
+  });
+
+  it('does not switch or create workstreams before initialization or confirmation', async () => {
+    const snap = project();
+    snap.state.initialized = false;
+    const { host, sb } = await start(snap);
+    await sb.switchWorkstream('ws_default');
+    await sb.createWorkstream('Release', '');
+    assert.equal(host.of('app_switch_workstream').length, 0);
+    assert.equal(host.of('app_create_workstream').length, 0);
+
+    snap.state.initialized = true;
+    snap.requiresProjectConfirmation = true;
+    await sb.refresh();
+    await sb.switchWorkstream('ws_default');
+    await sb.createWorkstream('Release', '');
+    assert.equal(host.of('app_switch_workstream').length, 0);
+    assert.equal(host.of('app_create_workstream').length, 0);
+  });
+
   it('confirms before it switches the mode', async () => {
     const { host, sb, press } = await start(project());
     sb.open('settings');

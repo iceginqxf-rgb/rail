@@ -46,7 +46,7 @@ export type RoleDrafts = Partial<Record<OverridableRole, WorkerProfileSelection>
 
 export type Tab =
   | { id: BuiltinTabKey; kind: 'builtin' }
-  | { id: string; kind: 'session'; workerId: string; title: string }
+  | { id: string; kind: 'session'; workerId: string; title: string; workstreamId?: string }
   | { id: string; kind: 'file'; path: string; title: string };
 
 const PINNED: BuiltinTabKey[] = ['tasks', 'agents', 'inbox'];
@@ -80,6 +80,7 @@ export class Field {
 
 export interface Session {
   worker: WorkerRunMeta | null;
+  workstreamId?: string;
   handoff: HandoffRecord | null;
   transcript: WorkerTranscript | null;
   loading: boolean;
@@ -251,6 +252,23 @@ export class Sidebar {
     return this.host.call(tool, { ...args, ...this.args() });
   }
 
+  private captureScope() {
+    return {
+      generation: this.generation,
+      root: this.root,
+      bindingVersion: this.snapshot.pickerState?.bindingVersion,
+      workstreamId: this.snapshot.workstream?.id ?? '',
+    };
+  }
+
+  private scopeCurrent(scope: ReturnType<Sidebar['captureScope']>): boolean {
+    return !this.detached &&
+      scope.generation === this.generation &&
+      scope.root === this.root &&
+      scope.bindingVersion === this.snapshot.pickerState?.bindingVersion &&
+      scope.workstreamId === (this.snapshot.workstream?.id ?? '');
+  }
+
   /** Runs an action from a press. Its failure is shown instead of being lost with the promise. */
   run(action: Promise<unknown>): void {
     action.catch((err: unknown) => this.host.toast(errorText(err))).finally(() => this.host.redraw());
@@ -320,10 +338,23 @@ export class Sidebar {
     const previous = this.root;
     const next = snap.state.workspaceRoot || null;
     const before = this.snapshot;
-    if (next && previous && next !== previous) this.resetProject();
-    // Workers of another workstream have no session in the newly active one.
-    if (next && next === previous && before.workstream?.id !== snap.workstream?.id) {
-      this.closeTabs((tab) => tab.kind === 'session');
+    const rootChanged = Boolean(next && previous && next !== previous);
+    const workstreamChanged = Boolean(next && next === previous &&
+      (before.workstream?.id ?? '') !== (snap.workstream?.id ?? ''));
+    const workstreamListChanged = Boolean(next && next === previous && !workstreamChanged &&
+      (before.workstreams ?? []).map((stream) => stream.id).join('\0') !==
+      (snap.workstreams ?? []).map((stream) => stream.id).join('\0'));
+    if (rootChanged) {
+      // Invalidate in-flight polls and callbacks from the previous workspace.
+      this.generation += 1;
+      this.resetProject();
+    } else if (workstreamChanged) {
+      // Invalidate in-flight polls and callbacks from the previous workstream.
+      this.generation += 1;
+      this.resetWorkstream();
+    } else if (workstreamListChanged) {
+      // A newly created inactive workstream must not be rolled back by an older poll.
+      this.generation += 1;
     }
     const confirm = Boolean(
       snap.requiresProjectConfirmation || (poll && next === previous && before.requiresProjectConfirmation)
@@ -366,6 +397,18 @@ export class Sidebar {
     this.files.clear();
     this.buffered = [];
     this.flushRefused = false;
+    this.mergingSetId = null;
+    this.reporting = new Set();
+  }
+
+  private resetWorkstream(): void {
+    this.closeTabs((tab) => tab.kind === 'session');
+    this.sessions.clear();
+    this.inbox = inboxView();
+    this.buffered = [];
+    this.flushRefused = false;
+    this.mergingSetId = null;
+    this.reporting = new Set();
   }
 
   private advance(): number {
@@ -478,10 +521,14 @@ export class Sidebar {
   openSession(worker: WorkerRunMeta): void {
     const { workerId, title } = worker;
     const id = `agent:${workerId}`;
-    if (!this.tabs.some((tab) => tab.id === id)) this.tabs.push({ id, kind: 'session', workerId, title });
+    const workstreamId = this.snapshot.workstream?.id ?? '';
+    if (!this.tabs.some((tab) => tab.id === id)) {
+      this.tabs.push({ id, kind: 'session', workerId, title, workstreamId });
+    }
     if (!this.sessions.has(workerId)) {
       this.sessions.set(workerId, {
         worker,
+        workstreamId,
         handoff: this.snapshot.handoffs[workerId] ?? null,
         transcript: null,
         loading: true,
@@ -549,9 +596,11 @@ export class Sidebar {
 
   async loadSession(workerId: string): Promise<void> {
     const generation = this.generation;
+    const workstreamId = this.snapshot.workstream?.id ?? '';
     const res = await this.call('app_get_worker_transcript', { workerId }).catch(() => null);
     const session = this.sessions.get(workerId);
-    if (!session || generation !== this.generation) return;
+    if (!session || generation !== this.generation ||
+        (session.workstreamId ?? workstreamId) !== workstreamId) return;
     const data = res && !res.isError
       ? resultData<{ worker: WorkerRunMeta; handoff: HandoffRecord | null; transcript: WorkerTranscript }>(res)
       : null;
@@ -623,6 +672,8 @@ export class Sidebar {
   async report(worker: WorkerRunMeta): Promise<void> {
     const { workerId } = worker;
     if (this.reporting.has(workerId)) return;
+    const reporting = this.reporting;
+    const scope = this.captureScope();
     this.reporting.add(workerId);
     try {
       this.host.toast(this.t('app.updateSent'));
@@ -631,10 +682,12 @@ export class Sidebar {
         this.host.toast(refused);
         return;
       }
+      if (!this.scopeCurrent(scope)) return;
       await this.call('app_ack_worker_event', { workerId, finishedAt: worker.finishedAt ?? null });
+      if (!this.scopeCurrent(scope)) return;
       await this.refresh();
     } finally {
-      this.reporting.delete(workerId);
+      reporting.delete(workerId);
     }
   }
 
@@ -644,6 +697,7 @@ export class Sidebar {
   flushAnswers(): void {
     const items = this.buffered;
     if (items.length === 0) return;
+    const scope = this.captureScope();
     this.buffered = [];
     this.flushRefused = false;
     this.host.toast(
@@ -651,7 +705,7 @@ export class Sidebar {
     );
     this.run(
       this.host.say(answersMessage(items, this.taskLabel), 'user').then((refused) => {
-        if (!refused) return;
+        if (!refused || !this.scopeCurrent(scope)) return;
         this.buffered = [...items, ...this.buffered];
         this.flushRefused = true;
         this.host.toast(refused);
@@ -660,12 +714,14 @@ export class Sidebar {
   }
 
   async answer(set: PendingQuestionSet, answers: BufferedInboxAnswer['answers']): Promise<void> {
+    const scope = this.captureScope();
     const action = resolveBackendAction(set, answers, this.snapshot);
     if (action) {
       await this.deliver(set, answers, action);
       return;
     }
     const res = await this.call('app_answer_question', { questionSetId: set.id, answers });
+    if (!this.scopeCurrent(scope)) return;
     if (res.isError) {
       this.host.toast(resultText(res) || 'Answer rejected');
       await this.refresh();
@@ -693,7 +749,8 @@ export class Sidebar {
     const what = action.kind === 'pr' ? action.prNumbers.map((n) => `#${n}`).join(', ') : this.taskLabel(action.taskId);
     // Computed before the pipeline runs, while the snapshot still matches the decision.
     const rest = unhandledAnswers(action, set, answers, this.snapshot.capabilities);
-    const scope = this.args();
+    const args = this.args();
+    const scope = this.captureScope();
     const tell = (text: string) => this.run(this.host.say(text, 'sidebar'));
     try {
       let res: MergeAndVerifyResult | undefined;
@@ -706,13 +763,14 @@ export class Sidebar {
           verify: true,
           questionSetId: set.id,
           answers,
-          ...scope,
+          ...args,
         });
         res = resultData<MergeAndVerifyResult>(out) ?? undefined;
         if (out.isError || res?.ok !== true) failure = mergeFailureSummary(res, resultText(out) || 'unknown error');
       } catch (err) {
         failure = mergeFailureSummary(undefined, errorText(err));
       }
+      if (!this.scopeCurrent(scope)) return;
 
       if (res?.staleApproval === true) {
         this.host.toast(res.error || failure || 'Approval is still pending. Review the linked pull request.');
@@ -725,7 +783,8 @@ export class Sidebar {
       if (failure !== null) {
         // The pipeline may fail before persisting the answer, which would leave the card
         // approvable a second time. Re-writing the same answer is harmless.
-        await this.host.call('app_answer_question', { questionSetId: set.id, answers, ...scope }).catch(() => undefined);
+        await this.host.call('app_answer_question', { questionSetId: set.id, answers, ...args }).catch(() => undefined);
+        if (!this.scopeCurrent(scope)) return;
         tell(`[Workstream] ${accept ? 'Auto-accept' : 'Auto-merge'} failed for ${what}: ${failure}. Please inspect and resolve.`);
         this.host.toast(this.t(accept ? 'app.acceptFailedFallback' : 'app.mergeFailedFallback'));
       } else {
@@ -740,7 +799,7 @@ export class Sidebar {
       }
       await this.refresh();
     } finally {
-      this.mergingSetId = null;
+      if (scope.generation === this.generation && this.mergingSetId === set.id) this.mergingSetId = null;
     }
   }
 
@@ -854,21 +913,29 @@ export class Sidebar {
 
   async switchWorkstream(workstreamId: string): Promise<void> {
     const view = this.settings;
-    if (view.workstreamBusy) return;
+    if (!this.editable || view.workstreamBusy) return;
     const target = (this.snapshot.workstreams ?? []).find((stream) => stream.id === workstreamId);
+    const scope = this.captureScope();
     view.workstreamBusy = 'switch';
     view.workstreamError = null;
     this.host.redraw();
     try {
       const res = await this.call('app_switch_workstream', { workstreamId });
+      if (!this.scopeCurrent(scope)) return;
       if (res.isError) throw new Error(resultText(res) || 'Could not switch workstreams.');
       const snap = resultData<WorkstreamSnapshot>(res);
-      if (snap?.state) this.apply(snap);
-      else await this.refresh();
+      if (snap?.state) {
+        if ((snap.state.workspaceRoot || null) !== scope.root ||
+            (scope.bindingVersion !== undefined && snap.pickerState?.bindingVersion !== scope.bindingVersion)) return;
+        this.apply(snap);
+      } else {
+        await this.refresh();
+      }
       const name = snap?.workstream?.name ?? target?.name ?? workstreamId;
       this.finishWorkstreamChange();
       this.host.toast(this.t('workstream.switched', { name }));
     } catch (err) {
+      if (!this.scopeCurrent(scope)) return;
       this.failWorkstream(errorText(err), target?.name ?? workstreamId);
     } finally {
       if (view === this.settings) view.workstreamBusy = null;
@@ -878,7 +945,7 @@ export class Sidebar {
 
   async createWorkstream(name: string, description: string, activate = true): Promise<void> {
     const view = this.settings;
-    if (view.workstreamBusy) return;
+    if (!this.editable || view.workstreamBusy) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
       view.workstreamError = this.t('workstream.error.empty');
@@ -892,6 +959,7 @@ export class Sidebar {
       this.host.redraw();
       return;
     }
+    const scope = this.captureScope();
     view.workstreamBusy = 'create';
     view.workstreamError = null;
     this.host.redraw();
@@ -902,14 +970,21 @@ export class Sidebar {
         ...(trimmedDescription && { description: trimmedDescription }),
         activate,
       });
+      if (!this.scopeCurrent(scope)) return;
       if (res.isError) throw new Error(resultText(res) || 'Could not create workstream.');
       const snap = resultData<WorkstreamSnapshot>(res);
-      if (snap?.state) this.apply(snap);
-      else await this.refresh();
+      if (snap?.state) {
+        if ((snap.state.workspaceRoot || null) !== scope.root ||
+            (scope.bindingVersion !== undefined && snap.pickerState?.bindingVersion !== scope.bindingVersion)) return;
+        this.apply(snap);
+      } else {
+        await this.refresh();
+      }
       const activeName = activate ? snap?.workstream?.name ?? trimmedName : trimmedName;
       this.finishWorkstreamChange();
       this.host.toast(this.t('workstream.created', { name: activeName }));
     } catch (err) {
+      if (!this.scopeCurrent(scope)) return;
       this.failWorkstream(errorText(err), trimmedName);
     } finally {
       if (view === this.settings) view.workstreamBusy = null;

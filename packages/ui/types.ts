@@ -323,7 +323,7 @@ export type BuiltinTabKey = 'tasks' | 'agents' | 'prs' | 'files' | 'inbox' | 'se
 
 export type DynamicTab =
   | { id: BuiltinTabKey; kind: 'builtin'; title: string }
-  | { id: string; kind: 'agent_session'; workerId: string; title: string };
+  | { id: string; kind: 'agent_session'; workerId: string; title: string; workstreamId?: string };
 
 export type CliInstallState = 'idle' | 'installing' | 'installed' | 'error';
 

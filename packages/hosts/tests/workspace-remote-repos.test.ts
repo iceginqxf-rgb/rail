@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -24,6 +25,7 @@ describe('remote-only workspace repos and manifest compatibility', () => {
     const root = makeDir('ws-remote-repos-');
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     fs.mkdirSync(root, { recursive: true });
+    execFileSync('git', ['-C', root, 'init', '-q'], { stdio: 'ignore' });
 
     writeWorkspaceManifest(root, {
       schemaVersion: 2,
@@ -106,6 +108,7 @@ describe('remote-only workspace repos and manifest compatibility', () => {
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     fs.mkdirSync(root, { recursive: true });
     fs.mkdirSync(path.join(root, 'local'), { recursive: true });
+    execFileSync('git', ['-C', path.join(root, 'local'), 'init', '-q'], { stdio: 'ignore' });
 
     writeWorkspaceManifest(root, {
       schemaVersion: 2,

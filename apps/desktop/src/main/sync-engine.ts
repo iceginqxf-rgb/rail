@@ -316,14 +316,26 @@ export class RailSyncEngine {
     if (typeof this.db.listAccounts === 'function') {
       for (const account of this.db.listAccounts()) {
         if (account.enabled === false) continue
+        if (!this.canAutoRefreshCatalog(account.login, account.lastSyncAt)) continue
         try {
           await this.fetchAndStoreViewerRepos(account.login)
+          this.db.setAccountSyncState?.(account.login, new Date(Date.now()).toISOString(), null)
         } catch {
           // Keep the previously cached catalog when a refresh fails.
         }
       }
     }
     this.emitSnapshot()
+  }
+
+  private canAutoRefreshCatalog(login: string, persistedLastAt?: string | null): boolean {
+    if (this.isAccountBackedOff(login)) return false
+    const cooldown = refreshCooldownMs('focus', 'catalog', this.tierOf(login))
+    if (cooldown === null) return false
+    const persisted = persistedLastAt ? Date.parse(persistedLastAt) : 0
+    const last = this.lastCatalogAtByAccount.get(login) ??
+      (Number.isFinite(persisted) ? persisted : 0)
+    return !(last > 0 && Date.now() - last < cooldown)
   }
 
   async addPatAccount(patToken: string): Promise<void> {

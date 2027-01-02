@@ -13,6 +13,18 @@ function repoKey(owner: string, repo: string): string {
   return `${owner}/${repo}`.trim().toLowerCase()
 }
 
+function uniquePending(items: PendingRemoteRepo[]): PendingRemoteRepo[] {
+  const seen = new Set<string>()
+  const out: PendingRemoteRepo[] = []
+  for (const item of items) {
+    const key = repoKey(item.owner, item.repo)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
 export function RemoteRepoPicker({
   accounts,
   repos,
@@ -51,10 +63,15 @@ export function RemoteRepoPicker({
     () => new Set(linkedRepos.map((name) => name.trim().toLowerCase()).filter(Boolean)),
     [linkedRepos]
   )
-  const selectedSet = useMemo(
-    () => new Set(selected.map((item) => repoKey(item.owner, item.repo))),
-    [selected]
-  )
+  const selectedByKey = useMemo(() => {
+    const map = new Map<string, PendingRemoteRepo>()
+    for (const item of selected) {
+      const key = repoKey(item.owner, item.repo)
+      if (key && !map.has(key)) map.set(key, item)
+    }
+    return map
+  }, [selected])
+  const selectedUnique = useMemo(() => [...selectedByKey.values()], [selectedByKey])
 
   const refreshAll = async (): Promise<void> => {
     if (!onRefresh || disabled || refreshing) return
@@ -75,17 +92,21 @@ export function RemoteRepoPicker({
     if (disabled) return
     const key = repoKey(option.owner, option.repo)
     if (linkedSet.has(key)) return
-    if (selectedSet.has(key)) {
-      onChange(selected.filter((item) => repoKey(item.owner, item.repo) !== key))
+    const current = selectedByKey.get(key)
+    if (current) {
+      const sameAccount =
+        (current.accountLogin ?? '').trim().toLowerCase() === option.accountLogin.trim().toLowerCase()
+      const remaining = selected.filter((item) => repoKey(item.owner, item.repo) !== key)
+      onChange(sameAccount ? uniquePending(remaining) : uniquePending([...remaining, pendingRemoteFromOption(option)]))
       return
     }
-    onChange([...selected, pendingRemoteFromOption(option)])
+    onChange(uniquePending([...selected, pendingRemoteFromOption(option)]))
   }
 
   const removeSelected = (item: PendingRemoteRepo): void => {
     if (disabled) return
     const key = repoKey(item.owner, item.repo)
-    onChange(selected.filter((candidate) => repoKey(candidate.owner, candidate.repo) !== key))
+    onChange(uniquePending(selected.filter((candidate) => repoKey(candidate.owner, candidate.repo) !== key)))
   }
 
   return (
@@ -145,7 +166,12 @@ export function RemoteRepoPicker({
               options.map((option) => {
                 const key = repoKey(option.owner, option.repo)
                 const linked = linkedSet.has(key)
-                const checked = linked || selectedSet.has(key)
+                const current = selectedByKey.get(key)
+                const checked = linked || Boolean(
+                  current &&
+                  (!current.accountLogin ||
+                    current.accountLogin.trim().toLowerCase() === option.accountLogin.trim().toLowerCase())
+                )
                 return (
                   <label
                     key={`${option.accountLogin}:${key}`}
@@ -189,13 +215,13 @@ export function RemoteRepoPicker({
         </>
       )}
 
-      {selected.length > 0 && (
+      {selectedUnique.length > 0 && (
         <div className="space-y-1">
           <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
-            {t('createProject.remoteSelectedCount', { count: selected.length })}
+            {t('createProject.remoteSelectedCount', { count: selectedUnique.length })}
           </div>
           <div className="flex flex-wrap gap-1">
-            {selected.map((item) => (
+            {selectedUnique.map((item) => (
               <span
                 key={repoKey(item.owner, item.repo)}
                 className="inline-flex items-center gap-1 h-[22px] pl-2 pr-1 rounded-full bg-[var(--bg-elevated)] text-[length:var(--fs-xs)] text-[var(--text-primary)]"

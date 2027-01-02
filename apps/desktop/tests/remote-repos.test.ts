@@ -52,6 +52,45 @@ describe('remote repo catalog helpers', () => {
       .toEqual(['org-a/api'])
   })
 
+  it('filters disabled-account cached rows without falling back to the repo owner account', () => {
+    const options = listRemoteRepoOptions({
+      accounts,
+      repos: [
+        { id: '5', accountLogin: 'disabled', nameWithOwner: 'alice/shared', isPrivate: false },
+        { id: '6', accountLogin: '', nameWithOwner: 'alice/no-account', isPrivate: false },
+        { id: '7', accountLogin: 'alice', nameWithOwner: 'alice/shared', isPrivate: false }
+      ]
+    })
+    expect(options.map((option) => [option.accountLogin, option.nameWithOwner])).toEqual([
+      ['alice', 'alice/shared']
+    ])
+  })
+
+  it('keeps shared repositories for each enabled account and dedupes by owner/repo only at selection', () => {
+    const sharedRepos = [
+      { id: 'a', accountLogin: 'alice', nameWithOwner: 'org/shared', isPrivate: false },
+      { id: 'd', accountLogin: 'disabled', nameWithOwner: 'org/shared', isPrivate: false },
+      { id: 'b', accountLogin: 'bob', nameWithOwner: 'org/shared', isPrivate: true }
+    ]
+    const options = listRemoteRepoOptions({ accounts, repos: sharedRepos })
+    expect(options.map((option) => [option.accountLogin, option.avatarUrl])).toEqual([
+      ['alice', 'https://avatars/alice'],
+      ['bob', 'https://avatars/bob']
+    ])
+    expect(listRemoteRepoOptions({ accounts, repos: sharedRepos, query: 'alice' })
+      .map((option) => option.accountLogin)).toEqual(['alice'])
+    expect(listRemoteRepoOptions({ accounts, repos: sharedRepos, query: 'bob' })
+      .map((option) => option.accountLogin)).toEqual(['bob'])
+    const alice = pendingRemoteFromOption(options[0])
+    const bob = pendingRemoteFromOption(options[1])
+    expect(alice).toMatchObject({ owner: 'org', repo: 'shared', accountLogin: 'alice' })
+    expect(bob).toMatchObject({ owner: 'org', repo: 'shared', accountLogin: 'bob' })
+    expect(remoteRepoKeys([
+      { github: { owner: 'org', repo: 'shared', accountLogin: 'alice', provider: 'github' } },
+      { github: { owner: 'Org', repo: 'Shared', accountLogin: 'bob', provider: 'github' } }
+    ])).toEqual(new Set(['org/shared']))
+  })
+
   it('builds remote-only workspace repo inputs without inventing a local path', () => {
     const option = listRemoteRepoOptions({ repos, accounts })
       .find((candidate) => candidate.nameWithOwner === 'org-a/api')!

@@ -4,7 +4,13 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import { RailSyncEngine } from '../src/main/sync-engine'
-import { FOCUS_SYNC_COOLDOWN_MS, MANUAL_REFRESH_COOLDOWN_MS, SAVING_REFRESH_INTERVAL_MS } from '../src/shared/sync-policy'
+import {
+  CATALOG_FOCUS_MIN_AGE_MS,
+  CATALOG_SAVING_MIN_AGE_MS,
+  FOCUS_SYNC_COOLDOWN_MS,
+  MANUAL_REFRESH_COOLDOWN_MS,
+  SAVING_REFRESH_INTERVAL_MS
+} from '../src/shared/sync-policy'
 import type { RailPullRequest } from '../src/shared/types'
 
 vi.mock('../src/main/gh-auth', () => ({
@@ -342,5 +348,95 @@ describe('RailSyncEngine lightweight pull request sync', () => {
       pullRequestId: 'PR_1'
     })).rejects.toThrow(/rate limit/i)
     expect(fetchCalls).toBe(1)
+  })
+
+  function stubCatalogFetch(): string[] {
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as { query?: string }
+      const query = parsed.query ?? ''
+      requests.push(query)
+      if (!query.includes('query RailRepos')) return Response.json({ data: {} })
+      return Response.json({
+        data: {
+          viewer: {
+            repositories: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{
+                id: 'R_1',
+                nameWithOwner: 'org/api',
+                isPrivate: false,
+                updatedAt: new Date(nowMs).toISOString()
+              }]
+            }
+          }
+        }
+      })
+    }))
+    return requests
+  }
+
+  it('does not scan account repositories automatically while quota is critical or the account is paused', async () => {
+    addAccount('alice', 'token-alice')
+    db.setSetting('apiQuotaCache', JSON.stringify({
+      alice: { limit: 5000, remaining: 300, resetAt: nowMs + 3_600_000 }
+    }))
+    const critical = new RailSyncEngine(db)
+    const criticalRequests = stubCatalogFetch()
+    await critical.scanConfiguredAccounts()
+    await critical.initAccounts()
+    expect(criticalRequests).toEqual([])
+
+    await critical.refreshAccountRepos('alice')
+    expect(criticalRequests).toHaveLength(1)
+    critical.stopBackgroundSync()
+
+    db.setSetting('apiQuotaCache', JSON.stringify({}))
+    db.setAccountPausedUntil('alice', nowMs + 3_600_000)
+    const paused = new RailSyncEngine(db)
+    const pausedRequests = stubCatalogFetch()
+    await paused.scanConfiguredAccounts()
+    expect(pausedRequests).toEqual([])
+    paused.stopBackgroundSync()
+  })
+
+  it('honors catalog cooldown for automatic scans while manual refresh still forces', async () => {
+    addAccount('alice', 'token-alice')
+    db.setAccountSyncState(
+      'alice',
+      new Date(nowMs - CATALOG_FOCUS_MIN_AGE_MS + 1_000).toISOString(),
+      null
+    )
+    const fresh = new RailSyncEngine(db)
+    const requests = stubCatalogFetch()
+    await fresh.scanConfiguredAccounts()
+    expect(requests).toEqual([])
+
+    await fresh.refreshAccountRepos('alice')
+    expect(requests).toHaveLength(1)
+    await fresh.scanConfiguredAccounts()
+    expect(requests).toHaveLength(1)
+
+    nowMs += CATALOG_FOCUS_MIN_AGE_MS + 1_000
+    await fresh.scanConfiguredAccounts()
+    expect(requests).toHaveLength(2)
+    fresh.stopBackgroundSync()
+
+    db.setSetting('apiQuotaCache', JSON.stringify({
+      alice: { limit: 5000, remaining: 2000, resetAt: nowMs + 3_600_000 }
+    }))
+    const saving = new RailSyncEngine(db)
+    const savingRequests = stubCatalogFetch()
+    await saving.scanConfiguredAccounts()
+    expect(savingRequests).toEqual([])
+
+    nowMs += 10 * 60_000
+    await saving.scanConfiguredAccounts()
+    expect(savingRequests).toEqual([])
+
+    nowMs += CATALOG_SAVING_MIN_AGE_MS
+    await saving.scanConfiguredAccounts()
+    expect(savingRequests).toHaveLength(1)
+    saving.stopBackgroundSync()
   })
 })

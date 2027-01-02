@@ -6,7 +6,14 @@ import { StaleApprovalError, TaskLookupError, type DeliveryIdentity, type Workst
 import type { TaskRecord, WorkerRunMeta, WorkspaceCapabilities } from '../types.js';
 import type { CleanupResult, MergedHead } from './worktree-cleanup.js';
 import { resolveBinary } from './adapters.js';
-import { listLocalWorkspaceRepos, repoAbsolutePath, resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
+import {
+  gitHubRemoteForCheckout,
+  isGitCheckoutDirectory,
+  listLocalWorkspaceRepos,
+  repoAbsolutePath,
+  resolveTargetRepo,
+  resolveWorkerRepoRoot,
+} from '../workstreams.js';
 import { isWritingRole, type WorkerRunner } from './runner.js';
 
 export interface MergeVerifyStepResult {
@@ -211,21 +218,37 @@ function validateLinkedWorkerRepos(
   return { repository: finalRepo };
 }
 
+function normalizeGitHubRepoName(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  return `${parts[0]}/${parts[1]}`.toLowerCase();
+}
+
+function checkoutGitHubRepo(repo: MergeWorkspaceRepository): string | null {
+  const configured = normalizeGitHubRepoName(repo.githubRepo);
+  if (configured) return configured;
+  const origin = gitHubRemoteForCheckout(repo.workspaceRoot);
+  return origin ? normalizeGitHubRepoName(`${origin.owner}/${origin.repo}`) : null;
+}
+
 function resolvePrRepositories(
   ctx: PipelineContext,
   expectedRepo: string
 ): { targetRepo: string | null; workspaceRoot: string | null; repositories: MergeWorkspaceRepository[]; error?: string } {
   const allRepositories = ctx.deps.workspaceRepositories?.() ?? [];
-  const repositories = allRepositories.filter(
-    (repo) => typeof repo.workspaceRoot === 'string' && repo.workspaceRoot.trim().length > 0
-  );
-  const expected = expectedRepo.trim().toLowerCase();
-  const exact = repositories.filter((repo) => repo.githubRepo?.trim().toLowerCase() === expected);
-  let matches = exact;
-  if (matches.length === 0) {
-    const repoName = expected.split('/').pop() ?? expected;
-    matches = repositories.filter((repo) => !repo.githubRepo && repoMatchesReference(repo, repoName));
+  const repositories: MergeWorkspaceRepository[] = [];
+  for (const repo of allRepositories) {
+    if (typeof repo.workspaceRoot !== 'string' || repo.workspaceRoot.trim().length === 0) continue;
+    const workspaceRoot = path.resolve(repo.workspaceRoot);
+    if (!isGitCheckoutDirectory(workspaceRoot)) continue;
+    repositories.push({ ...repo, workspaceRoot });
   }
+  const expected = normalizeGitHubRepoName(expectedRepo);
+  const matches = expected
+    ? repositories.filter((repo) => checkoutGitHubRepo(repo) === expected)
+    : [];
   if (matches.length === 1) {
     return { targetRepo: matches[0].targetRepo, workspaceRoot: matches[0].workspaceRoot, repositories };
   }
@@ -407,9 +430,9 @@ async function mergePullRequests(
     return fail(`Cannot determine a unique workspace repository for ${input.expectedRepo}.`);
   }
   // Pin the exact local checkout before any merge mutation, local command, or cleanup.
-  ctx.cwd = deps.workspaceRootFor
+  ctx.cwd = targetWorkspaceRoot ?? (deps.workspaceRootFor
     ? deps.workspaceRootFor(targetRepo)
-    : targetWorkspaceRoot ?? deps.workspaceRoot;
+    : deps.workspaceRoot);
   const prNumberSet = new Set(prNumbers);
   const prelinkedTaskIds = multiRepo
     ? (deps.listTasks?.() ?? [])
@@ -469,9 +492,9 @@ async function mergePullRequests(
     const finalRepo = validation.repository;
     targetRepo = finalRepo.targetRepo;
     targetWorkspaceRoot = finalRepo.workspaceRoot;
-    ctx.cwd = deps.workspaceRootFor && targetRepo
+    ctx.cwd = targetWorkspaceRoot ?? (deps.workspaceRootFor && targetRepo
       ? deps.workspaceRootFor(targetRepo)
-      : targetWorkspaceRoot;
+      : deps.workspaceRoot);
     for (const entry of pendingCleanups) recordCleanup(ctx, entry.taskId, entry.head);
   }
 

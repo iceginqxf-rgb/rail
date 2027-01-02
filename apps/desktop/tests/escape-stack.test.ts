@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   escapeLayerCount,
   handleEscapeKeyEvent,
+  hasActiveModalLayer,
   isEscapeKeyEvent,
   pushEscapeLayer,
   resetEscapeLayersForTests
@@ -28,6 +29,24 @@ describe('desktop Escape top-of-stack manager', () => {
     removeLower()
     expect(escapeLayerCount()).toBe(0)
     expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(false)
+  })
+
+  it('marks modal layers and reports when any modal layer is active', () => {
+    const closePopover = vi.fn()
+    const removePopover = pushEscapeLayer(closePopover)
+    expect(hasActiveModalLayer()).toBe(false)
+
+    const closeModal = vi.fn()
+    const removeModal = pushEscapeLayer(closeModal, { isModal: true })
+    expect(hasActiveModalLayer()).toBe(true)
+
+    removeModal()
+    expect(hasActiveModalLayer()).toBe(false)
+    expect(escapeLayerCount()).toBe(1)
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(closePopover).toHaveBeenCalledTimes(1)
+    expect(closeModal).not.toHaveBeenCalled()
+    removePopover()
   })
 
   it('ignores IME composition, repeated keydowns and already-handled events', () => {

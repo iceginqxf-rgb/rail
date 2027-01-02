@@ -124,7 +124,7 @@ export function CreateProjectModal(): React.ReactElement | null {
     if (!busy) setCreateProjectOpen(false)
   }
 
-  useEscapeLayer(createProjectOpen, close)
+  useEscapeLayer(createProjectOpen, close, true)
 
   if (!createProjectOpen) return null
 

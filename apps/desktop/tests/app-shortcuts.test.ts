@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import vm from 'node:vm'
 import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as escapeStack from '../src/shared/escape-stack'
 import * as workspaceModel from '../src/shared/workspace-model'
 
 const rendererDir = resolve(__dirname, '../src/renderer/src')
@@ -118,6 +119,7 @@ function renderApp(overrides: Record<string, unknown> = {}): AppHarness {
       Plus: component('Plus'),
       RefreshCw: component('RefreshCw')
     },
+    '../../shared/escape-stack': escapeStack,
     '../../shared/workspace-model': workspaceModel,
     './components/CommandPalette': { CommandPalette: component('CommandPalette') },
     './components/CreateProjectModal': { CreateProjectModal: component('CreateProjectModal') },
@@ -192,6 +194,47 @@ function pressCommandK(harness: AppHarness): { preventDefault: ReturnType<typeof
   return { preventDefault }
 }
 
+function renderRenameDialogHook(open: boolean, onClose: () => void): {
+  calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean }>
+} {
+  const calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean }> = []
+  const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  const modules: Record<string, unknown> = {
+    react: {
+      useState: (initial: unknown) => [initial, vi.fn()],
+      useEffect: () => {},
+      useRef: (initial: unknown) => ({ current: initial })
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '../hooks/useEscapeLayer': {
+      useEscapeLayer: (active: boolean, onEscape: () => void, isModal?: boolean) => {
+        calls.push({ active, onEscape, isModal })
+      }
+    },
+    '../i18n': { useI18n: () => ({ t: (key: string) => key }) }
+  }
+  const sandbox: Record<string, unknown> = {
+    exports: {},
+    require: (name: string) => modules[name],
+    window: { setTimeout: () => 1, clearTimeout: () => {} }
+  }
+  const source = readFileSync(resolve(rendererDir, 'components/RenameDialog.tsx'), 'utf8')
+  vm.runInNewContext(transpile(source), sandbox, { filename: 'RenameDialog.tsx' })
+  const RenameDialog = (sandbox.exports as {
+    RenameDialog: (input: Record<string, unknown>) => unknown
+  }).RenameDialog
+  RenameDialog({
+    open,
+    title: 'Rename',
+    initialValue: 'demo',
+    onClose,
+    onConfirm: async () => {}
+  })
+  return { calls }
+}
+
+afterEach(() => escapeStack.resetEscapeLayersForTests())
+
 describe('App command palette shortcut', () => {
   for (const [label, overrides] of [
     ['settings', { settingsOpen: true }],
@@ -219,5 +262,26 @@ describe('App command palette shortcut', () => {
     const harness = renderApp({ settingsOpen: true, commandPaletteOpen: true })
     expect(harness.setCommandPaletteOpen).toHaveBeenCalledWith(false)
     expect(findNodes(harness.tree, (node) => node.type === 'CommandPalette')).toHaveLength(0)
+  })
+
+  it('blocks Cmd/Ctrl+K and closes RenameDialog with Escape while its modal layer is active', () => {
+    const onClose = vi.fn()
+    const { calls } = renderRenameDialogHook(true, onClose)
+    const hook = calls.find((call) => call.active)
+    expect(hook?.isModal).toBe(true)
+    expect(hook).toBeDefined()
+    const remove = escapeStack.pushEscapeLayer(hook!.onEscape, { isModal: hook!.isModal })
+    try {
+      expect(escapeStack.hasActiveModalLayer()).toBe(true)
+      const harness = renderApp()
+      const { preventDefault } = pressCommandK(harness)
+      expect(preventDefault).toHaveBeenCalledTimes(1)
+      expect(harness.setCommandPaletteOpen).not.toHaveBeenCalled()
+
+      expect(escapeStack.handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      remove()
+    }
   })
 })

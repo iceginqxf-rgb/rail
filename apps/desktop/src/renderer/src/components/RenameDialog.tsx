@@ -43,7 +43,7 @@ export function RenameDialog({
     if (!busy) onClose()
   }
 
-  useEscapeLayer(open, close)
+  useEscapeLayer(open, close, true)
 
   if (!open) return null
 

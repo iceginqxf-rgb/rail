@@ -51,7 +51,7 @@ export function WorkspaceSettingsModal(): React.ReactElement | null {
     setWorkspaceSettingsRoot(null)
   }
 
-  useEscapeLayer(open, close)
+  useEscapeLayer(open, close, true)
 
   useEffect(() => {
     if (!workspace) return

@@ -14,6 +14,11 @@ export interface EscapeKeyEventLike {
 interface EscapeLayer {
   id: number
   onEscape: () => void
+  isModal: boolean
+}
+
+export interface EscapeLayerOptions {
+  isModal?: boolean
 }
 
 const layers: EscapeLayer[] = []
@@ -25,8 +30,8 @@ export function isEscapeKeyEvent(event: EscapeKeyEventLike | null | undefined): 
   return true
 }
 
-export function pushEscapeLayer(onEscape: () => void): () => void {
-  const layer: EscapeLayer = { id: nextLayerId++, onEscape }
+export function pushEscapeLayer(onEscape: () => void, options: EscapeLayerOptions = {}): () => void {
+  const layer: EscapeLayer = { id: nextLayerId++, onEscape, isModal: options.isModal === true }
   layers.push(layer)
   let active = true
   return () => {
@@ -39,6 +44,10 @@ export function pushEscapeLayer(onEscape: () => void): () => void {
 
 export function escapeLayerCount(): number {
   return layers.length
+}
+
+export function hasActiveModalLayer(): boolean {
+  return layers.some((layer) => layer.isModal)
 }
 
 export function handleEscapeKeyEvent(event: EscapeKeyEventLike | null | undefined): boolean {

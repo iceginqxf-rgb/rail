@@ -141,4 +141,75 @@ describe('RemoteRepoPicker authorized catalog only', () => {
       isPrivate: false
     }])
   })
+
+  it('shows shared repositories for both enabled accounts and keeps one selection per owner/repo', () => {
+    const onChange = vi.fn()
+    const sharedAccounts = [
+      { login: 'alice', avatarUrl: 'https://avatars/alice', enabled: true },
+      { login: 'bob', avatarUrl: 'https://avatars/bob', enabled: true }
+    ]
+    const sharedRepos = [
+      { id: 'R_disabled', accountLogin: 'disabled', nameWithOwner: 'org/shared', isPrivate: false },
+      { id: 'R_alice', accountLogin: 'alice', nameWithOwner: 'org/shared', isPrivate: false },
+      { id: 'R_bob', accountLogin: 'bob', nameWithOwner: 'org/shared', isPrivate: true }
+    ]
+    const tree = renderPicker({
+      accounts: sharedAccounts,
+      repos: sharedRepos,
+      onChange
+    })
+    const labels = findNodes(tree, (node) => node.type === 'AccountRepoLabel')
+    expect(labels.map((label) => label.props)).toEqual([
+      expect.objectContaining({ login: 'alice', repoName: 'shared' }),
+      expect.objectContaining({ login: 'bob', repoName: 'shared' })
+    ])
+    const checkboxes = findNodes(tree, (node) =>
+      node.type === 'input' && node.props?.type === 'checkbox')
+    expect(checkboxes).toHaveLength(2)
+    ;(checkboxes[0].props?.onChange as () => void)()
+    expect(onChange).toHaveBeenLastCalledWith([{
+      owner: 'org',
+      repo: 'shared',
+      name: 'shared',
+      accountLogin: 'alice',
+      isPrivate: false
+    }])
+
+    const selectedAlice = [{
+      owner: 'org',
+      repo: 'shared',
+      name: 'shared',
+      accountLogin: 'alice',
+      isPrivate: false
+    }]
+    const withAlice = renderPicker({
+      accounts: sharedAccounts,
+      repos: sharedRepos,
+      selected: selectedAlice,
+      onChange
+    })
+    const aliceSelectedCheckboxes = findNodes(withAlice, (node) =>
+      node.type === 'input' && node.props?.type === 'checkbox')
+    expect(aliceSelectedCheckboxes.map((node) => node.props?.checked)).toEqual([true, false])
+    ;(aliceSelectedCheckboxes[1].props?.onChange as () => void)()
+    expect(onChange).toHaveBeenLastCalledWith([{
+      owner: 'org',
+      repo: 'shared',
+      name: 'shared',
+      accountLogin: 'bob',
+      isPrivate: true
+    }])
+
+    const duplicates = renderPicker({
+      accounts: sharedAccounts,
+      repos: sharedRepos,
+      selected: [
+        ...selectedAlice,
+        { owner: 'org', repo: 'shared', name: 'shared', accountLogin: 'bob', isPrivate: true }
+      ],
+      onChange
+    })
+    expect(findNodes(duplicates, (node) =>
+      node.type === 'button' && node.props?.['aria-label'] === 'common.remove')).toHaveLength(1)
+  })
 })

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,6 +66,7 @@ it('未复核失败和异常中断保留各自的波次，不跨越空闲间隔'
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'ws-wave-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['-C', root, 'init', '-q'], { stdio: 'ignore' });
   const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: join(root, 'data') });
   const sync = new GitHubProjectSync(store);
   const options = ['In Progress', 'In Review', 'Done', 'QA', 'Staging'].map((name, i) => ({ id: String(i), name }));

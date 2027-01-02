@@ -45,7 +45,7 @@ export function SettingsModal({
   const [addingPat, setAddingPat] = useState(false)
   const [ghLoginBusy, setGhLoginBusy] = useState(false)
   const [ghLoginWaiting, setGhLoginWaiting] = useState(false)
-  useEscapeLayer(settingsOpen && Boolean(snapshot), () => setSettingsOpen(false))
+  useEscapeLayer(settingsOpen && Boolean(snapshot), () => setSettingsOpen(false), true)
 
   useEffect(() => {
     if (!settingsOpen) return

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Check, PanelLeft, Plus, RefreshCw } from 'lucide-react'
+import { hasActiveModalLayer } from '../../shared/escape-stack'
 import type { FontSizePreference } from '../../shared/types'
 import { findWorkstream } from '../../shared/workspace-model'
 import { CommandPalette } from './components/CommandPalette'
@@ -59,7 +60,7 @@ export function App(): React.ReactElement {
   useEscapeLayer(compact && !sidebarCollapsed, () => setSidebarCollapsed(true))
 
   useEffect(() => {
-    if (modalOpen && commandPaletteOpen) setCommandPaletteOpen(false)
+    if ((modalOpen || hasActiveModalLayer()) && commandPaletteOpen) setCommandPaletteOpen(false)
   }, [modalOpen, commandPaletteOpen, setCommandPaletteOpen])
 
   useEffect(() => {
@@ -172,7 +173,7 @@ export function App(): React.ReactElement {
 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        if (modalOpen) return
+        if (modalOpen || hasActiveModalLayer()) return
         setCommandPaletteOpen(true)
         return
       }

@@ -389,8 +389,10 @@ describe('runMergeAndVerifyPipeline', () => {
     const calls: string[] = [];
     const seen = new Map<string, number>();
     const files = new Set(opts.files ?? ['package.json', 'pnpm-lock.yaml']);
+    const repoRoot = tmpDir('ws-pipeline-repo-');
+    execFileSync('git', ['-C', repoRoot, 'init', '-q'], { stdio: 'ignore' });
     const deps: MergePipelineDeps = {
-      workspaceRoot: '/repo',
+      workspaceRoot: repoRoot,
       answerQuestionSet: (id) => {
         calls.push(`answer ${id}`);
       },
@@ -411,7 +413,7 @@ describe('runMergeAndVerifyPipeline', () => {
       }),
       workspaceRepositories: () => [{
         targetRepo: 'r',
-        workspaceRoot: '/repo',
+        workspaceRoot: repoRoot,
         githubRepo: 'o/r',
         name: 'r',
         path: '.',
@@ -421,7 +423,7 @@ describe('runMergeAndVerifyPipeline', () => {
       completeTask: async () => {},
       runCommand: async (command, args, { cwd, timeoutMs }) => {
         const line = [command, ...args].join(' ');
-        assert.equal(cwd, '/repo');
+        assert.equal(cwd, repoRoot);
         assert.equal(timeoutMs, 180_000);
         calls.push(line);
         const n = (seen.get(line) ?? 0) + 1;

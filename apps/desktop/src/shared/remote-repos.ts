@@ -54,18 +54,15 @@ export function listRemoteRepoOptions(input: {
 }): RemoteRepoOption[] {
   const accounts = input.accounts.filter((account) => account.enabled !== false && account.login.trim())
   const accountByLogin = new Map(accounts.map((account) => [account.login.toLowerCase(), account]))
-  const seen = new Set<string>()
   const out: RemoteRepoOption[] = []
   for (const repo of input.repos) {
     const parsed = parseRepoNameWithOwner(repo.nameWithOwner)
     if (!parsed) continue
     const key = parsed.nameWithOwner.toLowerCase()
-    if (seen.has(key)) continue
-    const login = repo.accountLogin?.trim() || parsed.owner
-    const account = accountByLogin.get(login.toLowerCase()) ??
-      accountByLogin.get(parsed.owner.toLowerCase())
+    const login = repo.accountLogin?.trim()
+    if (!login) continue
+    const account = accountByLogin.get(login.toLowerCase())
     if (!account) continue
-    seen.add(key)
     out.push({
       id: repo.id || key,
       ...parsed,
@@ -86,7 +83,9 @@ export function listRemoteRepoOptions(input: {
     const localDiff = Number(Boolean(a.localPath)) - Number(Boolean(b.localPath))
     if (localDiff !== 0) return localDiff
     const updated = (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
-    return updated !== 0 ? updated : a.nameWithOwner.localeCompare(b.nameWithOwner)
+    if (updated !== 0) return updated
+    const nameDiff = a.nameWithOwner.localeCompare(b.nameWithOwner)
+    return nameDiff !== 0 ? nameDiff : a.accountLogin.localeCompare(b.accountLogin)
   })
 }
 

@@ -19,12 +19,12 @@ function ensureGlobalEscapeListener(): void {
  * therefore closed first; the event is consumed so underlying shortcuts like
  * collapsing the compact sidebar do not also react.
  */
-export function useEscapeLayer(active: boolean, onEscape: () => void): void {
+export function useEscapeLayer(active: boolean, onEscape: () => void, isModal = false): void {
   const handlerRef = useRef(onEscape)
   handlerRef.current = onEscape
   useEffect(() => {
     if (!active) return
     ensureGlobalEscapeListener()
-    return pushEscapeLayer(() => handlerRef.current())
-  }, [active])
+    return pushEscapeLayer(() => handlerRef.current(), { isModal })
+  }, [active, isModal])
 }

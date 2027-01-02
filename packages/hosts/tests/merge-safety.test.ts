@@ -32,6 +32,17 @@ function fixture(t: TestContext) {
   return { root, store, task, github, runner, mockGh, bind };
 }
 
+function withPipelineRepo(deps: ReturnType<typeof createDefaultMergePipelineDeps>, root: string) {
+  deps.workspaceRepositories = () => [{
+    targetRepo: 'one',
+    workspaceRoot: root,
+    githubRepo: 'org/one',
+    name: 'one',
+    path: '.',
+  }];
+  return deps;
+}
+
 const input = { prNumber: 7, expectedRepo: 'org/one' };
 const view = {
   state: 'MERGED', isCrossRepository: false, headRefName: 'ws/wrk_one', headRefOid: 'a'.repeat(40),
@@ -51,7 +62,7 @@ describe('PR confirmation and repository isolation', () => {
       });
       const archive = t.mock.method(f.store, 'archiveTerminalWorkersForTask');
       const cleanup = t.mock.method(f.runner, 'cleanupWorktreesForTask');
-      const result = await runMergeAndVerifyPipeline(createDefaultMergePipelineDeps(f), {
+      const result = await runMergeAndVerifyPipeline(withPipelineRepo(createDefaultMergePipelineDeps(f), f.root), {
         expectedRepo: input.expectedRepo, prNumbers: [7, 9],
       });
       assert.equal(result.ok, false);
@@ -150,7 +161,7 @@ describe('PR confirmation and repository isolation', () => {
       if (args.includes('DELETE') || args.includes('--delete-branch')) remote = '';
       return '';
     });
-    const deps = createDefaultMergePipelineDeps(f);
+    const deps = withPipelineRepo(createDefaultMergePipelineDeps(f), f.root);
     deps.capabilities = () => ({ hasGitRepo: true, hasGitWorktree: true, hasGitHubRemote: true, defaultBranch: null });
     const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'org/one', prNumbers: [7] });
     assert.deepEqual(result.mergedPrs, [7]);
@@ -280,6 +291,7 @@ function repo(t: TestContext) {
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.invalid');
   git('config', 'commit.gpgsign', 'false');
+  git('remote', 'add', 'origin', 'https://github.com/org/one.git');
   fs.writeFileSync(path.join(f.root, '.gitignore'), '.env\n');
   git('add', '.gitignore');
   git('commit', '-qm', 'init');

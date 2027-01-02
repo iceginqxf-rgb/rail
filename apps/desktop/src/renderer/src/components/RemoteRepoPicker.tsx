@@ -1,9 +1,8 @@
 import React, { useMemo, useState } from 'react'
-import { Plus, RefreshCw, Search, X } from 'lucide-react'
+import { RefreshCw, Search, X } from 'lucide-react'
 import {
   listRemoteRepoOptions,
   pendingRemoteFromOption,
-  pendingRemoteFromSlug,
   type PendingRemoteRepo
 } from '../../../shared/remote-repos'
 import type { GitHubAccount, RepoSummary } from '../../../shared/types'
@@ -37,8 +36,6 @@ export function RemoteRepoPicker({
 }): React.ReactElement {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
-  const [manualInput, setManualInput] = useState('')
-  const [manualError, setManualError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
 
@@ -89,24 +86,6 @@ export function RemoteRepoPicker({
     if (disabled) return
     const key = repoKey(item.owner, item.repo)
     onChange(selected.filter((candidate) => repoKey(candidate.owner, candidate.repo) !== key))
-  }
-
-  const addManual = (event: React.FormEvent): void => {
-    event.preventDefault()
-    if (disabled) return
-    const parsed = pendingRemoteFromSlug(manualInput, enabledAccounts)
-    if (!parsed) {
-      setManualError(t('createProject.remoteInvalid'))
-      return
-    }
-    const key = repoKey(parsed.owner, parsed.repo)
-    if (linkedSet.has(key)) {
-      setManualError(t('createProject.remoteAlreadyLinked'))
-      return
-    }
-    if (!selectedSet.has(key)) onChange([...selected, parsed])
-    setManualInput('')
-    setManualError(null)
   }
 
   return (
@@ -235,30 +214,6 @@ export function RemoteRepoPicker({
             ))}
           </div>
         </div>
-      )}
-
-      <form onSubmit={addManual} className="flex items-center gap-1.5">
-        <input
-          value={manualInput}
-          onChange={(event) => {
-            setManualInput(event.target.value)
-            setManualError(null)
-          }}
-          placeholder={t('createProject.remoteManualPlaceholder')}
-          aria-label={t('createProject.remoteManualPlaceholder')}
-          className="flex-1 min-w-0 h-[28px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none text-[length:var(--fs-xs)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-        />
-        <button
-          type="submit"
-          disabled={disabled || !manualInput.trim()}
-          className="inline-flex items-center gap-1 h-[28px] px-2 rounded-[7px] bg-[var(--bg-elevated)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45 shrink-0"
-        >
-          <Plus className="w-3 h-3" />
-          {t('createProject.remoteManualAdd')}
-        </button>
-      </form>
-      {manualError && (
-        <div className="text-[length:var(--fs-xs)] text-red-500">{manualError}</div>
       )}
     </div>
   )

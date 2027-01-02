@@ -1106,10 +1106,9 @@ export const MESSAGES = {
   'createProject.pureLocalWorkspace': { zh: '纯本地工作区', en: 'Pure local workspace' },
   'createProject.associateMoreRepos': { zh: '关联更多仓库', en: 'Link more repositories' },
   'createProject.associateMoreReposHint': {
-    zh: '可选：从已授权的 GitHub 账号勾选远端仓库，或手动输入 owner/repo。',
-    en: 'Optional: pick remote repositories from authorized GitHub accounts, or enter owner/repo manually.'
+    zh: '可选：从已授权的 GitHub 账号勾选远端仓库。',
+    en: 'Optional: pick remote repositories from authorized GitHub accounts.'
   },
-  'createProject.addAnotherRepo': { zh: '选择本地仓库目录', en: 'Choose local repository folder' },
   'createProject.remoteNoAccounts': {
     zh: '尚未登录 GitHub。请先在设置中登录账号，再勾选远端仓库。',
     en: 'No GitHub account signed in. Sign in from Settings before picking remote repositories.'
@@ -1122,12 +1121,6 @@ export const MESSAGES = {
   },
   'createProject.remoteEmpty': { zh: '没有匹配的远端仓库', en: 'No matching remote repositories' },
   'createProject.remoteLoading': { zh: '正在刷新远端仓库…', en: 'Refreshing remote repositories…' },
-  'createProject.remoteManualPlaceholder': { zh: '手动输入 owner/repo', en: 'Enter owner/repo manually' },
-  'createProject.remoteManualAdd': { zh: '添加远端仓库', en: 'Add remote repository' },
-  'createProject.remoteInvalid': {
-    zh: '请输入 owner/repo 格式的 GitHub 仓库',
-    en: 'Enter a GitHub repository as owner/repo'
-  },
   'createProject.remoteAlreadyLinked': { zh: '已关联', en: 'Linked' },
   'createProject.remoteLocal': { zh: '本地', en: 'Local' },
   'createProject.remotePrivate': { zh: '私有', en: 'Private' },
@@ -1160,10 +1153,9 @@ export const MESSAGES = {
   'properties.owner': { zh: '负责人', en: 'Owner' },
   'properties.repos': { zh: '关联仓库', en: 'Linked repositories' },
   'properties.addLocalRepo': { zh: '添加本地仓库', en: 'Add local repository' },
+  'properties.linkRemoteRepo': { zh: '关联远端仓库', en: 'Link remote repository' },
   'properties.addRepo': { zh: '关联', en: 'Link' },
   'properties.removeRepo': { zh: '移除仓库', en: 'Remove repository' },
-  'properties.repoSlugPlaceholder': { zh: 'owner/repo', en: 'owner/repo' },
-  'properties.repoSlugInvalid': { zh: '请输入 owner/repo 格式的 GitHub 仓库', en: 'Enter a GitHub repository as owner/repo' },
   'properties.removeFromList': { zh: '从列表移除', en: 'Remove from list' },
   'properties.taskIssues': { zh: '任务关联 Issue', en: 'Task GitHub Issues' },
   'properties.taskIssueTask': { zh: '本地任务', en: 'Local task' },

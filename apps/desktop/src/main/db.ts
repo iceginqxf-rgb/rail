@@ -93,12 +93,53 @@ export class RailDatabase {
     if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
     }
+    this.migrateReposCompositeKey()
 
     // Projects v2 boards and the outbox write queue are gone from Rail 2.0. Keep any
     // unsent legacy edits in a read-only archive instead of silently discarding them.
     this.archiveLegacyOutbox()
     this.db.run('DROP TABLE IF EXISTS projects')
     this.db.run('DROP TABLE IF EXISTS project_fields')
+  }
+
+  private migrateReposCompositeKey(): void {
+    const columns = this.queryAll<{ name: string; pk: number }>('PRAGMA table_info(repos)')
+    if (columns.length === 0) return
+    const primaryKey = columns
+      .filter((column) => Number(column.pk) > 0)
+      .sort((a, b) => Number(a.pk) - Number(b.pk))
+      .map((column) => column.name)
+    if (primaryKey.length === 2 && primaryKey.includes('account_login') && primaryKey.includes('id')) return
+
+    this.db.run('BEGIN')
+    try {
+      this.db.run('DROP TABLE IF EXISTS repos__migrated')
+      this.db.run(`
+        CREATE TABLE repos__migrated (
+          id TEXT NOT NULL,
+          account_login TEXT NOT NULL,
+          name_with_owner TEXT NOT NULL,
+          is_private INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (account_login, id)
+        )
+      `)
+      this.db.run(
+        `INSERT INTO repos__migrated(id, account_login, name_with_owner, is_private, updated_at)
+         SELECT id, account_login, name_with_owner, is_private, updated_at FROM repos`
+      )
+      this.db.run('DROP TABLE repos')
+      this.db.run('ALTER TABLE repos__migrated RENAME TO repos')
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_repos_account ON repos(account_login)')
+      this.db.run('COMMIT')
+    } catch (error) {
+      try {
+        this.db.run('ROLLBACK')
+      } catch {
+        // Ignore rollback errors and preserve the original migration failure.
+      }
+      throw error
+    }
   }
 
   private archiveLegacyOutbox(): void {
@@ -189,11 +230,12 @@ export class RailDatabase {
       );
 
       CREATE TABLE IF NOT EXISTS repos (
-        id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
         account_login TEXT NOT NULL,
         name_with_owner TEXT NOT NULL,
         is_private INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL DEFAULT ''
+        updated_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (account_login, id)
       );
 
       CREATE TABLE IF NOT EXISTS settings (
@@ -619,13 +661,24 @@ export class RailDatabase {
 
   // ---- Repositories ----
   replaceAccountRepos(accountLogin: string, repos: RepoSummary[]): void {
-    this.db.run('DELETE FROM repos WHERE account_login = ?', [accountLogin])
-    for (const r of repos) {
-      this.db.run(
-        `INSERT INTO repos(id, account_login, name_with_owner, is_private, updated_at)
-         VALUES(?, ?, ?, ?, ?)`,
-        [r.id, accountLogin, r.nameWithOwner, r.isPrivate ? 1 : 0, r.updatedAt ?? '']
-      )
+    this.db.run('BEGIN')
+    try {
+      this.db.run('DELETE FROM repos WHERE account_login = ?', [accountLogin])
+      for (const r of repos) {
+        this.db.run(
+          `INSERT INTO repos(id, account_login, name_with_owner, is_private, updated_at)
+           VALUES(?, ?, ?, ?, ?)`,
+          [r.id, accountLogin, r.nameWithOwner, r.isPrivate ? 1 : 0, r.updatedAt ?? '']
+        )
+      }
+      this.db.run('COMMIT')
+    } catch (error) {
+      try {
+        this.db.run('ROLLBACK')
+      } catch {
+        // Ignore rollback errors and preserve the original repository write failure.
+      }
+      throw error
     }
     this.schedulePersist()
   }

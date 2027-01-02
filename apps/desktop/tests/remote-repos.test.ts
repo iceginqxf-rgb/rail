@@ -3,7 +3,6 @@ import {
   listRemoteRepoOptions,
   parseRepoNameWithOwner,
   pendingRemoteFromOption,
-  pendingRemoteFromSlug,
   remoteRepoKeys,
   toRemoteWorkspaceRepoInput
 } from '../src/shared/remote-repos'
@@ -69,9 +68,6 @@ describe('remote repo catalog helpers', () => {
     })
     expect('path' in toRemoteWorkspaceRepoInput(pending)).toBe(false)
 
-    const manual = pendingRemoteFromSlug('https://github.com/acme/rail.git', accounts)
-    expect(manual).toEqual({ owner: 'acme', repo: 'rail', name: 'rail' })
-    expect(pendingRemoteFromSlug('bad', accounts)).toBeNull()
     expect(remoteRepoKeys([
       { github: { owner: 'Org-A', repo: 'API' } },
       { github: { owner: 'org', repo: 'rail' } }

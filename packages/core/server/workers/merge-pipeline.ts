@@ -215,8 +215,10 @@ function resolvePrRepositories(
   ctx: PipelineContext,
   expectedRepo: string
 ): { targetRepo: string | null; workspaceRoot: string | null; repositories: MergeWorkspaceRepository[]; error?: string } {
-  const repositories = ctx.deps.workspaceRepositories?.() ?? [];
-  if (repositories.length <= 1) return { targetRepo: null, workspaceRoot: null, repositories };
+  const allRepositories = ctx.deps.workspaceRepositories?.() ?? [];
+  const repositories = allRepositories.filter(
+    (repo) => typeof repo.workspaceRoot === 'string' && repo.workspaceRoot.trim().length > 0
+  );
   const expected = expectedRepo.trim().toLowerCase();
   const exact = repositories.filter((repo) => repo.githubRepo?.trim().toLowerCase() === expected);
   let matches = exact;
@@ -227,9 +229,15 @@ function resolvePrRepositories(
   if (matches.length === 1) {
     return { targetRepo: matches[0].targetRepo, workspaceRoot: matches[0].workspaceRoot, repositories };
   }
+  const available = repositories.length > 0
+    ? repositories.map((repo) => repo.targetRepo).join(', ')
+    : '(none)';
   const error = matches.length === 0
-    ? `Cannot determine a unique workspace repository for ${expectedRepo}. Repositories: ${repositories.map((repo) => repo.targetRepo).join(', ')}.`
-    : `Multiple workspace repositories match ${expectedRepo}: ${matches.map((repo) => repo.targetRepo).join(', ')}.`;
+    ? `Cannot determine a unique workspace repository for ${expectedRepo}. ` +
+      `No local workspace checkout matches it; remote-only repositories cannot be merged locally. ` +
+      `Available local repositories: ${available}.`
+    : `Cannot determine a unique workspace repository for ${expectedRepo}. ` +
+      `Multiple local workspace checkouts match: ${matches.map((repo) => repo.targetRepo).join(', ')}.`;
   return { targetRepo: null, workspaceRoot: null, repositories, error };
 }
 
@@ -395,19 +403,13 @@ async function mergePullRequests(
   const multiRepo = resolved.repositories.length > 1;
   let targetRepo: string | null | undefined = resolved.targetRepo;
   let targetWorkspaceRoot = resolved.workspaceRoot;
-  if (multiRepo) {
-    // Resolve and pin the exact repository before any local checkout or command.
-    ctx.cwd = deps.workspaceRootFor && targetRepo
-      ? deps.workspaceRootFor(targetRepo)
-      : targetWorkspaceRoot ?? deps.workspaceRoot;
-  } else {
-    // Legacy single-repo workspaces keep their prior writer-based selection.
-    const linkedWorker = deps.listWorkers().find((w) => isWritingRole(w.role) && w.targetRepo);
-    if (linkedWorker) {
-      targetRepo = linkedWorker.targetRepo;
-      switchContextRepo(ctx, deps, targetRepo);
-    }
+  if (!targetRepo) {
+    return fail(`Cannot determine a unique workspace repository for ${input.expectedRepo}.`);
   }
+  // Pin the exact local checkout before any merge mutation, local command, or cleanup.
+  ctx.cwd = deps.workspaceRootFor
+    ? deps.workspaceRootFor(targetRepo)
+    : targetWorkspaceRoot ?? deps.workspaceRoot;
   const prNumberSet = new Set(prNumbers);
   const prelinkedTaskIds = multiRepo
     ? (deps.listTasks?.() ?? [])

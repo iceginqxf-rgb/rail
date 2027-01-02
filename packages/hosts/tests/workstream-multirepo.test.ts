@@ -287,6 +287,78 @@ describe('multi-repo target dispatch and task links', () => {
     assert.equal(commands.length, 0);
   });
 
+  it('refuses PR merges with zero local repositories or only an unrelated checkout', async (t) => {
+    const base = makeDir('ws-merge-guard-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    const emptyRoot = path.join(base, 'empty');
+    fs.mkdirSync(emptyRoot);
+    const emptyStore = new WorkstreamStore({ workspaceRoot: emptyRoot, pluginDataDir: path.join(base, 'data-empty') });
+    const emptyDeps = createDefaultMergePipelineDeps({
+      store: emptyStore,
+      runner: new WorkerRunner(emptyStore),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    let mergeCalls = 0;
+    const commands: string[] = [];
+    emptyDeps.mergePullRequest = async () => {
+      mergeCalls += 1;
+      throw new Error('must not merge without a matching checkout');
+    };
+    emptyDeps.runCommand = async (command, args) => {
+      commands.push(`${command} ${args.join(' ')}`);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const zero = await runMergeAndVerifyPipeline(emptyDeps, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(zero.ok, false);
+    assert.match(zero.error!, /unique workspace repository.*no local workspace checkout.*remote-only/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
+
+    const pureRemote = await runMergeAndVerifyPipeline({
+      ...emptyDeps,
+      workspaceRepositories: () => [{
+        targetRepo: 'web',
+        workspaceRoot: '',
+        githubRepo: 'acme/web',
+        name: 'web',
+        path: '',
+      }],
+    }, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(pureRemote.ok, false);
+    assert.match(pureRemote.error!, /no local workspace checkout.*remote-only/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
+
+    const unrelatedRoot = path.join(base, 'unrelated-workspace');
+    fs.mkdirSync(unrelatedRoot);
+    initCommittedRepo(path.join(unrelatedRoot, 'other'), 'git@github.com:acme/other.git');
+    const unrelatedStore = new WorkstreamStore({
+      workspaceRoot: unrelatedRoot,
+      pluginDataDir: path.join(base, 'data-unrelated'),
+    });
+    const unrelatedDeps = createDefaultMergePipelineDeps({
+      store: unrelatedStore,
+      runner: new WorkerRunner(unrelatedStore),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    unrelatedDeps.mergePullRequest = async () => {
+      mergeCalls += 1;
+      throw new Error('must not merge into an unrelated checkout');
+    };
+    unrelatedDeps.runCommand = async (command, args) => {
+      commands.push(`${command} ${args.join(' ')}`);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const oneUnrelated = await runMergeAndVerifyPipeline(unrelatedDeps, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(oneUnrelated.ok, false);
+    assert.match(oneUnrelated.error!, /unique workspace repository.*Available local repositories: other/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
+  });
+
   it('resolves an expected GitHub repository from an unbound multi-repo parent', async (t) => {
     const { base, root, data } = makeMultiWorkspace('ws-merge-prrepo-');
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));

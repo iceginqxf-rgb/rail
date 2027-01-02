@@ -987,6 +987,8 @@ export class WorkspaceManager {
 
   createWorkspaceOneStep(rawInput: OneStepCreateWorkspaceInput): OneStepCreateWorkspaceResult {
     if (!rawInput || typeof rawInput !== 'object') throw new Error('Invalid create request')
+    const requestedRemoteRepos = Array.isArray(rawInput.remoteRepos) ? rawInput.remoteRepos : []
+    for (const input of requestedRemoteRepos) this.assertAuthorizedRemoteRepoInput(input)
     const root = this.resolveDirectory(rawInput.root)
     // Validate a pre-existing flat state before inspection or any write so a corrupt
     // legacy workspace is refused instead of silently overwritten as uninitialized.
@@ -1227,6 +1229,45 @@ export class WorkspaceManager {
     return this.listWorkspaces()
   }
 
+  private assertAuthorizedRemoteRepoInput(input: AddWorkspaceRepoInput): void {
+    const owner = stringValue(input?.github?.owner)
+    const repo = stringValue(input?.github?.repo)
+    if (!owner || !repo) return
+    const target = `${owner}/${repo}`
+    const enabledAccounts = this.db.listAccounts().filter((account) => account.enabled !== false)
+    const enabledLogins = new Map(
+      enabledAccounts
+        .map((account) => [account.login.trim().toLowerCase(), account.login.trim()] as const)
+        .filter(([login]) => Boolean(login))
+    )
+    if (enabledLogins.size === 0) {
+      throw new Error(
+        `GitHub repository ${target} is not available: no authorized GitHub account is enabled. ` +
+        `Sign in to GitHub in Settings before linking remote repositories.`
+      )
+    }
+    const requestedLogin = stringValue(input.github?.accountLogin)
+    if (requestedLogin && !enabledLogins.has(requestedLogin.toLowerCase())) {
+      throw new Error(
+        `GitHub repository ${target} is not authorized for account ${requestedLogin}. ` +
+        `Choose a repository from the catalog of an enabled GitHub account.`
+      )
+    }
+    const normalized = target.toLowerCase()
+    const authorized = this.db.listRepos().some((item) => {
+      const login = item.accountLogin.trim().toLowerCase()
+      if (item.nameWithOwner.trim().toLowerCase() !== normalized) return false
+      if (!enabledLogins.has(login)) return false
+      return !requestedLogin || login === requestedLogin.toLowerCase()
+    })
+    if (!authorized) {
+      throw new Error(
+        `GitHub repository ${target} is not in the authorized repository catalog of any enabled GitHub account. ` +
+        `Refresh the account repository catalog and choose from the listed repositories.`
+      )
+    }
+  }
+
   private remoteRepoInput(input: AddWorkspaceRepoInput, used: Set<string>): WorkspaceRepoRef | null {
     const owner = stringValue(input?.github?.owner)
     const repo = stringValue(input?.github?.repo)
@@ -1340,6 +1381,7 @@ export class WorkspaceManager {
         ...(effectiveGithub ? { github: effectiveGithub } : {})
       })
     } else if (input.github?.owner && input.github?.repo) {
+      this.assertAuthorizedRemoteRepoInput(input)
       repoInput = this.remoteRepoInput(input, used)
     }
     if (!repoInput) throw new Error('Repository path or GitHub owner/name is required')

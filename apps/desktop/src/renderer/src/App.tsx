@@ -30,6 +30,7 @@ export function App(): React.ReactElement {
     activeTab,
     showRightPanel,
     createProjectOpen,
+    workspaceSettingsRoot,
     settingsOpen,
     commandPaletteOpen,
     init,
@@ -52,9 +53,14 @@ export function App(): React.ReactElement {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [windowWidth, setWindowWidth] = useState(window.innerWidth)
   const compact = windowWidth < 680
+  const modalOpen = settingsOpen || createProjectOpen || Boolean(workspaceSettingsRoot)
   const { resolvedLanguage, t } = useI18n()
 
   useEscapeLayer(compact && !sidebarCollapsed, () => setSidebarCollapsed(true))
+
+  useEffect(() => {
+    if (modalOpen && commandPaletteOpen) setCommandPaletteOpen(false)
+  }, [modalOpen, commandPaletteOpen, setCommandPaletteOpen])
 
   useEffect(() => {
     const unsubscribeLocal = window.rail.workstream.onUpdated((event) => {
@@ -166,6 +172,7 @@ export function App(): React.ReactElement {
 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        if (modalOpen) return
         setCommandPaletteOpen(true)
         return
       }
@@ -209,6 +216,7 @@ export function App(): React.ReactElement {
     activeNav,
     activeTab,
     fontSize,
+    modalOpen,
     refreshCurrentView,
     setCommandPaletteOpen,
     setFontSize
@@ -386,7 +394,7 @@ export function App(): React.ReactElement {
       </div>
 
       <CreateProjectModal />
-      <CommandPalette />
+      {!modalOpen && <CommandPalette />}
       <WorkspaceSettingsModal />
       <SettingsModal compact={compact} />
       {toastMessage && (

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, FolderOpen, Plus, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, FolderOpen, X } from 'lucide-react'
 import {
   duplicateWorkstreamNameError,
   isDuplicateWorkstreamName,
@@ -32,9 +32,7 @@ export function CreateProjectModal(): React.ReactElement | null {
     setCreateProjectOpen,
     setSettingsOpen,
     createWorkspaceOneStep,
-    addWorkspaceRepo,
-    refreshAccountRepos,
-    showToast
+    refreshAccountRepos
   } = useRailStore()
 
   const [path, setPath] = useState<string | null>(null)
@@ -44,7 +42,6 @@ export function CreateProjectModal(): React.ReactElement | null {
   const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([])
   const [selectedAdoptIds, setSelectedAdoptIds] = useState<string[]>([])
   const [moreOpen, setMoreOpen] = useState(false)
-  const [extraRepoPaths, setExtraRepoPaths] = useState<string[]>([])
   const [selectedRemoteRepos, setSelectedRemoteRepos] = useState<PendingRemoteRepo[]>([])
   const [workstreamName, setWorkstreamName] = useState('')
   const [workstreamDescription, setWorkstreamDescription] = useState('')
@@ -57,7 +54,6 @@ export function CreateProjectModal(): React.ReactElement | null {
     setInspection(null)
     setScanError(null)
     setSelectedAdoptIds([])
-    setExtraRepoPaths([])
     setSelectedRemoteRepos([])
     setMoreOpen(false)
     setScanning(true)
@@ -89,7 +85,6 @@ export function CreateProjectModal(): React.ReactElement | null {
       setSelectedAdoptIds([])
       setWorkstreamName('')
       setWorkstreamDescription('')
-      setExtraRepoPaths([])
       setSelectedRemoteRepos([])
       setMoreOpen(false)
       setScanError(null)
@@ -139,13 +134,6 @@ export function CreateProjectModal(): React.ReactElement | null {
     await inspect(picked.path)
   }
 
-  const chooseExtraRepo = async (): Promise<void> => {
-    const picked = await window.rail.pickLocalDirectory()
-    if (picked.canceled || !picked.path) return
-    const target = picked.path
-    if (!extraRepoPaths.includes(target)) setExtraRepoPaths((prev) => [...prev, target])
-  }
-
   const toggleRepo = (id: string): void => {
     setSelectedRepoIds((prev) => prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id])
   }
@@ -172,16 +160,6 @@ export function CreateProjectModal(): React.ReactElement | null {
     return selectedRepoIds
   }
 
-  const applyExtraRepos = async (root: string): Promise<void> => {
-    for (const extra of extraRepoPaths) {
-      try {
-        await addWorkspaceRepo(root, { path: extra })
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : t('workspace.error'), 'waiting')
-      }
-    }
-  }
-
   const remoteReposInput = () => selectedRemoteRepos.map(toRemoteWorkspaceRepoInput)
 
   const adopt = async (ids: string[]): Promise<void> => {
@@ -189,14 +167,13 @@ export function CreateProjectModal(): React.ReactElement | null {
     setBusy(true)
     setFormError(null)
     try {
-      const result = await createWorkspaceOneStep({
+      await createWorkspaceOneStep({
         root: inspection.root,
         repoIds: reposForCreate(),
         ...(selectedRemoteRepos.length > 0 ? { remoteRepos: remoteReposInput() } : {}),
         adoptWorkstreamIds: ids,
         activateWorkstreamId: ids[0]
       })
-      await applyExtraRepos(result.workspace.root)
     } catch (error) {
       setFormError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -211,14 +188,13 @@ export function CreateProjectModal(): React.ReactElement | null {
     setBusy(true)
     setFormError(null)
     try {
-      const result = await createWorkspaceOneStep({
+      await createWorkspaceOneStep({
         root: inspection.root,
         repoIds: reposForCreate(),
         ...(selectedRemoteRepos.length > 0 ? { remoteRepos: remoteReposInput() } : {}),
         workstreamName,
         workstreamDescription: workstreamDescription.trim() || undefined
       })
-      await applyExtraRepos(result.workspace.root)
     } catch (error) {
       setFormError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -373,28 +349,6 @@ export function CreateProjectModal(): React.ReactElement | null {
                       onOpenSettings={setSettingsOpen ? () => setSettingsOpen(true) : undefined}
                       disabled={busy}
                     />
-                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
-                      {extraRepoPaths.map((extra) => (
-                        <div key={extra} className="flex items-center justify-between gap-2 text-[length:var(--fs-xs)]">
-                          <span className="truncate text-[var(--text-primary)]" title={extra}>{extra}</span>
-                          <button
-                            type="button"
-                            onClick={() => setExtraRepoPaths((prev) => prev.filter((item) => item !== extra))}
-                            className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          >
-                            {t('common.remove')}
-                          </button>
-                        </div>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => void chooseExtraRepo()}
-                        className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-elevated)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      >
-                        <Plus className="w-3 h-3" />
-                        {t('createProject.addAnotherRepo')}
-                      </button>
-                    </div>
                   </div>
                 )}
               </section>

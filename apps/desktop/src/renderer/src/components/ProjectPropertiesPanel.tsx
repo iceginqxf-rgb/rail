@@ -10,11 +10,13 @@ import {
   UserRound,
   X
 } from 'lucide-react'
+import { toRemoteWorkspaceRepoInput, type PendingRemoteRepo } from '../../../shared/remote-repos'
 import type { RailWorkspace, WorkspaceWorkstream } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { PlatformIcon } from './AccountAvatar'
 import { WorkspaceBadgeIcon } from './ProjectIcon'
+import { RemoteRepoPicker } from './RemoteRepoPicker'
 import { TaskIssueLinker } from './TaskIssueLinker'
 
 export function ProjectPropertiesPanel({
@@ -26,6 +28,7 @@ export function ProjectPropertiesPanel({
 }): React.ReactElement {
   const { t } = useI18n()
   const {
+    snapshot,
     osUsername,
     loadOsIdentity,
     addWorkspaceRepo,
@@ -33,12 +36,15 @@ export function ProjectPropertiesPanel({
     removeWorkspace,
     relocateWorkspace,
     relocationCandidates,
+    refreshAccountRepos,
+    setSettingsOpen,
     showToast
   } = useRailStore()
 
-  const [repoSlug, setRepoSlug] = useState('')
   const [repoBusy, setRepoBusy] = useState(false)
   const [repoError, setRepoError] = useState<string | null>(null)
+  const [remoteOpen, setRemoteOpen] = useState(false)
+  const [pendingRemote, setPendingRemote] = useState<PendingRemoteRepo[]>([])
   const [relocating, setRelocating] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [candidates, setCandidates] = useState<string[] | null>(null)
@@ -53,7 +59,8 @@ export function ProjectPropertiesPanel({
     setRelocating(false)
     setRelocateError(null)
     setRepoError(null)
-    setRepoSlug('')
+    setRemoteOpen(false)
+    setPendingRemote([])
   }, [workspace.root])
 
   const addLocalRepo = async (): Promise<void> => {
@@ -70,21 +77,16 @@ export function ProjectPropertiesPanel({
     }
   }
 
-  const addGithubRepo = async (event: React.FormEvent): Promise<void> => {
-    event.preventDefault()
-    const value = repoSlug.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/, '')
-    const match = value.match(/^([\w.-]+)\/([\w.-]+)$/)
-    if (!match) {
-      setRepoError(t('properties.repoSlugInvalid'))
-      return
-    }
+  const addGithubRepos = async (): Promise<void> => {
+    if (pendingRemote.length === 0 || repoBusy) return
     setRepoBusy(true)
     setRepoError(null)
     try {
-      await addWorkspaceRepo(workspace.root, {
-        github: { owner: match[1], repo: match[2] }
-      })
-      setRepoSlug('')
+      for (const item of pendingRemote) {
+        await addWorkspaceRepo(workspace.root, toRemoteWorkspaceRepoInput(item))
+      }
+      setPendingRemote([])
+      setRemoteOpen(false)
     } catch (error) {
       setRepoError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -249,25 +251,45 @@ export function ProjectPropertiesPanel({
                 <Plus className="w-3 h-3" />
                 {t('properties.addLocalRepo')}
               </button>
-            </div>
-            <form onSubmit={(event) => void addGithubRepo(event)} className="flex items-center gap-1.5">
-              <input
-                value={repoSlug}
-                onChange={(event) => {
-                  setRepoSlug(event.target.value)
-                  setRepoError(null)
-                }}
-                placeholder={t('properties.repoSlugPlaceholder')}
-                className="flex-1 min-w-0 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none text-[length:var(--fs-xs)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-              />
               <button
-                type="submit"
-                disabled={repoBusy || !repoSlug.trim()}
-                className="h-[26px] px-2 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-xs)] font-medium shrink-0"
+                type="button"
+                disabled={repoBusy}
+                onClick={() => setRemoteOpen((open) => !open)}
+                className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
               >
-                {t('properties.addRepo')}
+                <Plus className="w-3 h-3" />
+                {t('properties.linkRemoteRepo')}
               </button>
-            </form>
+            </div>
+            {remoteOpen && (
+              <div className="rounded-[8px] bg-[var(--bg-surface)] p-2 space-y-2">
+                <RemoteRepoPicker
+                  accounts={snapshot?.accounts ?? []}
+                  repos={snapshot?.repos ?? []}
+                  repoLocalPaths={snapshot?.repoLocalPaths}
+                  selected={pendingRemote}
+                  onChange={setPendingRemote}
+                  linkedRepos={workspace.githubRepos}
+                  onRefresh={refreshAccountRepos
+                    ? async (login) => { await refreshAccountRepos(login) }
+                    : undefined}
+                  onOpenSettings={setSettingsOpen ? () => setSettingsOpen(true) : undefined}
+                  disabled={repoBusy}
+                />
+                {pendingRemote.length > 0 && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => void addGithubRepos()}
+                      disabled={repoBusy}
+                      className="h-[26px] px-2 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-xs)] font-medium shrink-0"
+                    >
+                      {t('properties.addRepo')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             {repoError && (
               <div className="text-[length:var(--fs-xs)] text-red-500 break-words">{repoError}</div>
             )}

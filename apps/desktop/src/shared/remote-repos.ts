@@ -100,22 +100,6 @@ export function pendingRemoteFromOption(option: RemoteRepoOption): PendingRemote
   }
 }
 
-export function pendingRemoteFromSlug(
-  value: string,
-  accounts: ReadonlyArray<Pick<GitHubAccount, 'login'>> = []
-): PendingRemoteRepo | null {
-  const parsed = parseRepoNameWithOwner(value)
-  if (!parsed) return null
-  const ownerAccount = accounts.find((account) =>
-    account.login.trim().toLowerCase() === parsed.owner.toLowerCase())
-  return {
-    owner: parsed.owner,
-    repo: parsed.repo,
-    name: parsed.repo,
-    ...(ownerAccount ? { accountLogin: ownerAccount.login } : {})
-  }
-}
-
 export function remoteRepoKeys(repos: ReadonlyArray<Pick<WorkspaceRepoRef, 'github'>>): Set<string> {
   const keys = new Set<string>()
   for (const repo of repos) {

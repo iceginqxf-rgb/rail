@@ -39,8 +39,17 @@ async function setupWorkspace() {
   await db.init()
   const manager = new WorkspaceManager(db, { homeDir, registryDirs: [registryDir] })
   const bridge = new WorkstreamBridge(db, () => {}, manager)
+  db.upsertAccount({ login: 'seed', nodeId: 'U_seed', source: 'pat', patToken: 'token-seed', enabled: true })
+  db.replaceAccountRepos('seed', [{
+    id: 'repo-1',
+    accountLogin: 'seed',
+    nameWithOwner: 'org/app',
+    isPrivate: false,
+    updatedAt: ''
+  }])
   const created = manager.createWorkspaceOneStep({ root, repoIds: [], workstreamName: 'Core' })
   manager.addWorkspaceRepo(root, { github: { owner: 'org', repo: 'app' } })
+  db.removeAccount('seed')
   const workstreamId = created.workstream.id
   const store = new WorkstreamStore({
     workspaceRoot: root,

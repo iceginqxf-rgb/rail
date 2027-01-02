@@ -38,7 +38,7 @@ function findNodes(node: unknown, predicate: (node: RenderNode) => boolean, out:
 }
 
 describe('CreateProjectModal multi-workstream adoption', () => {
-  it('adopts multiple checked workstreams and applies extra repository paths', async () => {
+  it('adopts multiple checked workstreams without an extra local repository picker', async () => {
     const showToast = vi.fn()
     const createWorkspaceOneStep = vi.fn(async () => ({
       workspace: { root: '/workspace' },
@@ -85,7 +85,6 @@ describe('CreateProjectModal multi-workstream adoption', () => {
       ['repo-1'],
       [],
       true,
-      ['/extra/repo'],
       [],
       'Fresh workstream',
       '',
@@ -171,8 +170,11 @@ describe('CreateProjectModal multi-workstream adoption', () => {
       adoptWorkstreamIds: ['ws_1', 'ws_2'],
       activateWorkstreamId: 'ws_1'
     })
-    expect(addWorkspaceRepo).toHaveBeenCalledWith('/workspace', { path: '/extra/repo' })
+    expect(addWorkspaceRepo).not.toHaveBeenCalled()
     expect(showToast).not.toHaveBeenCalled()
+    expect(findNodes(tree, (node) =>
+      node.type === 'button' && node.props?.children === 'createProject.addAnotherRepo'
+    )).toHaveLength(0)
   })
 
   it('passes selected remote repositories atomically into createWorkspaceOneStep', async () => {
@@ -222,7 +224,6 @@ describe('CreateProjectModal multi-workstream adoption', () => {
       [],
       ['ws_1'],
       false,
-      [],
       [pendingRemote],
       'Fresh workstream',
       '',

@@ -199,6 +199,13 @@ it('合并流水线逐项处理任务，一个看板写入失败不阻断其他�
   f.fail.add(215);
   const deps = createDefaultMergePipelineDeps({ store: f.store, github: f.sync, runner: new WorkerRunner(f.store) });
   deps.capabilities = () => ({ defaultBranch: 'main', hasGitRepo: true, hasGitWorktree: true, hasGitHubRemote: true });
+  deps.workspaceRepositories = () => [{
+    targetRepo: 'r',
+    workspaceRoot: f.store.workspaceRoot,
+    githubRepo: 'org/r',
+    name: 'r',
+    path: '.',
+  }];
   deps.runCommand = async () => ({ exitCode: 0, stdout: 'fbd2407', stderr: '' });
   const result = await runMergeAndVerifyPipeline(deps, { prNumbers: [300], expectedRepo: 'org/r', verify: false });
   assert.deepEqual(result.mergedPrs, [300]);

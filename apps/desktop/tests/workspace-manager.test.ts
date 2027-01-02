@@ -20,6 +20,23 @@ function makeGitRepo(dir: string): void {
   fs.mkdirSync(path.join(dir, '.git'), { recursive: true })
 }
 
+function grantRepos(db: RailDatabase, login: string, repos: string[], enabled = true): void {
+  db.upsertAccount({
+    login,
+    nodeId: `U_${login}`,
+    source: 'pat',
+    patToken: `token-${login}`,
+    enabled
+  })
+  db.replaceAccountRepos(login, repos.map((nameWithOwner) => ({
+    id: `R_${nameWithOwner.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+    accountLogin: login,
+    nameWithOwner,
+    isPrivate: false,
+    updatedAt: '2027-01-01T00:00:00.000Z'
+  })))
+}
+
 async function setup(): Promise<Fixture> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rail-workspace-manager-')))
   const registryDir = path.join(root, 'registry')
@@ -404,7 +421,8 @@ describe('WorkspaceManager one-step workspace and workstream flow', () => {
 
 describe('WorkspaceManager properties repositories and workspace list', () => {
   it('adds/removes extra repositories and removes a workspace from the list without deleting files', async () => {
-    const { root, manager } = await setup()
+    const { root, db, manager } = await setup()
+    grantRepos(db, 'alice', ['org/shared'])
     const folder = path.join(root, 'local')
     fs.mkdirSync(folder, { recursive: true })
     const created = manager.createWorkspaceOneStep({
@@ -446,7 +464,9 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
   })
 
   it('creates workspaces with remote repositories atomically and preserves manifest color and remote metadata', async () => {
-    const { root, manager } = await setup()
+    const { root, db, manager } = await setup()
+    grantRepos(db, 'alice', ['org-a/web'])
+    grantRepos(db, 'bob', ['org-b/api'])
     const folder = path.join(root, 'atomic-remote')
     fs.mkdirSync(folder, { recursive: true })
     const result = manager.createWorkspaceOneStep({
@@ -505,7 +525,9 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
   })
 
   it('distinguishes remote repositories by normalized owner/repo even when short names and paths collide', async () => {
-    const { root, manager } = await setup()
+    const { root, db, manager } = await setup()
+    grantRepos(db, 'alice', ['org-a/api'])
+    grantRepos(db, 'bob', ['org-b/api'])
     const folder = path.join(root, 'remote-repos')
     fs.mkdirSync(folder, { recursive: true })
     manager.createWorkspaceOneStep({ root: folder, repoIds: [], workstreamName: 'Remote' })
@@ -538,6 +560,50 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
     workspace = manager.getWorkspace(localFolder)!
     expect(workspace.repos.map((repo) => repo.id)).toEqual(['org-a-api', 'org-b-api'])
     expect(workspace.githubRepos).toEqual(['org-a/api', 'org-b/api'])
+  })
+
+  it('only accepts newly linked remote repositories from enabled authorized account catalogs', async () => {
+    const { root, db, manager } = await setup()
+    grantRepos(db, 'alice', ['org/allowed'])
+    grantRepos(db, 'disabled', ['org/disabled'], false)
+
+    const rejectedFolder = path.join(root, 'rejected-remote')
+    fs.mkdirSync(rejectedFolder, { recursive: true })
+    expect(() => manager.createWorkspaceOneStep({
+      root: rejectedFolder,
+      repoIds: [],
+      workstreamName: 'Rejected',
+      remoteRepos: [{ github: { owner: 'org', repo: 'unlisted', accountLogin: 'alice' } }]
+    })).toThrow(/authorized repository catalog/i)
+    expect(manager.getWorkspace(rejectedFolder)).toBeNull()
+    expect(fs.existsSync(path.join(rejectedFolder, '.workstream', 'workstreams.json'))).toBe(false)
+
+    const folder = path.join(root, 'authorized-remote')
+    fs.mkdirSync(folder, { recursive: true })
+    const created = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [],
+      workstreamName: 'Authorized',
+      remoteRepos: [{ github: { owner: 'Org', repo: 'Allowed', accountLogin: 'alice' } }]
+    })
+    expect(created.workspace.githubRepos).toEqual(['Org/Allowed'])
+
+    expect(() => manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'disabled', accountLogin: 'disabled' }
+    })).toThrow(/not authorized for account disabled/i)
+    expect(() => manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'allowed', accountLogin: 'bob' }
+    })).toThrow(/not authorized for account bob/i)
+    expect(() => manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'unknown' }
+    })).toThrow(/authorized repository catalog/i)
+
+    // Historical manifest entries stay readable even after their authorized account is removed.
+    db.removeAccount('alice')
+    expect(manager.getWorkspace(folder)?.repos[0]).toMatchObject({
+      name: 'Allowed',
+      github: { owner: 'Org', repo: 'Allowed', accountLogin: 'alice' }
+    })
   })
 
   it('surfaces a registered missing directory as a lightweight missing workspace', async () => {

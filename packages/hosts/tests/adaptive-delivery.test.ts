@@ -863,6 +863,13 @@ describe('task delivery without pull requests', () => {
       runner: new WorkerRunner(store),
       github: { mergePullRequest: async () => ({ merged: true, taskId: null }) } as never,
     });
+    deps.workspaceRepositories = () => [{
+      targetRepo: 'work',
+      workspaceRoot: work,
+      githubRepo: 'o/r',
+      name: 'work',
+      path: '.',
+    }];
     const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'o/r', prNumbers: [1] });
     assert.equal(result.ok, true, result.error ?? '');
     assert.equal(result.baseBranch, 'develop');

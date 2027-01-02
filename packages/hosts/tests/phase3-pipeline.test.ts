@@ -409,6 +409,13 @@ describe('runMergeAndVerifyPipeline', () => {
         defaultBranch: 'main',
         hasGitHubRemote: true,
       }),
+      workspaceRepositories: () => [{
+        targetRepo: 'r',
+        workspaceRoot: '/repo',
+        githubRepo: 'o/r',
+        name: 'r',
+        path: '.',
+      }],
       readTask: () => null,
       listWorkers: () => [],
       completeTask: async () => {},
@@ -637,6 +644,13 @@ describe('runMergeAndVerifyPipeline', () => {
       runner: new WorkerRunner(store),
       github: { mergePullRequest: async () => ({ merged: true, taskId: task.id }) } as never,
     });
+    deps.workspaceRepositories = () => [{
+      targetRepo: 'work',
+      workspaceRoot: work,
+      githubRepo: 'o/r',
+      name: 'work',
+      path: '.',
+    }];
     const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'o/r', prNumbers: [5] });
     assert.equal(result.error, null);
     assert.equal(result.ok, true);

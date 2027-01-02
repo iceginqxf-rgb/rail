@@ -6,6 +6,7 @@ import { GITHUB_TO_STATUS, isStandardStatus, type StandardStatus } from './task-
 import type { TaskRecord, WorkspaceManifest } from './types.js';
 import {
   DEFAULT_STREAM_ID,
+  assertNoBusyWorkersForLayoutChange,
   copyWorkspaceDataForBackup,
   createBackupDir,
   detectWorkspaceRepos,
@@ -292,6 +293,7 @@ function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRen
         if (typeof record.latestActivity === 'string') record.latestActivity = replace(record.latestActivity);
         if (typeof record.title === 'string') record.title = replace(record.title);
         if (typeof record.handoffPath === 'string') record.handoffPath = movedPath(record.handoffPath);
+        record.taskSource = 'native';
         return record;
       });
     }
@@ -380,6 +382,7 @@ export function migrateWorkspaceToMultiStream(
     };
   }
 
+  assertNoBusyWorkersForLayoutChange(root);
   fs.mkdirSync(dataDir, { recursive: true });
   const backupDir = createBackupDir(root, 'pre-v2-single-mode');
   copyWorkspaceDataForBackup(root, backupDir);
@@ -391,6 +394,7 @@ export function migrateWorkspaceToMultiStream(
     ensureWorkstreamGitExcluded(root);
     const upgraded = upgradeFlatLayoutToMultiStream(root, {
       streamName: options.streamName,
+      backupDir,
       cleanState: (state) => {
         delete state.githubProject;
         delete state.rail;

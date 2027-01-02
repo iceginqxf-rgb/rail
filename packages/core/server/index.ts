@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { nonProjectMessage, taskBoard, unboundState, workstreamBriefResult } from './brief.js';
-import { readWorkspaceManifest, resolveStreamStatePath, resolveTargetRepo } from './workstreams.js';
+import { DEFAULT_STREAM_ID, readWorkspaceManifest, resolveStreamStatePath, resolveTargetRepo } from './workstreams.js';
 import { buildSnapshot, registerAppTools, resumeServiceTier, skillApprovals, type RegisterTool, type WorkstreamRuntime } from './app-tools.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -149,6 +149,16 @@ function hasInitializedStream(resolved: string, workstreamId?: string): boolean 
   }
 }
 
+function runtimeMatchesStream(runtime: WorkstreamRuntime, streamId: string | undefined): boolean {
+  if (runtime.store.workstreamId === streamId) return true;
+  if (runtime.store.workstreamId !== undefined || streamId !== DEFAULT_STREAM_ID) return false;
+  try {
+    return !readWorkspaceManifest(runtime.store.workspaceRoot);
+  } catch {
+    return false;
+  }
+}
+
 function getOrCreateRuntime(
   workspaceRoot: string,
   opts?: { createIfMissing?: boolean; workstreamId?: string }
@@ -168,7 +178,9 @@ function getOrCreateRuntime(
   }
   const cacheKey = `${resolved}::${streamId ?? ''}`;
   const cached = runtimes.get(cacheKey);
-  if (cached) return cached;
+  // A switch mutates the store it runs on. Never reuse a cache entry whose
+  // store is bound to another stream just because the key still matches.
+  if (cached && runtimeMatchesStream(cached, streamId)) return cached;
   const runtime = createRuntime(
     new WorkstreamStore({ workspaceRoot: resolved, pluginDataDir: dataDir, workstreamId: streamId })
   );
@@ -584,7 +596,7 @@ if (picker) {
   const expectedVersion = IntegerSchema.nonnegative().optional();
   server.registerTool('select_project', {
     title: '选择项目',
-    description: '选择一个 Git 仓库根目录，不初始化项目或接手编排。切换前需完成派工并复核结果。',
+    description: '选择一个工作区根目录（Git 仓库、零仓库目录或多仓父目录），不初始化项目或接手编排。切换前需完成派工并复核结果。',
     inputSchema: toolObject({ workspaceRoot: NonEmptyStringSchema, expectedVersion }),
   }, async args => picker.serialize(async () => picker.change(args.workspaceRoot, args.expectedVersion)));
 

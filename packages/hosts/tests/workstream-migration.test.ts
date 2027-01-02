@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { migrateWorkspaceToMultiStream } from '../../core/server/migration.js';
+import { WorkstreamStore } from '../../core/server/storage.js';
 import {
   DEFAULT_STREAM_ID,
   readWorkspaceManifest,
@@ -98,9 +99,10 @@ describe('multi-stream migration', () => {
     });
 
     writeJson(path.join(dataDir, 'runs', 'wrk_1', 'meta.json'), {
-      workerId: 'wrk_1', taskId: 'TASK-5', latestActivity: 'Working TASK-5',
+      workerId: 'wrk_1', taskId: 'TASK-5', taskSource: 'github_project', latestActivity: 'Working TASK-5',
       handoffPath: path.join(dataDir, 'handoffs', 'wrk_1.json'),
       worktreePath: path.join(dataDir, 'worktrees', 'wrk_1'),
+      createdAt: '2024-01-03T00:00:00.000Z', updatedAt: '2024-01-03T00:00:00.000Z',
     });
     writeJson(path.join(dataDir, 'handoffs', 'wrk_1.json'), {
       workerId: 'wrk_1', taskId: 'TASK-1', timestamp: '2024-01-03T00:00:00.000Z',
@@ -112,7 +114,7 @@ describe('multi-stream migration', () => {
       },
     });
     writeJson(path.join(dataDir, 'pending-questions.json'), [{
-      id: 'q1', owner: 'orchestrator', taskId: 'TASK-2', status: 'pending',
+      id: 'q1', owner: 'wrk_1', taskId: 'TASK-2', status: 'pending',
       questions: [{ header: 'Review', question: 'Ship TASK-2?', context: 'Context for TASK-2', options: ['Yes', 'No'] }],
       createdAt: '2024-01-03T00:00:00.000Z',
     }]);
@@ -170,6 +172,8 @@ describe('multi-stream migration', () => {
     assert.equal(manifest.repos[0].github?.owner, 'acme');
     assert.equal(manifest.repos[0].github?.repo, 'legacy');
     assert.equal(fs.existsSync(path.join(dataDir, 'state.json')), false);
+    assert.equal(fs.statSync(path.join(result.backupDir, 'state.json')).mode & 0o222, 0);
+    assert.equal(fs.statSync(path.join(result.backupDir, 'tasks', 'TASK-1', 'task.json')).mode & 0o222, 0);
     assert.equal(git(root, 'rev-parse', '--git-path', 'info/exclude').includes('exclude'), true);
     assert.match(fs.readFileSync(path.join(root, '.git', 'info', 'exclude'), 'utf8'), /^\.workstream\/$/m);
 
@@ -215,6 +219,7 @@ describe('multi-stream migration', () => {
 
     const run = JSON.parse(fs.readFileSync(path.join(streamDir, 'runs', 'wrk_1', 'meta.json'), 'utf8')) as Record<string, any>;
     assert.equal(run.taskId, 'TASK-2');
+    assert.equal(run.taskSource, 'native');
     assert.equal(run.latestActivity, 'Working TASK-2');
     assert.equal(run.handoffPath, path.join(streamDir, 'handoffs', 'wrk_1.json'));
     assert.equal(run.worktreePath, path.join(dataDir, 'worktrees', 'wrk_1'));
@@ -245,6 +250,19 @@ describe('multi-stream migration', () => {
     const legacyLedger = JSON.parse(fs.readFileSync(path.join(streamDir, 'ledger.json'), 'utf8')) as Record<string, any>;
     assert.equal(legacyLedger.current, 'Legacy ledger TASK-3');
     assert.equal(legacyLedger.history[0].text, 'Legacy TASK-1');
+
+    const migratedStore = new WorkstreamStore({
+      workspaceRoot: root,
+      pluginDataDir: path.join(base, 'plugin-data'),
+      workstreamId: DEFAULT_STREAM_ID,
+    });
+    const view = migratedStore.readActiveSourceView();
+    assert.deepEqual(view.tasks.map((task) => task.id).sort(), ['TASK-1', 'TASK-2', 'TASK-3']);
+    assert.deepEqual(view.workers.map((worker) => worker.workerId), ['wrk_1']);
+    assert.equal(view.workers[0].taskSource, 'native');
+    assert.equal(view.handoffs.wrk_1?.taskId, 'TASK-3');
+    assert.deepEqual(view.pendingQuestions.map((question) => question.id), ['q1']);
+    assert.equal(migratedStore.requireActiveWorker('wrk_1').taskSource, 'native');
 
     const backupsBefore = fs.readdirSync(path.join(dataDir, 'backups')).length;
     const again = migrateWorkspaceToMultiStream(root);
@@ -286,7 +304,30 @@ describe('multi-stream migration', () => {
     assert.equal(fs.existsSync(path.join(dataDir, 'streams')), false);
     assert.equal(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'), before);
     assert.equal(fs.readFileSync(path.join(dataDir, 'tasks', 'TASK-2', 'task.json'), 'utf8'), '{ malformed');
-    assert.ok(fs.readdirSync(path.join(dataDir, 'backups')).some(entry => entry.startsWith('pre-v2-single-mode-')));
+    fs.accessSync(path.join(dataDir, 'state.json'), fs.constants.W_OK);
+    const backupName = fs.readdirSync(path.join(dataDir, 'backups')).find(entry => entry.startsWith('pre-v2-single-mode-'));
+    assert.ok(backupName);
+    assert.equal(fs.statSync(path.join(dataDir, 'backups', backupName, 'state.json')).mode & 0o222, 0);
+  });
+
+  it('refuses migration before any move or backup when a worker is running or pending', (t) => {
+    const { base, root, dataDir } = legacyFixture('ws-migrate-busy-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    writeLegacyTask(root, 'TASK-1', { title: 'Busy task' });
+    const stateBefore = fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8');
+    const taskBefore = fs.readFileSync(path.join(dataDir, 'tasks', 'TASK-1', 'task.json'), 'utf8');
+    const metaFile = path.join(dataDir, 'runs', 'wrk_busy', 'meta.json');
+    for (const status of ['running', 'pending']) {
+      writeJson(metaFile, {
+        workerId: 'wrk_busy', taskId: 'TASK-1', taskSource: 'github_project', status,
+      });
+      assert.throws(() => migrateWorkspaceToMultiStream(root), /running or pending/i);
+      assert.equal(fs.existsSync(path.join(dataDir, 'workstreams.json')), false);
+      assert.equal(fs.existsSync(path.join(dataDir, 'streams')), false);
+      assert.equal(fs.existsSync(path.join(dataDir, 'backups')), false);
+      assert.equal(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'), stateBefore);
+      assert.equal(fs.readFileSync(path.join(dataDir, 'tasks', 'TASK-1', 'task.json'), 'utf8'), taskBefore);
+    }
   });
 
   it('does not touch child repositories when the workspace parent is not a Git repository', (t) => {

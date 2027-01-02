@@ -6,7 +6,7 @@ import { StaleApprovalError, TaskLookupError, type DeliveryIdentity, type Workst
 import type { TaskRecord, WorkerRunMeta, WorkspaceCapabilities } from '../types.js';
 import type { CleanupResult, MergedHead } from './worktree-cleanup.js';
 import { resolveBinary } from './adapters.js';
-import { resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
+import { listWorkspaceRepos, repoAbsolutePath, resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
 import { isWritingRole, type WorkerRunner } from './runner.js';
 
 export interface MergeVerifyStepResult {
@@ -43,6 +43,14 @@ export interface CommandResult {
   stderr: string;
 }
 
+export interface MergeWorkspaceRepository {
+  targetRepo: string;
+  workspaceRoot: string;
+  githubRepo?: string | null;
+  name?: string;
+  path?: string;
+}
+
 export interface MergePipelineDeps {
   workspaceRoot: string;
   answerQuestionSet(questionSetId: string, answers: QuestionAnswers): void;
@@ -63,6 +71,8 @@ export interface MergePipelineDeps {
   capabilities(targetRepo?: string | null): WorkspaceCapabilities;
   /** Working tree for the target repository; defaults to the workspace root. */
   workspaceRootFor?(targetRepo?: string | null): string;
+  /** All repositories in the workspace, so PR verification can pick an exact checkout. */
+  workspaceRepositories?(): MergeWorkspaceRepository[];
   claimTaskDelivery?: WorkstreamStore['claimTaskDelivery'];
   readTask(identity: DeliveryIdentity): TaskRecord | null;
   listWorkers(): WorkerRunMeta[];
@@ -122,6 +132,41 @@ interface PipelineContext {
 
 function switchContextRepo(ctx: PipelineContext, deps: MergePipelineDeps, targetRepo?: string | null): void {
   ctx.cwd = deps.workspaceRootFor ? deps.workspaceRootFor(targetRepo) : deps.workspaceRoot;
+}
+
+function repoMatchesReference(repo: MergeWorkspaceRepository, reference: string): boolean {
+  const needle = reference.trim().toLowerCase();
+  if (!needle) return false;
+  const candidates = [
+    repo.targetRepo,
+    repo.name,
+    repo.path,
+    repo.githubRepo,
+    repo.path && repo.path !== '.' ? path.basename(repo.path) : undefined,
+  ];
+  return candidates.some((candidate) => candidate?.trim().toLowerCase() === needle);
+}
+
+function resolvePrRepositories(
+  ctx: PipelineContext,
+  expectedRepo: string
+): { targetRepo: string | null; workspaceRoot: string | null; repositories: MergeWorkspaceRepository[]; error?: string } {
+  const repositories = ctx.deps.workspaceRepositories?.() ?? [];
+  if (repositories.length <= 1) return { targetRepo: null, workspaceRoot: null, repositories };
+  const expected = expectedRepo.trim().toLowerCase();
+  const exact = repositories.filter((repo) => repo.githubRepo?.trim().toLowerCase() === expected);
+  let matches = exact;
+  if (matches.length === 0) {
+    const repoName = expected.split('/').pop() ?? expected;
+    matches = repositories.filter((repo) => !repo.githubRepo && repoMatchesReference(repo, repoName));
+  }
+  if (matches.length === 1) {
+    return { targetRepo: matches[0].targetRepo, workspaceRoot: matches[0].workspaceRoot, repositories };
+  }
+  const error = matches.length === 0
+    ? `Cannot determine a unique workspace repository for ${expectedRepo}. Repositories: ${repositories.map((repo) => repo.targetRepo).join(', ')}.`
+    : `Multiple workspace repositories match ${expectedRepo}: ${matches.map((repo) => repo.targetRepo).join(', ')}.`;
+  return { targetRepo: null, workspaceRoot: null, repositories, error };
 }
 
 /** Installs when the lockfile changed, then runs the verify scripts. Returns the error, if any. */
@@ -280,11 +325,27 @@ async function mergePullRequests(
 ): Promise<MergeAndVerifyResult> {
   const { deps, result, fail, run } = ctx;
   result.mode = 'pr';
-  // PR merges refresh the repository that owns the delivered task's writers.
-  const linkedWorker = deps.listWorkers().find((w) => isWritingRole(w.role) && w.targetRepo);
-  if (linkedWorker) switchContextRepo(ctx, deps, linkedWorker.targetRepo);
   if (!input.expectedRepo) return fail('Missing expected GitHub repository. Refresh before merging.');
+  const resolved = resolvePrRepositories(ctx, input.expectedRepo);
+  if (resolved.error) return fail(resolved.error);
+  const multiRepo = resolved.repositories.length > 1;
+  let targetRepo: string | null | undefined = resolved.targetRepo;
+  let targetWorkspaceRoot = resolved.workspaceRoot;
+  if (multiRepo) {
+    // Resolve and pin the exact repository before any local checkout or command.
+    ctx.cwd = deps.workspaceRootFor && targetRepo
+      ? deps.workspaceRootFor(targetRepo)
+      : targetWorkspaceRoot ?? deps.workspaceRoot;
+  } else {
+    // Legacy single-repo workspaces keep their prior writer-based selection.
+    const linkedWorker = deps.listWorkers().find((w) => isWritingRole(w.role) && w.targetRepo);
+    if (linkedWorker) {
+      targetRepo = linkedWorker.targetRepo;
+      switchContextRepo(ctx, deps, targetRepo);
+    }
+  }
   const linkedTaskIds: string[] = [];
+  const headRefNames = new Set<string>();
   for (const prNumber of prNumbers) {
     let pr;
     try {
@@ -301,6 +362,7 @@ async function mergePullRequests(
     result.mergedPrs.push(prNumber);
     if (pr.remoteBranch) result.remoteBranches.push({ prNumber, ...pr.remoteBranch });
     const { taskId, headRefName, headSha } = pr;
+    if (headRefName) headRefNames.add(headRefName);
     if (pr.syncErrors?.length) (result.syncErrors ??= []).push(...pr.syncErrors);
     for (const id of pr.taskIds ?? (taskId ? [taskId] : [])) {
       if (!linkedTaskIds.includes(id)) linkedTaskIds.push(id);
@@ -308,7 +370,45 @@ async function mergePullRequests(
     }
   }
 
-  const branch = deps.capabilities(linkedWorker?.targetRepo).defaultBranch;
+  if (multiRepo) {
+    const linkedWorkers = deps.listWorkers().filter((worker) =>
+      isWritingRole(worker.role) && worker.targetRepo && linkedTaskIds.includes(worker.taskId));
+    const branchWorkers = linkedWorkers.filter((worker) => worker.branchName && headRefNames.has(worker.branchName));
+    const relevantWorkers = branchWorkers.length > 0 ? branchWorkers : linkedWorkers;
+    const linkedRepos = new Map<string, MergeWorkspaceRepository>();
+    for (const worker of relevantWorkers) {
+      const repo = resolved.repositories.find((candidate) => repoMatchesReference(candidate, worker.targetRepo!));
+      if (!repo) {
+        return fail(`Cannot determine the workspace repository for ${worker.workerId} (${worker.targetRepo}).`);
+      }
+      linkedRepos.set(repo.targetRepo, repo);
+    }
+    if (linkedRepos.size > 1) {
+      return fail(
+        `Linked tasks ${linkedTaskIds.join(', ')} span multiple repositories ` +
+          `(${[...linkedRepos.keys()].join(', ')}); cannot choose one verification target.`
+      );
+    }
+    const linkedRepo = [...linkedRepos.values()][0];
+    const expectedRepo = resolved.repositories.find((repo) => repo.targetRepo === targetRepo);
+    const finalRepo = linkedRepo ?? expectedRepo;
+    if (!finalRepo) {
+      return fail(`Cannot determine a unique workspace repository for ${input.expectedRepo}.`);
+    }
+    if (linkedRepo && linkedRepo.targetRepo !== targetRepo) {
+      return fail(
+        `PR repository ${input.expectedRepo} resolves to ${targetRepo}, ` +
+          `but linked worker targets ${linkedRepo.targetRepo}.`
+      );
+    }
+    targetRepo = finalRepo.targetRepo;
+    targetWorkspaceRoot = finalRepo.workspaceRoot;
+    ctx.cwd = deps.workspaceRootFor && targetRepo
+      ? deps.workspaceRootFor(targetRepo)
+      : targetWorkspaceRoot;
+  }
+
+  const branch = deps.capabilities(targetRepo).defaultBranch;
   if (!branch) return fail('Merged, but the default branch could not be determined.');
   result.baseBranch = branch;
   const checkout = await run('git', ['checkout', branch]);
@@ -588,6 +688,13 @@ export function createDefaultMergePipelineDeps(runtime: {
     capabilities: (targetRepo) =>
       resolveTargetRepo(store.workspaceRoot, targetRepo ?? undefined, { readOnly: true }).capabilities,
     workspaceRootFor: (targetRepo) => resolveWorkerRepoRoot(store.workspaceRoot, targetRepo ?? undefined),
+    workspaceRepositories: () => listWorkspaceRepos(store.workspaceRoot).map((repo) => ({
+      targetRepo: repo.id,
+      workspaceRoot: repoAbsolutePath(store.workspaceRoot, repo),
+      githubRepo: repo.github ? `${repo.github.owner}/${repo.github.repo}` : null,
+      name: repo.name,
+      path: repo.path,
+    })),
     claimTaskDelivery: (ref, approval) => store.claimTaskDelivery(ref, approval),
     readTask: identity => store.readDeliveryTask(identity),
     listWorkers: () => store.listWorkers(),

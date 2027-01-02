@@ -283,3 +283,63 @@ it('桌面模型和独立界面共享绑定，阶段锁覆盖整个旧项目', a
     assert.equal(fs.readFileSync(context, 'utf8'), initial);
   });
 });
+
+it('Grok Bot select_project 支持零仓工作区和多仓父目录并继续保留阶段锁', async t => {
+  const base = path.resolve(import.meta.dirname, '.tmp');
+  fs.mkdirSync(base, { recursive: true });
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(base, 'ws-picker-multi-')));
+  const zero = path.join(home, 'zero');
+  const multi = path.join(home, 'multi');
+  const data = path.join(home, 'data');
+  fs.mkdirSync(zero);
+  fs.mkdirSync(path.join(multi, 'web'), { recursive: true });
+  fs.mkdirSync(path.join(multi, 'api'), { recursive: true });
+  for (const repo of [path.join(multi, 'web'), path.join(multi, 'api')]) {
+    execFileSync('git', ['init', '-q', repo]);
+  }
+  const client = new Client({ name: 'picker-multi-test', version: '1' });
+  t.after(async () => {
+    await client.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: ['--import', import.meta.resolve('tsx'), path.resolve(import.meta.dirname, '../../core/server/index.ts')],
+    cwd: zero,
+    env: { HOME: home, WORKSTREAM_HOST: 'grok-bot', WORKSTREAM_DATA_DIR: data },
+  }));
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.notEqual(result.isError, true, `${name}: ${JSON.stringify(result.content)}`);
+    return (result.structuredContent ?? {}) as Record<string, any>;
+  };
+
+  assert.equal((await call('select_project', { workspaceRoot: zero })).workspaceRoot, zero);
+  const openedZero = await call('open_workstream');
+  assert.equal(openedZero.state.workspaceRoot, zero);
+  assert.equal(openedZero.state.initialized, false);
+  assert.equal(fs.existsSync(path.join(zero, '.workstream')), false);
+
+  const initialized = await call('open_workstream', { workspaceRoot: zero });
+  assert.equal(initialized.state.workspaceRoot, zero);
+  assert.equal(initialized.state.initialized, true);
+  const task = await call('create_task', { title: 'Zero repo task' });
+  assert.equal(task.task.title, 'Zero repo task');
+  assert.ok(String(task.planPath).startsWith(path.join(zero, '.workstream') + path.sep));
+
+  const selectedMulti = await call('select_project', { workspaceRoot: multi });
+  assert.equal(selectedMulti.workspaceRoot, multi);
+  const openedMulti = await call('open_workstream');
+  assert.equal(openedMulti.state.workspaceRoot, multi);
+  const openedMultiExplicit = await call('open_workstream', { workspaceRoot: multi });
+  assert.equal(openedMultiExplicit.state.workspaceRoot, multi);
+  assert.equal(fs.existsSync(path.join(multi, 'web', '.workstream')), false);
+  assert.equal(fs.existsSync(path.join(multi, 'api', '.workstream')), false);
+
+  const alias = path.join(home, 'zero-alias');
+  fs.symlinkSync(zero, alias, 'dir');
+  const blocked = await client.callTool({
+    name: 'open_workstream', arguments: { workspaceRoot: path.join(alias, 'missing') },
+  });
+  assert.equal(blocked.isError, true);
+});

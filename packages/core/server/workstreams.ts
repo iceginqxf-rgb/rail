@@ -438,6 +438,77 @@ function copyDir(src: string, dest: string): void {
   fs.cpSync(src, dest, { recursive: true, preserveTimestamps: true });
 }
 
+function setReadOnlyTree(target: string): void {
+  const stat = fs.lstatSync(target);
+  if (stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    for (const entry of fs.readdirSync(target)) setReadOnlyTree(path.join(target, entry));
+    return;
+  }
+  try {
+    fs.chmodSync(target, stat.mode & 0o555);
+  } catch {
+    // Backup preservation is best-effort on filesystems without POSIX modes.
+  }
+}
+
+function makeWritableTree(target: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(target);
+  } catch {
+    return;
+  }
+  if (stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    try {
+      fs.chmodSync(target, stat.mode | 0o700);
+    } catch {
+      // Best-effort; the copy/remove below will report a real failure if needed.
+    }
+    for (const entry of fs.readdirSync(target)) makeWritableTree(path.join(target, entry));
+    return;
+  }
+  try {
+    fs.chmodSync(target, stat.mode | 0o200);
+  } catch {
+    // Best-effort.
+  }
+}
+
+function removeWritable(target: string): void {
+  makeWritableTree(target);
+  fs.rmSync(target, { recursive: true, force: true });
+}
+
+/** Busy workers in the flat data directory make moving the layout unsafe. */
+export function listBusyWorkersForLayoutChange(workspaceRoot: string): string[] {
+  const runsDir = path.join(workspaceDataDir(workspaceRoot), 'runs');
+  if (!fs.existsSync(runsDir)) return [];
+  const busy: string[] = [];
+  for (const entry of fs.readdirSync(runsDir)) {
+    try {
+      const meta = readJson<Record<string, unknown> | null>(path.join(runsDir, entry, 'meta.json'), null);
+      if (!meta || (meta.status !== 'running' && meta.status !== 'pending')) continue;
+      const id = typeof meta.workerId === 'string' && meta.workerId ? meta.workerId : entry;
+      const task = typeof meta.taskId === 'string' && meta.taskId ? meta.taskId : 'unknown task';
+      busy.push(`${id} (${task}, ${meta.status})`);
+    } catch {
+      // Malformed metadata cannot prove safety, but should not hide valid busy workers.
+    }
+  }
+  return busy;
+}
+
+export function assertNoBusyWorkersForLayoutChange(workspaceRoot: string): void {
+  const busy = listBusyWorkersForLayoutChange(workspaceRoot);
+  if (busy.length === 0) return;
+  throw new Error(
+    `Cannot upgrade or migrate the workspace while workers are running or pending: ${busy.join(', ')}. ` +
+      'Wait for them to finish or stop them with interrupt_worker, then retry.'
+  );
+}
+
 export function backupTimestamp(date = new Date()): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
@@ -459,7 +530,9 @@ export function copyWorkspaceDataForBackup(workspaceRoot: string, backupDir: str
   if (!fs.existsSync(dataDir)) return;
   for (const entry of fs.readdirSync(dataDir)) {
     if (entry === 'worktrees' || entry === 'backups') continue;
-    copyDir(path.join(dataDir, entry), path.join(backupDir, entry));
+    const destination = path.join(backupDir, entry);
+    copyDir(path.join(dataDir, entry), destination);
+    setReadOnlyTree(destination);
   }
 }
 
@@ -470,12 +543,14 @@ export function restoreWorkspaceDataBackup(workspaceRoot: string, backupDir: str
   if (fs.existsSync(dataDir)) {
     for (const entry of fs.readdirSync(dataDir)) {
       if (entry === 'worktrees' || entry === 'backups') continue;
-      fs.rmSync(path.join(dataDir, entry), { recursive: true, force: true });
+      removeWritable(path.join(dataDir, entry));
     }
   }
   ensureDir(dataDir);
   for (const entry of fs.readdirSync(backupDir)) {
-    copyDir(path.join(backupDir, entry), path.join(dataDir, entry));
+    const destination = path.join(dataDir, entry);
+    copyDir(path.join(backupDir, entry), destination);
+    makeWritableTree(destination);
   }
 }
 
@@ -544,31 +619,43 @@ export interface UpgradeLayoutResult {
   manifest: WorkspaceManifest;
   moved: string[];
   createdDefaultState: boolean;
+  backupDir: string | null;
 }
 
 /**
  * Move flat `.workstream/*` stream data into `.workstream/streams/ws_default/`
  * without touching task contents. Used by the migration tool and when a second
- * workstream is added to an older project.
+ * workstream is added to an older project. A read-only backup is written before
+ * any move so a failed upgrade can restore the original flat layout.
  */
 export function upgradeFlatLayoutToMultiStream(
   workspaceRoot: string,
-  options?: { streamName?: string; cleanState?: (state: Record<string, unknown>, streamDir: string) => void }
+  options?: {
+    streamName?: string;
+    cleanState?: (state: Record<string, unknown>, streamDir: string) => void;
+    backupDir?: string;
+  }
 ): UpgradeLayoutResult {
   const root = path.resolve(workspaceRoot);
   const dataDir = workspaceDataDir(root);
   const existingManifest = readWorkspaceManifest(root);
-  if (existingManifest) return { manifest: existingManifest, moved: [], createdDefaultState: false };
+  if (existingManifest) {
+    return { manifest: existingManifest, moved: [], createdDefaultState: false, backupDir: null };
+  }
+
+  assertNoBusyWorkersForLayoutChange(root);
+  const backupDir = options?.backupDir ?? createBackupDir(root, 'pre-v2-single-mode');
+  if (!options?.backupDir || !fs.existsSync(backupDir)) {
+    copyWorkspaceDataForBackup(root, backupDir);
+  }
 
   const flatStatePath = path.join(dataDir, 'state.json');
   const flatState = readJson<Record<string, unknown> | null>(flatStatePath, null);
   const createdDefaultState = !flatState;
-  const temporary = !fs.existsSync(manifestPathFor(root));
   const streamId = DEFAULT_STREAM_ID;
   const streamDir = streamDirFor(root, streamId);
   const movedEntries = flatPayloadEntries(root);
   const moved: Array<{ from: string; to: string }> = [];
-  const createdStreamsDir = !fs.existsSync(path.join(dataDir, STREAMS_DIR));
 
   const timestamp = new Date().toISOString();
   const title = typeof flatState?.title === 'string' && flatState.title.trim()
@@ -609,20 +696,15 @@ export function upgradeFlatLayoutToMultiStream(
       nextState = defaultStreamState(root, streamDir, title, description);
     }
     options?.cleanState?.(nextState, streamDir);
-    if (fs.existsSync(flatStatePath)) fs.rmSync(flatStatePath, { force: true });
     writeJsonAtomic(path.join(streamDir, 'state.json'), nextState);
     writeWorkspaceManifest(root, manifest);
-    return { manifest, moved: movedEntries, createdDefaultState };
+    if (fs.existsSync(flatStatePath)) fs.rmSync(flatStatePath, { force: true });
+    return { manifest, moved: movedEntries, createdDefaultState, backupDir };
   } catch (error) {
-    if (temporary) {
-      fs.rmSync(manifestPathFor(root), { force: true });
-      for (const { from, to } of moved.reverse()) {
-        try {
-          if (fs.existsSync(to) && !fs.existsSync(from)) fs.renameSync(to, from);
-        } catch { /* best-effort rollback */ }
-      }
-      fs.rmSync(path.join(streamDir, 'state.json'), { force: true });
-      if (createdStreamsDir) fs.rmSync(path.join(dataDir, STREAMS_DIR), { recursive: true, force: true });
+    try {
+      restoreWorkspaceDataBackup(root, backupDir);
+    } catch {
+      // Keep the original failure; the backup remains available for manual recovery.
     }
     throw error;
   }

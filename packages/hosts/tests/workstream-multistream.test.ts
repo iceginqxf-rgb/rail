@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -14,6 +14,7 @@ import {
   readWorkspaceManifest,
 } from '../../core/server/workstreams.js';
 import type { WorkerRunMeta } from '../../core/server/types.js';
+import { session } from './fixtures/mcp-session.js';
 
 function makeDir(prefix: string): string {
   const base = path.resolve(import.meta.dirname, '.tmp');
@@ -205,5 +206,168 @@ describe('workspace repos and multi-workstream storage', () => {
 
     const switched = await call('switch_workstream', { workspaceRoot: root, workstreamId: 'Third' });
     assert.equal(switched.activeWorkstreamId, created.workstream.id);
+  });
+
+  it('refuses automatic layout upgrade before moving flat data while workers are busy', (t) => {
+    const base = makeDir('ws-upgrade-busy-');
+    const root = path.join(base, 'workspace');
+    const data = path.join(base, 'plugin-data');
+    fs.mkdirSync(root);
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    store.initializeProject('Legacy');
+    store.createTask({ title: 'Legacy task' });
+    const workstreamDir = path.join(root, '.workstream');
+    const statePath = path.join(workstreamDir, 'state.json');
+    const taskPath = path.join(workstreamDir, 'tasks', 'TASK-1', 'task.json');
+    const stateBefore = fs.readFileSync(statePath, 'utf8');
+    const taskBefore = fs.readFileSync(taskPath, 'utf8');
+    const now = new Date().toISOString();
+    const meta: WorkerRunMeta = {
+      workerId: 'wrk_busy', taskId: 'TASK-1', taskSource: 'native', title: 'Busy', role: 'implementation',
+      provider: 'antigravity', model: 'inherit', reasoningEffort: 'high', status: 'running',
+      orchestratorNotified: false, createdAt: now, updatedAt: now,
+    };
+    for (const status of ['running', 'pending'] as const) {
+      store.saveWorkerMeta({ ...meta, status });
+      assert.throws(() => store.createWorkstream({ name: 'Feature' }), /running or pending/i);
+      assert.equal(fs.existsSync(path.join(workstreamDir, 'workstreams.json')), false);
+      assert.equal(fs.existsSync(path.join(workstreamDir, 'streams')), false);
+      assert.equal(fs.existsSync(path.join(workstreamDir, 'backups')), false);
+      assert.equal(fs.readFileSync(statePath, 'utf8'), stateBefore);
+      assert.equal(fs.readFileSync(taskPath, 'utf8'), taskBefore);
+    }
+  });
+
+  it('backs up and rolls back an automatic upgrade when the manifest write fails', (t) => {
+    const base = makeDir('ws-upgrade-rollback-');
+    const root = path.join(base, 'workspace');
+    const data = path.join(base, 'plugin-data');
+    fs.mkdirSync(root);
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    store.initializeProject('Legacy');
+    store.createTask({ title: 'Legacy task' });
+    const workstreamDir = path.join(root, '.workstream');
+    const statePath = path.join(workstreamDir, 'state.json');
+    const taskPath = path.join(workstreamDir, 'tasks', 'TASK-1', 'task.json');
+    const stateBefore = fs.readFileSync(statePath, 'utf8');
+    const taskBefore = fs.readFileSync(taskPath, 'utf8');
+    const manifestPath = path.join(workstreamDir, 'workstreams.json');
+    const realRename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (path.resolve(String(to)) === manifestPath) throw new Error('simulated manifest write failure');
+      realRename(from, to);
+    });
+
+    assert.throws(() => store.createWorkstream({ name: 'Feature' }), /simulated manifest write failure/);
+    assert.equal(fs.existsSync(manifestPath), false);
+    assert.equal(fs.existsSync(path.join(workstreamDir, 'streams')), false);
+    assert.equal(fs.readFileSync(statePath, 'utf8'), stateBefore);
+    assert.equal(fs.readFileSync(taskPath, 'utf8'), taskBefore);
+    const backup = fs.readdirSync(path.join(workstreamDir, 'backups'))
+      .find((entry) => entry.startsWith('pre-v2-single-mode-'));
+    assert.ok(backup);
+    assert.equal(fs.statSync(path.join(workstreamDir, 'backups', backup, 'state.json')).mode & 0o222, 0);
+  });
+
+  it('keeps MCP reads and writes isolated across A -> B -> A stream switches', async (t) => {
+    const base = makeDir('ws-mcp-roundtrip-');
+    const root = path.join(base, 'workspace');
+    const data = path.join(base, 'plugin-data');
+    const home = path.join(base, 'home');
+    fs.mkdirSync(root);
+    fs.mkdirSync(home);
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    store.initializeProject('Main');
+    const feature = store.createWorkstream({ name: 'Feature' }).stream;
+    const { call } = await session(t, home, store, { WORKSTREAM_HOST: 'antigravity' });
+
+    const openedA = await call('open_workstream');
+    assert.equal(openedA.structuredContent.workstream.id, DEFAULT_STREAM_ID);
+    const createdA = await call('create_task', { title: 'Main A one' });
+    assert.equal(createdA.structuredContent.task.id, 'TASK-1');
+
+    await call('switch_workstream', { workstreamId: feature.id });
+    const createdB = await call('create_task', { title: 'Feature B one' });
+    assert.equal(createdB.structuredContent.task.id, 'TASK-1');
+    assert.deepEqual(
+      (await call('list_tasks')).structuredContent.tasks.map((task: { title: string }) => task.title),
+      ['Feature B one']
+    );
+
+    await call('switch_workstream', { workstreamId: DEFAULT_STREAM_ID });
+    const openedBack = await call('open_workstream');
+    assert.equal(openedBack.structuredContent.workstream.id, DEFAULT_STREAM_ID);
+    assert.deepEqual(
+      (await call('list_tasks')).structuredContent.tasks.map((task: { title: string }) => task.title),
+      ['Main A one']
+    );
+    const createdA2 = await call('create_task', { title: 'Main A two' });
+    assert.equal(createdA2.structuredContent.task.id, 'TASK-2');
+
+    await call('switch_workstream', { workstreamId: feature.id });
+    assert.deepEqual(
+      (await call('list_tasks')).structuredContent.tasks.map((task: { title: string }) => task.title),
+      ['Feature B one']
+    );
+  });
+
+  it('watch-worker resolves single and wave workers in multi-stream directories', (t) => {
+    const base = makeDir('ws-watch-stream-');
+    const root = path.join(base, 'workspace');
+    const workstreamDir = path.join(root, '.workstream');
+    fs.mkdirSync(root);
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    fs.mkdirSync(workstreamDir, { recursive: true });
+    fs.writeFileSync(path.join(workstreamDir, 'workstreams.json'), JSON.stringify({
+      schemaVersion: 2,
+      activeWorkstreamId: 'ws_b',
+      streams: [{ id: 'ws_a', name: 'A' }, { id: 'ws_b', name: 'B' }],
+    }, null, 2));
+    const writeMeta = (streamId: string, workerId: string, taskId: string) => {
+      const runDir = path.join(workstreamDir, 'streams', streamId, 'runs', workerId);
+      fs.mkdirSync(runDir, { recursive: true });
+      fs.writeFileSync(path.join(runDir, 'meta.json'), JSON.stringify({
+        workerId, taskId, status: 'completed', provider: 'codex', model: 'm', branchName: `ws/${workerId}`,
+        latestActivity: 'Done', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:01.000Z',
+      }, null, 2));
+    };
+    writeMeta('ws_a', 'wrk_stream_a', 'TASK-1');
+    writeMeta('ws_b', 'wrk_stream_b', 'TASK-1');
+    const handoffDir = path.join(workstreamDir, 'streams', 'ws_b', 'handoffs');
+    fs.mkdirSync(handoffDir, { recursive: true });
+    fs.writeFileSync(path.join(handoffDir, 'wrk_stream_b.json'), JSON.stringify({
+      workerId: 'wrk_stream_b', taskId: 'TASK-1', timestamp: '2026-01-01T00:00:01.000Z',
+      successState: 'success', returnToOrchestrator: true,
+      handoff: {
+        whatWasImplemented: 'Implemented the stream watcher path test.', whatWasLeftUndone: '',
+        verification: { commandsRun: [] }, discoveredIssues: [], salientSummary: 'Stream B done.',
+      },
+    }));
+
+    const script = path.resolve(import.meta.dirname, '../../core/scripts/watch-worker.mjs');
+    const single = spawnSync(process.execPath, [
+      script, 'wrk_stream_b', '--workspace', root, '--interval-ms', '50', '--timeout-sec', '5',
+    ], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(single.status, 0, single.stderr);
+    assert.match(single.stdout, /^WORKER_ID=wrk_stream_b$/m);
+    assert.match(single.stdout, /^STATUS=completed$/m);
+    assert.match(single.stdout, /^SALIENT_SUMMARY=Stream B done\.$/m);
+    assert.ok(single.stdout.includes(path.join(handoffDir, 'wrk_stream_b.json')));
+
+    const wave = spawnSync(process.execPath, [
+      script, 'wrk_stream_a', 'wrk_stream_b', '--workspace', root,
+      '--mode', 'barrier', '--tail-grace-sec', '0', '--interval-ms', '50', '--timeout-sec', '5',
+    ], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(wave.status, 0, wave.stderr);
+    assert.match(wave.stdout, /^WAVE_REASON=all_completed$/m);
+    assert.match(wave.stdout, /^WAVE_COMPLETED=2$/m);
+    assert.match(wave.stdout, /^WORKER_ID=wrk_stream_a$/m);
+    assert.match(wave.stdout, /^WORKER_ID=wrk_stream_b$/m);
   });
 });

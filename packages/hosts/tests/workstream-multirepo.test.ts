@@ -5,12 +5,17 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { TaskLinkSchema } from '../../core/server/schemas.js';
 import { WorkstreamStore } from '../../core/server/storage.js';
+import type { WorkerRunMeta } from '../../core/server/types.js';
 import {
   detectWorkspaceRepos,
   resolveTargetRepo,
   resolveWorkerRepoRoot,
 } from '../../core/server/workstreams.js';
 import { WorkerRunner } from '../../core/server/workers/runner.js';
+import {
+  createDefaultMergePipelineDeps,
+  runMergeAndVerifyPipeline,
+} from '../../core/server/workers/merge-pipeline.js';
 
 function makeDir(prefix: string): string {
   const base = path.resolve(import.meta.dirname, '.tmp');
@@ -151,5 +156,100 @@ describe('multi-repo target dispatch and task links', () => {
     assert.equal(direct.worktreePath, emptyRoot);
     assert.equal(direct.branchName, null);
     assert.equal(fs.existsSync(path.join(emptyStore.worktreesDir, direct.workerId)), false);
+  });
+
+  it('verifies a PR in its expected repository rather than an arbitrary worker repository', async (t) => {
+    const { base, root, data } = makeMultiWorkspace('ws-merge-target-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    store.initializeProject('Multi');
+    const task = store.createTask({ title: 'Ship web' });
+    const meta = (workerId: string, targetRepo: string, createdAt: string): WorkerRunMeta => ({
+      workerId, taskId: task.id, taskSource: 'native', title: 'Ship web', role: 'implementation',
+      provider: 'antigravity', model: 'inherit', reasoningEffort: 'high', status: 'completed',
+      targetRepo, branchName: `ws/${workerId}`, worktreePath: path.join(store.worktreesDir, workerId),
+      orchestratorNotified: false, createdAt, updatedAt: createdAt,
+    });
+    // The API worker is newest, so the old "first writing worker" selection picked it.
+    store.saveWorkerMeta(meta('wrk_web', 'web', '2026-01-01T00:00:00.000Z'));
+    store.saveWorkerMeta(meta('wrk_api', 'api', '2026-01-02T00:00:00.000Z'));
+
+    const deps = createDefaultMergePipelineDeps({
+      store,
+      runner: new WorkerRunner(store),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    const commands: string[] = [];
+    deps.mergePullRequest = async ({ prNumber }) => ({
+      merged: true, headRefName: 'ws/wrk_web', headSha: 'a'.repeat(40), taskId: task.id, prNumber,
+    } as never);
+    deps.cleanupWorktreesForTask = (taskId) => ({
+      taskId, worktree: { status: 'removed' }, branch: { status: 'removed' },
+    });
+    deps.runCommand = async (command, args, { cwd }) => {
+      commands.push(`${path.basename(cwd)}:${command} ${args.join(' ')}`);
+      if (command === 'git' && args[0] === 'rev-parse' && args.includes('HEAD')) {
+        return { exitCode: 0, stdout: args.includes('--short') ? 'abc1234\n' : 'abc1234deadbeef\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: 'ok', stderr: '' };
+    };
+    deps.readFile = (filePath) => path.basename(filePath) === 'package.json'
+      ? JSON.stringify({ scripts: { test: 'node test.js' } })
+      : null;
+    deps.fileExists = (filePath) => path.basename(filePath) === 'package.json';
+
+    const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'acme/web', prNumbers: [42] });
+    assert.equal(result.ok, true, result.error ?? '');
+    assert.equal(result.baseBranch, 'main');
+    assert.ok(commands.some((line) => line === 'web:git checkout main'), commands.join('\n'));
+    assert.ok(commands.some((line) => line === 'web:git pull --ff-only origin main'), commands.join('\n'));
+    assert.ok(commands.some((line) => line === 'web:npm run test'), commands.join('\n'));
+    assert.ok(!commands.some((line) => line.startsWith('api:')), commands.join('\n'));
+  });
+
+  it('fails multi-repo PR verification when no unique repository matches expectedRepo and linked workers', async (t) => {
+    const { base, root, data } = makeMultiWorkspace('ws-merge-ambiguous-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    store.initializeProject('Multi');
+    const task = store.createTask({ title: 'Ship api under web PR' });
+    const createdAt = '2026-01-01T00:00:00.000Z';
+    store.saveWorkerMeta({
+      workerId: 'wrk_api', taskId: task.id, taskSource: 'native', title: task.title, role: 'implementation',
+      provider: 'antigravity', model: 'inherit', reasoningEffort: 'high', status: 'completed',
+      targetRepo: 'api', branchName: 'ws/wrk_api', worktreePath: path.join(store.worktreesDir, 'wrk_api'),
+      orchestratorNotified: false, createdAt, updatedAt: createdAt,
+    });
+
+    const deps = createDefaultMergePipelineDeps({
+      store,
+      runner: new WorkerRunner(store),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    const commands: string[] = [];
+    let mergeCalls = 0;
+    deps.mergePullRequest = async ({ prNumber }) => {
+      mergeCalls += 1;
+      return { merged: true, headRefName: 'ws/wrk_api', headSha: 'a'.repeat(40), taskId: task.id, prNumber } as never;
+    };
+    deps.cleanupWorktreesForTask = (taskId) => ({
+      taskId, worktree: { status: 'removed' }, branch: { status: 'removed' },
+    });
+    deps.runCommand = async (command, args, { cwd }) => {
+      commands.push(`${path.basename(cwd)}:${command} ${args.join(' ')}`);
+      return { exitCode: 0, stdout: 'ok', stderr: '' };
+    };
+
+    const mismatch = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(mismatch.ok, false);
+    assert.match(mismatch.error!, /resolves to web.*linked worker targets api/i);
+    assert.equal(commands.length, 0);
+
+    mergeCalls = 0;
+    const unknown = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'acme/unknown', prNumbers: [8] });
+    assert.equal(unknown.ok, false);
+    assert.match(unknown.error!, /unique workspace repository/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
   });
 });

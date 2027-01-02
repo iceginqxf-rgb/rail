@@ -307,6 +307,11 @@ export function LocalMilestonesCard({
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <MiniProgressRing pct={milestone.pct} size={13} />
+                    {/^MILE-\d+$/i.test(milestone.task.id) && (
+                      <span className="text-[length:var(--fs-meta)] font-medium text-[var(--accent-text)] tabular-nums shrink-0">
+                        {milestone.task.id}
+                      </span>
+                    )}
                     <span
                       className={`text-[length:var(--fs-ui)] font-medium tracking-[-0.006em] truncate ${
                         milestone.done
@@ -408,6 +413,11 @@ export function LocalMilestonesCard({
                   >
                     <MiniProgressRing pct={live.pct} size={14} />
                     <StatusIcon statusName={live.task.status} size={14} />
+                    {/^MILE-\d+$/i.test(live.task.id) && (
+                      <span className="text-[length:var(--fs-meta)] font-medium text-[var(--accent-text)] tabular-nums shrink-0">
+                        {live.task.id}
+                      </span>
+                    )}
                     <span
                       className={`text-[length:var(--fs-base)] font-medium truncate ${
                         live.done ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'

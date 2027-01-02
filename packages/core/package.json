@@ -25,12 +25,15 @@
     "./server": "./dist/index.js",
     "./workstreams": "./dist/workstreams.js",
     "./migration": "./dist/migration.js",
-    "./migrate": "./dist/migrate.js"
+    "./migrate": "./dist/migrate.js",
+    "./milestone-migration": "./dist/milestone-migration.js",
+    "./migrate-milestones": "./dist/migrate-milestones.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit --noUnusedLocals --noUnusedParameters",
-    "migrate": "node dist/migrate.js"
+    "migrate": "node dist/migrate.js",
+    "migrate:milestones": "node dist/migrate-milestones.js"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",

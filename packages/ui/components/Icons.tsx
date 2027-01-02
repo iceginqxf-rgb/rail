@@ -26,6 +26,14 @@ export function IconTasks() {
   );
 }
 
+export function IconMilestone() {
+  return (
+    <svg {...p} width={13} height={13}>
+      <path d="M8 2.2l1.9 3.8 4.2.6-3 3 .7 4.2L8 11.9 4.2 13.8 4.9 9.6l-3-3 4.2-.6L8 2.2z" />
+    </svg>
+  );
+}
+
 export function IconAgents() {
   return (
     <svg {...p}>

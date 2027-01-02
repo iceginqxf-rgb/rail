@@ -26,6 +26,7 @@ export const STREAM_ENTRIES = [
   'ledger',
   'ledger.json',
   'renumbered',
+  'id-sequence.json',
 ] as const;
 
 /** Root-level entries that are shared by every stream and stay in `.workstream/`. */
@@ -576,9 +577,8 @@ function removeWritable(target: string): void {
   fs.rmSync(target, { recursive: true, force: true });
 }
 
-/** Busy workers in the flat data directory make moving the layout unsafe. */
-export function listBusyWorkersForLayoutChange(workspaceRoot: string): string[] {
-  const runsDir = path.join(workspaceDataDir(workspaceRoot), 'runs');
+/** Busy workers in one runs/ directory. Malformed metadata cannot prove safety. */
+export function listBusyWorkersInRunsDir(runsDir: string): string[] {
   if (!fs.existsSync(runsDir)) return [];
   const busy: string[] = [];
   for (const entry of fs.readdirSync(runsDir)) {
@@ -593,6 +593,11 @@ export function listBusyWorkersForLayoutChange(workspaceRoot: string): string[] 
     }
   }
   return busy;
+}
+
+/** Busy workers in the flat data directory make moving the layout unsafe. */
+export function listBusyWorkersForLayoutChange(workspaceRoot: string): string[] {
+  return listBusyWorkersInRunsDir(path.join(workspaceDataDir(workspaceRoot), 'runs'));
 }
 
 export function assertNoBusyWorkersForLayoutChange(workspaceRoot: string): void {

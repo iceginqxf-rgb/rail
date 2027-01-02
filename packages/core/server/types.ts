@@ -92,7 +92,7 @@ export interface GitHubIssueRef {
 }
 
 export interface TaskRecord {
-  id: string; // e.g. TASK-1
+  id: string; // e.g. TASK-1 or MILE-1
   taskSource: TaskSource;
   title: string;
   notes: string;

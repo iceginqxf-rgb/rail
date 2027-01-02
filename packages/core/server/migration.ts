@@ -136,7 +136,7 @@ function planTaskRenames(tasks: TaskRecord[]): TaskRename[] {
   return sorted.map((task, index) => ({ from: task.id, to: `TASK-${index + 1}` }));
 }
 
-function updatePlanHeading(file: string, from: string, to: string): void {
+export function updatePlanHeading(file: string, from: string, to: string): void {
   if (!fs.existsSync(file)) return;
   const text = fs.readFileSync(file, 'utf8');
   const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -144,7 +144,7 @@ function updatePlanHeading(file: string, from: string, to: string): void {
   if (next !== text) fs.writeFileSync(file, next, 'utf8');
 }
 
-function tokenReplacer(mapping: ReadonlyArray<TaskRename>): (value: string) => string {
+export function tokenReplacer(mapping: ReadonlyArray<TaskRename>): (value: string) => string {
   const changed = mapping.filter((entry) => entry.from !== entry.to).sort((a, b) => b.from.length - a.from.length);
   if (!changed.length) return (value) => value;
   const lookup = new Map(changed.map((entry) => [entry.from, entry.to]));
@@ -210,7 +210,11 @@ function updateJsonlThreadText(file: string, replace: (text: string) => string):
 }
 
 /** Human prose that renumberTasks does not rewrite on its own. */
-function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRename>): void {
+export function replaceTextReferences(
+  streamDir: string,
+  mapping: ReadonlyArray<TaskRename>,
+  options: { preserveTaskSource?: boolean } = {}
+): void {
   const replace = tokenReplacer(mapping);
   const replaceStrings = (value: unknown): unknown => {
     if (typeof value === 'string') return replace(value);
@@ -288,7 +292,7 @@ function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRen
         const record = parsed as Record<string, unknown>;
         if (typeof record.latestActivity === 'string') record.latestActivity = replace(record.latestActivity);
         if (typeof record.title === 'string') record.title = replace(record.title);
-        record.taskSource = 'native';
+        if (!options.preserveTaskSource) record.taskSource = 'native';
         return record;
       });
     }

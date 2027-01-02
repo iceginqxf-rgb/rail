@@ -71,6 +71,7 @@ export const ru: Messages = {
   'tasks.list': 'Список',
   'tasks.board': 'Доска',
   'tasks.empty': 'Нет задач',
+  'tasks.milestone': 'Веха',
   'tasks.status.backlog': 'В планах',
   'tasks.status.staging': 'Ожидает приёмки',
   'tasks.status.unset': 'Не задано',

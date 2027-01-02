@@ -75,6 +75,7 @@ export const de: Messages = {
   'tasks.list': 'Liste',
   'tasks.board': 'Board',
   'tasks.empty': 'Keine Aufgaben',
+  'tasks.milestone': 'Meilenstein',
   'tasks.status.backlog': 'Backlog',
   'tasks.status.staging': 'Abnahme ausstehend',
   'tasks.status.unset': 'Nicht festgelegt',

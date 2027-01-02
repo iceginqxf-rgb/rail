@@ -88,6 +88,7 @@ export interface TaskRecord {
   stage: string | null;
   priority?: 'Urgent' | 'High' | 'Medium' | 'Low';
   parentTaskId?: string | null;
+  fields?: Record<string, string | number | boolean | string[]>;
   links: Array<
     | { session_id: string }
     | { pr_url: string; repo?: string }

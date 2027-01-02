@@ -75,6 +75,7 @@ export const ko: Messages = {
   'tasks.list': '목록',
   'tasks.board': '보드',
   'tasks.empty': '태스크 없음',
+  'tasks.milestone': '마일스톤',
   'tasks.status.backlog': '계획 대기',
   'tasks.status.staging': '검수 대기',
   'tasks.status.unset': '미설정',

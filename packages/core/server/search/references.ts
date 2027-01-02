@@ -36,7 +36,7 @@ export class TaskReferences {
   // A null entry vetoes the whole record. Never fall back from an unknown
   // qualified Issue to the same number in the bound repository.
   *inText(text: string): Generator<string | null> {
-    const references = /(?<![\w.-])([\w.-]+\/[\w.-]+)(?:#|\/issues\/)(\d+)|#\d+|(?<![a-z0-9])(?:(?:TASK|DRAFT|GH(?:-[\w-]+)?)-\d+|wrk_\w+)(?![a-z0-9])/gi;
+    const references = /(?<![\w.-])([\w.-]+\/[\w.-]+)(?:#|\/issues\/)(\d+)|#\d+|(?<![a-z0-9])(?:(?:TASK|MILE|DRAFT|GH(?:-[\w-]+)?)-\d+|wrk_\w+)(?![a-z0-9])/gi;
     for (const [match, repo, number] of text.matchAll(references)) {
       if (!repo && match.startsWith('wrk_')) yield match;
       else yield this.aliases.get((repo ? repo + '#' + number : match).toLowerCase()) ?? null;

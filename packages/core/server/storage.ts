@@ -680,6 +680,8 @@ export interface CreateTaskInput {
   priority?: TaskPriority;
   parentTaskId?: string | null;
   fields?: Record<string, string | number | boolean | string[]>;
+  /** Native milestones get their own MILE-N sequence unless an explicit id is given. */
+  milestone?: boolean;
   links?: TaskLink[];
   createdBySessionId?: string | null;
   importedIssue?: NonNullable<TaskRecord['githubIssue']>;
@@ -1436,19 +1438,73 @@ export class WorkstreamStore {
     return `DRAFT-${Math.max(0, ...used.map((id) => Number(/^DRAFT-(\d+)$/.exec(id)?.[1] ?? 0))) + 1}`;
   }
 
-  private nextTaskId(): string {
+  /** High-water counters keep deleted or migrated IDs from being reused. */
+  private idSequencePath(): string {
+    return path.join(this.workstreamDir, 'id-sequence.json');
+  }
+
+  private readIdHighWater(): { task: number; milestone: number } {
+    const raw = readJsonSafe<Record<string, unknown> | null>(this.idSequencePath(), null);
+    const read = (value: unknown) =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+    return { task: read(raw?.task), milestone: read(raw?.milestone) };
+  }
+
+  private recordIdHighWater(kind: 'task' | 'milestone', value: number): void {
+    if (!Number.isSafeInteger(value) || value <= 0) return;
+    const current = this.readIdHighWater();
+    if (current[kind] >= value) return;
+    writeJsonAtomic(this.idSequencePath(), { ...current, [kind]: value });
+  }
+
+  private scanRenumberedIds(prefix: 'TASK' | 'MILE'): number {
+    const dir = path.join(this.workstreamDir, 'renumbered');
+    if (!fs.existsSync(dir)) return 0;
+    const pattern = new RegExp(`^${prefix}-(\\d+)$`, 'i');
     let maxNum = 0;
-    if (fs.existsSync(this.tasksDir)) {
-      for (const entry of fs.readdirSync(this.tasksDir)) {
-        const match = /^TASK-(\d+)$/.exec(entry);
-        if (match) maxNum = Math.max(maxNum, Number(match[1]));
+    for (const entry of fs.readdirSync(dir)) {
+      const ids = readJsonSafe<Record<string, string>>(path.join(dir, entry, 'ids.json'), {});
+      for (const [from, to] of Object.entries(ids)) {
+        for (const id of [from, to]) {
+          const match = pattern.exec(id);
+          if (match) maxNum = Math.max(maxNum, Number(match[1]));
+        }
       }
+    }
+    return maxNum;
+  }
+
+  nextTaskId(taken: ReadonlySet<string> = new Set()): string {
+    let maxNum = Math.max(this.readIdHighWater().task, this.scanRenumberedIds('TASK'));
+    const scan = (id: string) => {
+      const match = /^TASK-(\d+)$/i.exec(id);
+      if (match) maxNum = Math.max(maxNum, Number(match[1]));
+    };
+    for (const id of taken) scan(id);
+    if (fs.existsSync(this.tasksDir)) {
+      for (const entry of fs.readdirSync(this.tasksDir)) scan(entry);
     }
     return `TASK-${maxNum + 1}`;
   }
 
-  private newTaskId(source: TaskSource, issue?: GitHubIssueRef | null): string {
-    if (source === 'native') return this.nextTaskId();
+  nextMilestoneId(taken: ReadonlySet<string> = new Set()): string {
+    let maxNum = Math.max(this.readIdHighWater().milestone, this.scanRenumberedIds('MILE'));
+    const scan = (id: string) => {
+      const match = /^MILE-(\d+)$/i.exec(id);
+      if (match) maxNum = Math.max(maxNum, Number(match[1]));
+    };
+    for (const id of taken) scan(id);
+    if (fs.existsSync(this.tasksDir)) {
+      for (const entry of fs.readdirSync(this.tasksDir)) scan(entry);
+    }
+    return `MILE-${maxNum + 1}`;
+  }
+
+  private newTaskId(source: TaskSource, issue?: GitHubIssueRef | null, milestone = false): string {
+    if (source === 'native') {
+      if (milestone && !issue) return this.nextMilestoneId();
+      return this.nextTaskId();
+    }
     if (!issue) return this.nextDraftId();
     // Another task may hold the number until adoptIssueIds sorts it out.
     const wanted = issueTaskId(issue, this.getState().githubProject);
@@ -1499,14 +1555,16 @@ export class WorkstreamStore {
   private createTaskLocked(input: CreateTaskInput): TaskRecord {
     const taskSource = input.taskSource ?? this.getTaskSource();
     if (this.sourceView && taskSource !== this.sourceView) throw new Error('Task belongs to another source');
-    const id = input.id || this.newTaskId(taskSource, input.importedIssue);
+    const milestone = input.milestone === true || input.fields?.milestone === true;
+    const nextFields = input.fields ? { ...input.fields } : {};
+    if (milestone) nextFields.milestone = true;
+    const id = input.id || this.newTaskId(taskSource, input.importedIssue, milestone);
     const tDir = this.taskDir(id);
     if (fs.existsSync(this.taskJsonPath(id)) || this.readTask(id)) {
       throw new Error(`Task ${id} already exists`);
     }
     const status = input.status ?? 'todo';
     const change = this.statusChange(taskSource, status, !input.importedIssue);
-    const nextFields = input.fields ? { ...input.fields } : {};
     const nextParentTaskId = input.parentTaskId
       ? this.assertParentAssignment(id, input.parentTaskId, taskSource, nextFields.milestone === true)
       : null;
@@ -1551,7 +1609,7 @@ export class WorkstreamStore {
       stage: input.stage ?? null,
       priority: input.priority || 'Medium',
       parentTaskId: nextParentTaskId,
-      fields: input.fields ? { ...input.fields } : {},
+      fields: nextFields,
       links: this.dedupeLinks(initialLinks),
       githubIssue: input.importedIssue ?? null,
       createdBySessionId: input.createdBySessionId ?? null,
@@ -1563,6 +1621,10 @@ export class WorkstreamStore {
       task.githubStatusRestore = true;
     }
     writeJsonAtomic(this.taskJsonPath(id), task);
+    const taskMatch = /^TASK-(\d+)$/i.exec(id);
+    if (taskMatch) this.recordIdHighWater('task', Number(taskMatch[1]));
+    const milestoneMatch = /^MILE-(\d+)$/i.exec(id);
+    if (milestoneMatch) this.recordIdHighWater('milestone', Number(milestoneMatch[1]));
     return task;
   }
 
@@ -2294,7 +2356,7 @@ export class WorkstreamStore {
     attachments?: string[];
   }): ThreadPost {
     const id = `msg_${crypto.randomBytes(4).toString('hex')}`;
-    const matches = [...input.text.matchAll(/`(TASK-[1-9][0-9]*)`/g)].map((m) => m[1]);
+    const matches = [...input.text.matchAll(/`((?:TASK|MILE)-[1-9][0-9]*)`/g)].map((m) => m[1]);
     const post: ThreadPost = {
       id,
       threadId: input.threadId || id,

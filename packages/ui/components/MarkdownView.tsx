@@ -89,7 +89,7 @@ export function MarkdownView({ text, variant = 'reply', onTaskClick, onLinkClick
         }
         case 'codespan': {
           const code = token.text;
-          if (!inLink && onTaskClick && /^TASK-[1-9][0-9]*$/.test(code)) {
+          if (!inLink && onTaskClick && /^(?:TASK|MILE)-[1-9][0-9]*$/.test(code)) {
             return <button key={key} type="button" className="ws-inline-task" onClick={() => onTaskClick(code)}>{code}</button>;
           }
           return <code key={key} className="ws-inline-code">{code}</code>;

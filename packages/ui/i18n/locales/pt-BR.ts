@@ -75,6 +75,7 @@ export const ptBR: Messages = {
   'tasks.list': 'Lista',
   'tasks.board': 'Quadro',
   'tasks.empty': 'Nenhuma tarefa',
+  'tasks.milestone': 'Marco',
   'tasks.status.backlog': 'A planejar',
   'tasks.status.staging': 'Aguardando aceite',
   'tasks.status.unset': 'Não definido',

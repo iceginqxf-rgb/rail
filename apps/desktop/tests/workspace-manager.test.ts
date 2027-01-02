@@ -718,6 +718,63 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
     ).capabilities.hasGitWorktree).toBe(true)
   })
 
+  it('preserves an existing main checkout when creating or adopting a workstream with no repos selected', async () => {
+    const { root, db, manager } = await setup()
+    grantRepos(db, 'alice', ['org/shared'])
+    const folder = path.join(root, 'preserve-main-checkout')
+    initRealGitCheckout(folder, 'git@github.com:org/shared.git')
+    const inspection = manager.inspectWorkspace(folder)
+    const mainRepoId = inspection.repos[0].id
+    manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [mainRepoId],
+      workstreamName: 'Main'
+    })
+    manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })
+
+    const created = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [],
+      workstreamName: 'Second'
+    })
+    expect(created.workspace.repos).toHaveLength(1)
+    expect(created.workspace.repos[0]).toMatchObject({ id: mainRepoId, path: '.' })
+    expect(created.workspace.repos[0].github).toBeUndefined()
+    expect(created.workspace.githubRepos).toEqual([])
+    expect(resolveTargetRepo(folder, mainRepoId).capabilities.hasGitWorktree).toBe(true)
+
+    manager.addWorkspaceRepo(folder, {
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })
+    db.setAccountEnabled('alice', false)
+    expect(manager.repoAccountLogins(folder)).toEqual({})
+    db.setAccountEnabled('alice', true)
+    const store = new WorkstreamStore({
+      workspaceRoot: folder,
+      createIfMissing: false,
+      followProjectHost: true
+    })
+    const hidden = store.createWorkstream({ name: 'Adoptable', activate: false })
+    expect(manager.inspectWorkspace(folder).existingWorkstreams.find((stream) => stream.id === hidden.stream.id)?.alreadyShown)
+      .toBe(false)
+    const adopted = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [],
+      adoptWorkstreamIds: [hidden.stream.id],
+      activateWorkstreamId: hidden.stream.id
+    })
+    expect(adopted.workstream.id).toBe(hidden.stream.id)
+    expect(adopted.workspace.repos).toHaveLength(1)
+    expect(adopted.workspace.repos[0]).toMatchObject({ id: mainRepoId, path: '.' })
+    expect(adopted.workspace.repos[0].github).toBeUndefined()
+    expect(adopted.workspace.githubRepos).toEqual([])
+    expect(resolveTargetRepo(folder, mainRepoId).capabilities.hasGitWorktree).toBe(true)
+    expect((readJson(path.join(folder, '.workstream', 'workstreams.json')).repos as Array<{ path?: string }>)[0].path)
+      .toBe('.')
+  })
+
   it('only accepts newly linked remote repositories from enabled authorized account catalogs', async () => {
     const { root, db, manager } = await setup()
     grantRepos(db, 'alice', ['org/allowed'])

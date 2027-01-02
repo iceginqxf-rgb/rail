@@ -47,6 +47,9 @@ export function pushEscapeLayer(onEscape: () => void, options: EscapeLayerOption
     : isModal ? ESCAPE_PRIORITY.modal : 0
   const layer: EscapeLayer = { id: nextLayerId++, onEscape, isModal, priority }
   layers.push(layer)
+  // Opening a modal dismisses menus and popovers already open beneath it;
+  // popovers opened later from inside the modal remain registered above it.
+  if (isModal) dismissNonModalLayers()
   let active = true
   return () => {
     if (!active) return

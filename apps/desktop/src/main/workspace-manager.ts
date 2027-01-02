@@ -902,12 +902,18 @@ export class WorkspaceManager {
     const workspaces = root
       ? [this.getWorkspace(root)].filter((workspace): workspace is RailWorkspace => Boolean(workspace))
       : this.listWorkspaces()
+    const enabledLogins = new Set(
+      this.db.listAccounts()
+        .filter((account) => account.enabled !== false)
+        .map((account) => account.login.trim().toLowerCase())
+        .filter(Boolean)
+    )
     const out: Record<string, string> = {}
     for (const workspace of workspaces) {
       for (const repo of workspace.repos) {
         const full = workspaceRepoNameWithOwner(repo)?.trim().toLowerCase()
         const login = repo.github?.accountLogin?.trim()
-        if (full && login && !(full in out)) out[full] = login
+        if (full && login && enabledLogins.has(login.toLowerCase()) && !(full in out)) out[full] = login
       }
     }
     return out
@@ -990,6 +996,9 @@ export class WorkspaceManager {
     const validatedFlatState = readStateJsonForWrite(join(workspaceDataDir(root), 'state.json'))
     const inspection = this.inspectWorkspace(root)
     let manifestBefore = readWorkspaceManifest(root)
+    const hadExistingMainCheckout = Boolean(
+      manifestBefore?.repos.some((repo) => repo.path === '.')
+    )
     const rawManifestBeforeCore = this.readRawManifest(root)
     const legacyState = manifestBefore ? null : validatedFlatState
     const legacyInitialized = Boolean(legacyState && legacyState.initialized !== false)
@@ -1110,10 +1119,24 @@ export class WorkspaceManager {
         const currentRepos = normalizeRepoList(raw.repos ?? manifest.repos)
         const detected = normalizeRepoList(detectWorkspaceRepos(root))
         const base = currentRepos.length > 0 ? currentRepos : detected
+        const hasManifestMainCheckout = hadExistingMainCheckout
         const selected = rawInput.repoIds !== undefined
           ? new Set(rawInput.repoIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
           : null
-        let merged = selected ? base.filter((repo) => selected.has(repo.id)) : base
+        let merged = selected
+          ? base.flatMap((repo) => {
+              if (selected.has(repo.id)) return [repo]
+              if (!hasManifestMainCheckout || repo.path !== '.') return []
+              // Keep the existing workspace manifest's main checkout even when
+              // its optional remote link is unchecked; only the remote association is removable.
+              const localOnly = normalizeWorkspaceRepo({
+                id: repo.id,
+                name: repo.name,
+                ...(repo.path ? { path: repo.path } : {})
+              })
+              return localOnly ? [localOnly] : []
+            })
+          : base
         const used = new Set(merged.map((repo) => repo.id.toLowerCase()))
         const mainRemote = this.mainCheckoutRemote(root)
         for (const input of remoteInputs) {

@@ -272,19 +272,49 @@ export class RailSyncEngine {
       scope?.workstreamId ?? null
     )
     if (!raw) return {}
+    const enabledLogins = new Set(
+      this.db.listAccounts()
+        .filter((account) => account.enabled !== false)
+        .map((account) => account.login.trim().toLowerCase())
+        .filter(Boolean)
+    )
     const out: Record<string, string> = {}
     for (const [repo, login] of Object.entries(raw)) {
       const key = repo.trim().toLowerCase()
       const trimmed = typeof login === 'string' ? login.trim() : ''
       if (!/^[\w.-]+\/[\w.-]+$/.test(key) || !trimmed) continue
+      if (!enabledLogins.has(trimmed.toLowerCase())) continue
       out[key] = trimmed
     }
     return out
   }
 
+  private requireEnabledWriteAccount(loginInput: string): GitHubAccount {
+    const login = typeof loginInput === 'string' ? loginInput.trim() : ''
+    if (!login) throw new Error('Missing GitHub account')
+    const account = this.db.listAccounts().find(
+      (candidate) => candidate.login.trim().toLowerCase() === login.toLowerCase()
+    )
+    if (!account) {
+      throw new Error(`GitHub account "${login}" is not connected or has been removed`)
+    }
+    if (account.enabled === false) {
+      throw new Error(`GitHub account "${account.login}" is disabled; enable it in Settings before changing pull requests`)
+    }
+    return account
+  }
+
   /** Snapshot is the lightweight account/PR projection of the current workspace repositories. */
   getSnapshot(): RailSnapshot {
     const snapshot = this.db.getSnapshot(this.isSyncing, this.getResolvedTheme())
+    const enabledLogins = new Set(
+      snapshot.accounts
+        .filter((account) => account.enabled !== false)
+        .map((account) => account.login.trim().toLowerCase())
+    )
+    snapshot.pullRequests = snapshot.pullRequests.filter((pr) =>
+      enabledLogins.has(pr.accountLogin.trim().toLowerCase())
+    )
     if (this.workspaceRepos) {
       const repos = this.scopedGithubRepos()
       snapshot.pullRequests = filterPullRequestsByRepos(snapshot.pullRequests, repos)
@@ -998,8 +1028,10 @@ export class RailSyncEngine {
     activity: IssueActivityPayload | null
     affectedIssueIds: string[]
   }> {
-    return await this.once(`merge:${input.accountLogin.trim().toLowerCase()}:${input.pullRequestId}`, () =>
-      withApiUsage({ source: 'merge' }, () => this.confirmAndMergePullRequest(input))
+    const account = this.requireEnabledWriteAccount(input.accountLogin)
+    const scopedInput = { ...input, accountLogin: account.login }
+    return await this.once(`merge:${account.login.trim().toLowerCase()}:${input.pullRequestId}`, () =>
+      withApiUsage({ source: 'merge' }, () => this.confirmAndMergePullRequest(scopedInput))
     )
   }
 
@@ -1007,6 +1039,7 @@ export class RailSyncEngine {
     activity: IssueActivityPayload | null
     affectedIssueIds: string[]
   }> {
+    this.requireEnabledWriteAccount(input.accountLogin)
     if (!isPullRequestHeadOid(input.expectedHeadOid)) {
       throw new Error('Review and confirm a GitHub commit before merging')
     }
@@ -1058,18 +1091,21 @@ export class RailSyncEngine {
   }
 
   async markPullRequestReady(input: MarkPullRequestReadyInput): Promise<IssueActivityPayload | null> {
-    return await this.once(`ready:${input.accountLogin.trim().toLowerCase()}:${input.pullRequestId}`, () =>
+    const account = this.requireEnabledWriteAccount(input.accountLogin)
+    const scopedInput = { ...input, accountLogin: account.login }
+    return await this.once(`ready:${account.login.trim().toLowerCase()}:${input.pullRequestId}`, () =>
       withApiUsage({ source: 'merge' }, async () => {
-        const retryAt = this.getEarliestRetryAt([input.accountLogin])
+        this.requireEnabledWriteAccount(scopedInput.accountLogin)
+        const retryAt = this.getEarliestRetryAt([scopedInput.accountLogin])
         if (retryAt) throw new Error('GitHub API rate limit exceeded')
         try {
-          await this.withToken(input.accountLogin, (token) => markPullRequestReady(token, input.pullRequestId))
+          await this.withToken(scopedInput.accountLogin, (token) => markPullRequestReady(token, scopedInput.pullRequestId))
         } catch (err) {
-          this.noteRateLimit(input.accountLogin, err)
+          this.noteRateLimit(scopedInput.accountLogin, err)
           throw err
         }
-        this.db.updatePullRequestState(input.pullRequestId, { isDraft: false }, {
-          accountLogin: input.accountLogin
+        this.db.updatePullRequestState(scopedInput.pullRequestId, { isDraft: false }, {
+          accountLogin: scopedInput.accountLogin
         })
         this.emitSnapshot()
         return null

@@ -52,6 +52,40 @@ describe('RailSyncEngine lightweight pull request sync', () => {
     db.upsertAccount({ login, nodeId: `U_${login}`, source: 'pat', patToken: token, enabled: true })
   }
 
+  function samplePullRequest(
+    accountLogin: string,
+    overrides: Partial<RailPullRequest> = {}
+  ): RailPullRequest {
+    return {
+      id: `PR_${accountLogin}`,
+      accountLogin,
+      repoNameWithOwner: 'org/shared',
+      number: accountLogin === 'alice' ? 1 : 2,
+      title: `${accountLogin} PR`,
+      body: '',
+      url: `https://github.com/org/shared/pull/${accountLogin === 'alice' ? 1 : 2}`,
+      state: 'OPEN',
+      isDraft: true,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+      headRefName: 'feature',
+      headRefOid: 'a'.repeat(40),
+      baseRefName: 'main',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      reviewDecision: null,
+      checksState: 'SUCCESS',
+      authorLogin: accountLogin,
+      authorAvatarUrl: '',
+      createdAt: new Date(nowMs - 1000).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+      mergedAt: null,
+      closingIssues: [],
+      ...overrides
+    }
+  }
+
   function prResponse(
     repo: string,
     opts?: { remaining?: number; resetAtMs?: number; httpError?: string }
@@ -630,6 +664,81 @@ describe('RailSyncEngine lightweight pull request sync', () => {
       pullRequestId: 'PR_1'
     })).rejects.toThrow(/rate limit/i)
     expect(fetchCalls).toBe(1)
+  })
+
+  it('rejects merge and ready writes for disabled or removed accounts without calling GitHub', async () => {
+    addAccount('alice', 'token-alice')
+    addAccount('bob', 'token-bob')
+    const alicePr = samplePullRequest('alice')
+    const bobPr = samplePullRequest('bob')
+    db.upsertPullRequest(alicePr)
+    db.upsertPullRequest(bobPr)
+    db.setAccountEnabled('alice', false)
+    const fetchMock = vi.fn(async () => {
+      throw new Error('unexpected GitHub request')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(engine.mergePullRequest({
+      accountLogin: 'alice',
+      pullRequestId: alicePr.id,
+      mergeMethod: 'SQUASH',
+      expectedHeadOid: alicePr.headRefOid ?? 'a'.repeat(40)
+    })).rejects.toThrow(/disabled/i)
+    await expect(engine.markPullRequestReady({
+      accountLogin: 'alice',
+      pullRequestId: alicePr.id
+    })).rejects.toThrow(/disabled/i)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(db.listPullRequests().find((pr) => pr.id === alicePr.id)).toMatchObject({
+      state: 'OPEN',
+      isDraft: true
+    })
+
+    db.removeAccount('bob')
+    await expect(engine.mergePullRequest({
+      accountLogin: 'bob',
+      pullRequestId: bobPr.id,
+      mergeMethod: 'MERGE',
+      expectedHeadOid: bobPr.headRefOid ?? 'a'.repeat(40)
+    })).rejects.toThrow(/not connected|removed/i)
+    await expect(engine.markPullRequestReady({
+      accountLogin: 'bob',
+      pullRequestId: bobPr.id
+    })).rejects.toThrow(/not connected|removed/i)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(db.listPullRequests().find((pr) => pr.id === bobPr.id)).toMatchObject({
+      state: 'OPEN',
+      isDraft: true
+    })
+  })
+
+  it('ignores a disabled workspace binding, hides disabled PR rows, and syncs with an enabled account', async () => {
+    addAccount('alice', 'token-alice')
+    addAccount('bob', 'token-bob')
+    const shared = (accountLogin: string) => [{
+      id: `R_${accountLogin}`,
+      accountLogin,
+      nameWithOwner: 'org/shared',
+      isPrivate: false,
+      updatedAt: '2027-01-01T00:00:00.000Z'
+    }]
+    db.replaceAccountRepos('alice', shared('alice'))
+    db.replaceAccountRepos('bob', shared('bob'))
+    db.replaceRepoPullRequests('alice', 'org/shared', [samplePullRequest('alice')])
+    db.replaceRepoPullRequests('bob', 'org/shared', [samplePullRequest('bob')])
+    engine.setWorkspaceReposProvider({
+      allGithubRepos: () => ['org/shared'],
+      workspaceGithubRepos: () => ['org/shared'],
+      repoAccountLogins: () => ({ 'org/shared': 'alice' })
+    })
+    db.setAccountEnabled('alice', false)
+
+    expect(engine.getSnapshot().pullRequests.map((pr) => pr.accountLogin)).toEqual(['bob'])
+    expect(engine.accountForRepo('org/shared')?.login).toBe('bob')
+    stubFetch((call) => prResponse(call.repo))
+    expect(await engine.syncPullRequests({ repos: ['org/shared'] })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-bob'])
   })
 
   function stubCatalogFetch(): string[] {

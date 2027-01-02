@@ -100,10 +100,12 @@ function renderPullRequestList(options: {
   workspace: RailWorkspace
   workspaces?: RailWorkspace[]
   pullRequests: RailPullRequest[]
+  accounts?: Array<{ login: string; enabled: boolean }>
 }): unknown {
   const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
   const state = {
     snapshot: {
+      ...(options.accounts ? { accounts: options.accounts } : {}),
       pullRequests: options.pullRequests,
       syncStatus: { syncing: false }
     },
@@ -175,8 +177,12 @@ function loadStore() {
     ;(hook as unknown as { getState: () => Record<string, unknown>; setState: typeof set }).setState = set
     return hook
   }
-  const mergePullRequest = vi.fn(async () => ({ snapshot: { pullRequests: [] } }))
-  const markPullRequestReady = vi.fn(async () => ({ snapshot: { pullRequests: [] } }))
+  const snapshotFromState = (): Record<string, unknown> => ({
+    ...((state.snapshot as Record<string, unknown> | undefined) ?? {}),
+    pullRequests: []
+  })
+  const mergePullRequest = vi.fn(async () => ({ snapshot: snapshotFromState() }))
+  const markPullRequestReady = vi.fn(async () => ({ snapshot: snapshotFromState() }))
   const windowStub = {
     rail: { mergePullRequest, markPullRequestReady }
   }
@@ -229,6 +235,25 @@ describe('PR display and write scoping by workspace-linked account', () => {
     expect(fallbackText).toContain('Bob PR')
   })
 
+  it('ignores a disabled or removed workspace binding and shows enabled account rows', () => {
+    const rows = [pullRequest('alice', 'Alice PR'), pullRequest('bob', 'Bob PR')]
+    const disabledText = collectStrings(renderPullRequestList({
+      workspace: workspaceWithAccount('alice'),
+      pullRequests: rows,
+      accounts: [{ login: 'alice', enabled: false }, { login: 'bob', enabled: true }]
+    }))
+    expect(disabledText).toContain('Bob PR')
+    expect(disabledText).not.toContain('Alice PR')
+
+    const removedText = collectStrings(renderPullRequestList({
+      workspace: workspaceWithAccount('alice'),
+      pullRequests: rows,
+      accounts: [{ login: 'bob', enabled: true }]
+    }))
+    expect(removedText).toContain('Bob PR')
+    expect(removedText).not.toContain('Alice PR')
+  })
+
   it('prefers the current workspace account for merge and ready actions and falls back when unbound', async () => {
     const { store, mergePullRequest, markPullRequestReady } = loadStore()
     store.setState({
@@ -275,6 +300,68 @@ describe('PR display and write scoping by workspace-linked account', () => {
     }, 'MERGE')
     expect(mergePullRequest).toHaveBeenLastCalledWith({
       accountLogin: 'alice',
+      pullRequestId: 'PR_shared',
+      mergeMethod: 'MERGE',
+      expectedHeadOid: 'a'.repeat(40)
+    })
+  })
+
+  it('falls back to an enabled account when the workspace binding is disabled or removed', async () => {
+    const { store, mergePullRequest, markPullRequestReady } = loadStore()
+    const actions = store.getState() as {
+      mergePrFromList: (pr: unknown, method: string) => Promise<void>
+      markPrReadyFromList: (pr: unknown) => Promise<void>
+    }
+    store.setState({
+      workspaces: [workspaceWithAccount('alice')],
+      selectedWorkspaceRoot: '/workspace',
+      snapshot: {
+        accounts: [
+          { login: 'alice', enabled: false },
+          { login: 'bob', enabled: true }
+        ],
+        repos: [],
+        pullRequests: [pullRequest('alice', 'Alice PR'), pullRequest('bob', 'Bob PR')]
+      },
+      language: 'en'
+    })
+    await actions.mergePrFromList({
+      id: 'PR_shared',
+      accountLogin: 'alice',
+      repoNameWithOwner: 'org/shared',
+      headRefOid: 'a'.repeat(40)
+    }, 'SQUASH')
+    expect(mergePullRequest).toHaveBeenLastCalledWith({
+      accountLogin: 'bob',
+      pullRequestId: 'PR_shared',
+      mergeMethod: 'SQUASH',
+      expectedHeadOid: 'a'.repeat(40)
+    })
+    await actions.markPrReadyFromList({
+      id: 'PR_shared',
+      accountLogin: 'alice',
+      repoNameWithOwner: 'org/shared'
+    })
+    expect(markPullRequestReady).toHaveBeenLastCalledWith({
+      accountLogin: 'bob',
+      pullRequestId: 'PR_shared'
+    })
+
+    store.setState({
+      snapshot: {
+        accounts: [{ login: 'bob', enabled: true }],
+        repos: [{ id: 'R_shared', accountLogin: 'bob', nameWithOwner: 'org/shared', isPrivate: false }],
+        pullRequests: [pullRequest('alice', 'Alice PR')]
+      }
+    })
+    await actions.mergePrFromList({
+      id: 'PR_shared',
+      accountLogin: 'alice',
+      repoNameWithOwner: 'org/shared',
+      headRefOid: 'a'.repeat(40)
+    }, 'MERGE')
+    expect(mergePullRequest).toHaveBeenLastCalledWith({
+      accountLogin: 'bob',
       pullRequestId: 'PR_shared',
       mergeMethod: 'MERGE',
       expectedHeadOid: 'a'.repeat(40)

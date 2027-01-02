@@ -364,19 +364,35 @@ export function filterPullRequestsByRepos<T extends { repoNameWithOwner: string 
   return pullRequests.filter((pr) => allowed.has(pr.repoNameWithOwner.trim().toLowerCase()))
 }
 
+function enabledAccountLoginSet(
+  accounts: ReadonlyArray<RepoAccountRef> | null | undefined
+): Set<string> | null {
+  if (!accounts) return null
+  return new Set(
+    accounts
+      .filter((account) => account.enabled !== false)
+      .map((account) => account.login.trim().toLowerCase())
+      .filter(Boolean)
+  )
+}
+
 /**
  * Workspace-level repository account bindings keyed by lowercase owner/repo.
  * Repositories linked without an explicit account are intentionally omitted so
- * callers fall back to the un-scoped behavior.
+ * callers fall back to the un-scoped behavior. When enabled accounts are
+ * provided, bindings whose login is disabled or removed are ignored as well.
  */
 export function workspaceRepoAccountBindings(
-  repos: ReadonlyArray<Pick<WorkspaceRepoRef, 'github'>> | null | undefined
+  repos: ReadonlyArray<Pick<WorkspaceRepoRef, 'github'>> | null | undefined,
+  accounts?: ReadonlyArray<RepoAccountRef> | null
 ): Record<string, string> {
+  const enabled = enabledAccountLoginSet(accounts)
   const out: Record<string, string> = {}
   for (const repo of repos ?? []) {
     const full = repoGithubFullName(repo as WorkspaceRepoRef)?.trim().toLowerCase()
     const login = repo.github?.accountLogin?.trim()
     if (!full || !login || full in out) continue
+    if (enabled && !enabled.has(login.toLowerCase())) continue
     out[full] = login
   }
   return out
@@ -384,8 +400,9 @@ export function workspaceRepoAccountBindings(
 
 /**
  * Filter PR rows by repository scope and, when a workspace explicitly links a
- * repository to an account, prefer rows synchronized by that account. Rows for
- * repositories without an account binding keep the legacy repo-only fallback.
+ * repository to an enabled account, prefer rows synchronized by that account.
+ * Rows for repositories without a valid account binding keep the legacy
+ * repo-only fallback among enabled accounts.
  */
 export function filterPullRequestsForWorkspace<
   T extends { repoNameWithOwner: string; accountLogin: string }
@@ -393,20 +410,38 @@ export function filterPullRequestsForWorkspace<
   pullRequests: readonly T[],
   repos: ReadonlyArray<string> | null | undefined,
   workspaceOrBindings?:
-    | Pick<RailWorkspace, 'repos'>
+    | (Pick<RailWorkspace, 'repos'> & { accounts?: ReadonlyArray<RepoAccountRef> })
+    | ReadonlyArray<Pick<WorkspaceRepoRef, 'github'>>
     | Readonly<Record<string, string | null | undefined>>
-    | null
+    | null,
+  accounts?: ReadonlyArray<RepoAccountRef> | null
 ): T[] {
-  const scoped = filterPullRequestsByRepos(pullRequests, repos)
+  const embeddedAccounts = !Array.isArray(workspaceOrBindings) &&
+    workspaceOrBindings &&
+    typeof workspaceOrBindings === 'object' &&
+    Array.isArray((workspaceOrBindings as { accounts?: unknown }).accounts)
+    ? (workspaceOrBindings as { accounts: ReadonlyArray<RepoAccountRef> }).accounts
+    : undefined
+  const accountFilter = accounts ?? embeddedAccounts
+  const enabled = enabledAccountLoginSet(accountFilter)
+  const repoScoped = filterPullRequestsByRepos(pullRequests, repos)
+  const scoped = enabled
+    ? repoScoped.filter((pr) => enabled.has(pr.accountLogin.trim().toLowerCase()))
+    : repoScoped
   if (!workspaceOrBindings) return scoped
-  const rawRepos = (workspaceOrBindings as Pick<RailWorkspace, 'repos'>).repos
-  const bindings = Array.isArray(rawRepos)
-    ? workspaceRepoAccountBindings(rawRepos)
-    : Object.fromEntries(
-        Object.entries(workspaceOrBindings as Readonly<Record<string, string | null | undefined>>)
-          .map(([repo, login]) => [repo.trim().toLowerCase(), typeof login === 'string' ? login.trim() : ''])
-          .filter(([repo, login]) => Boolean(repo && login))
-      )
+  let bindings: Record<string, string>
+  if (Array.isArray(workspaceOrBindings)) {
+    bindings = workspaceRepoAccountBindings(workspaceOrBindings, accountFilter)
+  } else {
+    const rawRepos = (workspaceOrBindings as Pick<RailWorkspace, 'repos'>).repos
+    bindings = Array.isArray(rawRepos)
+      ? workspaceRepoAccountBindings(rawRepos, accountFilter)
+      : Object.fromEntries(
+          Object.entries(workspaceOrBindings as Readonly<Record<string, string | null | undefined>>)
+            .map(([repo, login]) => [repo.trim().toLowerCase(), typeof login === 'string' ? login.trim() : ''])
+            .filter(([repo, login]) => Boolean(repo && login) && (!enabled || enabled.has(login.toLowerCase())))
+        )
+  }
   if (Object.keys(bindings).length === 0) return scoped
   return scoped.filter((pr) => {
     const preferred = bindings[pr.repoNameWithOwner.trim().toLowerCase()]

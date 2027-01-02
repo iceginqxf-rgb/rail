@@ -92,8 +92,8 @@ export function PullRequestListView({
     return workspaces.find((item) => item.root === selectedWorkspaceRoot) ?? null
   }, [mode, workspace, workspaces, selectedWorkspaceRoot])
   const scopedPullRequests = useMemo(
-    () => filterPullRequestsForWorkspace(allPullRequests, scopeRepos, accountWorkspace),
-    [allPullRequests, scopeRepos, accountWorkspace]
+    () => filterPullRequestsForWorkspace(allPullRequests, scopeRepos, accountWorkspace, snapshot?.accounts),
+    [allPullRequests, scopeRepos, accountWorkspace, snapshot?.accounts]
   )
 
   const [filterMode, setFilterMode] = useState<PrFilterMode>('open')

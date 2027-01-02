@@ -216,13 +216,48 @@ function translateError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function findEnabledAccount(
+  accounts: RailSnapshot['accounts'] | undefined,
+  login: string | null | undefined
+): RailSnapshot['accounts'][number] | null {
+  const needle = login?.trim().toLowerCase()
+  if (!accounts || !needle) return null
+  return accounts.find(
+    (account) => account.enabled !== false && account.login.trim().toLowerCase() === needle
+  ) ?? null
+}
+
+function fallbackEnabledPullRequestAccount(
+  state: Pick<RailState, 'snapshot'>,
+  pr: { accountLogin: string },
+  repoKey: string | undefined
+): string {
+  const accounts = state.snapshot?.accounts
+  if (!accounts) return pr.accountLogin
+  const enabled = accounts.filter((account) => account.enabled !== false)
+  const direct = findEnabledAccount(enabled, pr.accountLogin)
+  if (direct) return direct.login
+  if (repoKey) {
+    const row = state.snapshot?.pullRequests.find((candidate) =>
+      candidate.repoNameWithOwner.trim().toLowerCase() === repoKey &&
+      Boolean(findEnabledAccount(enabled, candidate.accountLogin))
+    )
+    if (row) return findEnabledAccount(enabled, row.accountLogin)!.login
+    const cached = state.snapshot?.repos.find((candidate) =>
+      candidate.nameWithOwner.trim().toLowerCase() === repoKey &&
+      Boolean(findEnabledAccount(enabled, candidate.accountLogin))
+    )
+    if (cached) return findEnabledAccount(enabled, cached.accountLogin)!.login
+  }
+  return enabled[0]?.login ?? pr.accountLogin
+}
+
 function preferredPullRequestAccount(
   state: Pick<RailState, 'workspaces' | 'selectedWorkspaceRoot' | 'snapshot'>,
   pr: { id: string; accountLogin: string; repoNameWithOwner?: string }
 ): string {
+  const accounts = state.snapshot?.accounts
   const workspace = state.workspaces.find((item) => item.root === state.selectedWorkspaceRoot)
-  if (!workspace) return pr.accountLogin
-  const bindings = workspaceRepoAccountBindings(workspace.repos)
   let repoKey = pr.repoNameWithOwner?.trim().toLowerCase()
   if (!repoKey) {
     const candidates = state.snapshot?.pullRequests.filter((candidate) => candidate.id === pr.id) ?? []
@@ -231,8 +266,12 @@ function preferredPullRequestAccount(
     ) ?? candidates[0]
     repoKey = matched?.repoNameWithOwner.trim().toLowerCase()
   }
-  if (!repoKey) return pr.accountLogin
-  return bindings[repoKey] ?? pr.accountLogin
+  if (workspace) {
+    const bindings = workspaceRepoAccountBindings(workspace.repos, accounts)
+    const linked = repoKey ? bindings[repoKey] : undefined
+    if (linked) return linked
+  }
+  return fallbackEnabledPullRequestAccount(state, pr, repoKey)
 }
 
 export const useRailStore = create<RailState>((set, get) => {

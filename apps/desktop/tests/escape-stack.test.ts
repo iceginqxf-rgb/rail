@@ -33,30 +33,31 @@ describe('desktop Escape top-of-stack manager', () => {
   })
 
   it('marks modal layers and reports when any modal layer is active', () => {
-    const closePopover = vi.fn()
-    const removePopover = pushEscapeLayer(closePopover)
     expect(hasActiveModalLayer()).toBe(false)
-
     const closeModal = vi.fn()
     const removeModal = pushEscapeLayer(closeModal, { isModal: true })
     expect(hasActiveModalLayer()).toBe(true)
 
+    const closePopover = vi.fn()
+    const removePopover = pushEscapeLayer(closePopover, { priority: 20 })
+    expect(hasActiveModalLayer()).toBe(true)
+
+    removePopover()
     removeModal()
     expect(hasActiveModalLayer()).toBe(false)
-    expect(escapeLayerCount()).toBe(1)
-    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
-    expect(closePopover).toHaveBeenCalledTimes(1)
+    expect(escapeLayerCount()).toBe(0)
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(false)
+    expect(closePopover).not.toHaveBeenCalled()
     expect(closeModal).not.toHaveBeenCalled()
-    removePopover()
   })
 
   it('dismisses every non-modal layer while keeping modal layers intact', () => {
     const closePopover = vi.fn()
     const closeMenu = vi.fn()
     const closeModal = vi.fn()
+    const removeModal = pushEscapeLayer(closeModal, { isModal: true })
     const removePopover = pushEscapeLayer(closePopover)
     const removeMenu = pushEscapeLayer(closeMenu)
-    const removeModal = pushEscapeLayer(closeModal, { isModal: true })
 
     expect(dismissNonModalLayers()).toBe(2)
     expect(closeMenu).toHaveBeenCalledTimes(1)
@@ -108,6 +109,46 @@ describe('desktop Escape top-of-stack manager', () => {
     expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
     expect(sidebar).toHaveBeenCalledTimes(1)
     removeSidebar()
+  })
+
+  it('dismisses an open PR merge menu when Settings opens and closes Settings on Escape', () => {
+    const closePrMenu = vi.fn()
+    const closeSettings = vi.fn()
+    const removePrMenu = pushEscapeLayer(closePrMenu, { priority: 40 })
+    const removeSettings = pushEscapeLayer(closeSettings, { isModal: true })
+
+    expect(closePrMenu).toHaveBeenCalledTimes(1)
+    expect(closeSettings).not.toHaveBeenCalled()
+    expect(escapeLayerCount()).toBe(1)
+    expect(hasActiveModalLayer()).toBe(true)
+
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(closeSettings).toHaveBeenCalledTimes(1)
+    expect(closePrMenu).toHaveBeenCalledTimes(1)
+    removePrMenu()
+    removeSettings()
+    expect(escapeLayerCount()).toBe(0)
+  })
+
+  it('keeps an icon picker opened inside Settings above the modal until it closes', () => {
+    const closeSettings = vi.fn()
+    const closeIconPicker = vi.fn()
+    const removeSettings = pushEscapeLayer(closeSettings, { isModal: true })
+    const removeIconPicker = pushEscapeLayer(closeIconPicker, { priority: 40 })
+
+    expect(closeIconPicker).not.toHaveBeenCalled()
+    expect(closeSettings).not.toHaveBeenCalled()
+    expect(escapeLayerCount()).toBe(2)
+
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(closeIconPicker).toHaveBeenCalledTimes(1)
+    expect(closeSettings).not.toHaveBeenCalled()
+
+    removeIconPicker()
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(closeSettings).toHaveBeenCalledTimes(1)
+    removeSettings()
+    expect(escapeLayerCount()).toBe(0)
   })
 
   it('ignores IME composition, repeated keydowns and already-handled events', () => {

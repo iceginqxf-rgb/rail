@@ -58,6 +58,15 @@ const QUOTA_WINDOW_MS = 60 * 60_000
 const QUOTA_CACHE_SETTING = 'apiQuotaCache'
 const REPO_ACCOUNT_CACHE_SETTING = 'syncRepoAccountCache'
 
+class AccountPausedError extends Error {
+  retryAt: number
+  constructor(login: string, retryAt: number) {
+    super(`GitHub API rate limit exceeded for ${login}; retry at ${new Date(retryAt).toISOString()}`)
+    this.name = 'AccountPausedError'
+    this.retryAt = retryAt
+  }
+}
+
 export class RailSyncEngine {
   private db: RailDatabase
   private getResolvedTheme: () => 'light' | 'dark'
@@ -166,7 +175,9 @@ export class RailSyncEngine {
 
   private isAccountBackedOff(login: string, nowMs = Date.now()): boolean {
     if (nowMs < (this.rateLimitBackoffUntil.get(login) ?? 0)) return true
-    const paused = this.db.listPausedAccounts().find((account) => account.login === login)
+    const paused = typeof this.db.listPausedAccounts === 'function'
+      ? this.db.listPausedAccounts().find((account) => account.login === login)
+      : undefined
     return Boolean(paused && paused.until > nowMs)
   }
 
@@ -174,25 +185,49 @@ export class RailSyncEngine {
     const candidates = logins
       .map((login) => this.rateLimitBackoffUntil.get(login) ?? 0)
       .filter((at) => at > nowMs)
-    for (const paused of this.db.listPausedAccounts()) {
+    const pausedAccounts = typeof this.db.listPausedAccounts === 'function'
+      ? this.db.listPausedAccounts()
+      : []
+    for (const paused of pausedAccounts) {
       if (logins.includes(paused.login) && paused.until > nowMs) candidates.push(paused.until)
     }
     return candidates.length > 0 ? Math.min(...candidates) : null
   }
 
+  private isRateLimitError(err: unknown): boolean {
+    if (err instanceof GitHubGraphQLError) {
+      return err.isRateLimit || isRateLimitMessage(err.message, err.status)
+    }
+    if (err instanceof Error) return isRateLimitMessage(err.message)
+    return false
+  }
+
+  private pauseAccountUntil(login: string, until: number): void {
+    const previous = this.rateLimitBackoffUntil.get(login) ?? 0
+    const paused = typeof this.db.listPausedAccounts === 'function'
+      ? this.db.listPausedAccounts().find((account) => account.login === login)?.until ?? 0
+      : 0
+    const next = Math.max(previous, paused, until)
+    if (next > previous) this.rateLimitBackoffUntil.set(login, next)
+    if (typeof this.db.setAccountPausedUntil === 'function' && next > paused) {
+      this.db.setAccountPausedUntil(login, next)
+    }
+  }
+
   private noteRateLimit(login: string, err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err)
-    if (!isRateLimitMessage(message)) return
-    let retryAt = Date.now() + 60_000
+    if (err instanceof AccountPausedError) return
+    if (!this.isRateLimitError(err)) return
+    const nowMs = Date.now()
+    let retryAt = nowMs + 60_000
     if (err instanceof GitHubGraphQLError) {
       retryAt = computeRateLimitBackoffUntil({
-        resetEpochSec: err.rateLimitResetAt ? Math.floor(err.rateLimitResetAt / 1000) : null,
+        // rateLimitResetAt is already an epoch-seconds value from x-ratelimit-reset.
+        resetEpochSec: err.rateLimitResetAt,
         retryAfterHeader: err.retryAfterHeader,
-        nowMs: Date.now()
+        nowMs
       })
     }
-    const previous = this.rateLimitBackoffUntil.get(login) ?? 0
-    if (retryAt > previous) this.rateLimitBackoffUntil.set(login, retryAt)
+    this.pauseAccountUntil(login, retryAt)
   }
 
   private recordSyncError(login: string, err: unknown): void {
@@ -233,8 +268,17 @@ export class RailSyncEngine {
       const repos = this.scopedGithubRepos()
       snapshot.pullRequests = filterPullRequestsByRepos(snapshot.pullRequests, repos)
     }
-    snapshot.syncStatus.rateLimits = [...this.rateLimitBackoffUntil.entries()]
-      .filter(([, until]) => until > Date.now())
+    const nowMs = Date.now()
+    const limits = new Map(this.rateLimitBackoffUntil)
+    if (typeof this.db.listPausedAccounts === 'function') {
+      for (const paused of this.db.listPausedAccounts()) {
+        if (!Number.isFinite(paused.until)) continue
+        const previous = limits.get(paused.login) ?? 0
+        if (paused.until > previous) limits.set(paused.login, paused.until)
+      }
+    }
+    snapshot.syncStatus.rateLimits = [...limits.entries()]
+      .filter(([, until]) => until > nowMs)
       .map(([login, until]) => ({ login, retryAt: until }))
     const enabled = snapshot.accounts.filter((account) => account.enabled)
     snapshot.syncStatus.budgetTier = this.aggregateBudgetTier(enabled)
@@ -385,15 +429,22 @@ export class RailSyncEngine {
   }
 
   private async callWithToken<T>(login: string, fn: (token: string) => Promise<T>): Promise<T> {
+    const pausedUntil = this.getEarliestRetryAt([login])
+    if (pausedUntil) throw new AccountPausedError(login, pausedUntil)
     const token = await this.resolveToken(login, false)
     if (!token) throw new Error(`No GitHub token found for account "${login}"`)
     try {
-      return await fn(token)
-    } catch (err) {
-      if (err instanceof GitHubGraphQLError && err.status === 401) {
-        const refreshed = await this.resolveToken(login, true)
-        if (refreshed && refreshed !== token) return await fn(refreshed)
+      try {
+        return await fn(token)
+      } catch (err) {
+        if (err instanceof GitHubGraphQLError && err.status === 401) {
+          const refreshed = await this.resolveToken(login, true)
+          if (refreshed && refreshed !== token) return await fn(refreshed)
+        }
+        throw err
       }
+    } catch (err) {
+      this.noteRateLimit(login, err)
       throw err
     }
   }
@@ -701,6 +752,8 @@ export class RailSyncEngine {
     repoName: string,
     opts: { reuseMs: number } | { fresh: true }
   ): Promise<void> {
+    const pausedUntil = this.getEarliestRetryAt([login])
+    if (pausedUntil) throw new AccountPausedError(login, pausedUntil)
     const key = `${login}:${repoName}`.toLowerCase()
     const fresh = 'fresh' in opts
     if (!fresh && this.repoPullRequests.isFresh(key, opts.reuseMs)) return
@@ -771,8 +824,7 @@ export class RailSyncEngine {
         const res = await withApiUsage({ source: 'issue' }, () =>
           this.withToken(login, (token) => githubRest(token, path, undefined, {
             onRateLimit: (until) => {
-              const previous = this.rateLimitBackoffUntil.get(login) ?? 0
-              if (until > previous) this.rateLimitBackoffUntil.set(login, until)
+              this.pauseAccountUntil(login, until)
             }
           }))
         )
@@ -809,7 +861,7 @@ export class RailSyncEngine {
         }
       } catch (err) {
         lastError = err
-        if (err instanceof Error && isRateLimitMessage(err.message)) this.noteRateLimit(login, err)
+        this.noteRateLimit(login, err)
       }
     }
     throw lastError instanceof Error ? lastError : new Error(`Could not load Issue ${repoName}#${number}`)
@@ -890,8 +942,10 @@ export class RailSyncEngine {
         throw new Error('GitHub has not confirmed this merge. Check the refreshed pull request.')
       }
     } catch (error) {
+      const rateLimited = this.isRateLimitError(error)
       this.noteRateLimit(input.accountLogin, error)
-      if (repoName) {
+      const paused = rateLimited || Boolean(this.getEarliestRetryAt([input.accountLogin]))
+      if (repoName && !paused) {
         await this.readRepoPullRequests(input.accountLogin, repoName, { fresh: true }).catch(() => {})
       }
       this.emitSnapshot()
@@ -907,7 +961,7 @@ export class RailSyncEngine {
       fetchIssuesClosedByMerge(token, mergeRes)
     ).catch(() => [])
 
-    if (repoName) {
+    if (repoName && !this.getEarliestRetryAt([input.accountLogin])) {
       await this.readRepoPullRequests(input.accountLogin, repoName, { fresh: true }).catch(() => {})
     }
     this.emitSnapshot()

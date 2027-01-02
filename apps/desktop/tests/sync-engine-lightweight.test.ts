@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RailDatabase } from '../src/main/db'
 import { RailSyncEngine } from '../src/main/sync-engine'
 import { FOCUS_SYNC_COOLDOWN_MS, MANUAL_REFRESH_COOLDOWN_MS, SAVING_REFRESH_INTERVAL_MS } from '../src/shared/sync-policy'
+import type { RailPullRequest } from '../src/shared/types'
 
 vi.mock('../src/main/gh-auth', () => ({
   discoverGhAccounts: async () => [],
@@ -241,5 +242,105 @@ describe('RailSyncEngine lightweight pull request sync', () => {
     expect(result.status).toBe('error')
     expect(result.failedRepos).toEqual(['org/fail'])
     expect(calls.map((call) => call.repo)).toEqual(['org/ok', 'org/fail'])
+  })
+
+  it('uses rate-limit reset seconds directly, persists the pause, and blocks reads while paused', async () => {
+    addAccount('alice', 'token-alice')
+    const resetEpochSec = Math.floor(nowMs / 1000) + 3600
+    let fetchCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      fetchCalls += 1
+      return new Response('Forbidden', {
+        status: 403,
+        headers: {
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(resetEpochSec)
+        }
+      })
+    }))
+
+    const result = await engine.syncPullRequests({ repos: ['org/shared'] })
+    const expectedUntil = resetEpochSec * 1000 + 2000
+    expect(result).toEqual({ status: 'rate_limited', retryAt: expectedUntil })
+    expect(expectedUntil).toBeGreaterThan(nowMs + 3_500_000)
+    expect(fetchCalls).toBe(1)
+    expect(db.listPausedAccounts()).toEqual([{ login: 'alice', until: expectedUntil }])
+    expect(engine.getSnapshot().syncStatus.rateLimits).toEqual([{ login: 'alice', retryAt: expectedUntil }])
+
+    const relaunched = new RailSyncEngine(db)
+    expect(relaunched.getSnapshot().syncStatus.rateLimits).toEqual([{ login: 'alice', retryAt: expectedUntil }])
+    expect(await relaunched.syncPullRequests({ repos: ['org/shared'] })).toEqual({
+      status: 'rate_limited',
+      retryAt: expectedUntil
+    })
+    await expect(relaunched.lookupGitHubIssue('org', 'shared', 1)).rejects.toThrow(/rate limit/i)
+    expect(await relaunched.loadIssueComments('alice', 'ISSUE_1')).toMatchObject({
+      result: { status: 'rate_limited', retryAt: expectedUntil }
+    })
+    expect(fetchCalls).toBe(1)
+    relaunched.stopBackgroundSync()
+  })
+
+  it('does not refresh pull requests after a merge hits rate limit and persists the account pause', async () => {
+    addAccount('alice', 'token-alice')
+    const headOid = 'a'.repeat(40)
+    const pr: RailPullRequest = {
+      id: 'PR_1',
+      accountLogin: 'alice',
+      repoNameWithOwner: 'org/shared',
+      number: 1,
+      title: 'Rate limited merge',
+      body: '',
+      url: 'https://github.com/org/shared/pull/1',
+      state: 'OPEN',
+      isDraft: false,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+      headRefName: 'feature',
+      headRefOid: headOid,
+      baseRefName: 'main',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      reviewDecision: null,
+      checksState: 'SUCCESS',
+      authorLogin: 'alice',
+      authorAvatarUrl: '',
+      createdAt: new Date(nowMs - 1000).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+      mergedAt: null,
+      closingIssues: []
+    }
+    db.upsertPullRequest(pr)
+    const resetEpochSec = Math.floor(nowMs / 1000) + 1800
+    let fetchCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      fetchCalls += 1
+      return new Response('Forbidden', {
+        status: 403,
+        headers: {
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(resetEpochSec)
+        }
+      })
+    }))
+
+    await expect(engine.mergePullRequest({
+      accountLogin: 'alice',
+      pullRequestId: 'PR_1',
+      mergeMethod: 'SQUASH',
+      expectedHeadOid: headOid
+    })).rejects.toThrow()
+    const expectedUntil = resetEpochSec * 1000 + 2000
+    expect(fetchCalls).toBe(1)
+    expect(db.listPausedAccounts()).toEqual([{ login: 'alice', until: expectedUntil }])
+    expect(engine.getSnapshot().syncStatus.rateLimits).toEqual([{ login: 'alice', retryAt: expectedUntil }])
+    expect(db.listPullRequests().find((item) => item.id === 'PR_1')?.state).toBe('OPEN')
+
+    await expect(engine.markPullRequestReady({
+      accountLogin: 'alice',
+      pullRequestId: 'PR_1'
+    })).rejects.toThrow(/rate limit/i)
+    expect(fetchCalls).toBe(1)
   })
 })

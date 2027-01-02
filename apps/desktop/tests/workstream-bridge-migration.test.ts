@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_STREAM_ID, readWorkspaceManifest } from '@rail/core/workstreams'
+import { WorkstreamStore } from '@rail/core/storage'
 import { RailDatabase } from '../src/main/db'
 import { WorkstreamBridge } from '../src/main/workstream-bridge'
 import { WorkspaceManager } from '../src/main/workspace-manager'
@@ -159,5 +160,123 @@ describe('WorkstreamBridge legacy layout migration', () => {
       state: { initialized: true, taskSource: 'native' },
       board: { totalTasks: 1 }
     })
+  })
+
+  it('normalizes legacy task sources inside an existing multi-stream layout before snapshot, brief, and issue linking', async () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rail-bridge-source-')))
+    const root = path.join(base, 'existing')
+    fs.mkdirSync(root, { recursive: true })
+    const store = new WorkstreamStore({
+      workspaceRoot: root,
+      createIfMissing: false,
+      followProjectHost: true
+    })
+    const stream = store.createWorkstream({ name: 'Existing', activate: true })
+    const dataDir = path.join(root, '.workstream')
+    const streamDir = path.join(dataDir, 'streams', stream.stream.id)
+
+    writeJson(path.join(streamDir, 'state.json'), {
+      active: true,
+      initialized: true,
+      title: 'Existing',
+      workspaceRoot: root,
+      workstreamDir: streamDir,
+      taskSource: 'github_project',
+      githubProject: { enabled: true, projectId: 'PVT_1' },
+      createdAt: '2025-01-01T00:00:00.000Z',
+      updatedAt: '2025-01-01T00:00:00.000Z'
+    })
+    writeJson(path.join(streamDir, 'tasks', 'TASK-1', 'task.json'), {
+      id: 'TASK-1',
+      taskSource: 'github_project',
+      title: 'Legacy inside stream',
+      notes: '',
+      status: 'todo',
+      stage: null,
+      fields: {},
+      projectItemId: 'PVTI_1',
+      links: [{ pr_url: 'https://github.com/acme/legacy/pull/9', repo: 'acme/legacy' }],
+      githubIssue: {
+        owner: 'acme',
+        repo: 'legacy',
+        number: 42,
+        url: 'https://github.com/acme/legacy/issues/42',
+        nodeId: 'I_node',
+        projectItemId: 'PVTI_1',
+        lastSyncedAt: '2025-01-01T00:00:00.000Z'
+      },
+      createdAt: '2025-01-02T00:00:00.000Z',
+      updatedAt: '2025-01-02T00:00:00.000Z'
+    })
+
+    const registryDir = path.join(base, 'registry')
+    const homeDir = path.join(base, 'home')
+    fs.mkdirSync(registryDir, { recursive: true })
+    fs.mkdirSync(homeDir, { recursive: true })
+    const db = new RailDatabase(path.join(base, 'rail.db'))
+    await db.init()
+    const manager = new WorkspaceManager(db, { homeDir, registryDirs: [registryDir] })
+    const bridge = new WorkstreamBridge(db, () => {}, manager)
+    cleanup.push(() => {
+      bridge.dispose()
+      db.close()
+      fs.rmSync(base, { recursive: true, force: true })
+    })
+
+    const snapshot = await bridge.callTool(root, 'app_get_snapshot', {})
+    expect(snapshot.isError).not.toBe(true)
+    const snapshotData = snapshot.structuredContent as {
+      state: { taskSource: string }
+      tasks: Array<{ id: string; title: string; githubIssue?: { number: number } | null }>
+    }
+    expect(snapshotData.state.taskSource).toBe('native')
+    expect(snapshotData.tasks).toHaveLength(1)
+    expect(snapshotData.tasks[0]).toMatchObject({
+      id: 'TASK-1',
+      title: 'Legacy inside stream',
+      githubIssue: { number: 42 }
+    })
+
+    expect(bridge.getProjectBrief(root)).toMatchObject({
+      state: { initialized: true, taskSource: 'native' },
+      board: { totalTasks: 1 }
+    })
+    const issueRows = bridge.listTaskIssueRows(root)
+    expect(issueRows).toHaveLength(1)
+    expect(issueRows[0].githubIssue).toMatchObject({
+      owner: 'acme',
+      repo: 'legacy',
+      number: 42,
+      url: 'https://github.com/acme/legacy/issues/42'
+    })
+
+    const normalizedState = JSON.parse(fs.readFileSync(
+      path.join(streamDir, 'state.json'),
+      'utf8'
+    )) as Record<string, unknown>
+    expect(normalizedState.taskSource).toBe('native')
+    expect(normalizedState.githubProject).toBeUndefined()
+    const normalizedTask = JSON.parse(fs.readFileSync(
+      path.join(streamDir, 'tasks', 'TASK-1', 'task.json'),
+      'utf8'
+    )) as {
+      taskSource: string
+      githubIssue?: { owner: string; repo: string; number: number; url: string; nodeId?: string; projectItemId?: string }
+      links: Array<Record<string, unknown>>
+    }
+    expect(normalizedTask.taskSource).toBe('native')
+    expect(normalizedTask.githubIssue).toMatchObject({
+      owner: 'acme',
+      repo: 'legacy',
+      number: 42,
+      url: 'https://github.com/acme/legacy/issues/42'
+    })
+    expect(normalizedTask.githubIssue?.nodeId).toBeUndefined()
+    expect(normalizedTask.githubIssue?.projectItemId).toBeUndefined()
+    expect(normalizedTask.links.some((link) => link.pr_url === 'https://github.com/acme/legacy/pull/9')).toBe(true)
+    const backups = fs.readdirSync(path.join(dataDir, 'backups'))
+      .filter((name) => name.startsWith('pre-v2-task-source-'))
+    expect(backups.length).toBeGreaterThan(0)
+    expect(readWorkspaceManifest(root)?.streams.map((item) => item.id)).toEqual([stream.stream.id])
   })
 })

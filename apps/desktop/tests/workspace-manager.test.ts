@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -310,6 +311,52 @@ describe('WorkspaceManager one-step workspace and workstream flow', () => {
     expect(fs.readFileSync(stateFile, 'utf8')).toBe(corrupt)
   })
 
+  it('refuses one-step creation when flat state.json is corrupt and preserves its bytes', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'corrupt-flat-create')
+    const dataDir = path.join(folder, '.workstream')
+    fs.mkdirSync(dataDir, { recursive: true })
+    const stateFile = path.join(dataDir, 'state.json')
+    const corrupt = '{"initialized": true, "title": "Broken", "tasks": ['
+    fs.writeFileSync(stateFile, corrupt)
+    const before = fs.readFileSync(stateFile)
+
+    expect(() => manager.createWorkspaceOneStep({
+      root: folder,
+      workstreamName: 'Should Not Overwrite'
+    })).toThrow(/state\.json.*corrupt/i)
+    expect(fs.readFileSync(stateFile)).toEqual(before)
+    expect(fs.readFileSync(stateFile, 'utf8')).toBe(corrupt)
+    expect(fs.existsSync(path.join(dataDir, 'workstreams.json'))).toBe(false)
+    expect(manager.listWorkspaces().some((workspace) => workspace.root === folder)).toBe(false)
+  })
+
+  it('adopts multiple selected workstreams in one request and keeps unselected ones adoptable', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'multi-adopt')
+    const store = createStoredWorkspace(folder, 'Alpha')
+    const alpha = store.createWorkstream({ name: 'Alpha', activate: true })
+    const beta = store.createWorkstream({ name: 'Beta', activate: false })
+    const gamma = store.createWorkstream({ name: 'Gamma', activate: false })
+
+    const adopted = manager.createWorkspaceOneStep({
+      root: folder,
+      adoptWorkstreamIds: [alpha.stream.id, beta.stream.id],
+      activateWorkstreamId: beta.stream.id
+    })
+    expect(adopted.workspace.workstreams.map((stream) => stream.id)).toEqual([
+      alpha.stream.id,
+      beta.stream.id
+    ])
+    expect(adopted.workspace.activeWorkstreamId).toBe(beta.stream.id)
+    const inspection = manager.inspectWorkspace(folder)
+    expect(Object.fromEntries(inspection.existingWorkstreams.map((stream) => [stream.id, stream.alreadyShown]))).toEqual({
+      [alpha.stream.id]: true,
+      [beta.stream.id]: true,
+      [gamma.stream.id]: false
+    })
+  })
+
   it('persists workspace/workstream icons and colors to manifest, state.json, and desktop cache', async () => {
     const { root, manager } = await setup()
     const folder = path.join(root, 'studio')
@@ -386,7 +433,7 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
 
     manager.removeWorkspaceRepo(folder, 'extra')
     workspace = manager.getWorkspace(folder)!
-    expect(workspace.repos.map((item) => item.id)).toEqual(['shared'])
+    expect(workspace.repos.map((item) => item.id)).toEqual(['org-shared'])
     manager.removeWorkspaceRepo(folder, 'org/shared')
     expect(manager.getWorkspace(folder)!.repos).toEqual([])
 
@@ -396,6 +443,42 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
     expect(afterRemove.some((item) => item.root === folder)).toBe(false)
     expect(manager.getWorkspace(folder)).toBeNull()
     expect(fs.existsSync(manifestPath)).toBe(true)
+  })
+
+  it('distinguishes remote repositories by normalized owner/repo even when short names and paths collide', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'remote-repos')
+    fs.mkdirSync(folder, { recursive: true })
+    manager.createWorkspaceOneStep({ root: folder, repoIds: [], workstreamName: 'Remote' })
+
+    manager.addWorkspaceRepo(folder, { github: { owner: 'org-a', repo: 'api' } })
+    manager.addWorkspaceRepo(folder, { github: { owner: 'org-b', repo: 'api' } })
+    let workspace = manager.getWorkspace(folder)!
+    expect(workspace.repos.map((repo) => repo.id)).toEqual(['org-a-api', 'org-b-api'])
+    expect(workspace.repos.map((repo) => repo.path)).toEqual(['api', 'api'])
+    expect(workspace.githubRepos).toEqual(['org-a/api', 'org-b/api'])
+
+    manager.addWorkspaceRepo(folder, { github: { owner: 'ORG-A', repo: 'API' } })
+    expect(manager.getWorkspace(folder)!.repos).toHaveLength(2)
+
+    const localFolder = path.join(root, 'local-remote-ids')
+    fs.mkdirSync(localFolder, { recursive: true })
+    manager.createWorkspaceOneStep({ root: localFolder, repoIds: [], workstreamName: 'Local Remote' })
+    const localA = path.join(localFolder, 'checkout-a')
+    const localB = path.join(localFolder, 'checkout-b')
+    for (const [dir, remote] of [
+      [localA, 'git@github.com:org-a/api.git'],
+      [localB, 'git@github.com:org-b/api.git']
+    ] as const) {
+      fs.mkdirSync(dir, { recursive: true })
+      execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main'], { stdio: 'pipe' })
+      execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', remote], { stdio: 'pipe' })
+    }
+    manager.addWorkspaceRepo(localFolder, { path: localA })
+    manager.addWorkspaceRepo(localFolder, { path: localB })
+    workspace = manager.getWorkspace(localFolder)!
+    expect(workspace.repos.map((repo) => repo.id)).toEqual(['org-a-api', 'org-b-api'])
+    expect(workspace.githubRepos).toEqual(['org-a/api', 'org-b/api'])
   })
 
   it('surfaces a registered missing directory as a lightweight missing workspace', async () => {

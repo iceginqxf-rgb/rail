@@ -268,6 +268,34 @@ describe('properties multi-repo mutations', () => {
     expect(removeWorkspaceRepoEntry(added.repos, 'missing').removed).toBe(false)
   })
 
+  it('keeps distinct remote owner/repo entries even when id, name, and path match', () => {
+    const orgA = repo({
+      id: 'api',
+      name: 'api',
+      path: 'api',
+      github: { owner: 'org-a', repo: 'api' }
+    })
+    const orgB = repo({
+      id: 'api',
+      name: 'api',
+      path: 'api',
+      github: { owner: 'org-b', repo: 'api' }
+    })
+    const first = addWorkspaceRepoEntry([], orgA)
+    expect(first.added).toBe(true)
+    const second = addWorkspaceRepoEntry(first.repos, orgB)
+    expect(second.added).toBe(true)
+    expect(second.repos).toHaveLength(2)
+    expect(second.repos.map((item) => item.id)).toEqual(['api', 'org-b-api'])
+    expect(second.repos.map((item) => workspaceRepoNameWithOwner(item))).toEqual(['org-a/api', 'org-b/api'])
+    expect(addWorkspaceRepoEntry(second.repos, {
+      ...orgA,
+      id: 'alias',
+      path: 'other',
+      github: { owner: 'ORG-A', repo: 'API' }
+    }).added).toBe(false)
+  })
+
   it('removes same-name repositories precisely without deleting the other repository', () => {
     const repos = [
       repo({

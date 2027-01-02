@@ -1087,6 +1087,7 @@ export const MESSAGES = {
   'createProject.selectAllRepos': { zh: '全选子仓库', en: 'Select all repositories' },
   'createProject.existingWorkstreams': { zh: '已有工作流', en: 'Existing workstreams' },
   'createProject.adoptWorkstream': { zh: '一键采用', en: 'Adopt' },
+  'createProject.adoptSelectedWorkstreams': { zh: '采用所选工作流（{count}）', en: 'Adopt selected ({count})' },
   'createProject.newWorkstream': { zh: '新建工作流', en: 'New workstream' },
   'createProject.workstreamName': { zh: '工作流名称', en: 'Workstream name' },
   'createProject.workstreamNamePlaceholder': { zh: '默认使用文件夹名称', en: 'Defaults to the folder name' },

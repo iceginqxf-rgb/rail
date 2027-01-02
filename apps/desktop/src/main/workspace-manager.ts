@@ -18,6 +18,8 @@ import {
   DEFAULT_STREAM_ID,
   DEFAULT_STREAM_NAME,
   WORKSTREAMS_FILE,
+  copyWorkspaceDataForBackup,
+  createBackupDir,
   detectWorkspaceRepos,
   manifestPathFor,
   readWorkspaceManifest,
@@ -26,7 +28,9 @@ import {
 } from '@rail/core/workstreams'
 import { migrateWorkspaceToMultiStream } from '@rail/core/migration'
 import { WorkstreamStore } from '@rail/core/storage'
+import { isStandardStatus } from '@rail/core/task-status'
 import type { WorkspaceManifest, WorkspaceRepo } from '@rail/core/types'
+import { normalizeStatusKey } from '../shared/helpers'
 import {
   DEFAULT_WORKSPACE_ICON,
   DEFAULT_WORKSTREAM_ICON,
@@ -205,6 +209,80 @@ function readStateJsonForWrite(file: string): Record<string, unknown> | null {
     throw new Error('Cannot update workstream: state.json is corrupt (expected a JSON object)')
   }
   return parsed as Record<string, unknown>
+}
+
+function isLegacyTaskSourceState(state: Record<string, unknown> | null): boolean {
+  if (!state) return false
+  if (state.taskSource === 'github_project') return true
+  if (state.taskSource === 'native') return false
+  const githubProject = state.githubProject
+  return Boolean(
+    githubProject &&
+    typeof githubProject === 'object' &&
+    !Array.isArray(githubProject) &&
+    (githubProject as { enabled?: unknown }).enabled === true
+  )
+}
+
+function normalizeLegacyBoardStatus(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (!raw) return null
+  const lower = raw.toLowerCase()
+  if (isStandardStatus(lower)) return lower
+  const mapped = normalizeStatusKey(raw)
+  if (isStandardStatus(mapped)) return mapped
+  return null
+}
+
+function normalizeLegacyTaskStage(stage: unknown, status: unknown): string | null {
+  if (typeof stage !== 'string') return null
+  const raw = stage.trim()
+  if (!raw) return null
+  const mapped = normalizeLegacyBoardStatus(raw)
+  if (mapped) return mapped
+  if (raw.startsWith('gh:')) return normalizeLegacyBoardStatus(status) ?? 'todo'
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(raw) ? raw : null
+}
+
+function normalizeLegacyTaskRecord(
+  raw: Record<string, unknown>,
+  stateLegacy: boolean
+): Record<string, unknown> | null {
+  const legacy = raw.taskSource === 'github_project' ||
+    (stateLegacy && raw.taskSource !== 'native')
+  if (!legacy) return null
+  const next: Record<string, unknown> = { ...raw, taskSource: 'native' }
+  delete next.projectItemId
+  delete next.githubStatusPending
+  delete next.githubStatusOptionId
+  delete next.githubStatusRestore
+  delete next.githubAutoDone
+  delete next.githubStatusInferred
+
+  const status = typeof next.status === 'string' && isStandardStatus(next.status)
+    ? next.status
+    : null
+  const stage = normalizeLegacyTaskStage(next.stage, next.status)
+  next.stage = stage
+  if (!status) {
+    next.status = (stage && isStandardStatus(stage) ? stage : 'todo')
+  }
+
+  if (next.githubIssue && typeof next.githubIssue === 'object' && !Array.isArray(next.githubIssue)) {
+    const issue = { ...(next.githubIssue as Record<string, unknown>) }
+    delete issue.projectItemId
+    delete issue.lastSyncedAt
+    delete issue.nodeId
+    next.githubIssue = {
+      owner: String(issue.owner ?? ''),
+      repo: String(issue.repo ?? ''),
+      number: Number(issue.number ?? 0),
+      url: String(issue.url ?? '')
+    }
+  }
+  if (!Array.isArray(next.links)) next.links = []
+  return next
 }
 
 function statePathForStream(root: string, streamId: string): string {
@@ -492,14 +570,74 @@ export class WorkspaceManager {
   }
 
   /**
+   * Normalize legacy GitHub Project task records inside an existing multi-stream
+   * workspace. Layout upgrade and task-source normalization are separate: a
+   * workspace can already have `workstreams.json` while one or more streams still
+   * contain `github_project` tasks whose source would otherwise be hidden.
+   */
+  private ensureStreamTaskSourcesNative(root: string, manifest: WorkspaceManifest): boolean {
+    const updates = new Map<string, unknown>()
+    for (const stream of manifest.streams) {
+      const streamDir = streamDirFor(root, stream.id)
+      const stateFile = join(streamDir, 'state.json')
+      const state = readJsonObject(stateFile)
+      const stateLegacy = isLegacyTaskSourceState(state)
+      if (state && stateLegacy) {
+        const nextState: Record<string, unknown> = {
+          ...state,
+          taskSource: 'native',
+          workspaceRoot: root,
+          workstreamDir: streamDir
+        }
+        delete nextState.githubProject
+        delete nextState.rail
+        updates.set(stateFile, nextState)
+      }
+
+      const tasksDir = join(streamDir, 'tasks')
+      if (existsSync(tasksDir)) {
+        for (const entry of readdirSync(tasksDir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue
+          const taskFile = join(tasksDir, entry.name, 'task.json')
+          const task = readJsonObject(taskFile)
+          if (!task) continue
+          const normalized = normalizeLegacyTaskRecord(task, stateLegacy)
+          if (normalized) updates.set(taskFile, normalized)
+        }
+      }
+
+      const runsDir = join(streamDir, 'runs')
+      if (existsSync(runsDir)) {
+        for (const entry of readdirSync(runsDir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue
+          const metaFile = join(runsDir, entry.name, 'meta.json')
+          const meta = readJsonObject(metaFile)
+          if (!meta) continue
+          if (meta.taskSource === 'github_project' || (stateLegacy && meta.taskSource !== 'native')) {
+            updates.set(metaFile, { ...meta, taskSource: 'native' })
+          }
+        }
+      }
+    }
+    if (updates.size === 0) return false
+    const backupDir = createBackupDir(root, 'pre-v2-task-source')
+    copyWorkspaceDataForBackup(root, backupDir)
+    for (const [file, value] of updates) atomicWriteJson(file, value)
+    return true
+  }
+
+  /**
    * Upgrade a legacy flat workspace using Core's complete single-source migration.
-   * This preserves tasks and Issue/PR links, normalizes the task source to native,
-   * and writes a read-only backup before moving any data.
+   * Existing multi-stream workspaces skip layout migration but still normalize
+   * legacy task-source records safely before reads.
    */
   ensureLegacyLayoutMigrated(rootInput: string, fallbackName?: string): WorkspaceManifest | null {
     const root = resolve(rootInput)
     const existing = readWorkspaceManifest(root)
-    if (existing) return existing
+    if (existing) {
+      this.ensureStreamTaskSourcesNative(root, existing)
+      return existing
+    }
     const flatState = readStateJsonForWrite(join(workspaceDataDir(root), 'state.json'))
     if (!flatState || flatState.initialized === false) return null
     const result = migrateWorkspaceToMultiStream(root, {
@@ -845,10 +983,13 @@ export class WorkspaceManager {
   createWorkspaceOneStep(rawInput: OneStepCreateWorkspaceInput): OneStepCreateWorkspaceResult {
     if (!rawInput || typeof rawInput !== 'object') throw new Error('Invalid create request')
     const root = this.resolveDirectory(rawInput.root)
+    // Validate a pre-existing flat state before inspection or any write so a corrupt
+    // legacy workspace is refused instead of silently overwritten as uninitialized.
+    const validatedFlatState = readStateJsonForWrite(join(workspaceDataDir(root), 'state.json'))
     const inspection = this.inspectWorkspace(root)
     let manifestBefore = readWorkspaceManifest(root)
     const rawManifestBeforeCore = this.readRawManifest(root)
-    const legacyState = manifestBefore ? null : readStateJson(join(workspaceDataDir(root), 'state.json'))
+    const legacyState = manifestBefore ? null : validatedFlatState
     const legacyInitialized = Boolean(legacyState && legacyState.initialized !== false)
     const existingStreams = manifestBefore?.streams.filter((stream) => !stream.archived) ??
       (legacyInitialized
@@ -1110,6 +1251,7 @@ export class WorkspaceManager {
     if (!input || typeof input !== 'object') throw new Error('Invalid repository')
     this.ensureManifest(root)
     const workspace = this.getWorkspace(root) ?? this.inspectCurrentOrThrow(root)
+    const used = new Set(workspace.repos.map((repo) => repo.id.toLowerCase()))
     let repoInput: WorkspaceRepoRef | null = null
     if (stringValue(input.path)) {
       const rawPath = stringValue(input.path)!
@@ -1118,26 +1260,29 @@ export class WorkspaceManager {
       const realTarget = realpathSync.native(target)
       const remoteUrl = readGitRemoteUrl(realTarget)
       const parsed = remoteUrl ? parseGitHubRemote(remoteUrl) : null
+      const effectiveGithub = parsed
+        ? { owner: parsed.owner, repo: parsed.repo, ...(remoteUrl ? { remoteUrl } : {}) }
+        : input.github
+      const githubFull = effectiveGithub?.owner && effectiveGithub?.repo
+        ? `${effectiveGithub.owner}/${effectiveGithub.repo}`
+        : null
       const relativePath = (() => {
         const rel = relative(root, realTarget)
         if (!rel.startsWith('..') && !isAbsolute(rel)) return rel || '.'
         return realTarget
       })()
-      const used = new Set(workspace.repos.map((repo) => repo.id))
-      const name = parsed?.repo ?? stringValue(input.name) ?? basename(realTarget)
+      const name = parsed?.repo ?? stringValue(input.name) ?? effectiveGithub?.repo ?? basename(realTarget)
       repoInput = normalizeWorkspaceRepo({
-        id: stringValue(input.id) ?? uniqueId(basename(realTarget), used),
+        id: stringValue(input.id) ?? uniqueId(githubFull ?? basename(realTarget), used),
         name,
         path: relativePath,
-        ...(parsed
-          ? { github: { owner: parsed.owner, repo: parsed.repo, ...(remoteUrl ? { remoteUrl } : {}) } }
-          : input.github ? { github: input.github } : {})
+        ...(effectiveGithub ? { github: effectiveGithub } : {})
       })
     } else if (input.github?.owner && input.github?.repo) {
-      const used = new Set(workspace.repos.map((repo) => repo.id))
       const name = stringValue(input.name) ?? input.github.repo
+      const githubFull = `${input.github.owner}/${input.github.repo}`
       repoInput = normalizeWorkspaceRepo({
-        id: stringValue(input.id) ?? uniqueId(name, used),
+        id: stringValue(input.id) ?? uniqueId(githubFull, used),
         name,
         path: stringValue(input.path) ?? `${name}`,
         github: input.github

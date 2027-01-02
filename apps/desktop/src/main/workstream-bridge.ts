@@ -339,13 +339,19 @@ export class WorkstreamBridge {
   }
 
   private openStore(root: string, workstreamId?: string): WorkstreamStore {
-    const manifest = (() => {
+    let manifest = (() => {
       try {
         return readWorkspaceManifest(root)
       } catch {
         return null
       }
     })()
+    if (manifest) {
+      // Existing multi-stream layouts still may contain old github_project tasks.
+      // Normalize them before opening a native-source view so snapshots, activity,
+      // and Issue linking all see the same task set as the workspace tree.
+      manifest = this.manager.ensureLegacyLayoutMigrated(root) ?? manifest
+    }
     const store = new WorkstreamStore({
       workspaceRoot: root,
       ...(workstreamId && workstreamId.trim() ? { workstreamId: workstreamId.trim() } : {}),

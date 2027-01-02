@@ -70,6 +70,11 @@ function repoGithubFullName(repo: WorkspaceRepoRef): string | null {
   return `${owner}/${name}`
 }
 
+function slugifyRepoId(value: string): string {
+  const slug = value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return slug || 'repo'
+}
+
 export function workspaceRepoNameWithOwner(repo: WorkspaceRepoRef): string | null {
   return repoGithubFullName(repo)
 }
@@ -364,13 +369,30 @@ export function addWorkspaceRepoEntry(
   const normalized = normalizeWorkspaceRepo(input)
   if (!normalized) return { repos: [...repos], added: false }
   const incomingFull = repoGithubFullName(normalized)?.toLowerCase() ?? null
-  const duplicate = repos.some((repo) =>
-    repo.id.toLowerCase() === normalized.id.toLowerCase() ||
-    (repo.path && normalized.path && repo.path === normalized.path) ||
-    (incomingFull !== null && repoGithubFullName(repo)?.toLowerCase() === incomingFull)
-  )
+  const duplicate = repos.some((repo) => {
+    const existingFull = repoGithubFullName(repo)?.toLowerCase() ?? null
+    // Remote repositories are identified by normalized owner/repo first. Two
+    // organizations can both own a repository named "api"; a shared short name
+    // or relative path must not collapse them into one entry.
+    if (incomingFull && existingFull) return incomingFull === existingFull
+    if (repo.id.toLowerCase() === normalized.id.toLowerCase()) return true
+    return Boolean(
+      repo.path &&
+      normalized.path &&
+      normalizePathForCompare(repo.path) === normalizePathForCompare(normalized.path)
+    )
+  })
   if (duplicate) return { repos: [...repos], added: false }
-  return { repos: [...repos.map((repo) => ({ ...repo })), normalized], added: true }
+  let entry = normalized
+  if (repos.some((repo) => repo.id.toLowerCase() === normalized.id.toLowerCase())) {
+    const base = slugifyRepoId(incomingFull ?? normalized.name)
+    let id = base
+    for (let n = 2; repos.some((repo) => repo.id.toLowerCase() === id.toLowerCase()); n += 1) {
+      id = `${base}-${n}`
+    }
+    entry = { ...normalized, id }
+  }
+  return { repos: [...repos.map((repo) => ({ ...repo })), entry], added: true }
 }
 
 export function removeWorkspaceRepoEntry(

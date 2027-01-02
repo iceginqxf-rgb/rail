@@ -35,6 +35,7 @@ export function CreateProjectModal(): React.ReactElement | null {
   const [scanning, setScanning] = useState(false)
   const [scanError, setScanError] = useState<string | null>(null)
   const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([])
+  const [selectedAdoptIds, setSelectedAdoptIds] = useState<string[]>([])
   const [moreOpen, setMoreOpen] = useState(false)
   const [extraRepoPaths, setExtraRepoPaths] = useState<string[]>([])
   const [workstreamName, setWorkstreamName] = useState('')
@@ -47,6 +48,7 @@ export function CreateProjectModal(): React.ReactElement | null {
     setPath(target)
     setInspection(null)
     setScanError(null)
+    setSelectedAdoptIds([])
     setExtraRepoPaths([])
     setMoreOpen(false)
     setScanning(true)
@@ -55,6 +57,7 @@ export function CreateProjectModal(): React.ReactElement | null {
       const value = await window.rail.workspaces.inspect(target)
       setInspection(value)
       setSelectedRepoIds(value.repos.map((repo) => repo.id))
+      setSelectedAdoptIds([])
       setWorkstreamName(value.suggestedWorkstreamName || folderName(value.root))
       setWorkstreamDescription('')
     } catch (error) {
@@ -74,6 +77,7 @@ export function CreateProjectModal(): React.ReactElement | null {
       setPath(null)
       setInspection(null)
       setSelectedRepoIds([])
+      setSelectedAdoptIds([])
       setWorkstreamName('')
       setWorkstreamDescription('')
       setExtraRepoPaths([])
@@ -130,6 +134,12 @@ export function CreateProjectModal(): React.ReactElement | null {
       : inspection.repos.map((repo) => repo.id))
   }
 
+  const toggleAdopt = (id: string): void => {
+    setSelectedAdoptIds((prev) => prev.includes(id)
+      ? prev.filter((value) => value !== id)
+      : [...prev, id])
+  }
+
   const adoptable = (inspection?.existingWorkstreams ?? []).filter((stream) => !stream.alreadyShown)
 
   const reposForCreate = (): string[] => {
@@ -139,17 +149,28 @@ export function CreateProjectModal(): React.ReactElement | null {
     return selectedRepoIds
   }
 
-  const adopt = async (id: string): Promise<void> => {
-    if (!inspection || busy) return
+  const applyExtraRepos = async (root: string): Promise<void> => {
+    for (const extra of extraRepoPaths) {
+      try {
+        await addWorkspaceRepo(root, { path: extra })
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : t('workspace.error'), 'waiting')
+      }
+    }
+  }
+
+  const adopt = async (ids: string[]): Promise<void> => {
+    if (!inspection || busy || ids.length === 0) return
     setBusy(true)
     setFormError(null)
     try {
-      await createWorkspaceOneStep({
+      const result = await createWorkspaceOneStep({
         root: inspection.root,
         repoIds: reposForCreate(),
-        adoptWorkstreamIds: [id],
-        activateWorkstreamId: id
+        adoptWorkstreamIds: ids,
+        activateWorkstreamId: ids[0]
       })
+      await applyExtraRepos(result.workspace.root)
     } catch (error) {
       setFormError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -173,13 +194,7 @@ export function CreateProjectModal(): React.ReactElement | null {
         workstreamName,
         workstreamDescription: workstreamDescription.trim() || undefined
       })
-      for (const extra of extraRepoPaths) {
-        try {
-          await addWorkspaceRepo(result.workspace.root, { path: extra })
-        } catch (error) {
-          showToast(error instanceof Error ? error.message : t('workspace.error'), 'waiting')
-        }
-      }
+      await applyExtraRepos(result.workspace.root)
     } catch (error) {
       setFormError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -355,26 +370,44 @@ export function CreateProjectModal(): React.ReactElement | null {
                         key={stream.id}
                         className="flex items-center gap-2 rounded-[8px] bg-[var(--bg-surface)] px-3 py-2"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] truncate">
-                            {stream.name}
-                          </div>
-                          {stream.description && (
-                            <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate">
-                              {stream.description}
+                        <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedAdoptIds.includes(stream.id)}
+                            onChange={() => toggleAdopt(stream.id)}
+                            className="accent-[var(--accent)] shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[length:var(--fs-meta)] font-medium text-[var(--text-primary)] truncate">
+                              {stream.name}
                             </div>
-                          )}
-                        </div>
+                            {stream.description && (
+                              <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate">
+                                {stream.description}
+                              </div>
+                            )}
+                          </div>
+                        </label>
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void adopt(stream.id)}
+                          onClick={() => void adopt([stream.id])}
                           className="h-[26px] px-2.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-xs)] font-medium disabled:opacity-45 shrink-0"
                         >
                           {t('createProject.adoptWorkstream')}
                         </button>
                       </div>
                     ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={busy || selectedAdoptIds.length === 0}
+                      onClick={() => void adopt(selectedAdoptIds)}
+                      className="h-[28px] px-3 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45 text-[var(--btn-primary-text)] text-[length:var(--fs-xs)] font-medium"
+                    >
+                      {t('createProject.adoptSelectedWorkstreams', { count: selectedAdoptIds.length })}
+                    </button>
                   </div>
                 </section>
               )}

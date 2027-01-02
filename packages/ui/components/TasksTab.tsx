@@ -14,6 +14,7 @@ import {
   IconFile,
   IconFilter,
   IconIssue,
+  IconMilestone,
   IconPr,
   IconPriorityBars,
   IconSearch,
@@ -34,6 +35,7 @@ import {
   countActiveFilters,
   filterAndSortTasks,
   getTaskAgentIds,
+  isMilestoneTask,
   listFilterableAgents,
   toggleTaskStatusFilter,
   type TaskSortDirection,
@@ -82,6 +84,60 @@ export function TaskSessionRow({
         <WorkerTitle worker={worker} />
       </span>
     </button>
+  );
+}
+
+function agentStatusDot(worker: WorkerRunMeta): 'waiting' | 'failed' | null {
+  if (worker.status === 'waiting') return 'waiting';
+  if (worker.status === 'failed') return 'failed';
+  return null;
+}
+
+/** A subtask row under an expanded parent: toggle button plus an independent agent pill. */
+export function TaskSubtaskRow({
+  task,
+  label,
+  waiting = false,
+  worker,
+  onToggle,
+  onOpenAgentSession,
+}: {
+  task: TaskRecord;
+  label?: string;
+  waiting?: boolean;
+  worker?: WorkerRunMeta | null;
+  onToggle?: () => void;
+  onOpenAgentSession?: (worker: WorkerRunMeta) => void;
+}) {
+  return (
+    <div className={`ws-subtask-row${isMilestoneTask(task, false) ? ' ws-milestone-row' : ''}`}>
+      <button type="button" className="ws-subtask-main" onClick={() => onToggle?.()}>
+        <IconStatus status={task.status} waiting={waiting} size={13} />
+        <span className="ws-entity-label">
+          {label ?? task.id} {task.title}
+        </span>
+      </button>
+      {worker && (
+        <button
+          type="button"
+          className="ws-agent-pill-mini ws-subtask-agent"
+          aria-label={worker.provider}
+          title={worker.provider}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenAgentSession?.(worker);
+          }}
+        >
+          <AgentBrandIcon
+            provider={worker.provider}
+            running={worker.status === 'running'}
+            statusDot={agentStatusDot(worker)}
+            size={12}
+          />
+          <span className="ws-provider-name">{worker.provider}</span>
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -209,6 +265,15 @@ export function TasksTab({
     for (const t of snapshot.tasks) map.set(t.id, t);
     return map;
   }, [snapshot.tasks]);
+  const parentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const t of snapshot.tasks) {
+      if (t.parentTaskId) ids.add(t.parentTaskId.toLowerCase());
+    }
+    return ids;
+  }, [snapshot.tasks]);
+  const taskIsMilestone = (task: TaskRecord) =>
+    isMilestoneTask(task, parentIds.has(task.id.toLowerCase()));
 
   const workersById = useMemo(
     () => new Map(snapshot.workers.map((w) => [w.workerId, w])),
@@ -669,16 +734,15 @@ export function TasksTab({
 
     subTasks.forEach((st) => {
       entityItems.push(
-        <button
+        <TaskSubtaskRow
           key={`sub-${st.id}`}
-          className="ws-entity-item"
-          onClick={() => setExpanded((p) => ({ ...p, [st.id]: !p[st.id] }))}
-        >
-          <IconStatus status={st.status} waiting={waitingSet.has(st.id)} size={13} />
-          <span className="ws-entity-label">
-            {taskLabel(st.id)} {st.title}
-          </span>
-        </button>
+          task={st}
+          label={taskLabel(st.id)}
+          waiting={waitingSet.has(st.id)}
+          worker={(workersByTask.get(st.id) || [])[0] ?? null}
+          onToggle={() => setExpanded((p) => ({ ...p, [st.id]: !p[st.id] }))}
+          onOpenAgentSession={onOpenAgentSession}
+        />
       );
     });
 
@@ -793,14 +857,26 @@ export function TasksTab({
                     const taskWorkers = workersByTask.get(task.id) || [];
                     const latestWorker = taskWorkers[0];
                     const isClosed = isTerminalStatus(task.status);
+                    const milestone = taskIsMilestone(task);
                     return (
                       <div key={task.id}>
                         <div
-                          className={`ws-task-row ${isOpen ? 'expanded' : ''}`}
+                          className={`ws-task-row ${isOpen ? 'expanded' : ''}${milestone ? ' ws-milestone-row' : ''}`}
                           onClick={() => setExpanded((p) => ({ ...p, [task.id]: !p[task.id] }))}
                         >
                           <IconPriorityBars priority={task.priority} />
-                          <span className="ws-task-id" title={task.id}>{taskLabel(task.id)}</span>
+                          {milestone && (
+                            <span
+                              className="ws-milestone-badge"
+                              title={t('tasks.milestone')}
+                              aria-label={t('tasks.milestone')}
+                            >
+                              <IconMilestone />
+                            </span>
+                          )}
+                          <span className={`ws-task-id${milestone ? ' ws-milestone-id' : ''}`} title={task.id}>
+                            {taskLabel(task.id)}
+                          </span>
                           {renderStatus(task)}
                           <span title={task.title} className={`ws-task-title ${isClosed ? 'closed' : ''}`}>
                             {task.title}
@@ -818,7 +894,7 @@ export function TasksTab({
                               <AgentBrandIcon
                                 provider={latestWorker.provider}
                                 running={latestWorker.status === 'running'}
-                                statusDot={latestWorker.status === 'waiting' ? 'waiting' : null}
+                                statusDot={agentStatusDot(latestWorker)}
                                 size={12}
                               />
                               <span className="ws-provider-name">{latestWorker.provider}</span>
@@ -854,10 +930,11 @@ export function TasksTab({
                     const latestWorker = (workersByTask.get(task.id) || [])[0];
                     const linkRefs = resolveTaskLinkRefs(task);
                     const multiRepo = isMultiRepoContext(snapshot.workspaceRepos, linkRefs);
+                    const milestone = taskIsMilestone(task);
                     return (
                       <div
                         key={task.id}
-                        className="ws-board-card"
+                        className={`ws-board-card${milestone ? ' ws-milestone-card' : ''}`}
                         onClick={() => {
                           if (latestWorker) onOpenAgentSession(latestWorker);
                         }}
@@ -876,7 +953,18 @@ export function TasksTab({
 
                         <div className="ws-board-card-chips">
                           <IconPriorityBars priority={task.priority} />
-                          <span className="ws-task-id" title={task.id}>{taskLabel(task.id)}</span>
+                          {milestone && (
+                            <span
+                              className="ws-milestone-badge"
+                              title={t('tasks.milestone')}
+                              aria-label={t('tasks.milestone')}
+                            >
+                              <IconMilestone />
+                            </span>
+                          )}
+                          <span className={`ws-task-id${milestone ? ' ws-milestone-id' : ''}`} title={task.id}>
+                            {taskLabel(task.id)}
+                          </span>
                           {latestWorker && (
                             <button
                               className="ws-agent-pill-mini"
@@ -888,7 +976,7 @@ export function TasksTab({
                               <AgentBrandIcon
                                 provider={latestWorker.provider}
                                 running={latestWorker.status === 'running'}
-                                statusDot={latestWorker.status === 'waiting' ? 'waiting' : null}
+                                statusDot={agentStatusDot(latestWorker)}
                                 size={12}
                               />
                               <span>{latestWorker.provider}</span>

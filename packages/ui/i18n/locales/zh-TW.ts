@@ -75,6 +75,7 @@ export const zhTW: Messages = {
   'tasks.list': '清單',
   'tasks.board': '看板',
   'tasks.empty': '暫無任務',
+  'tasks.milestone': '里程碑',
   'tasks.status.backlog': '待規劃',
   'tasks.status.staging': '待驗收',
   'tasks.status.unset': '未設定',

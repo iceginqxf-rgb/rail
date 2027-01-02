@@ -225,13 +225,13 @@ describe('multi-stream migration', () => {
     const run = JSON.parse(fs.readFileSync(path.join(streamDir, 'runs', 'wrk_1', 'meta.json'), 'utf8')) as Record<string, any>;
     assert.equal(run.taskId, 'TASK-2');
     assert.equal(run.taskSource, 'native');
-    assert.equal(run.latestActivity, 'Working TASK-2');
+    assert.equal(run.latestActivity, 'Working TASK-5');
     assert.equal(run.handoffPath, path.join(streamDir, 'handoffs', 'wrk_1.json'));
     assert.equal(run.worktreePath, path.join(dataDir, 'worktrees', 'wrk_1'));
 
     const handoff = JSON.parse(fs.readFileSync(path.join(streamDir, 'handoffs', 'wrk_1.json'), 'utf8')) as Record<string, any>;
     assert.equal(handoff.taskId, 'TASK-3');
-    assert.equal(handoff.handoff.salientSummary, 'Completed TASK-3');
+    assert.equal(handoff.handoff.salientSummary, 'Completed TASK-1');
 
     const questions = JSON.parse(fs.readFileSync(path.join(streamDir, 'pending-questions.json'), 'utf8')) as Array<Record<string, any>>;
     assert.equal(questions[0].taskId, 'TASK-1');
@@ -438,6 +438,80 @@ describe('multi-stream migration', () => {
       assert.equal(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'), stateBefore);
       assert.equal(fs.readFileSync(path.join(dataDir, 'tasks', 'TASK-1', 'task.json'), 'utf8'), taskBefore);
     }
+  });
+
+  it('preserves existing MILE-N ids during layout upgrade and remains idempotent afterwards', (t) => {
+    const { base, root, dataDir } = legacyFixture('ws-migrate-mile-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    writeLegacyTask(root, 'MILE-5', {
+      title: 'Existing milestone',
+      fields: { milestone: true, targetDate: '2026-09-01' },
+      createdAt: '2024-01-01T00:00:00.000Z',
+    });
+    writeLegacyTask(root, 'TASK-7', {
+      title: 'Existing child',
+      parentTaskId: 'MILE-5',
+      createdAt: '2024-01-02T00:00:00.000Z',
+    });
+    writeLegacyTask(root, 'TASK-9', {
+      title: 'Standalone',
+      createdAt: '2024-01-03T00:00:00.000Z',
+    });
+    writeJson(path.join(dataDir, 'runs', 'wrk_mile', 'meta.json'), {
+      workerId: 'wrk_mile',
+      taskId: 'MILE-5',
+      taskSource: 'native',
+      latestActivity: 'Working MILE-5',
+      createdAt: '2024-01-03T00:00:00.000Z',
+      updatedAt: '2024-01-03T00:00:01.000Z',
+    });
+
+    const result = migrateWorkspaceToMultiStream(root);
+    assert.equal(result.success, true);
+    assert.equal(result.alreadyMigrated, false);
+    assert.deepEqual(result.taskMapping, [
+      { from: 'TASK-7', to: 'TASK-1' },
+      { from: 'TASK-9', to: 'TASK-2' },
+    ]);
+    const streamDir = path.join(dataDir, 'streams', DEFAULT_STREAM_ID);
+    const milestone = JSON.parse(
+      fs.readFileSync(path.join(streamDir, 'tasks', 'MILE-5', 'task.json'), 'utf8')
+    ) as Record<string, any>;
+    assert.equal(milestone.id, 'MILE-5');
+    assert.equal(milestone.fields.milestone, true);
+    assert.equal(milestone.fields.targetDate, '2026-09-01');
+    assert.match(
+      fs.readFileSync(path.join(streamDir, 'tasks', 'MILE-5', 'plan.md'), 'utf8'),
+      /^# MILE-5:/
+    );
+    const child = JSON.parse(
+      fs.readFileSync(path.join(streamDir, 'tasks', 'TASK-1', 'task.json'), 'utf8')
+    ) as Record<string, any>;
+    assert.equal(child.parentTaskId, 'MILE-5');
+    const standalone = JSON.parse(
+      fs.readFileSync(path.join(streamDir, 'tasks', 'TASK-2', 'task.json'), 'utf8')
+    ) as Record<string, any>;
+    assert.equal(standalone.id, 'TASK-2');
+    assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'TASK-3')), false);
+    const run = JSON.parse(
+      fs.readFileSync(path.join(streamDir, 'runs', 'wrk_mile', 'meta.json'), 'utf8')
+    ) as Record<string, any>;
+    assert.equal(run.taskId, 'MILE-5');
+    assert.equal(run.latestActivity, 'Working MILE-5');
+
+    const backupsAfterFirst = fs.readdirSync(path.join(dataDir, 'backups')).sort();
+    const again = migrateWorkspaceToMultiStream(root);
+    assert.equal(again.success, true);
+    assert.equal(again.alreadyMigrated, true);
+    assert.deepEqual(again.taskMapping, []);
+    assert.deepEqual(fs.readdirSync(path.join(dataDir, 'backups')).sort(), backupsAfterFirst);
+    const dryRunAgain = migrateWorkspaceToMultiStream(root, { dryRun: true });
+    assert.equal(dryRunAgain.alreadyMigrated, true);
+    assert.deepEqual(dryRunAgain.taskMapping, []);
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(streamDir, 'tasks', 'MILE-5', 'task.json'), 'utf8')).id,
+      'MILE-5'
+    );
   });
 
   it('does not touch child repositories when the workspace parent is not a Git repository', (t) => {

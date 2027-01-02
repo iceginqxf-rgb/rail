@@ -26,6 +26,7 @@ export const STREAM_ENTRIES = [
   'ledger',
   'ledger.json',
   'renumbered',
+  'id-sequence.json',
 ] as const;
 
 /** Root-level entries that are shared by every stream and stay in `.workstream/`. */
@@ -576,9 +577,8 @@ function removeWritable(target: string): void {
   fs.rmSync(target, { recursive: true, force: true });
 }
 
-/** Busy workers in the flat data directory make moving the layout unsafe. */
-export function listBusyWorkersForLayoutChange(workspaceRoot: string): string[] {
-  const runsDir = path.join(workspaceDataDir(workspaceRoot), 'runs');
+/** Busy workers in one runs/ directory. Malformed metadata cannot prove safety. */
+export function listBusyWorkersInRunsDir(runsDir: string): string[] {
   if (!fs.existsSync(runsDir)) return [];
   const busy: string[] = [];
   for (const entry of fs.readdirSync(runsDir)) {
@@ -593,6 +593,11 @@ export function listBusyWorkersForLayoutChange(workspaceRoot: string): string[] 
     }
   }
   return busy;
+}
+
+/** Busy workers in the flat data directory make moving the layout unsafe. */
+export function listBusyWorkersForLayoutChange(workspaceRoot: string): string[] {
+  return listBusyWorkersInRunsDir(path.join(workspaceDataDir(workspaceRoot), 'runs'));
 }
 
 export function assertNoBusyWorkersForLayoutChange(workspaceRoot: string): void {
@@ -647,6 +652,70 @@ export function restoreWorkspaceDataBackup(workspaceRoot: string, backupDir: str
     copyDir(path.join(backupDir, entry), destination);
     makeWritableTree(destination);
   }
+}
+
+function streamBackupRelativePath(workspaceRoot: string, streamDir: string): string {
+  const dataDir = workspaceDataDir(workspaceRoot);
+  const relative = path.relative(dataDir, path.resolve(streamDir));
+  if (path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) {
+    throw new Error(`Stream directory ${streamDir} is outside ${dataDir}`);
+  }
+  return relative;
+}
+
+/** Snapshot only one stream (or the legacy flat stream entries), never other workstreams. */
+export function copyStreamDataForBackup(
+  workspaceRoot: string,
+  streamDir: string,
+  backupDir: string
+): void {
+  const dataDir = workspaceDataDir(workspaceRoot);
+  const relative = streamBackupRelativePath(workspaceRoot, streamDir);
+  if (!relative) {
+    for (const entry of STREAM_ENTRIES) {
+      const source = path.join(dataDir, entry);
+      if (!fs.existsSync(source)) continue;
+      const destination = path.join(backupDir, entry);
+      copyDir(source, destination);
+      setReadOnlyTree(destination);
+    }
+    return;
+  }
+  if (!fs.existsSync(streamDir)) return;
+  const destination = path.join(backupDir, relative);
+  ensureDir(path.dirname(destination));
+  copyDir(streamDir, destination);
+  setReadOnlyTree(destination);
+}
+
+/** Restore only the target stream, leaving other workstreams and backups untouched. */
+export function restoreStreamDataBackup(
+  workspaceRoot: string,
+  streamDir: string,
+  backupDir: string
+): void {
+  const dataDir = workspaceDataDir(workspaceRoot);
+  const relative = streamBackupRelativePath(workspaceRoot, streamDir);
+  if (!fs.existsSync(backupDir)) return;
+  if (!relative) {
+    for (const entry of STREAM_ENTRIES) {
+      const target = path.join(dataDir, entry);
+      if (fs.existsSync(target)) removeWritable(target);
+    }
+    ensureDir(dataDir);
+    for (const entry of fs.readdirSync(backupDir)) {
+      const destination = path.join(dataDir, entry);
+      copyDir(path.join(backupDir, entry), destination);
+      makeWritableTree(destination);
+    }
+    return;
+  }
+  const source = path.join(backupDir, relative);
+  if (!fs.existsSync(source)) return;
+  if (fs.existsSync(streamDir)) removeWritable(streamDir);
+  ensureDir(path.dirname(streamDir));
+  copyDir(source, streamDir);
+  makeWritableTree(streamDir);
 }
 
 /** Ensure `.workstream/` is ignored when the workspace root itself is a Git checkout. */

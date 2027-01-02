@@ -75,6 +75,7 @@ export const zhCN: Messages = {
   'tasks.list': '列表',
   'tasks.board': '看板',
   'tasks.empty': '暂无任务',
+  'tasks.milestone': '里程碑',
   'tasks.status.backlog': '待规划',
   'tasks.status.staging': '待验收',
   'tasks.status.unset': '未设置',

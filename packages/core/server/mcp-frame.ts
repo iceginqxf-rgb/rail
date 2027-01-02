@@ -126,11 +126,20 @@ function summaryLinks(links: TaskRecord['links']) {
   return selected;
 }
 
+function milestoneOnlyFields(fields: TaskRecord['fields'] | undefined): TaskRecord['fields'] | undefined {
+  const milestone = fields?.milestone;
+  return typeof milestone === 'boolean' ? { milestone } : undefined;
+}
+
 export function taskSummary(task: TaskRecord) {
   const links = summaryLinks(task.links ?? []);
+  const { fields: originalFields, ...rest } = task;
+  const fields = originalFields === undefined
+    ? undefined
+    : jsonBytes(originalFields) <= 256 ? originalFields : milestoneOnlyFields(originalFields);
   return {
-    ...task, title: preview(task.title, 256), notes: preview(task.notes, 200),
-    fields: jsonBytes(task.fields ?? {}) <= 256 ? task.fields : {},
+    ...rest, title: preview(task.title, 256), notes: preview(task.notes, 200),
+    ...(fields === undefined ? {} : { fields }),
     links, ...(links.length < task.links?.length && { linksCompacted: true }),
   };
 }
@@ -270,7 +279,16 @@ export function compactSnapshot(snap: WorkstreamSnapshot) {
       orchestratorNotified: w.orchestratorNotified, archived: w.archived, finishedAt: w.finishedAt,
       createdAt: w.createdAt, turnStartedAt: w.turnStartedAt, updatedAt: w.updatedAt,
     }));
-    open = open.map(t => ({ ...t, title: preview(t.title, 80), notes: '', fields: {} }));
+    open = open.map((t): SnapshotTask => {
+      const { fields: _fields, ...rest } = t;
+      const fields = milestoneOnlyFields(t.fields);
+      return {
+        ...rest,
+        title: preview(t.title, 80),
+        notes: '',
+        ...(fields === undefined ? {} : { fields }),
+      } as SnapshotTask;
+    });
   }
   // If even compact active records exceed a single frame, keep worker/task pairs together.
   const byTask = new Map(open.map(t => [t.id, t]));

@@ -190,7 +190,7 @@ export function resolveBackendAction(
   const unclear = (text: string) =>
     SEQUENCE_RE.test(text) ||
     /只|仅|僅|\b(?:only|just)\b/i.test(text) ||
-    (text.match(/TASK-\d+/gi) ?? []).some((id) => id.toUpperCase() !== task.id) ||
+    (text.match(/(?:TASK|MILE)-\d+/gi) ?? []).some((id) => id.toUpperCase() !== task.id) ||
     (text.match(/#\d+/g) ?? []).some((ref) => ref !== `#${task.githubIssue?.number}`);
   if (texts.some(unclear)) return null;
   if (kind === 'accept') return texts.some(isAcceptanceAnswer) ? { kind, taskId: task.id } : null;

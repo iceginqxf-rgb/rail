@@ -75,6 +75,7 @@ export const ja: Messages = {
   'tasks.list': 'リスト',
   'tasks.board': 'ボード',
   'tasks.empty': 'タスクはありません',
+  'tasks.milestone': 'マイルストーン',
   'tasks.status.backlog': '未計画',
   'tasks.status.staging': '受け入れ待ち',
   'tasks.status.unset': '未設定',

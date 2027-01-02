@@ -809,7 +809,7 @@ server.registerTool(
   'create_task',
   {
     title: 'Create Workstream Task',
-    description: 'Create a deliverable task with task.json and plan.md BEFORE spawning any worker. In GitHub mode this opens its Issue, and the task has the number of that Issue: TASK-188 is Issue #188. A DRAFT-N is a task whose Issue could not be opened yet.',
+    description: 'Create a deliverable task with task.json and plan.md BEFORE spawning any worker. In GitHub mode this opens its Issue, and the task has the number of that Issue: TASK-188 is Issue #188. A DRAFT-N is a task whose Issue could not be opened yet. Native milestones created with milestone=true get MILE-1, MILE-2, ... instead of TASK-N.',
     inputSchema: toolObject({
       title: NonEmptyStringSchema,
       notes: z.string().optional(),
@@ -818,6 +818,7 @@ server.registerTool(
       priority: TaskPrioritySchema.optional(),
       parentTaskId: TaskRefSchema.nullable().optional(),
       fields: z.record(z.string(), FieldValueSchema).optional(),
+      milestone: z.boolean().optional().describe('Mark the task as a milestone; native tasks get a MILE-N id.'),
       research: z.boolean().optional().describe('The task answers a question and ends without a pull request. Its Issue gets the label 调研.'),
       links: z.array(TaskLinkSchema).optional(),
       workspaceRoot: z.string().optional(),
@@ -835,6 +836,7 @@ server.registerTool(
       priority: args.priority,
       parentTaskId: args.parentTaskId && store.resolveTaskId(args.parentTaskId),
       fields: args.research ? { ...args.fields, research: true } : args.fields,
+      milestone: args.milestone,
       links: args.links,
     });
     const { task: saved, syncError } = await syncLocalChange(runtime, created);

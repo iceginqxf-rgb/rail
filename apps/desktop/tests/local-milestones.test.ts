@@ -45,6 +45,32 @@ describe('local milestone aggregation', () => {
     expect(isMilestoneTask(tasks[3], tasks)).toBe(false)
   })
 
+  it('does not infer childless MILE-N tasks as milestones after explicit cancellation', () => {
+    const cancelled = task({ id: 'MILE-7', title: 'Cancelled', fields: { milestone: false } })
+    const emptyFields = task({ id: 'MILE-8', title: 'Empty fields', fields: {} })
+    const compacted = task({
+      id: 'MILE-9',
+      title: 'Compacted',
+      fields: undefined as unknown as LocalTaskRow['fields']
+    })
+    const childWithCompactedFields = task({
+      id: 'MILE-10',
+      title: 'Child',
+      parentTaskId: 'MILE-99',
+      fields: undefined as unknown as LocalTaskRow['fields']
+    })
+    const withChild = task({ id: 'MILE-11', title: 'Parent', fields: { milestone: false } })
+    const child = task({ id: 'C1', title: 'Child of MILE-11', parentTaskId: 'MILE-11' })
+    const tasks = [cancelled, emptyFields, compacted, childWithCompactedFields, withChild, child]
+
+    expect(isMilestoneTask(cancelled, tasks)).toBe(false)
+    expect(isMilestoneTask(emptyFields, tasks)).toBe(false)
+    expect(isMilestoneTask(compacted, tasks)).toBe(true)
+    expect(isMilestoneTask(childWithCompactedFields, tasks)).toBe(false)
+    expect(isMilestoneTask(withChild, tasks)).toBe(true)
+    expect(buildLocalMilestones(tasks).map((item) => item.task.id).sort()).toEqual(['MILE-11', 'MILE-9'])
+  })
+
   it('counts done children and excludes canceled children from total', () => {
     const milestone = task({ id: 'M1', title: 'Milestone', fields: { milestone: true } })
     const tasks: LocalTaskRow[] = [

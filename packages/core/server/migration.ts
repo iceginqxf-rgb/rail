@@ -133,25 +133,90 @@ function planTaskRenames(tasks: TaskRecord[]): TaskRename[] {
     const created = String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? ''));
     return created || a.id.localeCompare(b.id);
   });
-  return sorted.map((task, index) => ({ from: task.id, to: `TASK-${index + 1}` }));
+  let taskNumber = 0;
+  return sorted.map((task) => {
+    // MILE-N is an independent local milestone ID; layout upgrades must keep it intact.
+    if (/^MILE-\d+$/i.test(task.id)) return { from: task.id, to: task.id };
+    taskNumber += 1;
+    return { from: task.id, to: `TASK-${taskNumber}` };
+  });
 }
 
-function updatePlanHeading(file: string, from: string, to: string): void {
+export function updatePlanHeading(
+  file: string,
+  from: string,
+  to: string,
+  options: { caseInsensitive?: boolean } = {}
+): void {
   if (!fs.existsSync(file)) return;
   const text = fs.readFileSync(file, 'utf8');
   const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const next = text.replace(new RegExp(`^(#\\s+)${escaped}(?![\\w-])`, 'm'), `$1${to}`);
+  const flags = options.caseInsensitive ? 'mi' : 'm';
+  const next = text.replace(new RegExp(`^(#\\s+)${escaped}(?![\\w-])`, flags), `$1${to}`);
   if (next !== text) fs.writeFileSync(file, next, 'utf8');
 }
 
-function tokenReplacer(mapping: ReadonlyArray<TaskRename>): (value: string) => string {
+export function tokenReplacer(
+  mapping: ReadonlyArray<TaskRename>,
+  options: { caseInsensitive?: boolean } = {}
+): (value: string) => string {
   const changed = mapping.filter((entry) => entry.from !== entry.to).sort((a, b) => b.from.length - a.from.length);
   if (!changed.length) return (value) => value;
-  const lookup = new Map(changed.map((entry) => [entry.from, entry.to]));
-  const pattern = new RegExp(`(?<![A-Za-z0-9_-])(?:${changed
+  const lookup = new Map(changed.map((entry) => [
+    options.caseInsensitive ? entry.from.toLowerCase() : entry.from,
+    entry.to,
+  ]));
+  const pattern = new RegExp(`(?<![A-Za-z0-9_/-])(?:${changed
     .map((entry) => entry.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|')})(?![A-Za-z0-9_-])`, 'g');
-  return (value) => value.replace(pattern, (match) => lookup.get(match) ?? match);
+    .join('|')})(?![A-Za-z0-9_/-])`, options.caseInsensitive ? 'gi' : 'g');
+  const replaceMatch = (match: string) => lookup.get(
+    options.caseInsensitive ? match.toLowerCase() : match
+  ) ?? match;
+  const replaceSegment = (value: string) => value.replace(pattern, replaceMatch);
+  const urlPattern = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>'"]+/gi;
+  return (value) => {
+    let output = '';
+    let cursor = 0;
+    for (const match of value.matchAll(urlPattern)) {
+      const index = match.index ?? 0;
+      if (index > cursor) output += replaceSegment(value.slice(cursor, index));
+      output += match[0];
+      cursor = index + match[0].length;
+    }
+    if (cursor < value.length) output += replaceSegment(value.slice(cursor));
+    return output;
+  };
+}
+
+function replaceQuestionText(value: unknown, replace: (text: string) => string): unknown {
+  if (!Array.isArray(value)) return value;
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const question = entry as Record<string, unknown>;
+    for (const key of ['header', 'question', 'context', 'detailedContext']) {
+      if (typeof question[key] === 'string') question[key] = replace(question[key] as string);
+    }
+    if (Array.isArray(question.options)) {
+      question.options = question.options.map((option) => typeof option === 'string' ? replace(option) : option);
+    }
+  }
+  return value;
+}
+
+function replaceAnswerText(value: unknown, replace: (text: string) => string): unknown {
+  if (!Array.isArray(value)) return value;
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const answer = entry as Record<string, unknown>;
+    for (const key of ['header', 'question']) {
+      if (typeof answer[key] === 'string') answer[key] = replace(answer[key] as string);
+    }
+    if (typeof answer.answer === 'string') answer.answer = replace(answer.answer);
+    else if (Array.isArray(answer.answer)) {
+      answer.answer = answer.answer.map((item) => typeof item === 'string' ? replace(item) : item);
+    }
+  }
+  return value;
 }
 
 function replaceLedgerText(ledger: unknown, replace: (text: string) => string): unknown {
@@ -210,18 +275,12 @@ function updateJsonlThreadText(file: string, replace: (text: string) => string):
 }
 
 /** Human prose that renumberTasks does not rewrite on its own. */
-function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRename>): void {
-  const replace = tokenReplacer(mapping);
-  const replaceStrings = (value: unknown): unknown => {
-    if (typeof value === 'string') return replace(value);
-    if (Array.isArray(value)) return value.map(replaceStrings);
-    if (value && typeof value === 'object') {
-      const record = value as Record<string, unknown>;
-      for (const key of Object.keys(record)) record[key] = replaceStrings(record[key]);
-      return record;
-    }
-    return value;
-  };
+export function replaceTextReferences(
+  streamDir: string,
+  mapping: ReadonlyArray<TaskRename>,
+  options: { preserveTaskSource?: boolean; caseInsensitive?: boolean } = {}
+): void {
+  const replace = tokenReplacer(mapping, options);
   const ledgerDir = path.join(streamDir, 'ledger');
   if (fs.existsSync(ledgerDir)) {
     for (const entry of fs.readdirSync(ledgerDir)) {
@@ -253,8 +312,8 @@ function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRen
     if (!Array.isArray(parsed)) return parsed;
     for (const item of parsed as Array<Record<string, unknown>>) {
       if (!item || typeof item !== 'object') continue;
-      if (item.questions !== undefined) item.questions = replaceStrings(item.questions);
-      if (item.answers !== undefined) item.answers = replaceStrings(item.answers);
+      if (item.questions !== undefined) item.questions = replaceQuestionText(item.questions, replace);
+      if (item.answers !== undefined) item.answers = replaceAnswerText(item.answers, replace);
     }
     return parsed;
   });
@@ -268,26 +327,12 @@ function replaceTextReferences(streamDir: string, mapping: ReadonlyArray<TaskRen
       return parsed;
     });
   }
-  const handoffsDir = path.join(streamDir, 'handoffs');
-  if (fs.existsSync(handoffsDir)) {
-    for (const entry of fs.readdirSync(handoffsDir)) {
-      if (!entry.endsWith('.json')) continue;
-      updateJsonTextFile(path.join(handoffsDir, entry), replace, (parsed) => {
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
-        const record = parsed as Record<string, unknown>;
-        if (record.handoff !== undefined) record.handoff = replaceStrings(record.handoff);
-        return record;
-      });
-    }
-  }
   const runsDir = path.join(streamDir, 'runs');
-  if (fs.existsSync(runsDir)) {
+  if (fs.existsSync(runsDir) && !options.preserveTaskSource) {
     for (const entry of fs.readdirSync(runsDir)) {
       updateJsonTextFile(path.join(runsDir, entry, 'meta.json'), replace, (parsed) => {
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
         const record = parsed as Record<string, unknown>;
-        if (typeof record.latestActivity === 'string') record.latestActivity = replace(record.latestActivity);
-        if (typeof record.title === 'string') record.title = replace(record.title);
         record.taskSource = 'native';
         return record;
       });

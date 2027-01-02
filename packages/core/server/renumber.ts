@@ -15,11 +15,12 @@ function replaceRecordIds(
   absoluteTaskPaths = false
 ): string {
   const tasksRoot = path.join(dir, 'tasks') + path.sep;
+  const foldedIds = new Map([...ids].map(([from, to]) => [from.toLowerCase(), to]));
   const json = (record: string, indent?: number) => {
     if (!record.trim()) return record;
     let changed = false;
     const taskId = (value: string) => {
-      const next = ids.get(value) ?? value;
+      const next = ids.get(value) ?? foldedIds.get(value.toLowerCase()) ?? value;
       if (next !== value) changed = true;
       return next;
     };
@@ -104,8 +105,9 @@ function recordFiles(dir: string): string[] {
 export function renumberTasks(
   dir: string,
   ids: ReadonlyMap<string, string>,
-  options?: { absoluteTaskPaths?: boolean }
+  options?: { absoluteTaskPaths?: boolean; locked?: boolean }
 ): string {
+  if (options?.locked) return renumberTasksLocked(dir, ids, options.absoluteTaskPaths === true);
   // The Inbox snapshot must stay current through both writeback and rollback.
   return withInboxLock(dir, () => renumberTasksLocked(dir, ids, options?.absoluteTaskPaths === true));
 }
@@ -146,6 +148,8 @@ function renumberTasksLocked(dir: string, ids: ReadonlyMap<string, string>, abso
 }
 
 const isLegacyOrDraft = (id: string) => /^(?:TASK|DRAFT)-\d+$/.test(id);
+const isLocalMilestone = (task: TaskRecord) =>
+  /^MILE-\d+$/i.test(task.id) || task.fields?.milestone === true;
 
 /**
  * Makes the local ID of every task on a GitHub board follow its Issue, and returns how many moved.
@@ -166,7 +170,8 @@ export function adoptIssueIds(store: WorkstreamStore): number {
       taken.add(wanted);
       if (task.id !== wanted) ids.set(task.id, wanted);
     };
-    for (const task of board.filter((t) => t.githubIssue)) {
+    for (const task of board.filter((t) => isLocalMilestone(t))) taken.add(task.id);
+    for (const task of board.filter((t) => t.githubIssue && !isLocalMilestone(t))) {
       const wanted = issueTaskId(task.githubIssue!, project);
       // A native task of the same number keeps it. The label of this one is the same either way.
       const free = [wanted, `GH-${task.githubIssue!.number}`].find((id) => !taken.has(id));
@@ -175,6 +180,10 @@ export function adoptIssueIds(store: WorkstreamStore): number {
     }
     // A task still without an Issue must not hold the number of one.
     for (const task of board.filter((t) => !t.githubIssue)) {
+      if (isLocalMilestone(task)) {
+        taken.add(task.id);
+        continue;
+      }
       assign(task, task.id.startsWith('TASK-') && isLegacyOrDraft(task.id) ? store.nextDraftId(taken) : task.id);
     }
     return ids;

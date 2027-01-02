@@ -73,6 +73,7 @@ export const en = {
   'tasks.list': 'List',
   'tasks.board': 'Board',
   'tasks.empty': 'No tasks',
+  'tasks.milestone': 'Milestone',
   'tasks.status.backlog': 'Backlog',
   'tasks.status.staging': 'Staging',
   'tasks.status.unset': 'Unset',

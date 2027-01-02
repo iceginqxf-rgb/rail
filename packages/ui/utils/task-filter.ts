@@ -143,8 +143,14 @@ export function listFilterableAgents(
     });
 }
 
+/** A milestone is explicit, a parent of subtasks, or a MILE-N ID whose fields were compacted away. */
+export function isMilestoneTask(task: TaskRecord, hasChildren: boolean): boolean {
+  if (task.fields?.milestone === true || hasChildren) return true;
+  return task.fields == null && !task.parentTaskId && /^MILE-\d+$/i.test(task.id);
+}
+
 function taskNumericId(taskId: string): number {
-  const m = /^(?:TASK-?)?(\d+)$/i.exec(taskId.trim());
+  const m = /^(?:(?:TASK|MILE)-?)?(\d+)$/i.exec(taskId.trim());
   return m ? parseInt(m[1], 10) : Number.MAX_SAFE_INTEGER;
 }
 

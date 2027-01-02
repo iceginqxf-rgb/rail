@@ -112,13 +112,30 @@ export function milestoneChildren(milestoneId: string, tasks: readonly LocalTask
     .sort((a, b) => {
       const created = Date.parse(a.createdAt) - Date.parse(b.createdAt)
       if (Number.isFinite(created) && created !== 0) return created
-      return a.id.localeCompare(b.id)
+      return compareLocalTaskIds(a.id, b.id)
     })
 }
 
-export function isMilestoneTask(task: LocalTaskRow, allTasks: readonly LocalTaskRow[]): boolean {
+export function isLocalMilestone(task: LocalTaskRow): boolean {
   if (isExplicitMilestone(task)) return true
+  return task.fields == null && !task.parentTaskId && /^MILE-\d+$/i.test(task.id)
+}
+
+export function isMilestoneTask(task: LocalTaskRow, allTasks: readonly LocalTaskRow[]): boolean {
+  if (isLocalMilestone(task)) return true
   return allTasks.some((candidate) => sameTaskId(candidate.parentTaskId, task.id))
+}
+
+function localTaskNumericId(taskId: string): number {
+  const match = /^(?:(?:TASK|MILE)-?)?(\d+)$/i.exec(taskId.trim())
+  return match ? parseInt(match[1], 10) : Number.MAX_SAFE_INTEGER
+}
+
+function compareLocalTaskIds(a: string, b: string): number {
+  const na = localTaskNumericId(a)
+  const nb = localTaskNumericId(b)
+  if (na !== nb) return na - nb
+  return a.localeCompare(b)
 }
 
 /**
@@ -161,7 +178,7 @@ export function buildLocalMilestones(tasks: readonly LocalTaskRow[]): LocalMiles
     const aTime = Date.parse(a.task.updatedAt) || 0
     const bTime = Date.parse(b.task.updatedAt) || 0
     if (aTime !== bTime) return bTime - aTime
-    return a.task.id.localeCompare(b.task.id)
+    return compareLocalTaskIds(a.task.id, b.task.id)
   })
 }
 
@@ -180,7 +197,7 @@ export function unassignedChildCandidates(
       const aTime = Date.parse(a.updatedAt) || 0
       const bTime = Date.parse(b.updatedAt) || 0
       if (aTime !== bTime) return bTime - aTime
-      return a.id.localeCompare(b.id)
+      return compareLocalTaskIds(a.id, b.id)
     })
 }
 

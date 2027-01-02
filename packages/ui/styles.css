@@ -746,6 +746,14 @@ pre, code { font-family: var(--ws-mono); }
 }
 .ws-task-row:hover { background: var(--bg-hover); }
 .ws-task-row.expanded { background: var(--bg-secondary); }
+.ws-milestone-row { box-shadow: inset 2px 0 0 var(--accent); }
+.ws-milestone-badge {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+.ws-milestone-id { color: var(--accent-text); font-weight: var(--weight-medium); }
 
 .ws-task-status {
   display: inline-flex;
@@ -830,6 +838,34 @@ pre, code { font-family: var(--ws-mono); }
   font-family: inherit;
 }
 .ws-entity-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ws-subtask-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-md);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  min-width: 0;
+}
+.ws-subtask-row:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ws-subtask-main {
+  appearance: none;
+  border: none;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.ws-subtask-agent { padding: 2px 5px; }
 .ws-entity-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ws-entity-more {
@@ -921,6 +957,12 @@ pre, code { font-family: var(--ws-mono); }
 }
 .ws-board-card:hover {
   box-shadow: var(--shadow-floating-card);
+}
+.ws-board-card.ws-milestone-card {
+  box-shadow: var(--shadow-card), inset 2px 0 0 var(--accent);
+}
+.ws-board-card.ws-milestone-card:hover {
+  box-shadow: var(--shadow-floating-card), inset 2px 0 0 var(--accent);
 }
 
 .ws-board-breadcrumb {

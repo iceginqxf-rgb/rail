@@ -34,8 +34,21 @@ export function gitCheckout(dir: string): GitCheckout | null {
 
 /** A copied `.workstream/` still names the project it came from. */
 function ownsWorkstream(dir: string): boolean {
+  const dataDir = path.join(dir, DATA_DIR);
   try {
-    const { workspaceRoot } = JSON.parse(fs.readFileSync(path.join(dir, DATA_DIR, 'state.json'), 'utf8'));
+    let stateFile = path.join(dataDir, 'state.json');
+    const manifestFile = path.join(dataDir, 'workstreams.json');
+    if (fs.existsSync(manifestFile)) {
+      const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as {
+        activeWorkstreamId?: unknown; streams?: Array<{ id?: unknown }>;
+      };
+      const streamId = typeof manifest.activeWorkstreamId === 'string' && manifest.activeWorkstreamId
+        ? manifest.activeWorkstreamId
+        : (manifest.streams ?? []).find((stream) => typeof stream?.id === 'string')?.id;
+      if (typeof streamId !== 'string') return false;
+      stateFile = path.join(dataDir, 'streams', streamId, 'state.json');
+    }
+    const { workspaceRoot } = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     return fs.realpathSync(workspaceRoot) === fs.realpathSync(dir);
   } catch {
     return false;

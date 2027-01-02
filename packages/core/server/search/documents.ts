@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, isDisallowedWorkspaceRoot } from '../data-dir.js';
 import { inferStateTaskSource } from '../storage.js';
+import { resolveStreamStatePath } from '../workstreams.js';
 import { TaskReferences } from './references.js';
 import { taskLabel } from '../task-label.js';
 import type {
@@ -38,12 +39,20 @@ function record<T>(file: string): T | undefined {
 
 export function project(workspaceRoot: string) {
   if (isDisallowedWorkspaceRoot(workspaceRoot)) throw new Error('不可检索此工作目录。');
-  const root = path.join(fs.realpathSync.native(workspaceRoot), DATA_DIR);
-  const state = directory(root) && record<WorkstreamState>(path.join(root, 'state.json'));
+  const resolvedRoot = fs.realpathSync.native(workspaceRoot);
+  const dataRoot = path.join(resolvedRoot, DATA_DIR);
+  let stateFile: string;
+  try {
+    stateFile = resolveStreamStatePath(resolvedRoot);
+  } catch {
+    return;
+  }
+  const root = path.dirname(stateFile);
+  const state = directory(root) && record<WorkstreamState>(stateFile);
   if (!state || typeof state !== 'object' || state.initialized === false) return;
   const source = inferStateTaskSource(state);
   if (state.taskSource !== undefined && state.taskSource !== source) return;
-  return { root, source, state };
+  return { root, dataRoot, source, state };
 }
 
 const TEXT_BYTES = 64 * 1024;
@@ -65,7 +74,7 @@ function excerpt(file: string) {
 type Project = NonNullable<ReturnType<typeof project>>;
 
 // Do not use listWorkers() or construct a runtime: those can reconcile workers or create directories.
-export function documents({ root, source, state }: Project) {
+export function documents({ root, dataRoot, source, state }: Project) {
   const result: SearchDocument[] = [];
   const tasks = new Map<string, string>();
   const workers = new Map<string, string>();
@@ -75,7 +84,7 @@ export function documents({ root, source, state }: Project) {
 
   function localPath(target: string) {
     const relative = path.normalize(target.replace(/^(?:document|file):\/\//, '').split('#')[0]);
-    if (relative.startsWith(DATA_DIR + '/')) return path.resolve(root, '..', relative);
+    if (relative.startsWith(DATA_DIR + '/')) return path.resolve(path.dirname(dataRoot), relative);
     return path.resolve(/^(shared|tasks)\//.test(relative) ? root : shared, relative);
   }
 

@@ -10,10 +10,58 @@ export type TaskSource = 'native' | 'github_project';
 
 export type TaskLink =
   | { session_id: string }
-  | { pr_url: string }
+  | { pr_url: string; repo?: string }
+  | { issue: { owner: string; repo: string; number: number; url?: string; label?: string } }
   | { document: { path: string; label?: string } }
   | { url: { url: string; label?: string } }
   | { experiment: { path: string; label?: string } };
+
+/** Link shapes older sidebars and adapters already know. */
+export type LegacyTaskLink = Exclude<TaskLink, { issue: unknown }>;
+
+/** A Git repository participating in a workspace, at `.` or an external sibling path. */
+export interface WorkspaceRepo {
+  id: string;
+  name: string;
+  path: string;
+  github?: { owner: string; repo: string; remoteUrl?: string };
+}
+
+/** Metadata for one workstream under `.workstream/streams/<id>/`. */
+export interface WorkstreamMeta {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+  archived?: boolean;
+}
+
+/** Stored in `<workspaceRoot>/.workstream/workstreams.json`. */
+export interface WorkspaceManifest {
+  schemaVersion: 2;
+  name?: string;
+  icon?: string;
+  repos: WorkspaceRepo[];
+  activeWorkstreamId: string;
+  streams: WorkstreamMeta[];
+}
+
+export interface WorkstreamSummary extends WorkstreamMeta {
+  active: boolean;
+  incompleteTasks: number;
+  completedTasks: number;
+  totalTasks: number;
+  orchestratorHost?: OrchestratorHost | null;
+  runningWorkers: number;
+}
+
+export interface WorkstreamRegistry {
+  workspaceRoot: string;
+  activeWorkstreamId: string;
+  repos: WorkspaceRepo[];
+  streams: WorkstreamSummary[];
+}
 
 export interface GitHubIssueRef {
   owner: string;
@@ -200,6 +248,8 @@ export interface WorkerRunMeta {
   status: WorkerRunStatus;
   failureReason?: WorkerFailureReason | null;
   pid?: number | null;
+  /** Manifest repo id selected for this worker's worktree, or null for a direct workspace run. */
+  targetRepo?: string | null;
   worktreePath?: string | null;
   branchName?: string | null;
   /** Commit the worker's branch was forked from. */
@@ -520,6 +570,10 @@ export interface WorkstreamBrief {
     initialized: boolean;
     githubProject: Pick<GitHubProjectConfig, 'enabled' | 'owner' | 'repo' | 'projectNumber' | 'projectTitle' | 'syncing'>;
   };
+  /** The stream this brief was opened for. */
+  workstream?: Pick<WorkstreamMeta, 'id' | 'name' | 'description'> & { active?: boolean };
+  /** Other streams in the same workspace, present only when there is more than one. */
+  otherWorkstreams?: Array<Pick<WorkstreamMeta, 'id' | 'name' | 'description'>>;
   host: OrchestratorHost;
   workspaceBlockedReason?: WorkspaceBlockedReason;
   pickerState?: PickerState;
@@ -553,7 +607,7 @@ export interface WorkstreamSnapshot {
   /** The host this server runs in. */
   host?: OrchestratorHost;
   state: WorkstreamState;
-  tasks: Array<TaskRecord & { planPath?: string }>;
+  tasks: Array<Omit<TaskRecord, 'links'> & { links: LegacyTaskLink[]; planPath?: string }>;
   tasksTotal?: number;
   waitingTaskIds: string[];
   ledger: LedgerRecord;

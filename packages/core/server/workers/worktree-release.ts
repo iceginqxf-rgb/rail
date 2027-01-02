@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { WorkstreamStore } from '../storage.js';
 import { isNativeWorker } from '../types.js';
 import type { WorkerRunMeta } from '../types.js';
+import { resolveWorkerRepoRoot } from '../workstreams.js';
 import { git, hasSubmoduleRepos, pidMayBeAlive, registry, worktreeObstacle, type ResourceResult } from './worktree-cleanup.js';
 
 /** What an install or a build can write again. Any other ignored file, such as .env, keeps the directory. */
@@ -83,18 +84,19 @@ const trashPath = (store: WorkstreamStore, workerId: string) => path.join(store.
  * here, so refuse when the registration is the last trace of a detached HEAD or of submodule commits.
  */
 function unregisterMissing(store: WorkstreamStore, workerId: string): void {
+  const root = resolveWorkerRepoRoot(store.workspaceRoot, store.readWorkerMeta(workerId)?.targetRepo);
   const wt = path.join(store.worktreesDir, workerId);
   const real = path.join(fs.realpathSync(store.worktreesDir), workerId);
-  const record = registry(store.workspaceRoot).find((r) => r[0] === `worktree ${real}`);
+  const record = registry(root).find((r) => r[0] === `worktree ${real}`);
   if (fs.existsSync(wt) || !record) return;
-  const common = git(store.workspaceRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim();
+  const common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim();
   const gitDir = fs.readdirSync(path.join(common, 'worktrees'))
     .map((name) => path.join(common, 'worktrees', name))
     .find((dir) => fs.readFileSync(path.join(dir, 'gitdir'), 'utf8').trim() === path.join(real, '.git'));
   if (!record.includes(`branch refs/heads/ws/${workerId}`) || !gitDir || hasSubmoduleRepos(gitDir)) {
     throw new Error('Registration may hold unique commits');
   }
-  git(store.workspaceRoot, 'worktree', 'remove', wt);
+  git(root, 'worktree', 'remove', wt);
 }
 
 /** The caller holds the worker's lock. */
@@ -157,9 +159,10 @@ export async function releaseAbandonedWorktree(
     if (!(now - lastChange >= RELEASE_GRACE_MS)) return blocked('Worker ended recently');
 
     step = 'verify worktree';
-    const headSha = git(store.workspaceRoot, 'rev-parse', '--verify', ref).trim();
+    const root = resolveWorkerRepoRoot(store.workspaceRoot, meta.targetRepo);
+    const headSha = git(root, 'rev-parse', '--verify', ref).trim();
     result.headSha = headSha;
-    const obstacle = worktreeObstacle(store, workerId, ref, headSha, DISPOSABLE);
+    const obstacle = worktreeObstacle(store, workerId, ref, headSha, DISPOSABLE, meta.targetRepo);
     if (obstacle) return blocked(obstacle);
 
     step = 'remove worktree';
@@ -169,7 +172,7 @@ export async function releaseAbandonedWorktree(
     // the whole directory leaves the worker's path in one step first.
     fs.renameSync(wt, trashPath(store, workerId));
     await emptyTrash(store, workerId);
-    if (fs.existsSync(wt) || registry(store.workspaceRoot).some((r) => r[0] === `worktree ${real}`)) {
+    if (fs.existsSync(wt) || registry(root).some((r) => r[0] === `worktree ${real}`)) {
       throw new Error('Removal not confirmed');
     }
     store.appendWorkerEvent(workerId, { type: 'worktree_released', branch: meta.branchName, headSha });
@@ -185,9 +188,10 @@ export async function releaseAbandonedWorktree(
  * Checks the worker's branch out again at its old path, where the CLI session expects it. An existing
  * directory must be a checkout of its own. Which branch it is on is up to its worker and the user.
  */
-export function restoreWorktree(store: WorkstreamStore, { workerId, branchName, worktreePath }: WorkerRunMeta): void {
+export function restoreWorktree(store: WorkstreamStore, { workerId, branchName, worktreePath, targetRepo }: WorkerRunMeta): void {
   if (!branchName || !worktreePath) return;
   if (branchName !== `ws/${workerId}` || worktreePath !== path.join(store.worktreesDir, workerId)) return;
+  const root = resolveWorkerRepoRoot(store.workspaceRoot, targetRepo);
   if (fs.existsSync(worktreePath)) {
     let top: string | null = null;
     try {
@@ -201,7 +205,7 @@ export function restoreWorktree(store: WorkstreamStore, { workerId, branchName, 
   }
   try {
     unregisterMissing(store, workerId);
-    git(store.workspaceRoot, 'worktree', 'add', worktreePath, branchName);
+    git(root, 'worktree', 'add', worktreePath, branchName);
   } catch {
     throw new Error(`The worktree of ${workerId} is gone and could not be restored from ${branchName}. Start a new worker instead.`);
   }

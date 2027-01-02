@@ -1,8 +1,11 @@
 import { adoptIssueIds } from '../renumber.js';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseGitHubRemote, type SshHostResolver } from './remote-url.js';
 import { legacyStatusPending, type WorkstreamStore } from '../storage.js';
+import { listWorkspaceRepos } from '../workstreams.js';
 import type {
   GitHubIssueRef,
   GitHubProjectConfig,
@@ -836,7 +839,8 @@ export class GitHubProjectSync {
     throw lastErr;
   }
 
-  async detectRepo(resolveSshHost?: SshHostResolver): Promise<{ owner: string; repo: string } | null> {
+  private async rootGitHubRepo(resolveSshHost?: SshHostResolver): Promise<{ owner: string; repo: string } | null> {
+    if (!fs.existsSync(path.join(this.store.workspaceRoot, '.git'))) return null;
     try {
       const { stdout } = await execFileAsync(
         'git',
@@ -847,6 +851,22 @@ export class GitHubProjectSync {
     } catch {
       return null;
     }
+  }
+
+  private workspaceGitHubRepo(expectedRepo?: string): { owner: string; repo: string } | null {
+    const repos = listWorkspaceRepos(this.store.workspaceRoot)
+      .filter((repo) => repo.github)
+      .map((repo) => ({ owner: repo.github!.owner, repo: repo.github!.repo }));
+    const expected = expectedRepo?.trim().toLowerCase();
+    if (expected) {
+      const matches = repos.filter((repo) => `${repo.owner}/${repo.repo}`.toLowerCase() === expected);
+      return matches.length === 1 ? matches[0] : null;
+    }
+    return repos.length === 1 ? repos[0] : null;
+  }
+
+  async detectRepo(resolveSshHost?: SshHostResolver): Promise<{ owner: string; repo: string } | null> {
+    return await this.rootGitHubRepo(resolveSshHost) ?? this.workspaceGitHubRepo();
   }
 
   private async bindingRepo(binding: GitHubProjectConfig) {
@@ -1609,9 +1629,18 @@ export class GitHubProjectSync {
     this.prCache = null;
   }
 
-  async prRepo() {
+  async prRepo(expectedRepo?: string) {
     const { owner, repo } = this.store.getState().githubProject;
-    return owner && repo ? { owner, repo } : this.detectRepo();
+    if (owner && repo) return { owner, repo };
+    if (!expectedRepo) return this.detectRepo();
+    const expected = expectedRepo.trim().toLowerCase();
+    const detected = await this.detectRepo();
+    if (detected && `${detected.owner}/${detected.repo}`.toLowerCase() === expected) return detected;
+    if (!fs.existsSync(path.join(this.store.workspaceRoot, '.git'))) {
+      const matched = this.workspaceGitHubRepo(expectedRepo);
+      if (matched) return matched;
+    }
+    return detected;
   }
 
   private async deleteMergedRef(
@@ -1651,7 +1680,7 @@ export class GitHubProjectSync {
       throw new Error('Invalid reviewed commit.');
     }
     const method: MergeMethod = input.method ?? 'squash';
-    const target = await this.prRepo();
+    const target = await this.prRepo(input.expectedRepo);
     if (!target) throw new Error('Could not infer GitHub owner/repo from git remote origin or project binding.');
     const { owner, repo } = target;
     const fullRepo = `${owner}/${repo}`;
@@ -1705,7 +1734,7 @@ export class GitHubProjectSync {
     // Only a same-repository head can identify a local worker or authorize remote deletion.
     const headRefName = view.isCrossRepository === false ? view.headRefName : undefined;
     const headSha = view.headRefOid;
-    const current = await this.prRepo();
+    const current = await this.prRepo(input.expectedRepo);
     if (!current || !sameRepo(current, target)) return unconfirmed('GitHub repository changed during merge.');
     const active = this.store.getTaskSource();
     const taskIds: string[] = [];

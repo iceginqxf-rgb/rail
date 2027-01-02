@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -62,7 +61,9 @@ async function withServer(
     stderr: () => string;
   }) => Promise<void>
 ): Promise<void> {
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ws-entry-')));
+  const base = path.resolve(import.meta.dirname, '.tmp');
+  fs.mkdirSync(base, { recursive: true });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(base, 'ws-entry-')));
   const fx: Fixture = {
     dataDir: path.join(tmp, 'data'),
     home: path.join(tmp, 'home'),

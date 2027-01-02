@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from '../data-dir.js';
 import type { WorkstreamStore } from '../storage.js';
+import { resolveWorkerRepoRoot } from '../workstreams.js';
 
 export interface MergedHead {
   headRefName?: string;
@@ -51,12 +51,14 @@ export function hasSubmoduleRepos(gitDir: string): boolean {
  * `headSha` and holds nothing else. Ignored directories named in `disposable` do not count.
  */
 export function worktreeObstacle(
-  store: WorkstreamStore, workerId: string, ref: string, headSha: string, disposable: readonly string[] = []
+  store: WorkstreamStore, workerId: string, ref: string, headSha: string,
+  disposable: readonly string[] = [], targetRepo?: string | null
 ): string | null {
-  const root = store.workspaceRoot;
+  const metaTarget = targetRepo !== undefined ? targetRepo : store.readWorkerMeta(workerId)?.targetRepo;
+  const root = resolveWorkerRepoRoot(store.workspaceRoot, metaTarget);
   const wt = path.join(store.worktreesDir, workerId);
   const real = fs.realpathSync(wt);
-  if (real !== path.join(fs.realpathSync(root), DATA_DIR, 'worktrees', workerId) ||
+  if (real !== path.join(fs.realpathSync(store.worktreesDir), workerId) ||
       fs.lstatSync(wt).isSymbolicLink()) return 'Unexpected real path';
   const common = (cwd: string) => fs.realpathSync(git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim());
   const records = registry(root).filter((r) => r.includes(`branch ${ref}`));
@@ -100,8 +102,8 @@ export function cleanupMergedHead(
     branch: { status: 'skipped', reason: 'Worktree not removed' },
   };
   if (!workerId || !headSha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha)) return result;
-  const root = store.workspaceRoot;
   const wt = path.join(store.worktreesDir, workerId);
+  const root = resolveWorkerRepoRoot(store.workspaceRoot, store.readWorkerMeta(workerId)?.targetRepo);
   const ref = `refs/heads/${headRefName}`;
   const blocked = (reason: string) => {
     result.worktree = { status: 'blocked', reason };
@@ -116,7 +118,7 @@ export function cleanupMergedHead(
     }
     if (meta.status !== 'completed' || busy(workerId) || pidMayBeAlive(meta.pid)) return blocked('Worker not idle');
     step = 'verify worktree';
-    const obstacle = worktreeObstacle(store, workerId, ref, headSha);
+    const obstacle = worktreeObstacle(store, workerId, ref, headSha, [], meta.targetRepo);
     if (obstacle) return blocked(obstacle);
     const real = fs.realpathSync(wt);
     const latest = store.requireActiveWorker(workerId);

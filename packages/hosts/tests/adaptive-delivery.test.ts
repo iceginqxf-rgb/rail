@@ -304,6 +304,57 @@ if (process.env.STEP === 'hold') setInterval(() => {}, 1000);
     assert.equal((await runner.resumeWorker(first.workerId, 'more')).status, 'running');
   });
 
+  it('serializes zero-repo writers across streams and keys direct checkouts by shared directory', async () => {
+    const root = tmpDir('ws-multi-lock-');
+    const data = tmpDir('ws-multi-lock-data-');
+    const storeA = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data });
+    storeA.initializeProject('A');
+    const second = storeA.createWorkstream({ name: 'B' }).stream;
+    const storeB = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: data, workstreamId: second.id });
+    const runnerA = new WorkerRunner(storeA);
+    const runnerB = new WorkerRunner(storeB);
+    runners.push({ runner: runnerA, store: storeA }, { runner: runnerB, store: storeB });
+    const taskA = storeA.createTask({ title: 'A task' });
+    const taskB = storeB.createTask({ title: 'B task' });
+    const spawnA = () => runnerA.spawnWorker({
+      taskId: taskA.id, title: 'A writer', prompt: 'Write in A.', role: 'implementation',
+      provider: 'pi', model: 'm', reasoningEffort: 'low',
+    });
+    const spawnB = () => runnerB.spawnWorker({
+      taskId: taskB.id, title: 'B writer', prompt: 'Write in B.', role: 'implementation',
+      provider: 'pi', model: 'm', reasoningEffort: 'low',
+    });
+    const first = await spawnA();
+    assert.equal(first.status, 'running');
+    await assert.rejects(spawnB(), /writing workers run one at a time/);
+    const now = new Date().toISOString();
+    storeB.saveWorkerMeta({
+      workerId: 'wrk_resume_b', taskId: taskB.id, taskSource: 'native', title: 'B resume',
+      role: 'implementation', provider: 'pi', model: 'm', reasoningEffort: 'low', sessionId: 'sess-1',
+      status: 'interrupted', worktreePath: root, orchestratorNotified: false, createdAt: now, updatedAt: now,
+    });
+    await assert.rejects(runnerB.resumeWorker('wrk_resume_b', 'continue'), /writing workers run one at a time/);
+    runnerA.interruptWorker(first.workerId);
+
+    const parent = tmpDir('ws-multi-write-dirs-');
+    initRepo(path.join(parent, 'api'), 'main');
+    initRepo(path.join(parent, 'web'), 'main');
+    const multiStore = new WorkstreamStore({ workspaceRoot: parent, pluginDataDir: tmpDir('ws-multi-write-data-') });
+    multiStore.initializeProject('Multi');
+    const multiTask = multiStore.createTask({ title: 'Multi task' });
+    const multiRunner = new WorkerRunner(multiStore);
+    runners.push({ runner: multiRunner, store: multiStore });
+    const spawnIn = (targetRepo: string) => multiRunner.spawnWorker({
+      taskId: multiTask.id, title: `${targetRepo} writer`, prompt: `Write in ${targetRepo}.`,
+      role: 'implementation', provider: 'pi', model: 'm', reasoningEffort: 'low', targetRepo,
+    });
+    const api = await spawnIn('api');
+    const web = await spawnIn('web');
+    assert.equal(api.status, 'running');
+    assert.equal(web.status, 'running');
+    await assert.rejects(spawnIn('api'), new RegExp(`writing workers run one at a time.*${api.workerId}`));
+  });
+
   it('recovers a dead task lock and releases it even if a task edit fails', () => {
     const { store, task } = setup(tmpDir('ws-task-lock-'));
     const dir = path.join(store.workstreamDir, 'locks', 'task-' + task.id + '.lock');

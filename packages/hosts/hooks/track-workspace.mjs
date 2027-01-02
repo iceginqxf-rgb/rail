@@ -15,7 +15,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, HOST_DESCRIPTOR, isDisallowedWorkspaceRoot, isOrchestrator, pluginDataDir, PROFILES_FILE } from './plugin-data.mjs';
+import { DATA_DIR, HOST_DESCRIPTOR, isDisallowedWorkspaceRoot, isOrchestrator, locateWorkstream, pluginDataDir, PROFILES_FILE } from './plugin-data.mjs';
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -74,7 +74,7 @@ function activeWorkstreamDir(dataDir, conversationId, workspacePaths, workspaceR
     if (isWorkspacePath(registered)) candidates.add(path.resolve(registered));
   }
   const matches = [...candidates].filter((dir) => {
-    const state = readJsonSafe(path.join(dir, 'state.json'), null);
+    const state = readJsonSafe(locateWorkstream(dir).stateFile, null);
     return isOrchestrator(state, conversationId);
   });
   return matches.length === 1 ? matches[0] : null;

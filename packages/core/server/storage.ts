@@ -14,8 +14,22 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHostDescriptor } from './host-types.js';
-import { DATA_DIR, HOST_DESCRIPTOR, isDisallowedWorkspaceRoot, pluginDataDir } from './data-dir.js';
+import { DATA_DIR, HOST_DESCRIPTOR, isDisallowedWorkspaceRoot, isTemporaryWorkspacePath, pluginDataDir } from './data-dir.js';
 import { defaultExternalProfile } from './workers/adapters.js';
+import {
+  DEFAULT_STREAM_ID,
+  detectWorkspaceRepos,
+  generateStreamId,
+  matchStream,
+  readWorkspaceManifest,
+  requireStream,
+  resolveStreamStatePath,
+  streamDirFor,
+  upgradeFlatLayoutToMultiStream,
+  validateWorkstreamName,
+  workspaceDataDir,
+  writeWorkspaceManifest,
+} from './workstreams.js';
 import type {
   AttentionItem,
   GitHubIssueRef,
@@ -38,7 +52,11 @@ import type {
   WorkerProfilesConfig,
   WorkerRole,
   WorkerRunMeta,
+  WorkspaceManifest,
+  WorkstreamMeta,
+  WorkstreamRegistry,
   WorkstreamState,
+  WorkstreamSummary,
 } from './types.js';
 
 export { isDisallowedWorkspaceRoot };
@@ -106,6 +124,7 @@ function readJsonSafe<T>(filePath: string, fallback: T): T {
 export function linkKey(link: TaskLink): string {
   if ('session_id' in link) return `session:${link.session_id}`;
   if ('pr_url' in link) return `pr:${link.pr_url}`;
+  if ('issue' in link) return `issue:${link.issue.owner}/${link.issue.repo}#${link.issue.number}`;
   if ('document' in link) return `doc:${link.document.path}`;
   if ('url' in link) return `url:${link.url.url}`;
   return `exp:${link.experiment.path}`;
@@ -269,12 +288,26 @@ function projectTitleFor(workspaceRoot: string): string {
   return path.basename(workspaceRoot) || 'Workstream';
 }
 
+function activeStreamDir(workspaceRoot: string): string {
+  const root = path.resolve(workspaceRoot);
+  try {
+    const manifest = readWorkspaceManifest(root);
+    if (manifest && manifest.streams.some((stream) => stream.id === manifest.activeWorkstreamId)) {
+      return streamDirFor(root, manifest.activeWorkstreamId);
+    }
+  } catch {
+    // Fall back to the legacy flat directory.
+  }
+  return path.join(root, DATA_DIR);
+}
+
 function countTaskDirs(workspaceRoot: string): number {
   try {
+    const dir = activeStreamDir(workspaceRoot);
     const active = inferStateTaskSource(
-      readJsonSafe(path.join(workspaceRoot, DATA_DIR, 'state.json'), {})
+      readJsonSafe(path.join(dir, 'state.json'), {})
     );
-    const tasksDir = path.join(workspaceRoot, DATA_DIR, 'tasks');
+    const tasksDir = path.join(dir, 'tasks');
     if (!fs.existsSync(tasksDir)) return 0;
     return fs.readdirSync(tasksDir).filter((entry) => {
       const p = path.join(tasksDir, entry);
@@ -291,9 +324,9 @@ function countTaskDirs(workspaceRoot: string): number {
   }
 }
 
-function countRunningWorkers(workspaceRoot: string): number {
+function countRunningWorkersInDir(dir: string): number {
   try {
-    const runsDir = path.join(workspaceRoot, DATA_DIR, 'runs');
+    const runsDir = path.join(dir, 'runs');
     if (!fs.existsSync(runsDir)) return 0;
     let count = 0;
     for (const entry of fs.readdirSync(runsDir)) {
@@ -310,12 +343,23 @@ function countRunningWorkers(workspaceRoot: string): number {
   }
 }
 
+function countRunningWorkers(workspaceRoot: string): number {
+  return countRunningWorkersInDir(activeStreamDir(workspaceRoot));
+}
+
+/** The desktop suite runs its fixtures in an isolated OS temp folder with isolated host data. */
+function skipsTemporaryProjects(): boolean {
+  return process.env.WORKSTREAM_TEST_ALLOW_TEMPORARY_PROJECTS !== '1';
+}
+
 export function registerKnownProject(
   pluginDataDir: string,
   input: { workspaceRoot: string; title?: string }
 ): void {
   try {
     const workspaceRoot = path.resolve(input.workspaceRoot);
+    if (isDisallowedWorkspaceRoot(workspaceRoot) ||
+        (skipsTemporaryProjects() && isTemporaryWorkspacePath(workspaceRoot))) return;
     const records = readProjectsRegistry(pluginDataDir);
     const timestamp = nowIso();
     const existing = records.find((r) => r.workspaceRoot === workspaceRoot);
@@ -355,9 +399,16 @@ export function listKnownProjects(pluginDataDir: string): KnownProjectSummary[] 
   for (const rec of records) {
     if (!rec || typeof rec.workspaceRoot !== 'string' || !rec.workspaceRoot) continue;
     const workspaceRoot = path.resolve(rec.workspaceRoot);
-    const stateFile = path.join(workspaceRoot, DATA_DIR, 'state.json');
-    if (!fs.existsSync(workspaceRoot) || !fs.existsSync(stateFile)) continue;
-    if (isDisallowedWorkspaceRoot(workspaceRoot)) continue;
+    if (!fs.existsSync(workspaceRoot)) continue;
+    if (isDisallowedWorkspaceRoot(workspaceRoot) ||
+        (skipsTemporaryProjects() && isTemporaryWorkspacePath(workspaceRoot))) continue;
+    let stateFile: string;
+    try {
+      stateFile = resolveStreamStatePath(workspaceRoot);
+    } catch {
+      continue;
+    }
+    if (!fs.existsSync(stateFile)) continue;
     out.push({
       workspaceRoot,
       title: rec.title || projectTitleFor(workspaceRoot),
@@ -645,7 +696,12 @@ function attentionFile(dir: string) {
 
 /** Inspect the binding without initializing a checkout or reconciling workers. */
 export function readLocalBoardBinding(workspaceRoot: string) {
-  const file = path.join(workspaceRoot, DATA_DIR, 'state.json');
+  let file: string;
+  try {
+    file = resolveStreamStatePath(workspaceRoot);
+  } catch {
+    return;
+  }
   if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
   const raw = readJsonSafe<WorkstreamState | null>(file, null);
   if (!raw || raw.initialized === false) return;
@@ -659,7 +715,15 @@ export function readLocalBoardBinding(workspaceRoot: string) {
 
 /** Read only the two inbox queues. Opening a store can create layout or reconcile workers. */
 export function readLocalInbox(workspaceRoot: string) {
-  const dir = path.join(workspaceRoot, DATA_DIR);
+  let dir = path.join(workspaceRoot, DATA_DIR);
+  try {
+    const manifest = readWorkspaceManifest(workspaceRoot);
+    if (manifest && manifest.streams.some((stream) => stream.id === manifest.activeWorkstreamId)) {
+      dir = streamDirFor(workspaceRoot, manifest.activeWorkstreamId);
+    }
+  } catch {
+    // Keep the legacy flat directory.
+  }
   function read<T>(file: string): T[] {
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return [];
     const items = readJsonSafe<T[]>(file, []);
@@ -671,18 +735,30 @@ export function readLocalInbox(workspaceRoot: string) {
   };
 }
 
+export interface WorkspaceWorkerRecord {
+  worker: WorkerRunMeta;
+  workstreamId: string;
+  runDir: string;
+}
+
 export class WorkstreamStore {
   readonly workspaceRoot: string;
-  readonly workstreamDir: string;
+  workstreamDir: string;
+  /** Stream id when `.workstream/workstreams.json` is present. */
+  workstreamId: string | undefined;
   readonly pluginDataDir: string;
   readonly createIfMissing: boolean;
   readonly followProjectHost: boolean;
+  private readonly profilesBaseDir: string;
+  private readonly worktreesBaseDir: string;
   private readonly sourceView?: TaskSource;
 
   constructor(options: {
     workspaceRoot?: string;
     pluginDataDir?: string;
     createIfMissing?: boolean;
+    /** Which stream of a multi-stream workspace to bind. Defaults to activeWorkstreamId. */
+    workstreamId?: string;
     /** A standalone control panel follows the project owner without claiming it. */
     followProjectHost?: boolean;
     /** Desktop tabs can inspect either source without changing the orchestrator's selection. */
@@ -695,17 +771,50 @@ export class WorkstreamStore {
 
     if (options.workspaceRoot) {
       this.workspaceRoot = path.resolve(options.workspaceRoot);
-      this.workstreamDir = path.join(this.workspaceRoot, DATA_DIR);
+      const dataRoot = workspaceDataDir(this.workspaceRoot);
+      const manifest = readWorkspaceManifest(this.workspaceRoot);
+      if (manifest) {
+        const streamId = options.workstreamId ?? manifest.activeWorkstreamId;
+        requireStream(manifest, streamId, this.workspaceRoot);
+        this.workstreamId = streamId;
+        this.workstreamDir = streamDirFor(this.workspaceRoot, streamId);
+      } else {
+        if (options.workstreamId && options.workstreamId !== DEFAULT_STREAM_ID) {
+          throw new Error(
+            `Workstream "${options.workstreamId}" not found in ${this.workspaceRoot}. This workspace uses the legacy flat layout.`
+          );
+        }
+        this.workstreamDir = dataRoot;
+      }
+      this.profilesBaseDir = dataRoot;
+      this.worktreesBaseDir = path.join(dataRoot, 'worktrees');
     } else {
       const cwd = process.cwd();
       const cwdState = path.join(cwd, DATA_DIR, 'state.json');
-      if (fs.existsSync(cwdState)) {
+      const cwdManifest = readWorkspaceManifest(cwd);
+      if (cwdManifest) {
+        const streamId = options.workstreamId ?? cwdManifest.activeWorkstreamId;
+        requireStream(cwdManifest, streamId, cwd);
+        this.workspaceRoot = cwd;
+        this.workstreamId = streamId;
+        this.workstreamDir = streamDirFor(cwd, streamId);
+        this.profilesBaseDir = workspaceDataDir(cwd);
+        this.worktreesBaseDir = path.join(workspaceDataDir(cwd), 'worktrees');
+      } else if (fs.existsSync(cwdState)) {
+        if (options.workstreamId && options.workstreamId !== DEFAULT_STREAM_ID) {
+          throw new Error(`Workstream "${options.workstreamId}" not found in ${cwd}.`);
+        }
         this.workspaceRoot = cwd;
         this.workstreamDir = path.join(cwd, DATA_DIR);
+        this.profilesBaseDir = path.join(cwd, DATA_DIR);
+        this.worktreesBaseDir = path.join(cwd, DATA_DIR, 'worktrees');
       } else {
         const hash = crypto.createHash('sha1').update(cwd).digest('hex').slice(0, 12);
         this.workspaceRoot = cwd;
-        this.workstreamDir = path.join(this.pluginDataDir, 'workstreams', hash);
+        const fallback = path.join(this.pluginDataDir, 'workstreams', hash);
+        this.workstreamDir = fallback;
+        this.profilesBaseDir = fallback;
+        this.worktreesBaseDir = path.join(fallback, 'worktrees');
       }
     }
     if (this.createIfMissing || this.isInitialized()) {
@@ -722,6 +831,259 @@ export class WorkstreamStore {
     const next = this.saveState({ active: true, initialized: true, ...(title && { title }) });
     this.excludeWorkstreamDirFromGit();
     return next;
+  }
+
+  private bindStream(manifest: WorkspaceManifest, streamId: string): void {
+    requireStream(manifest, streamId, this.workspaceRoot);
+    this.workstreamId = streamId;
+    this.workstreamDir = streamDirFor(this.workspaceRoot, streamId);
+  }
+
+  /** Current stream metadata, synthesizing the legacy single stream for flat projects. */
+  getWorkstreamMeta(): WorkstreamMeta {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (manifest) {
+      const id = this.workstreamId ?? manifest.activeWorkstreamId;
+      const stream = manifest.streams.find((candidate) => candidate.id === id) ?? manifest.streams[0];
+      if (stream) return stream;
+    }
+    const state = this.storedState();
+    return {
+      id: DEFAULT_STREAM_ID,
+      name: state.title || path.basename(this.workspaceRoot) || 'Workstream',
+      ...(state.description && { description: state.description }),
+      createdAt: state.createdAt,
+      updatedAt: state.updatedAt,
+    };
+  }
+
+  /** Stream metadata without task counts, for cheap brief rendering. */
+  listWorkstreamMetas(): WorkstreamMeta[] {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (manifest) return manifest.streams;
+    return [this.getWorkstreamMeta()];
+  }
+
+  private streamSummary(meta: WorkstreamMeta, activeId: string, store: WorkstreamStore): WorkstreamSummary {
+    const tasks = store.listAllTasks().tasks;
+    const completedTasks = tasks.filter((task) => task.status === 'done').length;
+    const incompleteTasks = tasks.filter((task) => task.status !== 'done' && task.status !== 'canceled').length;
+    return {
+      ...meta,
+      active: meta.id === activeId,
+      incompleteTasks,
+      completedTasks,
+      totalTasks: tasks.length,
+      orchestratorHost: store.getState().orchestratorHost ?? null,
+      runningWorkers: countRunningWorkersInDir(store.runsDir),
+    };
+  }
+
+  listWorkstreams(): WorkstreamRegistry {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (!manifest) {
+      const meta = this.getWorkstreamMeta();
+      return {
+        workspaceRoot: this.workspaceRoot,
+        activeWorkstreamId: DEFAULT_STREAM_ID,
+        repos: detectWorkspaceRepos(this.workspaceRoot),
+        streams: [this.streamSummary(meta, DEFAULT_STREAM_ID, this)],
+      };
+    }
+    const activeId = manifest.activeWorkstreamId;
+    const streams = manifest.streams.map((meta) => {
+      if (meta.id === this.workstreamId) return this.streamSummary(meta, activeId, this);
+      const store = new WorkstreamStore({
+        workspaceRoot: this.workspaceRoot,
+        pluginDataDir: this.pluginDataDir,
+        workstreamId: meta.id,
+        createIfMissing: false,
+      });
+      return this.streamSummary(meta, activeId, store);
+    });
+    return {
+      workspaceRoot: this.workspaceRoot,
+      activeWorkstreamId: activeId,
+      repos: manifest.repos,
+      streams,
+    };
+  }
+
+  private assertStreamIdleForSwitch(manifest: WorkspaceManifest, streamId: string): void {
+    const store = streamId === this.workstreamId
+      ? this
+      : new WorkstreamStore({
+          workspaceRoot: this.workspaceRoot,
+          pluginDataDir: this.pluginDataDir,
+          workstreamId: streamId,
+          createIfMissing: false,
+        });
+    if (!fs.existsSync(store.runsDir)) return;
+    const busy: string[] = [];
+    for (const entry of fs.readdirSync(store.runsDir)) {
+      const meta = readJsonSafe<WorkerRunMeta | null>(path.join(store.runsDir, entry, 'meta.json'), null);
+      if (meta && (meta.status === 'running' || meta.status === 'pending')) {
+        busy.push(`${meta.workerId} (${meta.taskId}, ${meta.status})`);
+      }
+    }
+    if (busy.length === 0) return;
+    const name = manifest.streams.find((stream) => stream.id === streamId)?.name ?? streamId;
+    throw new Error(
+      `Cannot switch workstreams while "${name}" has running or pending workers: ${busy.join(', ')}. ` +
+        'Wait for them to finish or stop them with interrupt_worker, then retry.'
+    );
+  }
+
+  createWorkstream(input: { name: string; description?: string; activate?: boolean }): {
+    stream: WorkstreamMeta;
+    manifest: WorkspaceManifest;
+    activeWorkstreamId: string;
+    created: boolean;
+  } {
+    const root = this.workspaceRoot;
+    let manifest = readWorkspaceManifest(root);
+    if (!manifest) {
+      if (this.isInitialized()) {
+        const legacy = this.getWorkstreamMeta();
+        validateWorkstreamName(input.name, [legacy]);
+        upgradeFlatLayoutToMultiStream(root);
+        manifest = readWorkspaceManifest(root);
+        if (!manifest) throw new Error('Failed to upgrade workspace layout to multi-stream.');
+        this.bindStream(manifest, manifest.activeWorkstreamId);
+        this.excludeWorkstreamDirFromGit();
+      } else {
+        const name = validateWorkstreamName(input.name, []);
+        const timestamp = nowIso();
+        const description = input.description?.trim() || undefined;
+        const stream: WorkstreamMeta = {
+          id: DEFAULT_STREAM_ID,
+          name,
+          ...(description && { description }),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+        manifest = {
+          schemaVersion: 2,
+          ...(path.basename(root) && { name: path.basename(root) }),
+          repos: detectWorkspaceRepos(root),
+          activeWorkstreamId: stream.id,
+          streams: [stream],
+        };
+        ensureDir(workspaceDataDir(root));
+        writeWorkspaceManifest(root, manifest);
+        this.bindStream(manifest, stream.id);
+        this.ensureLayout();
+        this.saveState({
+          active: true,
+          initialized: true,
+          title: name,
+          ...(description && { description }),
+          createdAt: timestamp,
+        });
+        this.excludeWorkstreamDirFromGit();
+        return { stream, manifest, activeWorkstreamId: stream.id, created: true };
+      }
+    }
+    const existing = manifest.streams;
+    const name = validateWorkstreamName(input.name, existing);
+    if (input.activate && manifest.activeWorkstreamId) {
+      this.assertStreamIdleForSwitch(manifest, manifest.activeWorkstreamId);
+    }
+    const id = generateStreamId(existing);
+    const timestamp = nowIso();
+    const description = input.description?.trim() || undefined;
+    const stream: WorkstreamMeta = {
+      id,
+      name,
+      ...(description && { description }),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    manifest.streams.push(stream);
+    if (input.activate) manifest.activeWorkstreamId = id;
+    writeWorkspaceManifest(root, manifest);
+
+    ensureDir(streamDirFor(root, id));
+    const createdStore = new WorkstreamStore({
+      workspaceRoot: root,
+      pluginDataDir: this.pluginDataDir,
+      workstreamId: id,
+      createIfMissing: true,
+    });
+    createdStore.saveState({
+      active: true,
+      initialized: true,
+      title: name,
+      ...(description && { description }),
+      createdAt: timestamp,
+    });
+    this.excludeWorkstreamDirFromGit();
+    if (input.activate) this.bindStream(manifest, id);
+    return { stream, manifest, activeWorkstreamId: manifest.activeWorkstreamId, created: true };
+  }
+
+  switchWorkstream(target: string, options?: { force?: boolean }): {
+    previousActiveWorkstreamId: string;
+    activeWorkstreamId: string;
+    stream: WorkstreamMeta;
+    switched: boolean;
+    manifest: WorkspaceManifest;
+  } {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (!manifest) {
+      const state = this.storedState();
+      const needle = target.trim().toLowerCase();
+      if (needle === DEFAULT_STREAM_ID || needle === (state.title || '').trim().toLowerCase()) {
+        return {
+          previousActiveWorkstreamId: DEFAULT_STREAM_ID,
+          activeWorkstreamId: DEFAULT_STREAM_ID,
+          stream: this.getWorkstreamMeta(),
+          switched: false,
+          manifest: {
+            schemaVersion: 2,
+            repos: detectWorkspaceRepos(this.workspaceRoot),
+            activeWorkstreamId: DEFAULT_STREAM_ID,
+            streams: [this.getWorkstreamMeta()],
+          },
+        };
+      }
+      throw new Error(`Workstream "${target}" not found in ${this.workspaceRoot}.`);
+    }
+    const stream = matchStream(manifest, target);
+    if (!stream) {
+      const available = manifest.streams.map((candidate) => `${candidate.name} (${candidate.id})`).join(', ') || '(none)';
+      throw new Error(`Workstream "${target}" not found in ${this.workspaceRoot}. Available workstreams: ${available}`);
+    }
+    const previousActiveWorkstreamId = manifest.activeWorkstreamId;
+    if (stream.id === previousActiveWorkstreamId) {
+      this.bindStream(manifest, stream.id);
+      return { previousActiveWorkstreamId, activeWorkstreamId: stream.id, stream, switched: false, manifest };
+    }
+    if (!options?.force) this.assertStreamIdleForSwitch(manifest, previousActiveWorkstreamId);
+    manifest.activeWorkstreamId = stream.id;
+    writeWorkspaceManifest(this.workspaceRoot, manifest);
+    this.bindStream(manifest, stream.id);
+    return { previousActiveWorkstreamId, activeWorkstreamId: stream.id, stream, switched: true, manifest };
+  }
+
+  renameWorkstream(streamIdOrName: string, nextName: string): WorkstreamMeta {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (!manifest) {
+      throw new Error('This workspace uses the legacy single stream and cannot rename it before migration.');
+    }
+    const stream = manifest.streams.find((candidate) => candidate.id === streamIdOrName) ??
+      matchStream(manifest, streamIdOrName);
+    if (!stream) throw new Error(`Workstream "${streamIdOrName}" not found in ${this.workspaceRoot}.`);
+    const name = validateWorkstreamName(nextName, manifest.streams, stream.id);
+    stream.name = name;
+    stream.updatedAt = nowIso();
+    writeWorkspaceManifest(this.workspaceRoot, manifest);
+    const stateFile = path.join(streamDirFor(this.workspaceRoot, stream.id), 'state.json');
+    const state = readJsonSafe<WorkstreamState | null>(stateFile, null);
+    if (state) {
+      writeJsonAtomic(stateFile, { ...state, title: name, updatedAt: nowIso() });
+    }
+    return stream;
   }
 
   private excludeWorkstreamDirFromGit(): void {
@@ -766,7 +1128,7 @@ export class WorkstreamStore {
   get sharedDir(): string { return path.join(this.workstreamDir, 'shared'); }
   get handoffsDir(): string { return path.join(this.workstreamDir, 'handoffs'); }
   get runsDir(): string { return path.join(this.workstreamDir, 'runs'); }
-  get worktreesDir(): string { return path.join(this.workstreamDir, 'worktrees'); }
+  get worktreesDir(): string { return this.worktreesBaseDir; }
   get threadsPath(): string { return path.join(this.workstreamDir, 'threads.jsonl'); }
   get questionsPath(): string { return path.join(this.workstreamDir, 'pending-questions.json'); }
   get attentionPath(): string { return attentionFile(this.workstreamDir); }
@@ -774,7 +1136,7 @@ export class WorkstreamStore {
     const owner = this.followProjectHost && this.getState().orchestratorHost;
     return owner ? getHostDescriptor(owner) : HOST_DESCRIPTOR;
   }
-  get profilesPath(): string { return path.join(this.workstreamDir, this.hostDescriptor.profilesFile); }
+  get profilesPath(): string { return path.join(this.profilesBaseDir, this.hostDescriptor.profilesFile); }
 
   getState(): WorkstreamState {
     const state = this.storedState();
@@ -1463,6 +1825,42 @@ export class WorkstreamStore {
     reconcileWorkers(this, workers.filter(w => w.taskSource === active && w.status === 'running'));
     workers.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return workers;
+  }
+
+  private streamStores(): Array<{ workstreamId: string; store: WorkstreamStore }> {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (!manifest) {
+      return [{ workstreamId: this.workstreamId ?? DEFAULT_STREAM_ID, store: this }];
+    }
+    return manifest.streams.map((stream) => ({
+      workstreamId: stream.id,
+      store: stream.id === this.workstreamId
+        ? this
+        : new WorkstreamStore({
+            workspaceRoot: this.workspaceRoot,
+            pluginDataDir: this.pluginDataDir,
+            workstreamId: stream.id,
+            createIfMissing: false,
+          }),
+    }));
+  }
+
+  /** Every stream's workers, across both task sources. */
+  listWorkspaceWorkerRecords(): WorkspaceWorkerRecord[] {
+    return this.streamStores().flatMap(({ workstreamId, store }) =>
+      store.listAllWorkers().map((worker) => ({
+        worker,
+        workstreamId,
+        runDir: store.workerRunDir(worker.workerId),
+      })));
+  }
+
+  /** State of every stream in this workspace, in manifest order. */
+  listWorkspaceStreamStates(): Array<{ workstreamId: string; state: WorkstreamState }> {
+    return this.streamStores().map(({ workstreamId, store }) => ({
+      workstreamId,
+      state: store.getState(),
+    }));
   }
 
   // A terminal task may still have active workers. Respect explicit unarchives too.

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { nonProjectMessage, taskBoard, unboundState, workstreamBriefResult } from './brief.js';
+import { DEFAULT_STREAM_ID, readWorkspaceManifest, resolveStreamStatePath, resolveTargetRepo } from './workstreams.js';
 import { buildSnapshot, registerAppTools, resumeServiceTier, skillApprovals, type RegisterTool, type WorkstreamRuntime } from './app-tools.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DATA_DIR, HOST, HOST_DESCRIPTOR, isPluginCacheDir, pluginDataDir } from './data-dir.js';
+import { HOST, HOST_DESCRIPTOR, isPluginCacheDir, pluginDataDir } from './data-dir.js';
 import { getHostDescriptor } from './host-types.js';
 import { claimOnOpen, requireOrchestrator, takeOver } from './orchestrator.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -63,7 +64,7 @@ import {
   detectAllClis,
   pickBestAvailableProfile,
 } from './workers/adapters.js';
-import { detectWorkspaceCapabilities, resolveBaseRef } from './workers/capabilities.js';
+import { resolveBaseRef } from './workers/capabilities.js';
 import {
   buildValidatorPrompt,
   selectWorkersForListing,
@@ -131,27 +132,59 @@ function createRuntime(store: WorkstreamStore): WorkstreamRuntime {
   };
 }
 
+function activeStreamIdFor(resolved: string, explicit?: string): string | undefined {
+  if (explicit) return explicit;
+  try {
+    return readWorkspaceManifest(resolved)?.activeWorkstreamId;
+  } catch {
+    return undefined;
+  }
+}
+
+function hasInitializedStream(resolved: string, workstreamId?: string): boolean {
+  try {
+    return fs.existsSync(resolveStreamStatePath(resolved, workstreamId));
+  } catch {
+    return false;
+  }
+}
+
+function runtimeMatchesStream(runtime: WorkstreamRuntime, streamId: string | undefined): boolean {
+  if (runtime.store.workstreamId === streamId) return true;
+  if (runtime.store.workstreamId !== undefined || streamId !== DEFAULT_STREAM_ID) return false;
+  try {
+    return !readWorkspaceManifest(runtime.store.workspaceRoot);
+  } catch {
+    return false;
+  }
+}
+
 function getOrCreateRuntime(
   workspaceRoot: string,
-  opts?: { createIfMissing?: boolean }
+  opts?: { createIfMissing?: boolean; workstreamId?: string }
 ): WorkstreamRuntime {
   const resolved = path.resolve(workspaceRoot);
   const dataDir = pluginDataDir();
+  const streamId = activeStreamIdFor(resolved, opts?.workstreamId);
   if (opts?.createIfMissing === false) {
-    const stateFile = path.join(resolved, DATA_DIR, 'state.json');
-    if (!fs.existsSync(stateFile)) {
+    if (!hasInitializedStream(resolved, streamId)) {
       // Ephemeral read-only runtime: never create directories on disk.
       return createRuntime(
-        new WorkstreamStore({ workspaceRoot: resolved, pluginDataDir: dataDir, createIfMissing: false })
+        new WorkstreamStore({
+          workspaceRoot: resolved, pluginDataDir: dataDir, createIfMissing: false, workstreamId: streamId,
+        })
       );
     }
   }
-  const cached = runtimes.get(resolved);
-  if (cached) return cached;
+  const cacheKey = `${resolved}::${streamId ?? ''}`;
+  const cached = runtimes.get(cacheKey);
+  // A switch mutates the store it runs on. Never reuse a cache entry whose
+  // store is bound to another stream just because the key still matches.
+  if (cached && runtimeMatchesStream(cached, streamId)) return cached;
   const runtime = createRuntime(
-    new WorkstreamStore({ workspaceRoot: resolved, pluginDataDir: dataDir })
+    new WorkstreamStore({ workspaceRoot: resolved, pluginDataDir: dataDir, workstreamId: streamId })
   );
-  runtimes.set(resolved, runtime);
+  runtimes.set(cacheKey, runtime);
   scheduleWorktreeRelease(runtime);
   return runtime;
 }
@@ -333,10 +366,14 @@ async function resolveTargetWorkspace(explicitWorkspaceRoot?: string): Promise<s
   if (resolution.kind === 'bound') return resolution.workspaceRoot;
   if (resolution.kind === 'unbound') return null;
 
-  // 4. cwd fallback: only when cwd is NOT the plugin install dir AND has .workstream/state.json.
+  // 4. cwd fallback: only when cwd is NOT the plugin install dir AND has workstream state.
   const cwd = process.cwd();
-  if (!isPluginInstallDir(cwd, pluginRoots) && fs.existsSync(path.join(cwd, DATA_DIR, 'state.json'))) {
-    return cwd;
+  if (!isPluginInstallDir(cwd, pluginRoots)) {
+    try {
+      if (fs.existsSync(resolveStreamStatePath(cwd))) return cwd;
+    } catch {
+      // Invalid or unreadable manifest; fall through.
+    }
   }
 
   return null;
@@ -354,13 +391,19 @@ async function requireWorkspaceRoot(explicitWorkspaceRoot?: string): Promise<str
   return resolved;
 }
 
-async function resolveRuntime(explicitWorkspaceRoot?: string): Promise<WorkstreamRuntime> {
-  return openRuntime(await requireWorkspaceRoot(explicitWorkspaceRoot), explicitWorkspaceRoot);
+async function resolveRuntime(
+  explicitWorkspaceRoot?: string,
+  opts?: { workstreamId?: string }
+): Promise<WorkstreamRuntime> {
+  return openRuntime(await requireWorkspaceRoot(explicitWorkspaceRoot), explicitWorkspaceRoot, opts);
 }
 
 /** For the tools by which a conversation plans and delegates. */
-async function resolveOrchestratorRuntime(explicitWorkspaceRoot?: string): Promise<WorkstreamRuntime> {
-  const runtime = await resolveRuntime(explicitWorkspaceRoot);
+async function resolveOrchestratorRuntime(
+  explicitWorkspaceRoot?: string,
+  opts?: { workstreamId?: string }
+): Promise<WorkstreamRuntime> {
+  const runtime = await resolveRuntime(explicitWorkspaceRoot, opts);
   requireOrchestrator(runtime.store);
   return runtime;
 }
@@ -368,12 +411,16 @@ async function resolveOrchestratorRuntime(explicitWorkspaceRoot?: string): Promi
 // Read-only lists must not initialize the store or invoke gh just by opening the sidebar.
 async function resolveInitializedRuntime(explicitWorkspaceRoot?: string): Promise<WorkstreamRuntime | null> {
   const resolved = await requireWorkspaceRoot(explicitWorkspaceRoot);
-  if (!fs.existsSync(path.join(resolved, DATA_DIR, 'state.json'))) return null;
+  if (!hasInitializedStream(resolved)) return null;
   return openRuntime(resolved, explicitWorkspaceRoot);
 }
 
-function openRuntime(resolved: string, explicitWorkspaceRoot?: string): WorkstreamRuntime {
-  const runtime = getOrCreateRuntime(resolved);
+function openRuntime(
+  resolved: string,
+  explicitWorkspaceRoot?: string,
+  opts?: { workstreamId?: string }
+): WorkstreamRuntime {
+  const runtime = getOrCreateRuntime(resolved, opts);
   if (!picker && explicitWorkspaceRoot) {
     try {
       const dataDir = pluginDataDir();
@@ -549,7 +596,7 @@ if (picker) {
   const expectedVersion = IntegerSchema.nonnegative().optional();
   server.registerTool('select_project', {
     title: '选择项目',
-    description: '选择一个 Git 仓库根目录，不初始化项目或接手编排。切换前需完成派工并复核结果。',
+    description: '选择一个工作区根目录（Git 仓库、零仓库目录或多仓父目录），不初始化项目或接手编排。切换前需完成派工并复核结果。',
     inputSchema: toolObject({ workspaceRoot: NonEmptyStringSchema, expectedVersion }),
   }, async args => picker.serialize(async () => picker.change(args.workspaceRoot, args.expectedVersion)));
 
@@ -570,11 +617,12 @@ server.registerTool(
     inputSchema: toolObject({
       workspaceRoot: z.string().optional(),
       title: z.string().optional(),
+      workstreamId: z.string().optional(),
       orchestratorConversationId: z.string().optional(),
     }),
     _meta: PANE_META,
   },
-  async ({ workspaceRoot, title, orchestratorConversationId: conversationId }) => withBinding(async () => {
+  async ({ workspaceRoot, title, workstreamId, orchestratorConversationId: conversationId }) => withBinding(async () => {
     if (workspaceRoot !== undefined && picker) {
       const resolved = picker.resolveOpen(workspaceRoot);
       if (typeof resolved !== 'string') return resolved;
@@ -584,8 +632,14 @@ server.registerTool(
       const resolved = explicitRoot(workspaceRoot);
       if (isDisallowedWorkspaceRoot(resolved)) return openWorkstreamResult(undefined, resolved);
       if (!picker) openedProject = resolved;
-      const runtime = getOrCreateRuntime(resolved);
+      const runtime = getOrCreateRuntime(resolved, workstreamId ? { workstreamId } : undefined);
       if (!runtime.store.isInitialized()) runtime.store.initializeProject(title);
+      if (workstreamId) {
+        const manifest = readWorkspaceManifest(resolved);
+        if (manifest && manifest.activeWorkstreamId !== workstreamId) {
+          runtime.store.switchWorkstream(workstreamId);
+        }
+      }
       const state = claimOnOpen(runtime.store, conversationId, title);
       if (!picker) {
         try {
@@ -607,17 +661,105 @@ server.registerTool(
     const resolved = await resolveSidebarWorkspace();
     if (!resolved) return openWorkstreamResult();
     if (isDisallowedWorkspaceRoot(resolved)) return openWorkstreamResult(undefined, resolved);
-    const stateFile = path.join(resolved, DATA_DIR, 'state.json');
-    if (!fs.existsSync(stateFile)) {
-      const runtime = getOrCreateRuntime(resolved, { createIfMissing: false });
+    if (!hasInitializedStream(resolved, workstreamId)) {
+      const runtime = getOrCreateRuntime(resolved, { createIfMissing: false, workstreamId });
       return openWorkstreamResult(runtime);
     }
-    const runtime = getOrCreateRuntime(resolved);
+    const runtime = getOrCreateRuntime(resolved, workstreamId ? { workstreamId } : undefined);
+    if (workstreamId) {
+      const manifest = readWorkspaceManifest(resolved);
+      if (manifest && manifest.activeWorkstreamId !== workstreamId) {
+        runtime.store.switchWorkstream(workstreamId);
+      }
+    }
     const { githubProject: ghProject } = claimOnOpen(runtime.store, conversationId, title);
     if (ghProject.enabled) {
       runtime.github.maybeAutoSync();
     }
     return openWorkstreamResult(runtime);
+  })
+);
+
+server.registerTool(
+  'list_workstreams',
+  {
+    title: 'List Workstreams',
+    description: '列出当前工作区的仓库与所有工作流（含激活状态、任务计数与运行中 Worker）。',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: toolObject({
+      workspaceRoot: z.string().optional(),
+    }),
+  },
+  async ({ workspaceRoot }) => {
+    const { store } = await resolveRuntime(workspaceRoot);
+    const registry = store.listWorkstreams();
+    const stream = registry.streams.find((candidate) => candidate.id === registry.activeWorkstreamId);
+    const lines = registry.streams.map((candidate) =>
+      `${candidate.active ? '*' : ' '} ${candidate.name} (${candidate.id}) · ${candidate.incompleteTasks} open / ${candidate.completedTasks} done` +
+      (candidate.runningWorkers ? ` · ${candidate.runningWorkers} running` : ''));
+    const repos = registry.repos.map((repo) => `${repo.name} (${repo.id}${repo.path !== '.' ? ` @ ${repo.path}` : ''})`).join(', ');
+    return jsonResult(
+      `${registry.streams.length} workstream(s)` +
+        (stream ? `; active: ${stream.name} (${stream.id})` : '') +
+        (repos ? `; repositories: ${repos}` : '') +
+        '\n' + lines.join('\n'),
+      registry
+    );
+  }
+);
+
+server.registerTool(
+  'create_workstream',
+  {
+    title: 'Create Workstream',
+    description: '在当前工作区新建一个独立的工作流（独立任务编号、账本、线程、收件箱与运行记录），可选择立即激活。',
+    inputSchema: toolObject({
+      name: NonEmptyStringSchema,
+      description: z.string().optional(),
+      activate: z.boolean().optional(),
+      workspaceRoot: z.string().optional(),
+    }),
+  },
+  async ({ name, description, activate, workspaceRoot }) => withBinding(async () => {
+    const runtime = await resolveOrchestratorRuntime(workspaceRoot);
+    const created = runtime.store.createWorkstream({ name, description, activate });
+    const registry = runtime.store.listWorkstreams();
+    const text = created.created
+      ? `Created workstream "${created.stream.name}" (${created.stream.id})` +
+        (activate ? ' and activated it.' : '.')
+      : `Workstream "${created.stream.name}" already exists (${created.stream.id}).`;
+    return jsonResult(text, {
+      workstream: created.stream,
+      ...registry,
+    });
+  })
+);
+
+server.registerTool(
+  'switch_workstream',
+  {
+    title: 'Switch Workstream',
+    description: '将当前工作区切换到指定工作流（按 id 或名称），原工作流有运行或排队中的 Worker 时拒绝切换。',
+    inputSchema: toolObject({
+      workstreamId: z.string().optional().describe('Workstream id or name.'),
+      name: z.string().optional().describe('Alias for workstreamId.'),
+      force: z.boolean().optional(),
+      workspaceRoot: z.string().optional(),
+    }),
+  },
+  async ({ workstreamId, name, force, workspaceRoot }) => withBinding(async () => {
+    const target = (workstreamId ?? name ?? '').trim();
+    if (!target) throw new Error('Pass workstreamId (or name) of the workstream to switch to.');
+    const runtime = await resolveOrchestratorRuntime(workspaceRoot);
+    const switched = runtime.store.switchWorkstream(target, { force });
+    const registry = runtime.store.listWorkstreams();
+    const text = switched.switched
+      ? `Switched from "${switched.previousActiveWorkstreamId}" to "${switched.stream.name}" (${switched.stream.id}).`
+      : `"${switched.stream.name}" (${switched.stream.id}) is already active.`;
+    return jsonResult(text, {
+      ...switched,
+      ...registry,
+    });
   })
 );
 
@@ -899,6 +1041,7 @@ server.registerTool(
       reasoningEffort: ReasoningEffortSchema.optional(),
       serviceTier: CodexServiceTierSchema.optional(),
       includePlan: z.boolean().optional(),
+      targetRepo: z.string().optional().describe('Repository id, name, relative path or GitHub owner/repo. Required for writing roles when the workspace has multiple repositories.'),
       skills: WorkerSkillsSchema,
       workspaceRoot: z.string().optional(),
     }),
@@ -920,6 +1063,7 @@ server.registerTool(
       reasoningEffort: args.reasoningEffort,
       serviceTier: args.serviceTier,
       includePlan: args.includePlan,
+      targetRepo: args.targetRepo,
       skills: args.skills,
     });
     // A missing CLI returns failed. A process that could not spawn has no
@@ -951,10 +1095,11 @@ server.registerTool(
       workerId: z.string().optional(),
       prUrl: UrlSchema.optional(),
       branchName: z.string().optional(),
+      targetRepo: z.string().optional(),
       workspaceRoot: z.string().optional(),
     }),
   },
-  async ({ taskId: ref, workerId, prUrl, branchName, skills, workspaceRoot }, request) => withBinding(async () => {
+  async ({ taskId: ref, workerId, prUrl, branchName, targetRepo, skills, workspaceRoot }, request) => withBinding(async () => {
     const runtime = await resolveOrchestratorRuntime(workspaceRoot);
     const { store } = runtime;
     const taskId = store.resolveTaskId(ref);
@@ -975,7 +1120,10 @@ server.registerTool(
     const handoff = implementer ? runtime.runner.publicHandoff(implementer.workerId, store.readHandoff(implementer.workerId)) : null;
     const linkedPr = task.links.flatMap((link) => ('pr_url' in link ? [link.pr_url] : [])).at(-1);
     const planPath = store.taskPlanPath(taskId);
-    const { hasGitWorktree, defaultBranch } = detectWorkspaceCapabilities(store.workspaceRoot);
+    const resolvedTarget = resolveTargetRepo(store.workspaceRoot, targetRepo ?? implementer?.targetRepo ?? undefined, {
+      readOnly: true,
+    });
+    const { hasGitWorktree, defaultBranch } = resolvedTarget.capabilities;
 
     const nativeDispatch = { label, validator: true, requestIdBytes: jsonBytes(request.requestId) };
     const meta = await runtime.runner.spawnWorker({
@@ -989,7 +1137,7 @@ server.registerTool(
         prUrl: prUrl ?? linkedPr,
         planContent: fs.existsSync(planPath) ? fs.readFileSync(planPath, 'utf8') : null,
         hasGitWorktree,
-        baseRef: defaultBranch ? resolveBaseRef(store.workspaceRoot, defaultBranch) : null,
+        baseRef: defaultBranch ? resolveBaseRef(resolvedTarget.repoRoot, defaultBranch) : null,
         handoffPath: handoff && implementer ? path.join(store.handoffsDir, `${implementer.workerId}.json`) : null,
         workerSummary: handoff
           ? [
@@ -1002,6 +1150,7 @@ server.registerTool(
           : null,
       }),
       role: 'review',
+      targetRepo: targetRepo ?? implementer?.targetRepo ?? undefined,
       skills,
       includePlan: false,
     });

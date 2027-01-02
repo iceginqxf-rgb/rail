@@ -138,6 +138,46 @@ function readJsonSafe(filePath) {
   }
 }
 
+/** Candidate run/handoff locations in the multi-stream layout plus the legacy flat fallback. */
+function workerRunContexts(workspaceRoot, workerId) {
+  const dataDir = path.join(workspaceRoot, '.workstream');
+  const candidates = [];
+  const manifest = readJsonSafe(path.join(dataDir, 'workstreams.json'));
+  if (manifest && Array.isArray(manifest.streams)) {
+    const declared = manifest.streams
+      .map((stream) => (stream && typeof stream.id === 'string' ? stream.id : null))
+      .filter(Boolean);
+    const active = typeof manifest.activeWorkstreamId === 'string' ? manifest.activeWorkstreamId : null;
+    if (active && !declared.includes(active)) declared.unshift(active);
+    const ordered = active ? [active, ...declared.filter((id) => id !== active)] : declared;
+    for (const id of ordered) {
+      if (!/^[A-Za-z0-9._-]+$/.test(id)) continue;
+      const streamDir = path.join(dataDir, 'streams', id);
+      candidates.push({
+        metaPath: path.join(streamDir, 'runs', workerId, 'meta.json'),
+        handoffsDir: path.join(streamDir, 'handoffs'),
+      });
+    }
+  }
+  candidates.push({
+    metaPath: path.join(dataDir, 'runs', workerId, 'meta.json'),
+    handoffsDir: path.join(dataDir, 'handoffs'),
+  });
+  const seen = new Set();
+  return candidates.filter((candidate) => {
+    if (seen.has(candidate.metaPath)) return false;
+    seen.add(candidate.metaPath);
+    return true;
+  });
+}
+
+function resolveWorkerContext(workspaceRoot, workerId) {
+  for (const context of workerRunContexts(workspaceRoot, workerId)) {
+    if (readJsonSafe(context.metaPath)) return context;
+  }
+  return null;
+}
+
 function field(value, fallback = 'n/a') {
   if (value === null || value === undefined || value === '') return fallback;
   return String(value);
@@ -184,25 +224,31 @@ function watchSingle(args, workerId) {
   const timeoutMs = args.timeoutSec * 1000;
 
   const workspaceRoot = path.resolve(args.workspace);
-  const metaPath = path.join(workspaceRoot, '.workstream', 'runs', workerId, 'meta.json');
-  const handoffsDir = path.join(workspaceRoot, '.workstream', 'handoffs');
+  let context = resolveWorkerContext(workspaceRoot, workerId);
+  let metaPath = context ? context.metaPath : null;
+  let handoffsDir = context ? context.handoffsDir : path.join(workspaceRoot, '.workstream', 'handoffs');
 
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
   const metaDeadline = startedAt + Math.min(META_GRACE_MS, timeoutMs);
-  let meta = null;
+  let meta = context ? readJsonSafe(context.metaPath) : null;
   let deadStrikes = 0;
 
   const poll = () => {
     const now = Date.now();
 
     if (!meta) {
-      const candidate = readJsonSafe(metaPath);
-      if (candidate) {
+      const found = context ? context : resolveWorkerContext(workspaceRoot, workerId);
+      const candidate = found ? readJsonSafe(found.metaPath) : null;
+      if (found && candidate) {
+        context = found;
+        metaPath = found.metaPath;
+        handoffsDir = found.handoffsDir;
         meta = candidate;
       } else if (now >= metaDeadline) {
+        const searched = workerRunContexts(workspaceRoot, workerId).map((entry) => entry.metaPath);
         process.stderr.write(
-          `watch-worker: meta.json not found for ${workerId} at ${metaPath}\n`
+          `watch-worker: meta.json not found for ${workerId} at ${searched.join(', ')}\n`
         );
         process.exit(1);
       }
@@ -237,7 +283,7 @@ function classifyReason(counts) {
   return 'tail_grace';
 }
 
-function emitWave(workerIds, metas, reason, exitCode, handoffsDir) {
+function emitWave(workerIds, metas, reason, exitCode, handoffsDirs) {
   const counts = { total: workerIds.length, completed: 0, failed: 0, interrupted: 0, running: 0 };
   for (const meta of metas) {
     if (meta && meta.status === 'completed') counts.completed += 1;
@@ -257,6 +303,9 @@ function emitWave(workerIds, metas, reason, exitCode, handoffsDir) {
   ];
   workerIds.forEach((workerId, i) => {
     const meta = metas[i] || null;
+    const handoffsDir = Array.isArray(handoffsDirs)
+      ? handoffsDirs[i]
+      : handoffsDirs;
     lines.push(...workerSummaryLines(meta, workerId, handoffsDir));
     lines.push('---');
   });
@@ -281,12 +330,13 @@ function watchWave(args, workerIds) {
   const timeoutMs = args.timeoutSec * 1000;
 
   const workspaceRoot = path.resolve(args.workspace);
-  const runsDir = path.join(workspaceRoot, '.workstream', 'runs');
-  const handoffsDir = path.join(workspaceRoot, '.workstream', 'handoffs');
+  const defaultHandoffsDir = path.join(workspaceRoot, '.workstream', 'handoffs');
 
   const states = workerIds.map((workerId) => ({
     workerId,
-    metaPath: path.join(runsDir, workerId, 'meta.json'),
+    context: null,
+    metaPath: null,
+    handoffsDir: defaultHandoffsDir,
     meta: null,
     missing: false,
     deadStrikes: 0,
@@ -300,22 +350,33 @@ function watchWave(args, workerIds) {
   const poll = () => {
     const now = Date.now();
     const metas = states.map((s) => {
+      if (!s.context) {
+        const found = resolveWorkerContext(workspaceRoot, s.workerId);
+        if (found) {
+          s.context = found;
+          s.metaPath = found.metaPath;
+          s.handoffsDir = found.handoffsDir;
+        }
+      }
       // Re-read each poll so terminal transitions are observed promptly.
-      const fresh = readJsonSafe(s.metaPath);
+      const fresh = s.metaPath ? readJsonSafe(s.metaPath) : null;
       if (fresh) s.meta = fresh;
       return s.meta;
     });
 
     // meta.json grace: every worker must have a meta file before we settle.
     for (const s of states) {
-      if (!s.meta && !s.missing && readJsonSafe(s.metaPath) === null && now >= metaDeadline) {
+      if (!s.meta && !s.missing && now >= metaDeadline) {
         s.missing = true;
       }
     }
     if (states.some((s) => s.missing)) {
       const missingIds = states.filter((s) => s.missing).map((s) => s.workerId);
+      const searched = states
+        .filter((s) => s.missing)
+        .flatMap((s) => workerRunContexts(workspaceRoot, s.workerId).map((entry) => entry.metaPath));
       process.stderr.write(
-        `watch-worker: meta.json not found for ${missingIds.join(', ')} under ${runsDir}\n`
+        `watch-worker: meta.json not found for ${missingIds.join(', ')} at ${searched.join(', ')}\n`
       );
       process.exit(1);
     }
@@ -324,32 +385,33 @@ function watchWave(args, workerIds) {
     const allTerminal = statuses.every((s) => TERMINAL_STATUSES.has(s));
     const anyFailed = statuses.some((s) => s === 'failed' || s === 'interrupted');
     const anyCompleted = statuses.some((s) => s === 'completed');
+    const handoffsDirs = states.map((s) => s.handoffsDir);
 
     // mode=first: any terminal status settles the wave immediately.
     if (WAVE_MODE === 'first' && statuses.some((s) => TERMINAL_STATUSES.has(s))) {
       const reason = anyFailed ? 'fail_fast' : 'first_completed';
-      emitWave(workerIds, metas, reason, 0, handoffsDir);
+      emitWave(workerIds, metas, reason, 0, handoffsDirs);
       return;
     }
 
     if (allTerminal) {
-      emitWave(workerIds, metas, 'all_completed', 0, handoffsDir);
+      emitWave(workerIds, metas, 'all_completed', 0, handoffsDirs);
       return;
     }
 
     if (failFast && anyFailed) {
-      emitWave(workerIds, metas, 'fail_fast', 0, handoffsDir);
+      emitWave(workerIds, metas, 'fail_fast', 0, handoffsDirs);
       return;
     }
 
     const orphans = states.map((s) => {
-      if (!s.meta) return null;
+      if (!s.meta || !s.metaPath) return null;
       s.deadStrikes = nextDeadStrikes(s.meta, s.deadStrikes);
       return confirmOrphan(s.metaPath, s.deadStrikes);
     });
     if (orphans.some(Boolean)) {
       const view = metas.map((m, i) => orphans[i] || m);
-      emitWave(workerIds, view, 'orphan_dead', 3, handoffsDir);
+      emitWave(workerIds, view, 'orphan_dead', 3, handoffsDirs);
       return;
     }
 
@@ -360,13 +422,13 @@ function watchWave(args, workerIds) {
         firstCompletedAt = now;
       }
       if (firstCompletedAt !== null && now - firstCompletedAt >= tailGraceMs) {
-        emitWave(workerIds, metas, 'tail_grace', 0, handoffsDir);
+        emitWave(workerIds, metas, 'tail_grace', 0, handoffsDirs);
         return;
       }
     }
 
     if (now >= deadline) {
-      emitWave(workerIds, metas, 'timeout', 2, handoffsDir);
+      emitWave(workerIds, metas, 'timeout', 2, handoffsDirs);
       return;
     }
 

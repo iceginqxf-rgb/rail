@@ -1,22 +1,23 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOST, isDisallowedWorkspaceRoot } from './data-dir.js';
+import { HOST, isDisallowedWorkspaceRoot, type OrchestratorHost } from './data-dir.js';
 import { lockFile } from './file-lock.js';
 import { jsonResult } from './mcp-result.js';
 import { evaluatePickerLock } from './orchestrator.js';
 import { readPickerBinding, WorkstreamStore, writePickerBinding } from './storage.js';
-import type { PickerState, WorkerRunMeta } from './types.js';
+import type { PickerState, WorkerRunMeta, WorkstreamState } from './types.js';
 
-export const SELECT_PROJECT_HINT = '未连接有效仓库，请先用 select_project 选择 Git 仓库根目录。';
+export const SELECT_PROJECT_HINT = '未连接有效工作区，请先用 select_project 选择工作区根目录。';
 
-function gitRoot(input: string): string | null {
+/** A workspace can be a Git root, a multi-repo parent, or a zero-repo directory. */
+function validWorkspaceRoot(input: string): string | null {
   if (!path.isAbsolute(input) || isDisallowedWorkspaceRoot(input)) return null;
   try {
     const root = fs.realpathSync.native(input);
     if (!fs.statSync(root).isDirectory() || isDisallowedWorkspaceRoot(root)) return null;
-    const git = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' });
-    return git.status === 0 && git.stdout.replace(/\r?\n$/, '') === root ? root : null;
+    const base = path.basename(root);
+    if (base === '.workstream' || base === '.git') return null;
+    return root;
   } catch {
     return null;
   }
@@ -44,10 +45,10 @@ export class ProjectPicker {
   resolve(explicit?: string): string | null {
     const { workspaceRoot } = readPickerBinding(this.dataDir);
     // 已保存的规范路径被替换为符号链接时，不跟随它跳到另一个项目。
-    const current = workspaceRoot && gitRoot(workspaceRoot) === workspaceRoot ? workspaceRoot : null;
+    const current = workspaceRoot && validWorkspaceRoot(workspaceRoot) === workspaceRoot ? workspaceRoot : null;
     if (explicit !== undefined) {
       if (!current) throw new Error(SELECT_PROJECT_HINT);
-      if (explicit !== current && gitRoot(explicit) !== current) {
+      if (explicit !== current && validWorkspaceRoot(explicit) !== current) {
         throw new Error('workspaceRoot 与当前项目不符。请用 select_project 切换项目。');
       }
     }
@@ -73,14 +74,27 @@ export class ProjectPicker {
   snapshot(store?: WorkstreamStore, workers: WorkerRunMeta[] = []): PickerState {
     const { workspaceRoot, bindingVersion } = readPickerBinding(this.dataDir);
     if (store && store.workspaceRoot !== workspaceRoot) throw new Error('项目已切换，请刷新。');
-    const { reason, ...lock } = evaluatePickerLock(HOST, !!store, store?.getState(), workers);
+    let state: WorkstreamState | undefined = store?.getState();
+    let lockWorkers = workers;
+    if (store) {
+      const records = store.listWorkspaceWorkerRecords().map((record) => record.worker);
+      lockWorkers = store.workstreamId === undefined && workers.length > 0 ? workers : records;
+      if (!state?.orchestratorHost) {
+        const hosts = store.listWorkspaceStreamStates()
+          .map(({ state: streamState }) => streamState.orchestratorHost)
+          .filter((host): host is OrchestratorHost => !!host);
+        const inherited = hosts.includes(HOST) ? HOST : hosts[0] ?? null;
+        if (state && inherited) state = { ...state, orchestratorHost: inherited };
+      }
+    }
+    const { reason, ...lock } = evaluatePickerLock(HOST, !!store, state, lockWorkers);
     return { selectedWorkspaceRoot: workspaceRoot, bindingVersion, lockReason: reason, ...lock };
   }
 
   change(input: string | null, expectedVersion?: number) {
-    const target = input === null ? null : gitRoot(input);
+    const target = input === null ? null : validWorkspaceRoot(input);
     if (input !== null && !target) {
-      return { ...jsonResult('请选择有效的 Git 仓库根目录，必须使用绝对路径。', { code: 'invalid_workspace' }), isError: true };
+      return { ...jsonResult('请选择有效的工作区根目录，必须使用绝对路径。', { code: 'invalid_workspace' }), isError: true };
     }
     const binding = readPickerBinding(this.dataDir);
     if (expectedVersion !== undefined && expectedVersion !== binding.bindingVersion) {

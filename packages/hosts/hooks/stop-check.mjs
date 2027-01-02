@@ -9,7 +9,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, isOrchestrator, pluginDataDir } from './plugin-data.mjs';
+import { DATA_DIR, isOrchestrator, locateWorkstream, pluginDataDir } from './plugin-data.mjs';
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -40,12 +40,12 @@ function findWorkstreamDir(conversationId, workspacePaths = []) {
     }
   }
   for (const dir of candidates) {
-    const stateFile = path.join(dir, 'state.json');
-    if (!fs.existsSync(stateFile)) continue;
+    const located = locateWorkstream(dir);
+    if (!fs.existsSync(located.stateFile)) continue;
     try {
-      const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      const state = JSON.parse(fs.readFileSync(located.stateFile, 'utf8'));
       if (isOrchestrator(state, conversationId)) {
-        return dir;
+        return located.streamDir;
       }
     } catch {
       // Ignore

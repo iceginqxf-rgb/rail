@@ -240,6 +240,7 @@ export function compactSnapshot(snap: WorkstreamSnapshot) {
   const important = prioritized.filter(w => workerPriority(w) <= 1);
   const related = new Set(important.map(w => w.taskId));
   for (const q of pending) if (q.taskId) related.add(q.taskId);
+  type SnapshotTask = WorkstreamSnapshot['tasks'][number];
   const activeTasks = tasks.filter(t => related.has(t.id) || !isTerminalStatus(t.status));
   const history = tasks.filter(t => !related.has(t.id) && isTerminalStatus(t.status));
   const core = {
@@ -260,7 +261,7 @@ export function compactSnapshot(snap: WorkstreamSnapshot) {
   // per-list quotas can evict a running worker even when the other list is empty.
   const available = 480 * KiB - jsonBytes(core);
   let live: WorkerRunMeta[] = important.map(workerSummary);
-  let open = activeTasks.map(taskSummary);
+  let open = activeTasks.map(task => taskSummary(task) as SnapshotTask);
   if (jsonBytes(live) + jsonBytes(open) > available) {
     live = live.map(w => ({
       workerId: w.workerId, taskId: w.taskId, taskSource: w.taskSource, title: preview(w.title, 80),
@@ -273,7 +274,7 @@ export function compactSnapshot(snap: WorkstreamSnapshot) {
   }
   // If even compact active records exceed a single frame, keep worker/task pairs together.
   const byTask = new Map(open.map(t => [t.id, t]));
-  const selectedTasks = new Map<string, TaskRecord>();
+  const selectedTasks = new Map<string, SnapshotTask>();
   const selectedWorkers: WorkerRunMeta[] = [];
   let remaining = available;
   function include(taskId: string, worker?: WorkerRunMeta) {
@@ -288,7 +289,9 @@ export function compactSnapshot(snap: WorkstreamSnapshot) {
   for (const id of related) include(id);
   for (const task of open) include(task.id);
   const complete = selectedTasks.size === open.length && selectedWorkers.length === live.length;
-  const pastTasks = complete ? boundedList(history.map(taskSummary), remaining * 0.42, Infinity, true) : [];
+  const pastTasks = complete
+    ? boundedList(history.map(task => taskSummary(task) as SnapshotTask), remaining * 0.42, Infinity, true)
+    : [];
   remaining -= jsonBytes(pastTasks);
   const pastWorkers = complete ? boundedList(prioritized.slice(live.length).map(workerSummary), remaining * 0.62) : [];
   remaining -= jsonBytes(pastWorkers);

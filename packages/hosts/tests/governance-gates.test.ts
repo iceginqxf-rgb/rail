@@ -61,12 +61,18 @@ function* sources(dir: string): Generator<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) {
+      if (entry.name === '.tmp') continue;
       if (!generated.has(path.resolve(file))) yield* sources(file);
     } else if (/\.[cm]?[jt]sx?$/.test(file)) {
       yield file;
     }
   }
 }
+
+it('does not scan temporary test fixtures during parallel runs', () => {
+  const files = [...sources(import.meta.dirname)];
+  assert.ok(!files.some(file => path.relative(import.meta.dirname, file).split(path.sep).includes('.tmp')));
+});
 
 it('requires mock keychain and basic password storage for headless Chrome probes', () => {
   const args = chromeArgs(path.resolve('probe.html'));

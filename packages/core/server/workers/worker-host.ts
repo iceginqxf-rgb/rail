@@ -19,8 +19,9 @@ async function run() {
   if (source === '--launchd') channel.write('1');
   const first = await lines.next();
   if (first.done) return;
-  const { root, env, request } = JSON.parse(first.value) as {
-    root: string; env: NodeJS.ProcessEnv; request: Exclude<HostRequest, { op: 'interrupt' }>;
+  const { root, env, request, workstreamId } = JSON.parse(first.value) as {
+    root: string; env: NodeJS.ProcessEnv; workstreamId?: string;
+    request: Exclude<HostRequest, { op: 'interrupt' }>;
   };
   // The adapters read PATH, HOME and the orchestrator host at module initialization.
   for (const key of Object.keys(process.env)) delete process.env[key];
@@ -29,7 +30,7 @@ async function run() {
   const { WorkerRunner } = await import('./runner.js');
   const { claimHost } = await import('./worker-owner.js');
   delete process.env.WORKSTREAM_HOST;
-  const store = new WorkstreamStore({ workspaceRoot: root });
+  const store = new WorkstreamStore({ workspaceRoot: root, workstreamId });
   const runner = new WorkerRunner(store, claimHost);
   const result = request.op === 'spawn'
     ? runner.spawnWorker({ ...request.options, workerId })

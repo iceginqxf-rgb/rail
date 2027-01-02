@@ -82,9 +82,20 @@ export const StageSchema = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, 'Stage must be alphanumeric with _ or -, max 64 chars');
 
+const RepoNameWithOwnerSchema = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, 'Repository must be owner/repo');
+
 const taskLinkVariants = z.union([
   z.strictObject({ session_id: NonEmptyStringSchema }),
-  z.strictObject({ pr_url: UrlSchema }),
+  z.strictObject({ pr_url: UrlSchema, repo: RepoNameWithOwnerSchema.optional() }),
+  z.strictObject({
+    issue: toolObject({
+      owner: NonEmptyStringSchema,
+      repo: NonEmptyStringSchema,
+      number: IntegerSchema.positive(),
+      url: UrlSchema.optional(),
+      label: z.string().optional(),
+    }),
+  }),
   z.strictObject({
     document: toolObject({
       path: NonEmptyStringSchema,

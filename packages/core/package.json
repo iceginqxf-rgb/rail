@@ -22,11 +22,15 @@
     "./github/pr-approval": "./dist/github/pr-approval.js",
     "./data-dir": "./dist/data-dir.js",
     "./project-root": "./dist/project-root.js",
-    "./server": "./dist/index.js"
+    "./server": "./dist/index.js",
+    "./workstreams": "./dist/workstreams.js",
+    "./migration": "./dist/migration.js",
+    "./migrate": "./dist/migrate.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit --noUnusedLocals --noUnusedParameters"
+    "typecheck": "tsc --noEmit --noUnusedLocals --noUnusedParameters",
+    "migrate": "node dist/migrate.js"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",

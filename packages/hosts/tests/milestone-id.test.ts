@@ -10,6 +10,7 @@ import type { TaskRecord, WorkerRunMeta } from '../../ui/types.js';
 import { filterAndSortTasks, isMilestoneTask } from '../../ui/utils/task-filter.js';
 import { resolveBackendAction } from '../../ui/utils/inbox-actions.js';
 import { TaskRefSchema } from '../../core/server/schemas.js';
+import { taskSummary } from '../../core/server/mcp-frame.js';
 import { TaskReferences } from '../../core/server/search/references.js';
 import { searchWorkstream } from '../../core/server/search/index.js';
 import { WorkstreamStore } from '../../core/server/storage.js';
@@ -64,6 +65,10 @@ describe('native MILE-N identifiers', () => {
       const marked = store.updateTask('TASK-1', { fields: { milestone: true } });
       assert.equal(marked.id, 'TASK-1');
       assert.equal(marked.fields.milestone, true);
+
+      const cancelled = store.updateTask('MILE-1', { fields: { milestone: false } });
+      assert.equal(cancelled.id, 'MILE-1');
+      assert.equal(cancelled.fields.milestone, false);
     } finally {
       cleanup();
     }
@@ -161,12 +166,34 @@ function frameAssert(result: { structuredContent?: unknown }) {
 }
 
 describe('UI milestone detection and MILE-N sorting', () => {
-  it('detects explicit, parent and MILE-N tasks even when compactSnapshot clears fields', () => {
+  it('detects explicit, parent and compacted MILE-N tasks while honoring cancellation', () => {
     assert.equal(isMilestoneTask(task({ id: 'TASK-5', fields: { milestone: true } }), false), true);
     assert.equal(isMilestoneTask(task({ id: 'TASK-6' }), true), true);
     assert.equal(isMilestoneTask(task({ id: 'MILE-7' }), false), true);
-    assert.equal(isMilestoneTask(task({ id: 'MILE-7', fields: {} }), false), true);
+    assert.equal(isMilestoneTask(task({ id: 'MILE-7', fields: {} }), false), false);
+    assert.equal(isMilestoneTask(task({ id: 'MILE-7', fields: { milestone: false } }), false), false);
+    assert.equal(
+      isMilestoneTask(task({ id: 'MILE-7', fields: { milestone: false } }), true),
+      true
+    );
+    assert.equal(
+      isMilestoneTask(
+        task({ id: 'MILE-7', parentTaskId: 'TASK-1', fields: undefined as unknown as TaskRecord['fields'] }),
+        false
+      ),
+      false
+    );
     assert.equal(isMilestoneTask(task({ id: 'TASK-7' }), false), false);
+
+    const huge = task({
+      id: 'MILE-9',
+      fields: { milestone: true, targetDate: '2026-12-31', notes: 'x'.repeat(400) },
+    });
+    const compacted = JSON.parse(JSON.stringify(
+      taskSummary(huge as unknown as Parameters<typeof taskSummary>[0])
+    )) as TaskRecord;
+    assert.equal('fields' in compacted, false);
+    assert.equal(isMilestoneTask(compacted, false), true);
   });
 
   it('sorts MILE-N and TASK-N by numeric suffix and searches MILE ids', () => {

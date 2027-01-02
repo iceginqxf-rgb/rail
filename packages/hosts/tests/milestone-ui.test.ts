@@ -144,6 +144,25 @@ describe('milestone task rows', () => {
     assert.equal(html.split('ws-milestone-row').length - 1, 2);
   });
 
+  it('keeps a childless MILE-N row non-milestone after explicit cancellation', () => {
+    const cancelled = makeTask({ id: 'MILE-7', title: 'Cancelled milestone', fields: { milestone: false } });
+    const emptyFields = makeTask({ id: 'MILE-8', title: 'Empty fields milestone', fields: {} });
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        rawLocale: 'zh-CN',
+        children: createElement(TasksTab, {
+          snapshot: snapshot([cancelled, emptyFields]),
+          onOpenAgentSession: noop,
+          onOpenExternal: noop,
+          onOpenFile: noop,
+        }),
+      })
+    );
+    assert.doesNotMatch(html, /ws-milestone-row/);
+    assert.doesNotMatch(html, /ws-milestone-id/);
+    assert.doesNotMatch(html, /ws-milestone-badge/);
+  });
+
   it('keeps all 10 locale dictionaries symmetric for the milestone label', () => {
     for (const locale of SUPPORTED_LOCALES) {
       assert.ok(DICTIONARIES[locale]['tasks.milestone'].trim(), locale);
@@ -162,6 +181,7 @@ if (hasChrome) it('expands milestone children and opens child agent sessions in 
     makeTask({ id: 'TASK-9', title: 'Write docs', status: 'todo', parentTaskId: 'MILE-4' }),
     makeTask({ id: 'TASK-12', title: 'Implicit parent', status: 'todo' }),
     makeTask({ id: 'TASK-13', title: 'Implicit child', status: 'todo', parentTaskId: 'TASK-12' }),
+    makeTask({ id: 'MILE-15', title: 'Cancelled milestone', status: 'todo', fields: { milestone: false } }),
   ];
   const workers = [
     makeWorker({ workerId: 'wrk_2', taskId: 'TASK-2', provider: 'codex', status: 'running' }),
@@ -193,6 +213,7 @@ if (hasChrome) it('expands milestone children and opens child agent sessions in 
       check(mileRow.querySelector('.ws-milestone-id')?.textContent === 'MILE-4', 'mile id');
       check(mileRow.querySelector('.ws-milestone-badge[title="Milestone"]'), 'mile badge');
       check(rowByText('.ws-task-row', 'TASK-12')?.classList.contains('ws-milestone-row'), 'implicit parent');
+      check(!rowByText('.ws-task-row', 'MILE-15')?.classList.contains('ws-milestone-row'), 'cancelled MILE row');
       mileRow.click();
       await tick();
       const shipRow = rowByText('.ws-subtask-row', 'TASK-2');

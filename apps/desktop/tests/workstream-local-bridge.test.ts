@@ -212,7 +212,7 @@ describe('WorkstreamBridge local data and milestone writes', () => {
       taskId: standalone.id,
       milestone: false
     })
-    expect(notMilestone.fields.milestone).toBeUndefined()
+    expect(notMilestone.fields.milestone).toBe(false)
 
     const attached = bridge.setTaskParent({
       workspaceRoot: root,
@@ -253,7 +253,7 @@ describe('WorkstreamBridge local data and milestone writes', () => {
       milestone: false
     })
     expect(cleared.fields.targetDate).toBeUndefined()
-    expect(cleared.fields.milestone).toBeUndefined()
+    expect(cleared.fields.milestone).toBe(false)
 
     const local = bridge.getLocalProject(root)
     expect(local.tasks.map((task) => task.title).sort()).toEqual([
@@ -264,6 +264,25 @@ describe('WorkstreamBridge local data and milestone writes', () => {
     expect(local.tasks.every((task) => typeof task.notes === 'string' && task.fields)).toBe(true)
     expect(local.threads.map((post) => post.text)).toContain('Local thread update')
     expect(local.ledger).toMatchObject({ current: expect.any(String), history: expect.any(Array) })
+  })
+
+  it('persists explicit cancellation of a MILE-N milestone without renaming it', async () => {
+    const { root, bridge } = await setupWorkspace()
+    const milestone = bridge.createLocalMilestone({ workspaceRoot: root, title: 'Temporary milestone' })
+    expect(milestone.id).toMatch(/^MILE-\d+$/)
+
+    const cancelled = bridge.updateLocalTask({
+      workspaceRoot: root,
+      taskId: milestone.id,
+      milestone: false
+    })
+    expect(cancelled.id).toBe(milestone.id)
+    expect(cancelled.fields.milestone).toBe(false)
+
+    const local = bridge.getLocalProject(root)
+    const stored = local.tasks.find((task) => task.id === milestone.id)
+    expect(stored?.fields.milestone).toBe(false)
+    expect(localMilestones.isMilestoneTask(stored!, local.tasks)).toBe(false)
   })
 
   it('validates local write inputs', async () => {

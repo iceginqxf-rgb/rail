@@ -799,7 +799,7 @@ export class WorkstreamBridge {
     }
     if (raw.milestone !== undefined) {
       if (typeof raw.milestone !== 'boolean') throw new Error('Invalid milestone flag')
-      fields.milestone = raw.milestone ? true : null
+      fields.milestone = raw.milestone
     }
     if (Object.keys(fields).length > 0) patch.fields = fields
     if (Object.keys(patch).length === 0) {

@@ -226,6 +226,43 @@ const EXPECTED_MAPPING = [
   { from: 'TASK-5', to: 'MILE-5' },
 ];
 
+function addSiblingStream(root: string, dataDir: string, streamId = 'ws_other'): string {
+  const manifestFile = path.join(dataDir, 'workstreams.json');
+  const manifest = readJson<Record<string, any>>(manifestFile);
+  manifest.streams.push({
+    id: streamId,
+    name: 'Sibling',
+    createdAt: '2024-01-01T00:00:00.000Z',
+    updatedAt: '2024-01-01T00:00:00.000Z',
+  });
+  writeJson(manifestFile, manifest);
+  const dir = path.join(dataDir, 'streams', streamId);
+  writeJson(path.join(dir, 'state.json'), {
+    active: true,
+    initialized: true,
+    title: 'Sibling',
+    workspaceRoot: root,
+    workstreamDir: dir,
+    taskSource: 'native',
+    createdAt: '2024-01-01T00:00:00.000Z',
+    updatedAt: '2024-01-01T00:00:00.000Z',
+  });
+  writeJson(path.join(dir, 'tasks', 'TASK-90', 'task.json'), {
+    id: 'TASK-90',
+    taskSource: 'native',
+    title: 'Sibling task',
+    notes: '',
+    status: 'todo',
+    stage: null,
+    fields: {},
+    links: [],
+    createdAt: '2024-01-01T00:00:00.000Z',
+    updatedAt: '2024-01-01T00:00:00.000Z',
+  });
+  fs.writeFileSync(path.join(dir, 'sibling-marker.txt'), 'sibling-original', 'utf8');
+  return dir;
+}
+
 describe('milestone migration', () => {
   it('plans only non-nested parent or explicit TASK-N tasks in createdAt order and dry-runs without writes', (t) => {
     const { base, root, dataDir, streamDir } = fixture('rail-mile-dry-');
@@ -268,6 +305,7 @@ describe('milestone migration', () => {
   it('refuses when the target stream or legacy flat runs contain running or pending workers', (t) => {
     const { base, root, dataDir, streamDir } = fixture('rail-mile-busy-');
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const siblingDir = addSiblingStream(root, dataDir);
     const taskFile = path.join(streamDir, 'tasks', 'TASK-5', 'task.json');
     const before = fs.readFileSync(taskFile, 'utf8');
     for (const status of ['running', 'pending'] as const) {
@@ -275,7 +313,11 @@ describe('milestone migration', () => {
       writeJson(meta, { workerId: 'wrk_busy', taskId: 'TASK-5', status });
       assert.throws(() => migrateMilestonesToLocal(root), /running or pending/i);
       assert.equal(fs.existsSync(path.join(dataDir, 'backups')), false);
+      assert.equal(fs.existsSync(path.join(streamDir, 'renumbered')), false);
+      assert.equal(fs.existsSync(path.join(streamDir, 'locks')), false);
       assert.equal(fs.readFileSync(taskFile, 'utf8'), before);
+      assert.equal(fs.existsSync(path.join(siblingDir, 'tasks', 'TASK-90', 'task.json')), true);
+      assert.equal(fs.readFileSync(path.join(siblingDir, 'sibling-marker.txt'), 'utf8'), 'sibling-original');
       fs.rmSync(path.dirname(meta), { recursive: true, force: true });
     }
     // Legacy flat runs/ must also be checked for compatibility.
@@ -283,7 +325,54 @@ describe('milestone migration', () => {
     writeJson(flatMeta, { workerId: 'wrk_flat', taskId: 'TASK-1', status: 'pending' });
     assert.throws(() => migrateMilestonesToLocal(root), /running or pending/i);
     assert.equal(fs.existsSync(path.join(dataDir, 'backups')), false);
+    assert.equal(fs.existsSync(path.join(streamDir, 'renumbered')), false);
     assert.equal(fs.readFileSync(taskFile, 'utf8'), before);
+    assert.equal(fs.readFileSync(path.join(siblingDir, 'sibling-marker.txt'), 'utf8'), 'sibling-original');
+  });
+
+  it('rejects a worker that appears during backup without rolling back sibling stream data', (t) => {
+    const { base, root, dataDir, streamDir } = fixture('rail-mile-busy-race-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const siblingDir = addSiblingStream(root, dataDir);
+    const taskFile = path.join(streamDir, 'tasks', 'TASK-1', 'task.json');
+    const before = fs.readFileSync(taskFile, 'utf8');
+    const originalCpSync = fs.cpSync;
+    let injected = false;
+    fs.cpSync = ((src: fs.PathLike, dest: fs.PathLike, options?: fs.CopySyncOptions) => {
+      originalCpSync(src as string, dest as string, options);
+      const resolved = path.resolve(String(src));
+      if (
+        !injected &&
+        (resolved === path.resolve(streamDir) || resolved === path.resolve(dataDir, 'streams'))
+      ) {
+        injected = true;
+        writeJson(path.join(streamDir, 'runs', 'wrk_late', 'meta.json'), {
+          workerId: 'wrk_late',
+          taskId: 'TASK-5',
+          status: 'running',
+        });
+        fs.writeFileSync(path.join(siblingDir, 'sibling-marker.txt'), 'changed during backup', 'utf8');
+      }
+    }) as typeof fs.cpSync;
+    try {
+      assert.throws(() => migrateMilestonesToLocal(root), /running or pending/i);
+    } finally {
+      fs.cpSync = originalCpSync;
+    }
+    assert.equal(injected, true);
+    assert.equal(fs.readFileSync(taskFile, 'utf8'), before);
+    assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'MILE-4')), false);
+    assert.equal(fs.existsSync(path.join(streamDir, 'renumbered')), false);
+    assert.equal(fs.existsSync(path.join(streamDir, 'locks')), false);
+    // The worker that started during backup and the sibling write must both survive.
+    assert.equal(readJson(path.join(streamDir, 'runs', 'wrk_late', 'meta.json')).status, 'running');
+    assert.equal(readJson(path.join(siblingDir, 'tasks', 'TASK-90', 'task.json')).id, 'TASK-90');
+    assert.equal(fs.readFileSync(path.join(siblingDir, 'sibling-marker.txt'), 'utf8'), 'changed during backup');
+    const backupDir = fs.readdirSync(path.join(dataDir, 'backups'))
+      .find((entry) => entry.startsWith('pre-milestone-migration-'));
+    assert.ok(backupDir);
+    assert.equal(fs.existsSync(path.join(dataDir, 'backups', backupDir, 'streams', 'ws_default')), true);
+    assert.equal(fs.existsSync(path.join(dataDir, 'backups', backupDir, 'streams', 'ws_other')), false);
   });
 
   it('migrates every structured and prose reference, keeps backups and leaves orphan/dangling history intact', (t) => {
@@ -305,7 +394,7 @@ describe('milestone migration', () => {
     });
     assert.equal(fs.existsSync(path.join(result.renumberBackupDir, 'milestone-migration.json')), true);
 
-    // Full read-only backup has original pre-migration records and excludes worktrees/backups.
+    // Target-stream read-only backup has original pre-migration records.
     const backupTask = readJson(path.join(result.backupDir, 'streams', 'ws_default', 'tasks', 'TASK-1', 'task.json'));
     assert.deepEqual(backupTask.fields, {});
     assert.equal(
@@ -424,7 +513,143 @@ describe('milestone migration', () => {
     assert.deepEqual(fs.readdirSync(path.join(streamDir, 'renumbered')).sort(), renumberedBefore);
   });
 
-  it('restores the full backup when a mid-migration write fails', (t) => {
+  it('migrates mixed-case legacy parent references across structured records and prose', (t) => {
+    const { base, root, streamDir } = fixture('rail-mile-mixed-case-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    const childFile = path.join(streamDir, 'tasks', 'TASK-2', 'task.json');
+    const child = readJson(childFile);
+    child.parentTaskId = 'task-1';
+    child.links.push(
+      { document: { path: 'tasks/task-1/plan.md', label: 'relative lower' } },
+      {
+        document: {
+          path: path.join(streamDir, 'tasks', 'task-1', 'plan.md'),
+          label: 'absolute lower',
+        },
+      }
+    );
+    writeJson(childFile, child);
+    const thirdChildFile = path.join(streamDir, 'tasks', 'TASK-3', 'task.json');
+    const thirdChild = readJson(thirdChildFile);
+    thirdChild.parentTaskId = 'TaSk-1';
+    writeJson(thirdChildFile, thirdChild);
+    fs.writeFileSync(
+      path.join(streamDir, 'tasks', 'TASK-1', 'plan.md'),
+      '# task-1: Task TASK-1\n\nPlan body.\n',
+      'utf8'
+    );
+
+    const runFile = path.join(streamDir, 'runs', 'wrk_p', 'meta.json');
+    const run = readJson(runFile);
+    run.taskId = 'task-1';
+    run.title = 'Work task-1';
+    run.latestActivity = 'Working task-1';
+    writeJson(runFile, run);
+
+    const handoffFile = path.join(streamDir, 'handoffs', 'wrk_p.json');
+    const handoff = readJson(handoffFile);
+    handoff.taskId = 'task-1';
+    handoff.handoff.whatWasImplemented = 'Finished task-1.';
+    handoff.handoff.salientSummary = 'Completed task-1';
+    writeJson(handoffFile, handoff);
+
+    const questionsFile = path.join(streamDir, 'pending-questions.json');
+    const questions = readJson<Array<Record<string, any>>>(questionsFile);
+    questions[0].taskId = 'task-5';
+    questions[0].questions[0].question = 'Ship task-5?';
+    questions[0].questions[0].context = 'Context task-5';
+    writeJson(questionsFile, questions);
+
+    const attentionFile = path.join(streamDir, 'attention-requests.json');
+    const attention = readJson<Array<Record<string, any>>>(attentionFile);
+    attention[0].taskId = 'task-1';
+    attention[0].note = 'Review task-1 plan';
+    attention[0].target = 'document://tasks/task-1/plan.md';
+    attention[0].resolvedPath = path.join(streamDir, 'tasks', 'task-1', 'plan.md');
+    writeJson(attentionFile, attention);
+
+    fs.writeFileSync(path.join(streamDir, 'threads.jsonl'), JSON.stringify({
+      id: 'p1',
+      threadId: 't1',
+      author: 'orchestrator',
+      text: 'task-5 is blocked on task-1',
+      taskIds: ['task-1', 'task-5'],
+      attachments: [
+        'tasks/task-5/plan.md',
+        path.join(streamDir, 'tasks', 'task-5', 'plan.md'),
+      ],
+      createdAt: '2024-01-06T00:00:00.000Z',
+    }) + '\n');
+
+    const ledgerFile = path.join(streamDir, 'ledger', 'progress.json');
+    const ledger = readJson(ledgerFile);
+    ledger.current = 'task-1 done; waiting for task-5';
+    ledger.history[0].text = 'Started task-1';
+    writeJson(ledgerFile, ledger);
+
+    const result = migrateMilestonesToLocal(root);
+    assert.equal(result.success, true);
+    assert.deepEqual(result.taskMapping, EXPECTED_MAPPING);
+
+    const tasksDir = path.join(streamDir, 'tasks');
+    assert.equal(readJson(path.join(tasksDir, 'MILE-4', 'task.json')).id, 'MILE-4');
+    assert.equal(readJson(path.join(tasksDir, 'MILE-5', 'task.json')).id, 'MILE-5');
+    assert.match(fs.readFileSync(path.join(tasksDir, 'MILE-4', 'plan.md'), 'utf8'), /^# MILE-4:/);
+
+    const migratedChild = readJson(path.join(tasksDir, 'TASK-2', 'task.json'));
+    assert.equal(migratedChild.parentTaskId, 'MILE-4');
+    assert.deepEqual(migratedChild.links.slice(-2), [
+      { document: { path: 'tasks/MILE-4/plan.md', label: 'relative lower' } },
+      {
+        document: {
+          path: path.join(streamDir, 'tasks', 'MILE-4', 'plan.md'),
+          label: 'absolute lower',
+        },
+      },
+    ]);
+    assert.equal(readJson(path.join(tasksDir, 'TASK-3', 'task.json')).parentTaskId, 'MILE-4');
+
+    const migratedRun = readJson(path.join(streamDir, 'runs', 'wrk_p', 'meta.json'));
+    assert.equal(migratedRun.taskId, 'MILE-4');
+    assert.equal(migratedRun.title, 'Work MILE-4');
+    assert.equal(migratedRun.latestActivity, 'Working MILE-4');
+
+    const migratedHandoff = readJson(path.join(streamDir, 'handoffs', 'wrk_p.json'));
+    assert.equal(migratedHandoff.taskId, 'MILE-4');
+    assert.equal(migratedHandoff.handoff.whatWasImplemented, 'Finished MILE-4.');
+    assert.equal(migratedHandoff.handoff.salientSummary, 'Completed MILE-4');
+
+    const migratedQuestions = readJson<Array<Record<string, any>>>(questionsFile);
+    assert.equal(migratedQuestions[0].taskId, 'MILE-5');
+    assert.equal(migratedQuestions[0].questions[0].question, 'Ship MILE-5?');
+    assert.equal(migratedQuestions[0].questions[0].context, 'Context MILE-5');
+
+    const migratedAttention = readJson<Array<Record<string, any>>>(attentionFile);
+    assert.equal(migratedAttention[0].taskId, 'MILE-4');
+    assert.equal(migratedAttention[0].note, 'Review MILE-4 plan');
+    assert.equal(migratedAttention[0].target, 'document://tasks/MILE-4/plan.md');
+    assert.equal(
+      migratedAttention[0].resolvedPath,
+      path.join(streamDir, 'tasks', 'MILE-4', 'plan.md')
+    );
+
+    const migratedThread = JSON.parse(
+      fs.readFileSync(path.join(streamDir, 'threads.jsonl'), 'utf8').trim()
+    );
+    assert.equal(migratedThread.text, 'MILE-5 is blocked on MILE-4');
+    assert.deepEqual(migratedThread.taskIds, ['MILE-4', 'MILE-5']);
+    assert.deepEqual(migratedThread.attachments, [
+      'tasks/MILE-5/plan.md',
+      path.join(streamDir, 'tasks', 'MILE-5', 'plan.md'),
+    ]);
+
+    const migratedLedger = readJson(ledgerFile);
+    assert.equal(migratedLedger.current, 'MILE-4 done; waiting for MILE-5');
+    assert.equal(migratedLedger.history[0].text, 'Started MILE-4');
+  });
+
+  it('restores only the target stream when a mid-migration write fails', (t) => {
     const { base, root, dataDir, streamDir } = fixture('rail-mile-rollback-');
     t.after(() => {
       try {
@@ -434,6 +659,7 @@ describe('milestone migration', () => {
       }
       fs.rmSync(base, { recursive: true, force: true });
     });
+    const siblingDir = addSiblingStream(root, dataDir);
     const taskOne = path.join(streamDir, 'tasks', 'TASK-1', 'task.json');
     const taskFive = path.join(streamDir, 'tasks', 'TASK-5', 'task.json');
     const beforeOne = fs.readFileSync(taskOne, 'utf8');
@@ -442,7 +668,26 @@ describe('milestone migration', () => {
     // TASK-1 is processed first, then TASK-5 fails because its directory cannot receive a temp file.
     fs.chmodSync(path.join(streamDir, 'tasks', 'TASK-5'), 0o555);
 
-    assert.throws(() => migrateMilestonesToLocal(root));
+    const originalCpSync = fs.cpSync;
+    let injected = false;
+    fs.cpSync = ((src: fs.PathLike, dest: fs.PathLike, options?: fs.CopySyncOptions) => {
+      originalCpSync(src as string, dest as string, options);
+      const resolved = path.resolve(String(src));
+      if (
+        !injected &&
+        (resolved === path.resolve(streamDir) || resolved === path.resolve(dataDir, 'streams'))
+      ) {
+        injected = true;
+        fs.writeFileSync(path.join(siblingDir, 'sibling-marker.txt'), 'concurrent sibling write', 'utf8');
+        fs.writeFileSync(path.join(siblingDir, 'concurrent-new.txt'), 'new sibling data', 'utf8');
+      }
+    }) as typeof fs.cpSync;
+    try {
+      assert.throws(() => migrateMilestonesToLocal(root));
+    } finally {
+      fs.cpSync = originalCpSync;
+    }
+    assert.equal(injected, true);
     assert.equal(fs.readFileSync(taskOne, 'utf8'), beforeOne);
     assert.equal(fs.readFileSync(taskFive, 'utf8'), beforeFive);
     assert.equal(fs.readFileSync(path.join(streamDir, 'tasks', 'TASK-1', 'plan.md'), 'utf8'), beforePlan);
@@ -450,9 +695,15 @@ describe('milestone migration', () => {
     assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'MILE-5')), false);
     assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'TASK-1')), true);
     assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'TASK-5')), true);
+    assert.equal(fs.existsSync(path.join(streamDir, 'renumbered')), false);
+    // Rollback must never wipe concurrent data in another workstream.
+    assert.equal(fs.readFileSync(path.join(siblingDir, 'sibling-marker.txt'), 'utf8'), 'concurrent sibling write');
+    assert.equal(fs.readFileSync(path.join(siblingDir, 'concurrent-new.txt'), 'utf8'), 'new sibling data');
+    assert.equal(fs.existsSync(path.join(siblingDir, 'tasks', 'TASK-90', 'task.json')), true);
     const backupName = fs.readdirSync(path.join(dataDir, 'backups'))
       .find((entry) => entry.startsWith('pre-milestone-migration-'));
     assert.ok(backupName);
-    assert.equal(fs.existsSync(path.join(streamDir, 'renumbered')), false);
+    assert.equal(fs.existsSync(path.join(dataDir, 'backups', backupName, 'streams', 'ws_default')), true);
+    assert.equal(fs.existsSync(path.join(dataDir, 'backups', backupName, 'streams', 'ws_other')), false);
   });
 });

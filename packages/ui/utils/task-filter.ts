@@ -145,7 +145,8 @@ export function listFilterableAgents(
 
 /** A milestone is explicit, a parent of subtasks, or a MILE-N ID whose fields were compacted away. */
 export function isMilestoneTask(task: TaskRecord, hasChildren: boolean): boolean {
-  return task.fields?.milestone === true || hasChildren || /^MILE-\d+$/i.test(task.id);
+  if (task.fields?.milestone === true || hasChildren) return true;
+  return task.fields == null && !task.parentTaskId && /^MILE-\d+$/i.test(task.id);
 }
 
 function taskNumericId(taskId: string): number {

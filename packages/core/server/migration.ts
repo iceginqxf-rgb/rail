@@ -133,25 +133,45 @@ function planTaskRenames(tasks: TaskRecord[]): TaskRename[] {
     const created = String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? ''));
     return created || a.id.localeCompare(b.id);
   });
-  return sorted.map((task, index) => ({ from: task.id, to: `TASK-${index + 1}` }));
+  let taskNumber = 0;
+  return sorted.map((task) => {
+    // MILE-N is an independent local milestone ID; layout upgrades must keep it intact.
+    if (/^MILE-\d+$/i.test(task.id)) return { from: task.id, to: task.id };
+    taskNumber += 1;
+    return { from: task.id, to: `TASK-${taskNumber}` };
+  });
 }
 
-export function updatePlanHeading(file: string, from: string, to: string): void {
+export function updatePlanHeading(
+  file: string,
+  from: string,
+  to: string,
+  options: { caseInsensitive?: boolean } = {}
+): void {
   if (!fs.existsSync(file)) return;
   const text = fs.readFileSync(file, 'utf8');
   const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const next = text.replace(new RegExp(`^(#\\s+)${escaped}(?![\\w-])`, 'm'), `$1${to}`);
+  const flags = options.caseInsensitive ? 'mi' : 'm';
+  const next = text.replace(new RegExp(`^(#\\s+)${escaped}(?![\\w-])`, flags), `$1${to}`);
   if (next !== text) fs.writeFileSync(file, next, 'utf8');
 }
 
-export function tokenReplacer(mapping: ReadonlyArray<TaskRename>): (value: string) => string {
+export function tokenReplacer(
+  mapping: ReadonlyArray<TaskRename>,
+  options: { caseInsensitive?: boolean } = {}
+): (value: string) => string {
   const changed = mapping.filter((entry) => entry.from !== entry.to).sort((a, b) => b.from.length - a.from.length);
   if (!changed.length) return (value) => value;
-  const lookup = new Map(changed.map((entry) => [entry.from, entry.to]));
+  const lookup = new Map(changed.map((entry) => [
+    options.caseInsensitive ? entry.from.toLowerCase() : entry.from,
+    entry.to,
+  ]));
   const pattern = new RegExp(`(?<![A-Za-z0-9_-])(?:${changed
     .map((entry) => entry.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|')})(?![A-Za-z0-9_-])`, 'g');
-  return (value) => value.replace(pattern, (match) => lookup.get(match) ?? match);
+    .join('|')})(?![A-Za-z0-9_-])`, options.caseInsensitive ? 'gi' : 'g');
+  return (value) => value.replace(pattern, (match) => lookup.get(
+    options.caseInsensitive ? match.toLowerCase() : match
+  ) ?? match);
 }
 
 function replaceLedgerText(ledger: unknown, replace: (text: string) => string): unknown {
@@ -213,9 +233,9 @@ function updateJsonlThreadText(file: string, replace: (text: string) => string):
 export function replaceTextReferences(
   streamDir: string,
   mapping: ReadonlyArray<TaskRename>,
-  options: { preserveTaskSource?: boolean } = {}
+  options: { preserveTaskSource?: boolean; caseInsensitive?: boolean } = {}
 ): void {
-  const replace = tokenReplacer(mapping);
+  const replace = tokenReplacer(mapping, options);
   const replaceStrings = (value: unknown): unknown => {
     if (typeof value === 'string') return replace(value);
     if (Array.isArray(value)) return value.map(replaceStrings);

@@ -8,12 +8,12 @@ import type { TaskRecord } from './types.js';
 import { lockWorktree } from './workers/worktree-release.js';
 import {
   DEFAULT_STREAM_ID,
-  copyWorkspaceDataForBackup,
+  copyStreamDataForBackup,
   createBackupDir,
   listBusyWorkersInRunsDir,
   readWorkspaceManifest,
   requireStream,
-  restoreWorkspaceDataBackup,
+  restoreStreamDataBackup,
   streamDirFor,
   workspaceDataDir,
 } from './workstreams.js';
@@ -332,7 +332,7 @@ function validateMilestoneMigration(streamDir: string, mapping: ReadonlyArray<Ta
         for (const attachment of record.attachments) {
           if (typeof attachment !== 'string') continue;
           for (const entry of mapping) {
-            if (attachment.includes(`tasks/${entry.from}/`)) {
+            if (attachment.toLowerCase().includes(`tasks/${entry.from.toLowerCase()}/`)) {
               throw new Error(
                 `Milestone migration validation failed: threads.jsonl attachment still references ${entry.from}.`
               );
@@ -346,8 +346,9 @@ function validateMilestoneMigration(streamDir: string, mapping: ReadonlyArray<Ta
 
 /**
  * Losslessly convert legacy TASK-N parent milestones to MILE-N IDs.
- * Refuses while any worker in the target stream is running or pending, writes a
- * full read-only backup first, and restores it if any step fails.
+ * Acquires the target stream lock, refuses while any worker in that stream is
+ * running or pending, snapshots only the target stream, and restores only that
+ * stream if a write fails.
  */
 export function migrateMilestonesToLocal(
   workspaceRoot: string,
@@ -355,10 +356,10 @@ export function migrateMilestonesToLocal(
 ): MilestoneMigrationResult {
   const target = resolveTarget(workspaceRoot, options.streamId);
   const dryRun = options.dryRun === true;
-  assertNoBusyMilestoneWorkers(target.root, target.streamId);
-
-  const plan = planMilestoneMigration(target.streamDir);
-  const baseResult: MilestoneMigrationResult = {
+  const makeResult = (
+    plan: MilestoneMigrationPlan,
+    extra: Partial<MilestoneMigrationResult> = {}
+  ): MilestoneMigrationResult => ({
     success: true,
     alreadyMigrated: false,
     dryRun,
@@ -369,31 +370,54 @@ export function migrateMilestonesToLocal(
     migratedCount: plan.taskMapping.length,
     warnings: plan.warnings,
     renumberBackupDir: null,
-  };
-  if (plan.taskMapping.length === 0) {
-    return { ...baseResult, alreadyMigrated: true, migratedCount: 0 };
-  }
-  if (dryRun) return baseResult;
-
-  const backupDir = createBackupDir(target.root, 'pre-milestone-migration');
-  copyWorkspaceDataForBackup(target.root, backupDir);
-  try {
+    ...extra,
+  });
+  if (dryRun) {
     assertNoBusyMilestoneWorkers(target.root, target.streamId);
-    const tasksDir = path.join(target.streamDir, 'tasks');
-    const renumberBackupDir = withInboxLock(target.streamDir, () => {
+    const plan = planMilestoneMigration(target.streamDir);
+    if (plan.taskMapping.length === 0) {
+      return makeResult(plan, { alreadyMigrated: true, migratedCount: 0 });
+    }
+    return makeResult(plan);
+  }
+
+  const streamLocksDir = path.join(target.streamDir, 'locks');
+  const hadStreamLocksDir = fs.existsSync(streamLocksDir);
+  try {
+    return withInboxLock(target.streamDir, () => {
+      // Re-check busy workers only after holding the stream lock, before any backup or write.
       assertNoBusyMilestoneWorkers(target.root, target.streamId);
-      const renumberedDir = path.join(target.streamDir, 'renumbered');
-      fs.mkdirSync(renumberedDir, { recursive: true });
-      const unlock = lockWorktree(renumberedDir);
-      if (!unlock) {
-        throw new Error('Another task renumbering is in progress. Wait for it to finish, then retry.');
+      const plan = planMilestoneMigration(target.streamDir);
+      const baseResult = makeResult(plan);
+      if (plan.taskMapping.length === 0) {
+        return makeResult(plan, { alreadyMigrated: true, migratedCount: 0 });
       }
+      let backupDir: string | null = null;
+      let unlockRenumber: (() => void) | null = null;
+      let mutationStarted = false;
       try {
+        backupDir = createBackupDir(target.root, 'pre-milestone-migration');
+        copyStreamDataForBackup(target.root, target.streamDir, backupDir);
+        // A worker that appeared during the backup has not seen any changed task yet.
+        assertNoBusyMilestoneWorkers(target.root, target.streamId);
+        const renumberedDir = path.join(target.streamDir, 'renumbered');
+        fs.mkdirSync(renumberedDir, { recursive: true });
+        unlockRenumber = lockWorktree(renumberedDir);
+        if (!unlockRenumber) {
+          throw new Error('Another task renumbering is in progress. Wait for it to finish, then retry.');
+        }
+        const tasksDir = path.join(target.streamDir, 'tasks');
+        mutationStarted = true;
         for (const entry of plan.taskMapping) {
           markMilestone(path.join(tasksDir, entry.from, 'task.json'));
-          updatePlanHeading(path.join(tasksDir, entry.from, 'plan.md'), entry.from, entry.to);
+          updatePlanHeading(path.join(tasksDir, entry.from, 'plan.md'), entry.from, entry.to, {
+            caseInsensitive: true,
+          });
         }
-        replaceTextReferences(target.streamDir, plan.taskMapping, { preserveTaskSource: true });
+        replaceTextReferences(target.streamDir, plan.taskMapping, {
+          preserveTaskSource: true,
+          caseInsensitive: true,
+        });
         const ids = new Map(plan.taskMapping.map((entry) => [entry.from, entry.to]));
         const backup = renumberTasks(target.streamDir, ids, {
           absoluteTaskPaths: true,
@@ -406,24 +430,33 @@ export function migrateMilestonesToLocal(
           warnings: plan.warnings,
           migratedAt: new Date().toISOString(),
         });
-        return backup;
+        validateMilestoneMigration(target.streamDir, plan.taskMapping);
+        return {
+          ...baseResult,
+          backupDir,
+          renumberBackupDir: backup,
+        };
+      } catch (error) {
+        if (mutationStarted && backupDir) {
+          try {
+            restoreStreamDataBackup(target.root, target.streamDir, backupDir);
+          } catch {
+            // Keep the original failure; the read-only backup remains for manual recovery.
+          }
+        }
+        throw error;
       } finally {
-        unlock();
+        unlockRenumber?.();
       }
     });
-    validateMilestoneMigration(target.streamDir, plan.taskMapping);
-    return {
-      ...baseResult,
-      backupDir,
-      renumberBackupDir,
-    };
-  } catch (error) {
-    try {
-      restoreWorkspaceDataBackup(target.root, backupDir);
-    } catch {
-      // Keep the original failure; the read-only backup remains for manual recovery.
+  } finally {
+    if (!hadStreamLocksDir) {
+      try {
+        fs.rmdirSync(streamLocksDir);
+      } catch {
+        // Another lock holder may have created a slot; only remove an empty first-use directory.
+      }
     }
-    throw error;
   }
 }
 

@@ -117,7 +117,8 @@ export function milestoneChildren(milestoneId: string, tasks: readonly LocalTask
 }
 
 export function isLocalMilestone(task: LocalTaskRow): boolean {
-  return isExplicitMilestone(task) || /^MILE-\d+$/i.test(task.id)
+  if (isExplicitMilestone(task)) return true
+  return task.fields == null && !task.parentTaskId && /^MILE-\d+$/i.test(task.id)
 }
 
 export function isMilestoneTask(task: LocalTaskRow, allTasks: readonly LocalTaskRow[]): boolean {

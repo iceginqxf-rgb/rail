@@ -130,7 +130,7 @@ export function taskSummary(task: TaskRecord) {
   const links = summaryLinks(task.links ?? []);
   return {
     ...task, title: preview(task.title, 256), notes: preview(task.notes, 200),
-    fields: jsonBytes(task.fields ?? {}) <= 256 ? task.fields : {},
+    fields: jsonBytes(task.fields ?? {}) <= 256 ? task.fields : undefined,
     links, ...(links.length < task.links?.length && { linksCompacted: true }),
   };
 }
@@ -270,7 +270,12 @@ export function compactSnapshot(snap: WorkstreamSnapshot) {
       orchestratorNotified: w.orchestratorNotified, archived: w.archived, finishedAt: w.finishedAt,
       createdAt: w.createdAt, turnStartedAt: w.turnStartedAt, updatedAt: w.updatedAt,
     }));
-    open = open.map(t => ({ ...t, title: preview(t.title, 80), notes: '', fields: {} }));
+    open = open.map(t => ({
+      ...t,
+      title: preview(t.title, 80),
+      notes: '',
+      fields: undefined as unknown as SnapshotTask['fields'],
+    }));
   }
   // If even compact active records exceed a single frame, keep worker/task pairs together.
   const byTask = new Map(open.map(t => [t.id, t]));

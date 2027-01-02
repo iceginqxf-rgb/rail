@@ -15,11 +15,12 @@ function replaceRecordIds(
   absoluteTaskPaths = false
 ): string {
   const tasksRoot = path.join(dir, 'tasks') + path.sep;
+  const foldedIds = new Map([...ids].map(([from, to]) => [from.toLowerCase(), to]));
   const json = (record: string, indent?: number) => {
     if (!record.trim()) return record;
     let changed = false;
     const taskId = (value: string) => {
-      const next = ids.get(value) ?? value;
+      const next = ids.get(value) ?? foldedIds.get(value.toLowerCase()) ?? value;
       if (next !== value) changed = true;
       return next;
     };

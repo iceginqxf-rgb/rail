@@ -4,6 +4,7 @@ import {
   isExplicitMilestone,
   isMilestoneTask,
   parentAssignmentErrorCode,
+  taskIdentity,
   taskTargetDate,
   type ParentAssignmentErrorCode
 } from '../../../shared/local-milestones'
@@ -84,6 +85,7 @@ export function TaskDetailDrawer({
   const [error, setError] = useState<string | null>(null)
   const externalTargetDate = task ? taskTargetDate(task) ?? '' : ''
   const externalMilestone = task ? isExplicitMilestone(task) : false
+  const identity = task ? taskIdentity(task) : null
 
   useEscapeLayer(open, onClose, { isModal: true })
 
@@ -103,7 +105,7 @@ export function TaskDetailDrawer({
     setDraftDirty(CLEAN_DRAFT)
     setError(null)
     setBusy(false)
-  }, [task?.id])
+  }, [identity])
 
   useEffect(() => {
     if (!task) return
@@ -117,7 +119,7 @@ export function TaskDetailDrawer({
     setError(null)
     setBusy(false)
   }, [
-    task?.id,
+    identity,
     task?.updatedAt,
     task?.title,
     task?.status,

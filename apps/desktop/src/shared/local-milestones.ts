@@ -89,6 +89,11 @@ function sameTaskId(a: string | null | undefined, b: string | null | undefined):
   return Boolean(a && b && a.toLowerCase() === b.toLowerCase())
 }
 
+/** Stable identity for a task record: reused IDs remain distinct across delete/recreate. */
+export function taskIdentity(task: Pick<LocalTaskRow, 'id' | 'createdAt'>): string {
+  return `${task.id}::${task.createdAt}`
+}
+
 /** Legacy records may keep mixed-case parent links; map them to the stored parent's canonical ID. */
 export function normalizeTaskParentIds(tasks: readonly LocalTaskRow[]): LocalTaskRow[] {
   const canonicalIds = new Map<string, string>()

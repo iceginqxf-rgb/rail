@@ -229,6 +229,7 @@ function streamDataDir(root: string, workstreamId?: string | null): string {
 export class WorkstreamWatcher {
   private inbox = new Map<string, Subscription>()
   private active?: Subscription
+  private activeTarget?: { root: string; workstreamId?: string }
 
   constructor(private readonly emit: (event: WorkstreamUpdate) => void, private readonly delay = 150) {}
 
@@ -309,8 +310,32 @@ export class WorkstreamWatcher {
   }
 
   watchProject(root: string | null, workstreamId?: string): void {
+    const normalizedWorkstreamId = workstreamId?.trim() || undefined
+    if (root === null) {
+      this.active?.close()
+      this.active = undefined
+      this.activeTarget = undefined
+      return
+    }
+    if (
+      this.active &&
+      this.activeTarget?.root === root &&
+      this.activeTarget.workstreamId === normalizedWorkstreamId
+    ) {
+      return
+    }
     this.active?.close()
-    this.active = root ? this.subscribe(root, 'project', workstreamId) : undefined
+    this.activeTarget = { root, workstreamId: normalizedWorkstreamId }
+    this.active = this.subscribe(root, 'project', normalizedWorkstreamId)
+    if (!this.active) this.activeTarget = undefined
+  }
+
+  refreshProject(): void {
+    const target = this.activeTarget
+    if (!target) return
+    this.active?.close()
+    this.active = this.subscribe(target.root, 'project', target.workstreamId)
+    if (!this.active) this.activeTarget = undefined
   }
 
   watchInbox(roots: string[]): void {
@@ -478,7 +503,7 @@ export class WorkstreamBridge {
     this.layouts.set(root, signature)
     this.clearToolsForRoot(root)
     if (previous !== undefined && this.activeWatch?.root === root) {
-      this.watcher.watchProject(root, this.activeWatch.workstreamId)
+      this.watcher.refreshProject()
     }
     return previous !== undefined
   }
@@ -813,10 +838,16 @@ export class WorkstreamBridge {
     }
     try {
       const root = this.root(path)
-      this.activeWatch = { root, workstreamId }
-      this.syncWorkspaceLayout(root, workstreamId)
-      this.toolsFor(root, workstreamId)
-      this.watcher.watchProject(root, workstreamId)
+      const normalizedWorkstreamId = workstreamId?.trim() || undefined
+      if (
+        this.activeWatch?.root !== root ||
+        this.activeWatch.workstreamId !== normalizedWorkstreamId
+      ) {
+        this.activeWatch = { root, workstreamId: normalizedWorkstreamId }
+      }
+      this.syncWorkspaceLayout(root, normalizedWorkstreamId)
+      this.toolsFor(root, normalizedWorkstreamId)
+      this.watcher.watchProject(root, normalizedWorkstreamId)
     } catch {
       this.activeWatch = undefined
       this.watcher.watchProject(null)

@@ -48,7 +48,7 @@ function makeTask(overrides: Partial<LocalTaskRow> & Pick<LocalTaskRow, 'id' | '
 }
 
 function setup(
-  initialTask: LocalTaskRow,
+  initialTask: LocalTaskRow | null,
   initialTasks: LocalTaskRow[],
   options: { language?: 'zh-CN' } = {}
 ) {
@@ -147,7 +147,7 @@ function setup(
     }
     return tree
   }
-  const setProps = (nextTask: LocalTaskRow, nextTasks: LocalTaskRow[] = tasks) => {
+  const setProps = (nextTask: LocalTaskRow | null, nextTasks: LocalTaskRow[] = tasks) => {
     task = nextTask
     tasks = nextTasks
   }
@@ -472,5 +472,69 @@ describe('TaskDetailDrawer', () => {
     const select = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
     expect(select.props?.disabled).toBe(true)
     expect(findNode(tree, (node) => node.props?.children === 'taskDrawer.milestoneHasChildrenHint')).toBeTruthy()
+  })
+
+  it('resets drafts and parent selection when a deleted task ID is reused by a new task', async () => {
+    const milestone = makeTask({ id: 'M1', title: 'Milestone', fields: { milestone: true } })
+    const original = makeTask({
+      id: 'T1',
+      title: 'Original task',
+      notes: 'Old notes',
+      parentTaskId: 'M1',
+      createdAt: '2026-01-01T00:00:00.000Z'
+    })
+    const { render, setProps, updateLocalTask, onClose } = setup(original, [milestone, original])
+    let tree = render()
+    const titleInput = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel')!
+    ;(titleInput.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'Stale draft' }
+    })
+    tree = render()
+    const parentSelect = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
+    ;(parentSelect.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '' }
+    })
+    tree = render()
+
+    const reused = makeTask({
+      id: 'T1',
+      title: 'Reused task',
+      notes: 'Fresh notes',
+      status: 'done',
+      parentTaskId: null,
+      createdAt: '2026-12-01T00:00:00.000Z'
+    })
+    setProps(reused, [milestone, reused])
+    tree = render()
+    tree = render()
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel')?.props?.value
+    ).toBe('Reused task')
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.notes')?.props?.value
+    ).toBe('Fresh notes')
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'properties.status')?.props?.value
+    ).toBe('done')
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')?.props?.value
+    ).toBe('')
+
+    const form = findNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(updateLocalTask).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('renders nothing when the current task is removed from the latest task list', () => {
+    const task = makeTask({ id: 'T1', title: 'Task' })
+    const { render, setProps } = setup(task, [task])
+    expect(render()).toBeTruthy()
+    setProps(null, [])
+    expect(render()).toBeNull()
   })
 })

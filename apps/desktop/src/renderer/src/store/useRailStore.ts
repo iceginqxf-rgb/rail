@@ -41,6 +41,7 @@ import {
   type LanguagePreference
 } from '../i18n/core'
 import type { ProjectView as ActiveTab } from '../../../shared/project-navigation'
+import { refreshSharedProjectData } from '../../../shared/project-workspace'
 import { workspaceRepoAccountBindings } from '../../../shared/workspace-model'
 
 export type ToastTone = 'done' | 'waiting'
@@ -540,24 +541,28 @@ export const useRailStore = create<RailState>((set, get) => {
     createLocalMilestone: async (input) => {
       const task = await window.rail.workstream.createLocalMilestone(input)
       set((state) => ({ localRevision: state.localRevision + 1 }))
+      refreshSharedProjectData()
       return task
     },
 
     createLocalTask: async (input) => {
       const task = await window.rail.workstream.createLocalTask(input)
       set((state) => ({ localRevision: state.localRevision + 1 }))
+      refreshSharedProjectData()
       return task
     },
 
     updateLocalTask: async (input) => {
       const task = await window.rail.workstream.updateLocalTask(input)
       set((state) => ({ localRevision: state.localRevision + 1 }))
+      refreshSharedProjectData()
       return task
     },
 
     setTaskParent: async (input) => {
       const task = await window.rail.workstream.setTaskParent(input)
       set((state) => ({ localRevision: state.localRevision + 1 }))
+      refreshSharedProjectData()
       return task
     },
 

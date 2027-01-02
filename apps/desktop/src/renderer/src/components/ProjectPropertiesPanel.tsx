@@ -14,6 +14,7 @@ import {
   buildLocalActivityFeed,
   buildLocalProgress,
   buildLocalTrend,
+  taskIdentity,
   type LocalActivityItem,
   type LocalProgressRow
 } from '../../../shared/local-milestones'
@@ -160,7 +161,7 @@ export function ProjectPropertiesPanel({
   const [localState, setLocalState] = useState<LocalProjectData>(emptyLocalProjectData)
   const [dataScope, setDataScope] = useState(scopeKey)
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('status')
-  const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
+  const [detailTaskKey, setDetailTaskKey] = useState<string | null>(null)
 
   useEffect(() => {
     if (!workstreamId) {
@@ -193,7 +194,7 @@ export function ProjectPropertiesPanel({
   }, [scopeKey, workspace.root, workstreamId])
 
   useEffect(() => {
-    setDetailTaskId(null)
+    setDetailTaskKey(null)
     setBreakdownTab('status')
   }, [workspace.root, workstreamId])
 
@@ -222,8 +223,8 @@ export function ProjectPropertiesPanel({
     () => buildLocalActivityFeed({ tasks: local.tasks, ledger: local.ledger, threads: local.threads }, 5),
     [local.tasks, local.ledger, local.threads]
   )
-  const detailTask: LocalTaskRow | null = detailTaskId
-    ? local.tasks.find((task) => task.id === detailTaskId) ?? null
+  const detailTask: LocalTaskRow | null = detailTaskKey
+    ? local.tasks.find((task) => taskIdentity(task) === detailTaskKey) ?? null
     : null
 
   const preferredCli = snapshot?.settings.preferredAgentCli ?? null
@@ -252,9 +253,10 @@ export function ProjectPropertiesPanel({
   }
 
   const openActivityItem = (item: LocalActivityItem): void => {
-    if (item.taskId && local.tasks.some((task) => task.id === item.taskId)) {
-      setDetailTaskId(item.taskId)
-    }
+    const task = item.taskId
+      ? local.tasks.find((candidate) => candidate.id === item.taskId)
+      : undefined
+    if (task) setDetailTaskKey(taskIdentity(task))
   }
 
   const breakdownRows = breakdownTab === 'status' ? progress.statusRows : progress.priorityRows
@@ -416,7 +418,7 @@ export function ProjectPropertiesPanel({
 
       {/* Card 2: Local milestones */}
       <LocalMilestonesCard
-        key={`${workspace.root}::${workstreamId}`}
+        key={`milestones:${scopeKey}`}
         tasks={local.tasks}
         workspaceRoot={workspace.root}
         workstreamId={workstreamId}
@@ -682,12 +684,12 @@ export function ProjectPropertiesPanel({
       </section>
 
       <TaskDetailDrawer
-        key={`${workspace.root}::${workstreamId}`}
+        key={`drawer:${scopeKey}`}
         task={detailTask}
         tasks={local.tasks}
         workspaceRoot={workspace.root}
         workstreamId={workstreamId}
-        onClose={() => setDetailTaskId(null)}
+        onClose={() => setDetailTaskKey(null)}
       />
     </aside>
   )

@@ -9,6 +9,7 @@ import {
 import {
   buildLocalMilestones,
   milestoneProgress,
+  taskIdentity,
   taskTargetDate,
   unassignedChildCandidates
 } from '../../../shared/local-milestones'
@@ -33,8 +34,7 @@ interface LocalMilestonesUi {
   attachQuery: string
   busyKey: string | null
   error: string | null
-  detailTaskId: string | null
-  drawerTask: LocalTaskRow | null
+  detailTaskKey: string | null
 }
 
 function initialMilestonesUi(scopeKey: string): LocalMilestonesUi {
@@ -48,8 +48,7 @@ function initialMilestonesUi(scopeKey: string): LocalMilestonesUi {
     attachQuery: '',
     busyKey: null,
     error: null,
-    detailTaskId: null,
-    drawerTask: null
+    detailTaskKey: null
   }
 }
 
@@ -129,17 +128,10 @@ export function LocalMilestonesCard({
   const setError = (
     value: string | null | ((previous: string | null) => string | null)
   ): void => updateUi('error', value)
-  const detailTaskId = ui.detailTaskId
-  const setDetailTaskId = (
+  const detailTaskKey = ui.detailTaskKey
+  const setDetailTaskKey = (
     value: string | null | ((previous: string | null) => string | null)
-  ): void => updateUi('detailTaskId', value)
-  const drawerTask = ui.drawerTask
-  const setDrawerTask = (
-    value:
-      | LocalTaskRow
-      | null
-      | ((previous: LocalTaskRow | null) => LocalTaskRow | null)
-  ): void => updateUi('drawerTask', value)
+  ): void => updateUi('detailTaskKey', value)
 
   useEscapeLayer(attachOpenId !== null, () => {
     setAttachOpenId(null)
@@ -149,7 +141,9 @@ export function LocalMilestonesCard({
   })
 
   const milestones = useMemo(() => buildLocalMilestones(tasks), [tasks])
-  const detailTask = drawerTask ? tasks.find((task) => task.id === drawerTask.id) ?? drawerTask : null
+  const detailTask = detailTaskKey
+    ? tasks.find((task) => taskIdentity(task) === detailTaskKey) ?? null
+    : null
   const hasMore = milestones.length > PREVIEW_LIMIT
   const visibleMilestones =
     variant === 'preview' && hasMore && !previewExpanded
@@ -157,8 +151,7 @@ export function LocalMilestonesCard({
       : milestones
 
   const openTask = (task: LocalTaskRow): void => {
-    setDetailTaskId(task.id)
-    setDrawerTask(task)
+    setDetailTaskKey(taskIdentity(task))
   }
 
   const reportError = (err: unknown): void => {
@@ -260,15 +253,12 @@ export function LocalMilestonesCard({
 
   const renderDrawer = (): React.ReactElement => (
     <TaskDetailDrawer
-      task={detailTaskId ? detailTask : null}
+      task={detailTaskKey ? detailTask : null}
       tasks={tasks}
       workspaceRoot={workspaceRoot}
       workstreamId={workstreamId}
       disabled={!canWrite}
-      onClose={() => {
-        setDetailTaskId(null)
-        setDrawerTask(null)
-      }}
+      onClose={() => setDetailTaskKey(null)}
     />
   )
 

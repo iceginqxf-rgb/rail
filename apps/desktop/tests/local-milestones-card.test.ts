@@ -373,4 +373,40 @@ describe('LocalMilestonesCard', () => {
     const expandAfter = findNode(tree, (node) => node.props?.['aria-label'] === 'milestones.expand')!
     expect(expandAfter.props?.['aria-expanded']).toBe(false)
   })
+
+  it('closes the drawer when the open task is deleted or its id is reused by a new task', () => {
+    const milestone = makeTask({
+      id: 'M1',
+      title: 'Original milestone',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      fields: { milestone: true }
+    })
+    const { render } = setup({
+      tasks: [milestone],
+      workspaceRoot: '/ws',
+      workstreamId: 'ws_a'
+    })
+    let tree = render()
+    const milestoneButton = findNode(
+      tree,
+      (node) => node.type === 'button' && node.props?.title === 'Original milestone'
+    )!
+    ;(milestoneButton.props?.onClick as () => void)()
+    tree = render()
+    expect(findNode(tree, (node) => node.type === 'TaskDetailDrawer')?.props?.task).toMatchObject({
+      id: 'M1'
+    })
+
+    tree = render({ tasks: [] })
+    expect(findNode(tree, (node) => node.type === 'TaskDetailDrawer')?.props?.task).toBeNull()
+
+    const reused = makeTask({
+      id: 'M1',
+      title: 'Reused milestone',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      fields: { milestone: true }
+    })
+    tree = render({ tasks: [reused] })
+    expect(findNode(tree, (node) => node.type === 'TaskDetailDrawer')?.props?.task).toBeNull()
+  })
 })

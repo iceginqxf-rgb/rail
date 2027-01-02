@@ -127,6 +127,7 @@ function renderApp(overrides: Record<string, unknown> = {}): AppHarness {
     },
     '../../shared/escape-stack': escapeStack,
     '../../shared/workspace-model': workspaceModel,
+    '../../shared/project-workspace': projectWorkspace,
     './components/CommandPalette': { CommandPalette: component('CommandPalette') },
     './components/CreateProjectModal': { CreateProjectModal: component('CreateProjectModal') },
     './components/DockPopover': { DockPopover: component('DockPopover') },
@@ -587,6 +588,7 @@ function renderAppWithEscapeLifecycle(options?: { innerWidth?: number }): Lifecy
     },
     '../../shared/escape-stack': escapeStack,
     '../../shared/workspace-model': workspaceModel,
+    '../../shared/project-workspace': projectWorkspace,
     './components/CommandPalette': { CommandPalette: component('CommandPalette') },
     './components/CreateProjectModal': { CreateProjectModal: component('CreateProjectModal') },
     './components/DockPopover': { DockPopover: component('DockPopover') },
@@ -997,6 +999,33 @@ describe('App project update refresh', () => {
     expect(updates).toHaveLength(2)
     expect(bumpLocalRevision).not.toHaveBeenCalled()
     expect(refreshWorkspaces).toHaveBeenCalledTimes(1)
+    unsubscribe()
+  })
+
+  it('refreshes shared project data on window focus without rebuilding the watcher', async () => {
+    const refreshWorkspaces = vi.fn(async () => {})
+    const harness = renderApp({
+      selectedWorkspaceRoot: '/workspace',
+      selectedWorkstreamId: 'ws_a',
+      refreshWorkspaces
+    })
+    const updates: unknown[] = []
+    const unsubscribe = projectWorkspace.subscribeSharedProjectData({
+      api: harness.workstreamApi,
+      root: '/workspace',
+      workstreamId: 'ws_a',
+      revision: 1,
+      onData: (data) => updates.push(data)
+    })
+    await settle()
+    expect(updates).toHaveLength(1)
+    expect(harness.watchProject).toHaveBeenCalledTimes(1)
+
+    for (const listener of harness.listeners.get('focus') ?? []) listener({})
+    await settle()
+    expect(updates).toHaveLength(2)
+    expect(harness.getLocalProject).toHaveBeenCalledTimes(2)
+    expect(harness.watchProject).toHaveBeenCalledTimes(1)
     unsubscribe()
   })
 })

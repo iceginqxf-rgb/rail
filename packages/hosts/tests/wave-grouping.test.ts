@@ -199,6 +199,7 @@ it('合并流水线逐项处理任务，一个看板写入失败不阻断其他�
   f.card(216, '1');
   assert.deepEqual((await f.sync.syncAllTasks()).errors, []);
   f.fail.add(215);
+  execFileSync('git', ['-C', f.store.workspaceRoot, 'remote', 'add', 'origin', 'https://github.com/org/r.git'], { stdio: 'ignore' });
   const deps = createDefaultMergePipelineDeps({ store: f.store, github: f.sync, runner: new WorkerRunner(f.store) });
   deps.capabilities = () => ({ defaultBranch: 'main', hasGitRepo: true, hasGitWorktree: true, hasGitHubRemote: true });
   deps.workspaceRepositories = () => [{

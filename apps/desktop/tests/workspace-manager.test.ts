@@ -492,6 +492,14 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
       provider: 'github'
     })
     expect(result.workspace.githubRepos).toEqual(['org-a/web', 'org-b/api'])
+    expect(manager.repoAccountLogins(folder)).toEqual({
+      'org-a/web': 'alice',
+      'org-b/api': 'bob'
+    })
+    expect(manager.repoAccountLogins()).toMatchObject({
+      'org-a/web': 'alice',
+      'org-b/api': 'bob'
+    })
 
     const manifestPath = path.join(folder, '.workstream', 'workstreams.json')
     const manifestBefore = readJson(manifestPath)

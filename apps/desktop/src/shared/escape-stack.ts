@@ -50,6 +50,17 @@ export function hasActiveModalLayer(): boolean {
   return layers.some((layer) => layer.isModal)
 }
 
+/** Dismiss every open non-modal menu/popover while leaving modal layers intact. */
+export function dismissNonModalLayers(): number {
+  const targets = layers.filter((layer) => !layer.isModal).reverse()
+  for (const target of targets) {
+    const index = layers.findIndex((candidate) => candidate.id === target.id)
+    if (index >= 0) layers.splice(index, 1)
+  }
+  for (const target of targets) target.onEscape()
+  return targets.length
+}
+
 export function handleEscapeKeyEvent(event: EscapeKeyEventLike | null | undefined): boolean {
   if (!isEscapeKeyEvent(event)) return false
   const top = layers[layers.length - 1]

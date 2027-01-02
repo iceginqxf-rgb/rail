@@ -1035,6 +1035,8 @@ if [ "$1" = auth ]; then echo fake; else echo '{"state":"OPEN"}'; fi
     execFileSync('git', ['init', '-q', '-b', 'main', origin]);
     execFileSync('git', ['-C', origin, 'commit', '-qm', 'initial', '--allow-empty']);
     execFileSync('git', ['clone', '-q', origin, workspaceRoot]);
+    execFileSync('git', ['-C', workspaceRoot, 'remote', 'set-url', 'origin', 'https://github.com/org/one.git']);
+    execFileSync('git', ['-C', workspaceRoot, 'config', `url.${origin}.insteadOf`, 'https://github.com/org/one.git']);
     const store = newStore(workspaceRoot);
     store.initializeProject('Wave');
     store.createWorkstream({ name: 'Aux', activate: false });

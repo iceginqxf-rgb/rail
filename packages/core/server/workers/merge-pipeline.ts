@@ -228,9 +228,12 @@ function normalizeGitHubRepoName(value: string | null | undefined): string | nul
 
 function checkoutGitHubRepo(repo: MergeWorkspaceRepository): string | null {
   const configured = normalizeGitHubRepoName(repo.githubRepo);
-  if (configured) return configured;
   const origin = gitHubRemoteForCheckout(repo.workspaceRoot);
-  return origin ? normalizeGitHubRepoName(`${origin.owner}/${origin.repo}`) : null;
+  const actual = origin ? normalizeGitHubRepoName(`${origin.owner}/${origin.repo}`) : null;
+  // The actual checkout origin must match both expectedRepo and any manifest binding.
+  if (!actual) return null;
+  if (configured && configured !== actual) return null;
+  return actual;
 }
 
 function resolvePrRepositories(

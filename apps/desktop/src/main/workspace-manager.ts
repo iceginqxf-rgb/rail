@@ -918,6 +918,22 @@ export class WorkspaceManager {
     return workspace ? aggregateWorkspaceGithubRepos([workspace]) : []
   }
 
+  repoAccountLogins(root?: string | null, workstreamId?: string | null): Record<string, string> {
+    void workstreamId
+    const workspaces = root
+      ? [this.getWorkspace(root)].filter((workspace): workspace is RailWorkspace => Boolean(workspace))
+      : this.listWorkspaces()
+    const out: Record<string, string> = {}
+    for (const workspace of workspaces) {
+      for (const repo of workspace.repos) {
+        const full = workspaceRepoNameWithOwner(repo)?.trim().toLowerCase()
+        const login = repo.github?.accountLogin?.trim()
+        if (full && login && !(full in out)) out[full] = login
+      }
+    }
+    return out
+  }
+
   inspectWorkspace(pathInput: string): WorkspaceInspection {
     const root = this.resolveDirectory(pathInput)
     const manifest = readWorkspaceManifest(root)

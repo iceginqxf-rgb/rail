@@ -129,6 +129,58 @@ describe('RailSyncEngine lightweight pull request sync', () => {
     relaunched.stopBackgroundSync()
   })
 
+  it('prefers workspace-linked accountLogin for shared repositories and falls back when unavailable', async () => {
+    addAccount('alice', 'token-alice')
+    addAccount('bob', 'token-bob')
+    const shared = (accountLogin: string) => [{
+      id: 'R_shared',
+      accountLogin,
+      nameWithOwner: 'org/shared',
+      isPrivate: false,
+      updatedAt: '2027-01-01T00:00:00.000Z'
+    }]
+    db.replaceAccountRepos('alice', shared('alice'))
+    db.replaceAccountRepos('bob', shared('bob'))
+    db.setSetting('syncRepoAccountCache', JSON.stringify({ 'org/shared': 'alice' }))
+    let linked: Record<string, string> = { 'org/shared': 'bob' }
+    let seenWorkspaceRoot: string | null | undefined
+    engine.setWorkspaceReposProvider({
+      allGithubRepos: () => ['org/shared'],
+      workspaceGithubRepos: () => ['org/shared'],
+      repoAccountLogins: (workspaceRoot) => {
+        seenWorkspaceRoot = workspaceRoot
+        return linked
+      }
+    })
+    stubFetch((call) => prResponse(call.repo))
+
+    expect(engine.accountForRepo('org/shared', dir)?.login).toBe('bob')
+    expect(seenWorkspaceRoot).toBe(dir)
+    expect(await engine.syncPullRequests({ workspaceRoot: dir })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-bob'])
+
+    calls = []
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS + 1_000
+    linked = {}
+    expect(await engine.syncPullRequests({ workspaceRoot: dir })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-bob'])
+
+    calls = []
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS + 1_000
+    linked = { 'org/shared': 'carol' }
+    expect(engine.accountForRepo('org/shared', dir)?.login).toBe('bob')
+    expect(await engine.syncPullRequests({ workspaceRoot: dir })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-bob'])
+
+    db.setAccountEnabled('bob', false)
+    calls = []
+    nowMs += MANUAL_REFRESH_COOLDOWN_MS + 1_000
+    linked = { 'org/shared': 'bob' }
+    expect(engine.accountForRepo('org/shared', dir)?.login).toBe('alice')
+    expect(await engine.syncPullRequests({ workspaceRoot: dir })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-alice'])
+  })
+
   it('makes no request at all for a pure local workspace without GitHub repositories', async () => {
     addAccount('alice', 'token-alice')
     engine.setWorkspaceReposProvider({

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Check, PanelLeft, Plus, RefreshCw } from 'lucide-react'
-import { hasActiveModalLayer } from '../../shared/escape-stack'
+import { dismissNonModalLayers, hasActiveModalLayer } from '../../shared/escape-stack'
 import type { FontSizePreference } from '../../shared/types'
 import { findWorkstream } from '../../shared/workspace-model'
 import { CommandPalette } from './components/CommandPalette'
@@ -174,6 +174,7 @@ export function App(): React.ReactElement {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         if (modalOpen || hasActiveModalLayer()) return
+        dismissNonModalLayers()
         setCommandPaletteOpen(true)
         return
       }

@@ -35,6 +35,7 @@ function fixture(t: TestContext) {
 function withPipelineRepo(deps: ReturnType<typeof createDefaultMergePipelineDeps>, root: string) {
   if (!fs.existsSync(path.join(root, '.git'))) {
     execFileSync('git', ['-C', root, 'init', '-q'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/org/one.git'], { stdio: 'ignore' });
   }
   deps.workspaceRepositories = () => [{
     targetRepo: 'one',

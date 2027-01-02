@@ -51,7 +51,9 @@ export type SyncListener = (snapshot: RailSnapshot) => void
 
 export interface WorkspaceReposProvider {
   allGithubRepos(): string[]
-  workspaceGithubRepos(workspaceRoot: string): string[]
+  workspaceGithubRepos(workspaceRoot: string, workstreamId?: string | null): string[]
+  /** Workspace-linked GitHub account preference, keyed by lowercase owner/repo. */
+  repoAccountLogins?(workspaceRoot?: string | null, workstreamId?: string | null): Record<string, string>
 }
 
 const QUOTA_WINDOW_MS = 60 * 60_000
@@ -256,9 +258,28 @@ export class RailSyncEngine {
     }
     if (!this.workspaceRepos) return []
     if (scope?.workspaceRoot) {
-      return this.workspaceRepos.workspaceGithubRepos(scope.workspaceRoot)
+      return this.workspaceRepos.workspaceGithubRepos(scope.workspaceRoot, scope.workstreamId)
     }
     return this.workspaceRepos.allGithubRepos()
+  }
+
+  private repoAccountLogins(scope?: {
+    workspaceRoot?: string | null
+    workstreamId?: string | null
+  }): Record<string, string> {
+    const raw = this.workspaceRepos?.repoAccountLogins?.(
+      scope?.workspaceRoot ?? null,
+      scope?.workstreamId ?? null
+    )
+    if (!raw) return {}
+    const out: Record<string, string> = {}
+    for (const [repo, login] of Object.entries(raw)) {
+      const key = repo.trim().toLowerCase()
+      const trimmed = typeof login === 'string' ? login.trim() : ''
+      if (!/^[\w.-]+\/[\w.-]+$/.test(key) || !trimmed) continue
+      out[key] = trimmed
+    }
+    return out
   }
 
   /** Snapshot is the lightweight account/PR projection of the current workspace repositories. */
@@ -624,12 +645,17 @@ export class RailSyncEngine {
     repoNameWithOwner: string,
     enabledLogins: string[],
     matchedLogin: string | null | undefined,
-    repoCache: Record<string, string>
+    repoCache: Record<string, string>,
+    preferredLogin?: string | null
   ): string[] {
     const out: string[] = []
     const add = (login: string | null | undefined): void => {
-      if (login && enabledLogins.includes(login) && !out.includes(login)) out.push(login)
+      const needle = login?.trim().toLowerCase()
+      if (!needle) return
+      const canonical = enabledLogins.find((candidate) => candidate.toLowerCase() === needle)
+      if (canonical && !out.includes(canonical)) out.push(canonical)
     }
+    add(preferredLogin)
     add(repoCache[repoNameWithOwner.toLowerCase()])
     add(matchedLogin)
     for (const login of enabledLogins) add(login)
@@ -675,6 +701,7 @@ export class RailSyncEngine {
       ownedReposByLogin
     )
     const assignmentByRepo = new Map(matched.map((item) => [item.repoNameWithOwner.toLowerCase(), item.accountLogin]))
+    const preferredByRepo = this.repoAccountLogins(scope)
     const repoCache = this.repoAccountCache()
     const automatic = options?.automatic === true
     const trigger = options?.trigger ?? 'manual'
@@ -708,11 +735,13 @@ export class RailSyncEngine {
     }
 
     for (const repoNameWithOwner of repos) {
+      const repoKey = repoNameWithOwner.toLowerCase()
       const candidates = this.candidateAccountsForRepo(
         repoNameWithOwner,
         enabledLogins,
-        assignmentByRepo.get(repoNameWithOwner.toLowerCase()),
-        repoCache
+        assignmentByRepo.get(repoKey),
+        repoCache,
+        preferredByRepo[repoKey]
       )
       const eligible: string[] = []
       for (const login of candidates) {
@@ -805,10 +834,18 @@ export class RailSyncEngine {
     )
   }
 
-  /** Which account credential owns a repository (successful fallback, owner login, then catalog). */
-  accountForRepo(repoNameWithOwner: string): GitHubAccount | null {
+  /** Which account credential owns a repository (linked preference, successful fallback, owner login, then catalog). */
+  accountForRepo(repoNameWithOwner: string, workspaceRoot?: string | null): GitHubAccount | null {
+    const key = repoNameWithOwner.trim().toLowerCase()
     const accounts = this.db.listAccounts().filter((account) => account.enabled)
-    const cachedLogin = this.repoAccountCache()[repoNameWithOwner.trim().toLowerCase()]
+    const preferredLogin = this.repoAccountLogins({ workspaceRoot })[key]
+    if (preferredLogin) {
+      const preferredAccount = accounts.find(
+        (account) => account.login.toLowerCase() === preferredLogin.toLowerCase()
+      )
+      if (preferredAccount) return preferredAccount
+    }
+    const cachedLogin = this.repoAccountCache()[key]
     const cachedAccount = cachedLogin
       ? accounts.find((account) => account.login === cachedLogin)
       : undefined
@@ -844,11 +881,13 @@ export class RailSyncEngine {
       accounts.map((account) => ({ login: account.login, enabled: account.enabled })),
       ownedReposByLogin
     )
+    const preferredLogin = this.repoAccountLogins()[repoName.toLowerCase()]
     const candidates = this.candidateAccountsForRepo(
       repoName,
       enabledLogins,
       matchedLogin,
-      this.repoAccountCache()
+      this.repoAccountCache(),
+      preferredLogin
     )
     if (candidates.length === 0) throw new Error('No enabled GitHub account can read this repository')
     const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}`

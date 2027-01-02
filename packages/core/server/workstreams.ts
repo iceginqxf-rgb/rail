@@ -357,14 +357,30 @@ export function listWorkspaceRepos(workspaceRoot: string): WorkspaceRepo[] {
 
 export function isGitCheckoutDirectory(dir: string): boolean {
   try {
-    return fs.statSync(dir).isDirectory() && hasGitDir(dir);
+    if (!fs.statSync(dir).isDirectory() || !hasGitDir(dir)) return false;
+    const output = execFileSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    return output.trim() === 'true';
   } catch {
     return false;
   }
 }
 
+function gitOriginRemoteUrl(repoRoot: string): string | undefined {
+  try {
+    const output = execFileSync('git', ['-C', repoRoot, 'config', '--get', 'remote.origin.url'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    const url = output.trim();
+    return url || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function gitHubRemoteForCheckout(repoRoot: string): WorkspaceRepo['github'] | undefined {
-  const remoteUrl = gitRemoteUrl(repoRoot);
+  const remoteUrl = gitOriginRemoteUrl(repoRoot);
   const parsed = remoteUrl ? parseGitHubRemote(remoteUrl) : null;
   if (!parsed) return undefined;
   return { owner: parsed.owner, repo: parsed.repo, ...(remoteUrl && { remoteUrl }) };

@@ -391,6 +391,7 @@ describe('runMergeAndVerifyPipeline', () => {
     const files = new Set(opts.files ?? ['package.json', 'pnpm-lock.yaml']);
     const repoRoot = tmpDir('ws-pipeline-repo-');
     execFileSync('git', ['-C', repoRoot, 'init', '-q'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repoRoot, 'remote', 'add', 'origin', 'https://github.com/o/r.git'], { stdio: 'ignore' });
     const deps: MergePipelineDeps = {
       workspaceRoot: repoRoot,
       answerQuestionSet: (id) => {
@@ -635,6 +636,8 @@ describe('runMergeAndVerifyPipeline', () => {
     commit(upstream, 'init');
     git(upstream, 'push', 'origin', 'HEAD:main');
     execFileSync('git', ['clone', origin, work], { stdio: 'ignore' });
+    git(work, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+    git(work, 'config', `url.${origin}.insteadOf`, 'https://github.com/o/r.git');
     fs.writeFileSync(path.join(upstream, 'merged.txt'), 'merged on the remote\n');
     commit(upstream, 'merged PR');
     git(upstream, 'push', 'origin', 'HEAD:main');

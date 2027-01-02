@@ -233,6 +233,37 @@ function renderRenameDialogHook(open: boolean, onClose: () => void): {
   return { calls }
 }
 
+function renderContextMenuHook(onClose: () => void): {
+  calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean }>
+} {
+  const calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean }> = []
+  const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  const modules: Record<string, unknown> = {
+    react: {
+      useEffect: () => {},
+      useRef: (initial: unknown) => ({ current: initial })
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '../hooks/useEscapeLayer': {
+      useEscapeLayer: (active: boolean, onEscape: () => void, isModal?: boolean) => {
+        calls.push({ active, onEscape, isModal })
+      }
+    }
+  }
+  const sandbox: Record<string, unknown> = {
+    exports: {},
+    require: (name: string) => modules[name],
+    window: { innerWidth: 1024, innerHeight: 768 }
+  }
+  const source = readFileSync(resolve(rendererDir, 'components/ContextMenu.tsx'), 'utf8')
+  vm.runInNewContext(transpile(source), sandbox, { filename: 'ContextMenu.tsx' })
+  const ContextMenu = (sandbox.exports as {
+    ContextMenu: (input: Record<string, unknown>) => unknown
+  }).ContextMenu
+  ContextMenu({ x: 10, y: 10, items: [], onClose })
+  return { calls }
+}
+
 afterEach(() => escapeStack.resetEscapeLayersForTests())
 
 describe('App command palette shortcut', () => {
@@ -262,6 +293,35 @@ describe('App command palette shortcut', () => {
     const harness = renderApp({ settingsOpen: true, commandPaletteOpen: true })
     expect(harness.setCommandPaletteOpen).toHaveBeenCalledWith(false)
     expect(findNodes(harness.tree, (node) => node.type === 'CommandPalette')).toHaveLength(0)
+  })
+
+  it('closes an open context menu before opening the command palette so Escape closes the palette', () => {
+    const onClose = vi.fn()
+    const { calls } = renderContextMenuHook(onClose)
+    const hook = calls.find((call) => call.active)
+    expect(hook).toBeDefined()
+    expect(hook?.isModal).not.toBe(true)
+    const removeMenu = escapeStack.pushEscapeLayer(hook!.onEscape, { isModal: hook!.isModal })
+    const harness = renderApp()
+    try {
+      const { preventDefault } = pressCommandK(harness)
+      expect(preventDefault).toHaveBeenCalledTimes(1)
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(harness.setCommandPaletteOpen).toHaveBeenCalledWith(true)
+      expect(escapeStack.escapeLayerCount()).toBe(0)
+
+      const closePalette = vi.fn()
+      const removePalette = escapeStack.pushEscapeLayer(closePalette)
+      try {
+        expect(escapeStack.handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+        expect(closePalette).toHaveBeenCalledTimes(1)
+        expect(onClose).toHaveBeenCalledTimes(1)
+      } finally {
+        removePalette()
+      }
+    } finally {
+      removeMenu()
+    }
   })
 
   it('blocks Cmd/Ctrl+K and closes RenameDialog with Escape while its modal layer is active', () => {

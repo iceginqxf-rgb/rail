@@ -98,11 +98,35 @@ export function beginWorkstreamDelivery(workspaceRoot: string): () => void {
   };
 }
 
+const heldStreamMutations = new Map<string, number>();
+
+/** Serialize every mutation of one stream, including task ID migrations, across hosts. */
+export function withStreamMutationLock<T>(workstreamDir: string, run: () => T): T {
+  const key = path.resolve(workstreamDir);
+  const depth = heldStreamMutations.get(key) ?? 0;
+  if (depth > 0) {
+    heldStreamMutations.set(key, depth + 1);
+    try {
+      return run();
+    } finally {
+      heldStreamMutations.set(key, depth);
+    }
+  }
+  const unlock = lockFileSync(workstreamDir, 'stream-mutation');
+  heldStreamMutations.set(key, 1);
+  try {
+    return run();
+  } finally {
+    heldStreamMutations.delete(key);
+    unlock();
+  }
+}
+
 /** Serialize all Inbox writers, including task ID migrations, across hosts. */
 export function withInboxLock<T>(workstreamDir: string, run: () => T): T {
   const unlock = lockFileSync(workstreamDir, 'pending-questions');
   try {
-    return run();
+    return withStreamMutationLock(workstreamDir, run);
   } finally {
     unlock();
   }
@@ -1753,20 +1777,24 @@ export class WorkstreamStore {
   }
 
   updateTask(taskId: string, input: UpdateTaskInput): TaskRecord {
-    const lockId = this.readTask(taskId)?.id ?? taskId;
-    const run = (): TaskRecord => this.withTaskLock(lockId, () => this.updateTaskLocked(taskId, input));
-    const hierarchyChanged = input.parentTaskId !== undefined ||
-      Boolean(input.fields && Object.prototype.hasOwnProperty.call(input.fields, 'milestone'));
-    return hierarchyChanged ? this.withHierarchyLock(run) : run();
+    return withStreamMutationLock(this.workstreamDir, () => {
+      const lockId = this.readTask(taskId)?.id ?? taskId;
+      const run = (): TaskRecord => this.withTaskLock(lockId, () => this.updateTaskLocked(taskId, input));
+      const hierarchyChanged = input.parentTaskId !== undefined ||
+        Boolean(input.fields && Object.prototype.hasOwnProperty.call(input.fields, 'milestone'));
+      return hierarchyChanged ? this.withHierarchyLock(run) : run();
+    });
   }
 
   private withHierarchyLock<T>(run: () => T): T {
-    const unlock = lockFileSync(this.workstreamDir, 'tasks-hierarchy');
-    try {
-      return run();
-    } finally {
-      unlock();
-    }
+    return withStreamMutationLock(this.workstreamDir, () => {
+      const unlock = lockFileSync(this.workstreamDir, 'tasks-hierarchy');
+      try {
+        return run();
+      } finally {
+        unlock();
+      }
+    });
   }
 
   private withTaskLock<T>(taskId: string, run: () => T): T {
@@ -1986,8 +2014,10 @@ export class WorkstreamStore {
   }
 
   saveWorkerMeta(meta: WorkerRunMeta, options?: { preserveUpdatedAt?: boolean }): void {
-    const next = options?.preserveUpdatedAt ? meta : { ...meta, updatedAt: nowIso() };
-    writeJsonAtomic(path.join(this.workerRunDir(meta.workerId), 'meta.json'), next);
+    withStreamMutationLock(this.workstreamDir, () => {
+      const next = options?.preserveUpdatedAt ? meta : { ...meta, updatedAt: nowIso() };
+      writeJsonAtomic(path.join(this.workerRunDir(meta.workerId), 'meta.json'), next);
+    });
   }
 
   // Acknowledgement is not worker activity. Advancing updatedAt here would

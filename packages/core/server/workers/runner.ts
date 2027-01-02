@@ -9,7 +9,7 @@ import { assertNativeDispatchFits, type NativeDispatch } from '../mcp-result.js'
 import { serviceTierFields, supportsServiceTier } from '../service-tier.js';
 import { isNativeWorker } from '../types.js';
 import { HANDOFF_JSON_SCHEMA, HandoffSubmissionSchema, WorkerSkillsSchema } from '../schemas.js';
-import { isSameRealPath, type WorkstreamStore } from '../storage.js';
+import { isSameRealPath, withStreamMutationLock, type WorkstreamStore } from '../storage.js';
 import { resolveTargetRepo, resolveWorkerRepoRoot, workspaceDataDir } from '../workstreams.js';
 import type {
   CodexServiceTier,
@@ -40,7 +40,7 @@ import {
   readSkillIntent, routeSkills, saveSkillIntent, SkillRedactor, SKILLS_UNAVAILABLE,
 } from './skill-routing.js';
 import { SkillApprovals } from './skill-approvals.js';
-import type { SkillRoute } from './types.js';
+import type { SkillRoute, WorkerCommandSpec } from './types.js';
 import { lockWorkspaceWriteSlot } from './workspace-write-slot.js';
 import {
   finishReleases, listAbandonedWorktrees, LOCK_TIMEOUT_MS, lockWorktree, releaseAbandonedWorktree, restoreWorktree,
@@ -742,44 +742,50 @@ export class WorkerRunner {
         ? buildWorkerBrief({ ...params, prompt: publicPrompt }) : nativeReply.nativeSubagentBrief;
     }
 
-    const paths = this.getStartPaths(workerId);
-    const spec = available && !native ? adapter.buildStartCommand({
-      skillRoutes,
-      workerId,
-      taskId: this.store.taskLabel(opts.taskId),
-      prompt,
-      model,
-      reasoningEffort,
-      ...tier,
-      worktreePath,
-      sharedDir: this.store.sharedDir,
-      handoffSchemaPath: paths.handoffSchemaPath,
-      lastMessagePath: paths.lastMessagePath,
-      handoffOutputPath: paths.handoffOutputPath,
-    }) : null;
-    if (!available) {
-      invalidateCliCache();
-      meta.status = 'failed';
-      meta.failureReason = 'cli_not_found';
-      meta.latestActivity = `CLI "${adapter.binary}" not found on this machine. Switch CLI in Settings or install it.`;
-      meta.finishedAt = nowIso();
-    } else if (spec) {
-      meta.status = 'running';
-      meta.latestActivity = `Starting ${adapter.label} (${model} · ${reasoningEffort})...`;
-    }
-
     const writeDir = available ? this.sharedWriteDirectory(meta) : null;
     const slot = writeDir ? this.lockWriteSlot(writeDir) : undefined;
     const unlock = slot instanceof Promise ? await slot : slot;
+    let paths: ReturnType<WorkerRunner['getStartPaths']> | undefined;
+    let spec: WorkerCommandSpec | null = null;
     try {
       const drain = unlock ? this.assertWriteSlot(workerId, writeDir!, true) : undefined;
       if (drain) await drain;
-      if (spec) (this.claim ?? claimServer)(paths.runDir);
-      this.store.updateTask(opts.taskId, {
-        startIfTodo: true,
-        addLinks: [{ session_id: workerId }],
+      const prepared = withStreamMutationLock(this.store.workstreamDir, () => {
+        const startPaths = this.getStartPaths(workerId);
+        const startSpec = available && !native ? adapter.buildStartCommand({
+          skillRoutes,
+          workerId,
+          taskId: this.store.taskLabel(opts.taskId),
+          prompt,
+          model,
+          reasoningEffort,
+          ...tier,
+          worktreePath,
+          sharedDir: this.store.sharedDir,
+          handoffSchemaPath: startPaths.handoffSchemaPath,
+          lastMessagePath: startPaths.lastMessagePath,
+          handoffOutputPath: startPaths.handoffOutputPath,
+        }) : null;
+        if (!available) {
+          invalidateCliCache();
+          meta.status = 'failed';
+          meta.failureReason = 'cli_not_found';
+          meta.latestActivity = `CLI "${adapter.binary}" not found on this machine. Switch CLI in Settings or install it.`;
+          meta.finishedAt = nowIso();
+        } else if (startSpec) {
+          meta.status = 'running';
+          meta.latestActivity = `Starting ${adapter.label} (${model} · ${reasoningEffort})...`;
+        }
+        if (startSpec) (this.claim ?? claimServer)(startPaths.runDir);
+        this.store.updateTask(opts.taskId, {
+          startIfTodo: true,
+          addLinks: [{ session_id: workerId }],
+        });
+        this.store.saveWorkerMeta(meta);
+        return { paths: startPaths, spec: startSpec };
       });
-      this.store.saveWorkerMeta(meta);
+      paths = prepared.paths;
+      spec = prepared.spec;
     } finally {
       unlock?.();
     }
@@ -804,7 +810,7 @@ export class WorkerRunner {
         return current;
       }
       this.store.appendWorkerEvent(workerId, { type: 'orchestrator_brief', host: HOST, text: publicPrompt });
-      this.launchChildProcess(meta, spec, adapter.provider, paths.lastMessagePath, paths.handoffOutputPath, opts.onStatusChange);
+      this.launchChildProcess(meta, spec, adapter.provider, paths!.lastMessagePath, paths!.handoffOutputPath, opts.onStatusChange);
     } catch (error) {
       const current = this.store.readWorkerMeta(workerId);
       if (current?.status === 'running' && !current.pid && !this.processes.has(workerId)) {

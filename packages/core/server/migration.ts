@@ -166,12 +166,57 @@ export function tokenReplacer(
     options.caseInsensitive ? entry.from.toLowerCase() : entry.from,
     entry.to,
   ]));
-  const pattern = new RegExp(`(?<![A-Za-z0-9_-])(?:${changed
+  const pattern = new RegExp(`(?<![A-Za-z0-9_/-])(?:${changed
     .map((entry) => entry.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|')})(?![A-Za-z0-9_-])`, options.caseInsensitive ? 'gi' : 'g');
-  return (value) => value.replace(pattern, (match) => lookup.get(
+    .join('|')})(?![A-Za-z0-9_/-])`, options.caseInsensitive ? 'gi' : 'g');
+  const replaceMatch = (match: string) => lookup.get(
     options.caseInsensitive ? match.toLowerCase() : match
-  ) ?? match);
+  ) ?? match;
+  const replaceSegment = (value: string) => value.replace(pattern, replaceMatch);
+  const urlPattern = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>'"]+/gi;
+  return (value) => {
+    let output = '';
+    let cursor = 0;
+    for (const match of value.matchAll(urlPattern)) {
+      const index = match.index ?? 0;
+      if (index > cursor) output += replaceSegment(value.slice(cursor, index));
+      output += match[0];
+      cursor = index + match[0].length;
+    }
+    if (cursor < value.length) output += replaceSegment(value.slice(cursor));
+    return output;
+  };
+}
+
+function replaceQuestionText(value: unknown, replace: (text: string) => string): unknown {
+  if (!Array.isArray(value)) return value;
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const question = entry as Record<string, unknown>;
+    for (const key of ['header', 'question', 'context', 'detailedContext']) {
+      if (typeof question[key] === 'string') question[key] = replace(question[key] as string);
+    }
+    if (Array.isArray(question.options)) {
+      question.options = question.options.map((option) => typeof option === 'string' ? replace(option) : option);
+    }
+  }
+  return value;
+}
+
+function replaceAnswerText(value: unknown, replace: (text: string) => string): unknown {
+  if (!Array.isArray(value)) return value;
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const answer = entry as Record<string, unknown>;
+    for (const key of ['header', 'question']) {
+      if (typeof answer[key] === 'string') answer[key] = replace(answer[key] as string);
+    }
+    if (typeof answer.answer === 'string') answer.answer = replace(answer.answer);
+    else if (Array.isArray(answer.answer)) {
+      answer.answer = answer.answer.map((item) => typeof item === 'string' ? replace(item) : item);
+    }
+  }
+  return value;
 }
 
 function replaceLedgerText(ledger: unknown, replace: (text: string) => string): unknown {
@@ -236,16 +281,6 @@ export function replaceTextReferences(
   options: { preserveTaskSource?: boolean; caseInsensitive?: boolean } = {}
 ): void {
   const replace = tokenReplacer(mapping, options);
-  const replaceStrings = (value: unknown): unknown => {
-    if (typeof value === 'string') return replace(value);
-    if (Array.isArray(value)) return value.map(replaceStrings);
-    if (value && typeof value === 'object') {
-      const record = value as Record<string, unknown>;
-      for (const key of Object.keys(record)) record[key] = replaceStrings(record[key]);
-      return record;
-    }
-    return value;
-  };
   const ledgerDir = path.join(streamDir, 'ledger');
   if (fs.existsSync(ledgerDir)) {
     for (const entry of fs.readdirSync(ledgerDir)) {
@@ -277,8 +312,8 @@ export function replaceTextReferences(
     if (!Array.isArray(parsed)) return parsed;
     for (const item of parsed as Array<Record<string, unknown>>) {
       if (!item || typeof item !== 'object') continue;
-      if (item.questions !== undefined) item.questions = replaceStrings(item.questions);
-      if (item.answers !== undefined) item.answers = replaceStrings(item.answers);
+      if (item.questions !== undefined) item.questions = replaceQuestionText(item.questions, replace);
+      if (item.answers !== undefined) item.answers = replaceAnswerText(item.answers, replace);
     }
     return parsed;
   });
@@ -292,27 +327,13 @@ export function replaceTextReferences(
       return parsed;
     });
   }
-  const handoffsDir = path.join(streamDir, 'handoffs');
-  if (fs.existsSync(handoffsDir)) {
-    for (const entry of fs.readdirSync(handoffsDir)) {
-      if (!entry.endsWith('.json')) continue;
-      updateJsonTextFile(path.join(handoffsDir, entry), replace, (parsed) => {
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
-        const record = parsed as Record<string, unknown>;
-        if (record.handoff !== undefined) record.handoff = replaceStrings(record.handoff);
-        return record;
-      });
-    }
-  }
   const runsDir = path.join(streamDir, 'runs');
-  if (fs.existsSync(runsDir)) {
+  if (fs.existsSync(runsDir) && !options.preserveTaskSource) {
     for (const entry of fs.readdirSync(runsDir)) {
       updateJsonTextFile(path.join(runsDir, entry, 'meta.json'), replace, (parsed) => {
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
         const record = parsed as Record<string, unknown>;
-        if (typeof record.latestActivity === 'string') record.latestActivity = replace(record.latestActivity);
-        if (typeof record.title === 'string') record.title = replace(record.title);
-        if (!options.preserveTaskSource) record.taskSource = 'native';
+        record.taskSource = 'native';
         return record;
       });
     }

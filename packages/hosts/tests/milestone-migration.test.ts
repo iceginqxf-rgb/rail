@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,11 @@ import {
   migrateMilestonesToLocal,
   planMilestoneMigration,
 } from '../../core/server/milestone-migration.js';
+import { tokenReplacer } from '../../core/server/migration.js';
 import { WorkstreamStore } from '../../core/server/storage.js';
+
+const STORAGE_MODULE_URL = new URL('../../core/server/storage.ts', import.meta.url).href;
+const MIGRATION_MODULE_URL = new URL('../../core/server/milestone-migration.ts', import.meta.url).href;
 
 function makeDir(prefix: string): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -21,6 +25,51 @@ function writeJson(file: string, data: unknown): void {
 
 function readJson<T = Record<string, any>>(file: string): T {
   return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+}
+
+function spawnModuleScript(script: string) {
+  const child = spawn(
+    process.execPath,
+    ['--import', import.meta.resolve('tsx'), '--input-type=module', '-e', script],
+    {
+      cwd: path.resolve(import.meta.dirname, '..'),
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+  child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+  const done = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+  return { child, done };
+}
+
+async function waitForFile(file: string, timeoutMs = 10000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(file)) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${path.basename(file)}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+async function waitForDone<T>(done: Promise<T>, timeoutMs = 10000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      done,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out waiting for child process')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function writeTask(
@@ -154,14 +203,20 @@ function fixture(prefix = 'rail-mile-mig-') {
   });
   writeJson(path.join(streamDir, 'handoffs', 'wrk_p.json'), {
     workerId: 'wrk_p',
-    taskId: 'TASK-2',
+    taskId: 'TASK-1',
     timestamp: '2024-01-06T00:00:00.000Z',
     successState: 'success',
     returnToOrchestrator: true,
     handoff: {
       whatWasImplemented: 'Finished TASK-1 and TASK-2 for TASK-99.',
       whatWasLeftUndone: '',
-      verification: { commandsRun: [] },
+      verification: {
+        commandsRun: [{
+          command: 'rg TASK-1 shared/TASK-1/report.md',
+          exitCode: 0,
+          observation: 'example/TASK-1 and https://github.com/example/TASK-1/pull/1',
+        }],
+      },
       discoveredIssues: [],
       salientSummary: 'Completed TASK-1',
     },
@@ -184,8 +239,15 @@ function fixture(prefix = 'rail-mile-mig-') {
     id: 'q1',
     owner: 'wrk_p',
     taskId: 'TASK-5',
+    prUrls: ['https://github.com/example/TASK-1/pull/1'],
     status: 'pending',
-    questions: [{ header: 'Review', question: 'Ship TASK-5?', context: 'Context TASK-5', options: ['Yes', 'No'] }],
+    questions: [{
+      header: 'Review TASK-5',
+      question: 'Ship TASK-5 from example/TASK-1 after shared/TASK-5/report.md?',
+      context: 'Context TASK-5 at https://github.com/example/TASK-1/pull/1',
+      options: ['Yes', 'No'],
+      mergeAction: { optionIndex: 0, repo: 'example/TASK-1', prNumbers: [1] },
+    }],
     createdAt: '2024-01-06T00:00:00.000Z',
   }]);
   writeJson(path.join(streamDir, 'attention-requests.json'), [{
@@ -450,25 +512,43 @@ describe('milestone migration', () => {
 
     const run = readJson(path.join(streamDir, 'runs', 'wrk_p', 'meta.json'));
     assert.equal(run.taskId, 'MILE-4');
-    assert.equal(run.title, 'Work MILE-4');
-    assert.equal(run.latestActivity, 'Working MILE-4 and TASK-99');
+    assert.equal(run.title, 'Work TASK-1');
+    assert.equal(run.latestActivity, 'Working TASK-1 and TASK-99');
     assert.equal(run.taskSource, undefined);
     const childRun = readJson(path.join(streamDir, 'runs', 'wrk_c', 'meta.json'));
     assert.equal(childRun.taskId, 'TASK-2');
     assert.equal(childRun.latestActivity, 'Working TASK-2');
 
     const handoff = readJson(path.join(streamDir, 'handoffs', 'wrk_p.json'));
-    assert.equal(handoff.taskId, 'TASK-2');
-    assert.equal(handoff.handoff.whatWasImplemented, 'Finished MILE-4 and TASK-2 for TASK-99.');
-    assert.equal(handoff.handoff.salientSummary, 'Completed MILE-4');
+    assert.equal(handoff.taskId, 'MILE-4');
+    assert.equal(handoff.handoff.whatWasImplemented, 'Finished TASK-1 and TASK-2 for TASK-99.');
+    assert.equal(handoff.handoff.salientSummary, 'Completed TASK-1');
+    assert.deepEqual(handoff.handoff.verification.commandsRun, [{
+      command: 'rg TASK-1 shared/TASK-1/report.md',
+      exitCode: 0,
+      observation: 'example/TASK-1 and https://github.com/example/TASK-1/pull/1',
+    }]);
     const dangling = readJson(path.join(streamDir, 'handoffs', 'wrk_dangling.json'));
     assert.equal(dangling.taskId, 'TASK-112');
     assert.match(dangling.handoff.whatWasImplemented, /TASK-112/);
 
     const questions = readJson(path.join(streamDir, 'pending-questions.json'));
     assert.equal(questions[0].taskId, 'MILE-5');
-    assert.equal(questions[0].questions[0].question, 'Ship MILE-5?');
-    assert.equal(questions[0].questions[0].context, 'Context MILE-5');
+    assert.deepEqual(questions[0].prUrls, ['https://github.com/example/TASK-1/pull/1']);
+    assert.equal(questions[0].questions[0].header, 'Review MILE-5');
+    assert.equal(
+      questions[0].questions[0].question,
+      'Ship MILE-5 from example/TASK-1 after shared/TASK-5/report.md?'
+    );
+    assert.equal(
+      questions[0].questions[0].context,
+      'Context MILE-5 at https://github.com/example/TASK-1/pull/1'
+    );
+    assert.deepEqual(questions[0].questions[0].mergeAction, {
+      optionIndex: 0,
+      repo: 'example/TASK-1',
+      prNumbers: [1],
+    });
 
     const attention = readJson(path.join(streamDir, 'attention-requests.json'));
     assert.equal(attention[0].taskId, 'MILE-4');
@@ -612,16 +692,17 @@ describe('milestone migration', () => {
 
     const migratedRun = readJson(path.join(streamDir, 'runs', 'wrk_p', 'meta.json'));
     assert.equal(migratedRun.taskId, 'MILE-4');
-    assert.equal(migratedRun.title, 'Work MILE-4');
-    assert.equal(migratedRun.latestActivity, 'Working MILE-4');
+    assert.equal(migratedRun.title, 'Work task-1');
+    assert.equal(migratedRun.latestActivity, 'Working task-1');
 
     const migratedHandoff = readJson(path.join(streamDir, 'handoffs', 'wrk_p.json'));
     assert.equal(migratedHandoff.taskId, 'MILE-4');
-    assert.equal(migratedHandoff.handoff.whatWasImplemented, 'Finished MILE-4.');
-    assert.equal(migratedHandoff.handoff.salientSummary, 'Completed MILE-4');
+    assert.equal(migratedHandoff.handoff.whatWasImplemented, 'Finished task-1.');
+    assert.equal(migratedHandoff.handoff.salientSummary, 'Completed task-1');
 
     const migratedQuestions = readJson<Array<Record<string, any>>>(questionsFile);
     assert.equal(migratedQuestions[0].taskId, 'MILE-5');
+    assert.equal(migratedQuestions[0].questions[0].header, 'Review MILE-5');
     assert.equal(migratedQuestions[0].questions[0].question, 'Ship MILE-5?');
     assert.equal(migratedQuestions[0].questions[0].context, 'Context MILE-5');
 
@@ -647,6 +728,246 @@ describe('milestone migration', () => {
     const migratedLedger = readJson(ledgerFile);
     assert.equal(migratedLedger.current, 'MILE-4 done; waiting for MILE-5');
     assert.equal(migratedLedger.history[0].text, 'Started MILE-4');
+  });
+
+  it('preserves repositories, URLs, paths and historical commands in structured files', (t) => {
+    const { base, root, streamDir } = fixture('rail-mile-fidelity-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    const replace = tokenReplacer([{ from: 'TASK-1', to: 'MILE-4' }], { caseInsensitive: true });
+    assert.equal(
+      replace('TASK-1 example/TASK-1 shared/TASK-1/report.md https://github.com/example/TASK-1/pull/1 owner/task-1'),
+      'MILE-4 example/TASK-1 shared/TASK-1/report.md https://github.com/example/TASK-1/pull/1 owner/task-1'
+    );
+
+    const questionsFile = path.join(streamDir, 'pending-questions.json');
+    const questions = readJson<Array<Record<string, any>>>(questionsFile);
+    questions.push({
+      id: 'q_answered',
+      owner: 'wrk_p',
+      taskId: 'TASK-1',
+      status: 'answered',
+      questions: [{
+        header: 'Ship TASK-1',
+        question: 'Ship TASK-1 from example/TASK-1 after shared/TASK-1/report.md?',
+        context: 'See https://github.com/example/TASK-1/pull/1 and TASK-1',
+        options: ['TASK-1', 'https://github.com/example/TASK-1/pull/1'],
+        mergeAction: { optionIndex: 0, repo: 'example/TASK-1', prNumbers: [1] },
+      }],
+      answers: [{
+        header: 'Ship TASK-1',
+        question: 'Ship TASK-1 from example/TASK-1 after shared/TASK-1/report.md?',
+        answer: 'Keep example/TASK-1 and https://github.com/example/TASK-1/pull/1; ship TASK-1',
+      }],
+      createdAt: '2024-01-06T00:00:00.000Z',
+    });
+    writeJson(questionsFile, questions);
+
+    const snapshotHandoff = readJson(path.join(streamDir, 'handoffs', 'wrk_p.json'));
+    const snapshotQuestions = readJson(questionsFile);
+    const result = migrateMilestonesToLocal(root);
+    assert.equal(result.success, true);
+
+    const migratedQuestions = readJson<Array<Record<string, any>>>(questionsFile);
+    assert.deepEqual(migratedQuestions[0].prUrls, snapshotQuestions[0].prUrls);
+    assert.deepEqual(migratedQuestions[0].questions[0].mergeAction, {
+      optionIndex: 0,
+      repo: 'example/TASK-1',
+      prNumbers: [1],
+    });
+    assert.equal(
+      migratedQuestions[0].questions[0].question,
+      'Ship MILE-5 from example/TASK-1 after shared/TASK-5/report.md?'
+    );
+    assert.equal(migratedQuestions[1].taskId, 'MILE-4');
+    assert.equal(migratedQuestions[1].questions[0].header, 'Ship MILE-4');
+    assert.equal(
+      migratedQuestions[1].questions[0].question,
+      'Ship MILE-4 from example/TASK-1 after shared/TASK-1/report.md?'
+    );
+    assert.equal(
+      migratedQuestions[1].questions[0].context,
+      'See https://github.com/example/TASK-1/pull/1 and MILE-4'
+    );
+    assert.deepEqual(migratedQuestions[1].questions[0].options, [
+      'MILE-4',
+      'https://github.com/example/TASK-1/pull/1',
+    ]);
+    assert.deepEqual(migratedQuestions[1].questions[0].mergeAction, {
+      optionIndex: 0,
+      repo: 'example/TASK-1',
+      prNumbers: [1],
+    });
+    assert.deepEqual(migratedQuestions[1].answers, [{
+      header: 'Ship MILE-4',
+      question: 'Ship MILE-4 from example/TASK-1 after shared/TASK-1/report.md?',
+      answer: 'Keep example/TASK-1 and https://github.com/example/TASK-1/pull/1; ship MILE-4',
+    }]);
+
+    const migratedHandoff = readJson(path.join(streamDir, 'handoffs', 'wrk_p.json'));
+    assert.equal(migratedHandoff.taskId, 'MILE-4');
+    assert.deepEqual(migratedHandoff.handoff, snapshotHandoff.handoff);
+    assert.equal(
+      migratedHandoff.handoff.verification.commandsRun[0].command,
+      'rg TASK-1 shared/TASK-1/report.md'
+    );
+    assert.equal(
+      migratedHandoff.handoff.verification.commandsRun[0].observation,
+      'example/TASK-1 and https://github.com/example/TASK-1/pull/1'
+    );
+
+    const migratedRun = readJson(path.join(streamDir, 'runs', 'wrk_p', 'meta.json'));
+    assert.equal(migratedRun.taskId, 'MILE-4');
+    assert.equal(migratedRun.title, 'Work TASK-1');
+    assert.equal(migratedRun.latestActivity, 'Working TASK-1 and TASK-99');
+  });
+
+  it('serializes concurrent stream create, update, delete and worker registration with migration in another process', async (t) => {
+    const { base, root, streamDir } = fixture('rail-mile-lock-');
+    const pluginDir = path.join(base, 'plugin-data');
+    const ready = path.join(base, 'migration-ready');
+    const release = path.join(base, 'migration-release');
+    fs.mkdirSync(path.join(streamDir, 'runs', 'wrk_concurrent'), { recursive: true });
+    const childProcesses: ReturnType<typeof spawn>[] = [];
+    t.after(() => {
+      for (const child of childProcesses) {
+        if (child.exitCode === null) child.kill('SIGKILL');
+      }
+      fs.rmSync(base, { recursive: true, force: true });
+    });
+
+    const migrationScript = `
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import { migrateMilestonesToLocal } from ${JSON.stringify(MIGRATION_MODULE_URL)};
+      const streamDir = ${JSON.stringify(streamDir)};
+      const ready = ${JSON.stringify(ready)};
+      const release = ${JSON.stringify(release)};
+      const sleeper = new Int32Array(new SharedArrayBuffer(4));
+      const originalCpSync = fs.cpSync;
+      let paused = false;
+      fs.cpSync = ((src, dest, options) => {
+        const result = originalCpSync(src, dest, options);
+        if (!paused && path.resolve(String(src)) === path.resolve(streamDir)) {
+          paused = true;
+          fs.writeFileSync(ready, 'ready');
+          while (!fs.existsSync(release)) {
+            Atomics.wait(sleeper, 0, 0, 10);
+          }
+        }
+        return result;
+      });
+      const result = migrateMilestonesToLocal(${JSON.stringify(root)});
+      console.log(JSON.stringify(result));
+    `;
+    const migration = spawnModuleScript(migrationScript);
+    childProcesses.push(migration.child);
+    await waitForFile(ready);
+
+    const createStarted = path.join(base, 'create-started');
+    const create = spawnModuleScript(`
+      import fs from 'node:fs';
+      import { WorkstreamStore } from ${JSON.stringify(STORAGE_MODULE_URL)};
+      const store = new WorkstreamStore({
+        workspaceRoot: ${JSON.stringify(root)},
+        pluginDataDir: ${JSON.stringify(pluginDir)},
+      });
+      fs.writeFileSync(${JSON.stringify(createStarted)}, 'started');
+      const created = store.createTask({ id: 'TASK-90', title: 'Concurrent create' });
+      console.log(JSON.stringify({ id: created.id }));
+    `);
+    childProcesses.push(create.child);
+
+    const updateStarted = path.join(base, 'update-started');
+    const update = spawnModuleScript(`
+      import fs from 'node:fs';
+      import { WorkstreamStore } from ${JSON.stringify(STORAGE_MODULE_URL)};
+      const store = new WorkstreamStore({
+        workspaceRoot: ${JSON.stringify(root)},
+        pluginDataDir: ${JSON.stringify(pluginDir)},
+      });
+      fs.writeFileSync(${JSON.stringify(updateStarted)}, 'started');
+      const updated = store.updateTask('TASK-4', { title: 'Concurrent update' });
+      console.log(JSON.stringify({ title: updated.title }));
+    `);
+    childProcesses.push(update.child);
+
+    const deleteStarted = path.join(base, 'delete-started');
+    const remove = spawnModuleScript(`
+      import fs from 'node:fs';
+      import { WorkstreamStore } from ${JSON.stringify(STORAGE_MODULE_URL)};
+      const store = new WorkstreamStore({
+        workspaceRoot: ${JSON.stringify(root)},
+        pluginDataDir: ${JSON.stringify(pluginDir)},
+      });
+      fs.writeFileSync(${JSON.stringify(deleteStarted)}, 'started');
+      const deleted = store.deleteTask('TASK-7');
+      console.log(JSON.stringify({ deleted: deleted.deleted }));
+    `);
+    childProcesses.push(remove.child);
+
+    const workerStarted = path.join(base, 'worker-started');
+    const worker = spawnModuleScript(`
+      import fs from 'node:fs';
+      import { WorkstreamStore } from ${JSON.stringify(STORAGE_MODULE_URL)};
+      const store = new WorkstreamStore({
+        workspaceRoot: ${JSON.stringify(root)},
+        pluginDataDir: ${JSON.stringify(pluginDir)},
+      });
+      fs.writeFileSync(${JSON.stringify(workerStarted)}, 'started');
+      store.saveWorkerMeta({
+        workerId: 'wrk_concurrent',
+        taskId: 'TASK-4',
+        title: 'Concurrent worker',
+        status: 'running',
+        taskSource: 'native',
+        role: 'implementation',
+        provider: 'codex',
+        model: 'test',
+        reasoningEffort: 'low',
+        branchName: 'ws/wrk_concurrent',
+        orchestratorNotified: false,
+        createdAt: '2024-01-06T00:00:00.000Z',
+        updatedAt: '2024-01-06T00:00:00.000Z',
+      });
+      console.log(JSON.stringify({ ok: true }));
+    `);
+    childProcesses.push(worker.child);
+
+    await Promise.all([
+      waitForFile(createStarted),
+      waitForFile(updateStarted),
+      waitForFile(deleteStarted),
+      waitForFile(workerStarted),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'TASK-90')), false);
+    assert.equal(readJson(path.join(streamDir, 'tasks', 'TASK-4', 'task.json')).title, 'Standalone');
+    assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'TASK-7')), true);
+    assert.equal(fs.existsSync(path.join(streamDir, 'runs', 'wrk_concurrent', 'meta.json')), false);
+
+    fs.writeFileSync(release, 'release');
+    const [migrationDone, createDone, updateDone, deleteDone, workerDone] = await Promise.all([
+      waitForDone(migration.done),
+      waitForDone(create.done),
+      waitForDone(update.done),
+      waitForDone(remove.done),
+      waitForDone(worker.done),
+    ]);
+    for (const result of [migrationDone, createDone, updateDone, deleteDone, workerDone]) {
+      assert.equal(result.code, 0, result.stderr);
+    }
+    const migrationResult = JSON.parse(migrationDone.stdout.trim().split('\n').pop() ?? '{}');
+    assert.equal(migrationResult.success, true);
+    assert.deepEqual(migrationResult.taskMapping, EXPECTED_MAPPING);
+    assert.equal(readJson(path.join(streamDir, 'tasks', 'TASK-90', 'task.json')).id, 'TASK-90');
+    assert.equal(readJson(path.join(streamDir, 'tasks', 'TASK-4', 'task.json')).title, 'Concurrent update');
+    assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'TASK-7')), false);
+    const workerMeta = readJson(path.join(streamDir, 'runs', 'wrk_concurrent', 'meta.json'));
+    assert.equal(workerMeta.status, 'running');
+    assert.equal(workerMeta.taskId, 'TASK-4');
+    assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'MILE-4')), true);
+    assert.equal(fs.existsSync(path.join(streamDir, 'tasks', 'MILE-5')), true);
   });
 
   it('restores only the target stream when a mid-migration write fails', (t) => {

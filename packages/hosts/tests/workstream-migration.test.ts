@@ -225,13 +225,13 @@ describe('multi-stream migration', () => {
     const run = JSON.parse(fs.readFileSync(path.join(streamDir, 'runs', 'wrk_1', 'meta.json'), 'utf8')) as Record<string, any>;
     assert.equal(run.taskId, 'TASK-2');
     assert.equal(run.taskSource, 'native');
-    assert.equal(run.latestActivity, 'Working TASK-2');
+    assert.equal(run.latestActivity, 'Working TASK-5');
     assert.equal(run.handoffPath, path.join(streamDir, 'handoffs', 'wrk_1.json'));
     assert.equal(run.worktreePath, path.join(dataDir, 'worktrees', 'wrk_1'));
 
     const handoff = JSON.parse(fs.readFileSync(path.join(streamDir, 'handoffs', 'wrk_1.json'), 'utf8')) as Record<string, any>;
     assert.equal(handoff.taskId, 'TASK-3');
-    assert.equal(handoff.handoff.salientSummary, 'Completed TASK-3');
+    assert.equal(handoff.handoff.salientSummary, 'Completed TASK-1');
 
     const questions = JSON.parse(fs.readFileSync(path.join(streamDir, 'pending-questions.json'), 'utf8')) as Array<Record<string, any>>;
     assert.equal(questions[0].taskId, 'TASK-1');

@@ -10,7 +10,7 @@ import type { TaskRecord, WorkerRunMeta } from '../../ui/types.js';
 import { filterAndSortTasks, isMilestoneTask } from '../../ui/utils/task-filter.js';
 import { resolveBackendAction } from '../../ui/utils/inbox-actions.js';
 import { TaskRefSchema } from '../../core/server/schemas.js';
-import { taskSummary } from '../../core/server/mcp-frame.js';
+import { compactSnapshot, taskSummary } from '../../core/server/mcp-frame.js';
 import { TaskReferences } from '../../core/server/search/references.js';
 import { searchWorkstream } from '../../core/server/search/index.js';
 import { WorkstreamStore } from '../../core/server/storage.js';
@@ -192,8 +192,132 @@ describe('UI milestone detection and MILE-N sorting', () => {
     const compacted = JSON.parse(JSON.stringify(
       taskSummary(huge as unknown as Parameters<typeof taskSummary>[0])
     )) as TaskRecord;
-    assert.equal('fields' in compacted, false);
+    assert.deepEqual(compacted.fields, { milestone: true });
     assert.equal(isMilestoneTask(compacted, false), true);
+
+    const cancelledHuge = task({
+      id: 'MILE-10',
+      fields: { milestone: false, targetDate: '2026-12-31', notes: 'x'.repeat(400) },
+    });
+    const cancelledCompacted = JSON.parse(JSON.stringify(
+      taskSummary(cancelledHuge as unknown as Parameters<typeof taskSummary>[0])
+    )) as TaskRecord;
+    assert.deepEqual(cancelledCompacted.fields, { milestone: false });
+    assert.equal(isMilestoneTask(cancelledCompacted, false), false);
+
+    const explicitHuge = task({
+      id: 'TASK-11',
+      fields: { milestone: true, notes: 'x'.repeat(400) },
+    });
+    const explicitCompacted = taskSummary(explicitHuge as unknown as Parameters<typeof taskSummary>[0]);
+    assert.deepEqual(explicitCompacted.fields, { milestone: true });
+    assert.equal(isMilestoneTask(explicitCompacted as TaskRecord, false), true);
+
+    const unmarkedHuge = task({
+      id: 'MILE-12',
+      fields: { targetDate: '2026-12-31', notes: 'x'.repeat(400) },
+    });
+    const unmarkedCompacted = JSON.parse(JSON.stringify(
+      taskSummary(unmarkedHuge as unknown as Parameters<typeof taskSummary>[0])
+    )) as TaskRecord;
+    assert.equal('fields' in unmarkedCompacted, false);
+
+    const missingFields = task({ id: 'MILE-13' });
+    const missingCompacted = JSON.parse(JSON.stringify(
+      taskSummary(missingFields as unknown as Parameters<typeof taskSummary>[0])
+    )) as TaskRecord;
+    assert.equal('fields' in missingCompacted, false);
+    assert.equal(isMilestoneTask(missingCompacted, false), true);
+  });
+
+  it('keeps cancelled, explicit and MILE-prefix milestone semantics identical after extreme snapshot compaction', () => {
+    const tasks = [
+      task({
+        id: 'MILE-15',
+        title: 'Cancelled ' + 't'.repeat(200),
+        notes: 'n'.repeat(400),
+        status: 'in_progress',
+        fields: { milestone: false, targetDate: '2026-12-31', notes: 'x'.repeat(400) },
+      }),
+      task({
+        id: 'TASK-20',
+        title: 'Explicit ' + 't'.repeat(200),
+        notes: 'n'.repeat(400),
+        status: 'in_progress',
+        fields: { milestone: true, notes: 'x'.repeat(400) },
+      }),
+      task({
+        id: 'MILE-21',
+        title: 'Prefix ' + 't'.repeat(200),
+        notes: 'n'.repeat(400),
+        status: 'in_progress',
+        fields: undefined as unknown as TaskRecord['fields'],
+      }),
+      task({
+        id: 'TASK-22',
+        title: 'Plain ' + 't'.repeat(200),
+        notes: 'n'.repeat(400),
+        status: 'in_progress',
+        fields: { notes: 'x'.repeat(400) },
+      }),
+      ...Array.from({ length: 24 }, (_, index) => task({
+        id: `TASK-${30 + index}`,
+        title: 'Filler ' + 't'.repeat(200),
+        notes: 'n'.repeat(400),
+        status: 'in_progress',
+        fields: { notes: 'x'.repeat(400) },
+      })),
+    ];
+    const snapshot = {
+      state: {
+        active: true,
+        initialized: true,
+        title: 'Snapshot',
+        workspaceRoot: '/tmp/workspace',
+        workstreamDir: '/tmp/workspace/.workstream',
+        taskSource: 'native',
+        githubProject: { enabled: false, autoSyncOnTaskUpdate: true },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      tasks,
+      workers: [],
+      handoffs: {},
+      sharedFiles: [],
+      pendingQuestions: [],
+      attentionItems: [],
+      threads: [],
+      ledger: {
+        progressEstimate: 0,
+        current: '',
+        history: [],
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      knownProjects: [],
+      padding: 'p'.repeat(470 * 1024),
+    } as unknown as Parameters<typeof compactSnapshot>[0];
+
+    const compacted = compactSnapshot(snapshot);
+    const cancelled = compacted.tasks.find((item) => item.id === 'MILE-15');
+    const explicit = compacted.tasks.find((item) => item.id === 'TASK-20');
+    const prefixOnly = compacted.tasks.find((item) => item.id === 'MILE-21');
+    const plain = compacted.tasks.find((item) => item.id === 'TASK-22');
+    assert.ok(cancelled && explicit && prefixOnly && plain);
+    assert.equal(cancelled.notes, '');
+    assert.equal(explicit.notes, '');
+    assert.deepEqual(cancelled.fields, { milestone: false });
+    assert.deepEqual(explicit.fields, { milestone: true });
+    assert.equal('fields' in prefixOnly, false);
+    assert.equal('fields' in plain, false);
+    for (const original of tasks) {
+      const after = compacted.tasks.find((item) => item.id === original.id);
+      if (!after) continue;
+      assert.equal(
+        isMilestoneTask(after as TaskRecord, false),
+        isMilestoneTask(original, false),
+        original.id
+      );
+    }
   });
 
   it('sorts MILE-N and TASK-N by numeric suffix and searches MILE ids', () => {

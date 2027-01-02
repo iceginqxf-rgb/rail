@@ -5,6 +5,7 @@ import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 import * as localMilestones from '../src/shared/local-milestones'
 import * as projectViews from '../src/shared/project-views'
+import { translate, type MessageKey } from '../src/renderer/src/i18n/core'
 import type { LocalTaskRow } from '../src/shared/types'
 
 const componentPath = resolve(__dirname, '../src/renderer/src/components/TaskDetailDrawer.tsx')
@@ -46,23 +47,50 @@ function makeTask(overrides: Partial<LocalTaskRow> & Pick<LocalTaskRow, 'id' | '
   }
 }
 
-function setup(task: LocalTaskRow, tasks: LocalTaskRow[]) {
+function setup(
+  initialTask: LocalTaskRow,
+  initialTasks: LocalTaskRow[],
+  options: { language?: 'zh-CN' } = {}
+) {
+  let task = initialTask
+  let tasks = initialTasks
   const updateLocalTask = vi.fn(async () => task)
   const setTaskParent = vi.fn(async () => task)
   const setActiveTab = vi.fn()
   const onClose = vi.fn()
   const escapeCalls: Array<{ active: boolean; onEscape: () => void; options: unknown }> = []
   const hooks: unknown[] = []
+  const effects: Array<{ deps?: unknown[]; cleanup?: () => void }> = []
   let cursor = 0
+  let effectCursor = 0
+  let pendingEffects: Array<{
+    index: number
+    effect: () => void | (() => void)
+    deps?: unknown[]
+  }> = []
   const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  const t = options.language
+    ? (key: string) => translate(options.language!, key as MessageKey)
+    : (key: string) => key
   const modules: Record<string, unknown> = {
     react: {
       useState: (initial: unknown) => {
         const index = cursor++
         if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
-        return [hooks[index], (next: unknown) => { hooks[index] = next }]
+        return [hooks[index], (next: unknown) => {
+          hooks[index] = typeof next === 'function'
+            ? (next as (previous: unknown) => unknown)(hooks[index])
+            : next
+        }]
       },
-      useEffect: () => {},
+      useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
+        const index = effectCursor++
+        const previous = effects[index]
+        const changed = !previous || !deps || !previous.deps ||
+          deps.length !== previous.deps.length ||
+          deps.some((dep, i) => !Object.is(dep, previous.deps![i]))
+        if (changed) pendingEffects.push({ index, effect, deps })
+      },
       useMemo: (factory: () => unknown) => factory()
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
@@ -70,11 +98,13 @@ function setup(task: LocalTaskRow, tasks: LocalTaskRow[]) {
     '../../../shared/project-views': projectViews,
     '../../../shared/local-milestones': localMilestones,
     '../hooks/useEscapeLayer': {
-      useEscapeLayer: (active: boolean, onEscape: () => void, options: unknown) => {
+      useEscapeLayer: (active: boolean, onEscape: () => void, options?: unknown) => {
         escapeCalls.push({ active, onEscape, options })
       }
     },
-    '../i18n': { useI18n: () => ({ t: (key: string) => key, resolvedLanguage: 'en-US' }) },
+    '../i18n': {
+      useI18n: () => ({ t, resolvedLanguage: options.language ?? 'en-US' })
+    },
     '../store/useRailStore': {
       useRailStore: () => ({ updateLocalTask, setTaskParent, setActiveTab })
     },
@@ -103,9 +133,25 @@ function setup(task: LocalTaskRow, tasks: LocalTaskRow[]) {
   }).TaskDetailDrawer
   const render = () => {
     cursor = 0
-    return Drawer({ task, tasks, workspaceRoot: '/ws', workstreamId: 'ws_a', onClose })
+    effectCursor = 0
+    pendingEffects = []
+    const tree = Drawer({ task, tasks, workspaceRoot: '/ws', workstreamId: 'ws_a', onClose })
+    for (const pending of pendingEffects) {
+      const previous = effects[pending.index]
+      if (typeof previous?.cleanup === 'function') previous.cleanup()
+      const cleanup = pending.effect()
+      effects[pending.index] = {
+        deps: pending.deps,
+        cleanup: typeof cleanup === 'function' ? cleanup : undefined
+      }
+    }
+    return tree
   }
-  return { render, updateLocalTask, setTaskParent, setActiveTab, onClose, escapeCalls }
+  const setProps = (nextTask: LocalTaskRow, nextTasks: LocalTaskRow[] = tasks) => {
+    task = nextTask
+    tasks = nextTasks
+  }
+  return { render, setProps, updateLocalTask, setTaskParent, setActiveTab, onClose, escapeCalls }
 }
 
 describe('TaskDetailDrawer', () => {
@@ -232,6 +278,107 @@ describe('TaskDetailDrawer', () => {
     })
     expect(setTaskParent).not.toHaveBeenCalled()
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('syncs external parent changes and does not submit a stale parent on a title-only save', async () => {
+    const milestone = makeTask({ id: 'M1', title: 'Milestone', fields: { milestone: true } })
+    const task = makeTask({ id: 'T1', title: 'Child', parentTaskId: 'M1' })
+    const { render, setProps, updateLocalTask } = setup(task, [milestone, task])
+    let tree = render()
+    const initialSelect = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
+    expect(initialSelect.props?.value).toBe('M1')
+
+    // The parent link changed externally without an updatedAt bump.
+    const detached = makeTask({ ...task, parentTaskId: null })
+    setProps(detached, [milestone, detached])
+    tree = render()
+    tree = render()
+    const syncedSelect = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
+    expect(syncedSelect.props?.value).toBe('')
+
+    const titleInput = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel')!
+    ;(titleInput.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'New title' }
+    })
+    tree = render()
+    const form = findNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(updateLocalTask).toHaveBeenCalledWith({
+      workspaceRoot: '/ws',
+      workstreamId: 'ws_a',
+      taskId: 'T1',
+      title: 'New title'
+    })
+  })
+
+  it('keeps a user-edited parent when the task updates externally', async () => {
+    const m1 = makeTask({ id: 'M1', title: 'Milestone One', fields: { milestone: true } })
+    const m2 = makeTask({ id: 'M2', title: 'Milestone Two', fields: { milestone: true } })
+    const task = makeTask({ id: 'T1', title: 'Child', parentTaskId: 'M1' })
+    const { render, setProps, updateLocalTask } = setup(task, [m1, m2, task])
+    let tree = render()
+    const select = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
+    ;(select.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'M2' }
+    })
+    tree = render()
+
+    const external = makeTask({ ...task, parentTaskId: null, updatedAt: '2026-01-03T00:00:00.000Z' })
+    setProps(external, [m1, m2, external])
+    tree = render()
+    tree = render()
+    const keptSelect = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
+    expect(keptSelect.props?.value).toBe('M2')
+
+    const form = findNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(updateLocalTask).toHaveBeenCalledTimes(1)
+    expect(updateLocalTask).toHaveBeenCalledWith({
+      workspaceRoot: '/ws',
+      workstreamId: 'ws_a',
+      taskId: 'T1',
+      parentTaskId: 'M2'
+    })
+  })
+
+  it('renders translated status, priority and parent validation messages in Chinese', async () => {
+    const milestone = makeTask({ id: 'M1', title: 'Milestone', fields: { milestone: true } })
+    const task = makeTask({ id: 'T1', title: 'Child' })
+    const { render, setProps, updateLocalTask } = setup(task, [milestone, task], { language: 'zh-CN' })
+    let tree = render()
+
+    expect(findNode(tree, (node) => node.type === 'option' && node.props?.children === '待规划')).toBeTruthy()
+    expect(findNode(tree, (node) => node.type === 'option' && node.props?.children === '进行中')).toBeTruthy()
+    expect(findNode(tree, (node) => node.type === 'option' && node.props?.children === '已完成')).toBeTruthy()
+    expect(findNode(tree, (node) => node.type === 'option' && node.props?.children === 'Backlog')).toBeNull()
+    const priorityOptions = ['Urgent', 'High', 'Medium', 'Low'].map((value) =>
+      findNode(tree, (node) => node.type === 'option' && node.props?.value === value)
+    )
+    expect(priorityOptions.map((option) => option?.props?.children)).toEqual(['紧急', '高', '中', '低'])
+
+    const parentSelect = findNode(tree, (node) => node.props?.['aria-label'] === '所属里程碑')!
+    ;(parentSelect.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'M1' }
+    })
+    tree = render()
+    setProps(task, [task])
+    tree = render()
+    const form = findNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    tree = render()
+    expect(findNode(tree, (node) => node.props?.children === '找不到父级任务。')).toBeTruthy()
+    expect(findNode(tree, (node) => node.props?.children === 'Parent task not found.')).toBeNull()
+    expect(updateLocalTask).not.toHaveBeenCalled()
   })
 
   it('locks the milestone flag and explains why when the task has children', () => {

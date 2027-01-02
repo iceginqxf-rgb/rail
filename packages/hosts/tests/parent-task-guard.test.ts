@@ -201,6 +201,50 @@ describe('local task parent guards', () => {
     }
   })
 
+  it('normalizes mixed-case parent references and rejects mixed-case cycles', () => {
+    const { store, cleanup } = makeStore()
+    try {
+      store.createTask({ id: 'TASK-1', title: 'Parent' })
+      const child = store.createTask({ id: 'TASK-2', title: 'Child', parentTaskId: 'task-1' })
+      assert.equal(child.parentTaskId, 'TASK-1')
+      assert.equal(store.readTask('TASK-2')?.parentTaskId, 'TASK-1')
+      assert.throws(
+        () => store.updateTask('TASK-1', { parentTaskId: 'task-1' }),
+        /cannot be its own parent/
+      )
+      assert.throws(
+        () => store.updateTask('task-1', { parentTaskId: 'TASK-2' }),
+        /create a parent cycle/
+      )
+      assert.equal(store.readTask('TASK-1')?.parentTaskId ?? null, null)
+      assert.equal(store.readTask('TASK-2')?.parentTaskId, 'TASK-1')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('clears mixed-case child parent links and refreshes their updatedAt when deleting a parent', async () => {
+    const { store, cleanup } = makeStore()
+    try {
+      store.createTask({ id: 'TASK-1', title: 'Parent' })
+      store.createTask({ id: 'TASK-2', title: 'Child', parentTaskId: 'TASK-1' })
+      const childPath = store.taskJsonPath('TASK-2')
+      const legacyChild = JSON.parse(fs.readFileSync(childPath, 'utf8')) as Record<string, unknown>
+      legacyChild.parentTaskId = 'task-1'
+      legacyChild.updatedAt = '2026-01-01T00:00:00.000Z'
+      fs.writeFileSync(childPath, JSON.stringify(legacyChild, null, 2))
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const result = store.deleteTask('task-1')
+      assert.equal(result.deleted, true)
+      assert.equal(store.readTask('TASK-1'), null)
+      const child = store.readTask('TASK-2')
+      assert.equal(child?.parentTaskId ?? null, null)
+      assert.notEqual(child?.updatedAt, '2026-01-01T00:00:00.000Z')
+    } finally {
+      cleanup()
+    }
+  })
+
   it('serializes concurrent parent assignments across store processes without creating a cycle', async () => {
     const { store, cleanup } = makeStore()
     const marker = path.join(store.workspaceRoot, 'race-parent.marker')

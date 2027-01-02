@@ -10,7 +10,6 @@ import {
 } from 'lucide-react'
 import type { WorkstreamBrief } from '@rail/core/brief'
 import { compressHomePath } from '../../../shared/agent-dispatch'
-import type { IssueFilterCondition } from '../../../shared/issue-filters'
 import {
   buildLocalActivityFeed,
   buildLocalProgress,
@@ -229,18 +228,8 @@ export function ProjectPropertiesPanel({
   }
 
   const jumpToRow = (row: LocalProgressRow): void => {
-    if (breakdownTab === 'status') {
-      setFilters([statusFilterCondition(row.label, row.key)])
-    } else {
-      const filter: IssueFilterCondition = {
-        id: `flt_priority_${row.key}`,
-        field: 'priority',
-        operator: 'is',
-        value: row.key === 'none' ? '__none__' : row.key,
-        label: row.key === 'none' ? t('common.noPriority') : row.label
-      }
-      setFilters([filter])
-    }
+    if (breakdownTab !== 'status') return
+    setFilters([statusFilterCondition(row.label, row.key)])
     setActiveTab('tasks')
   }
 
@@ -548,32 +537,49 @@ export function ProjectPropertiesPanel({
             </div>
           ) : (
             <div className="space-y-1">
-              {breakdownRows.map((row) => (
-                <button
-                  key={`${breakdownTab}:${row.key}`}
-                  type="button"
-                  onClick={() => jumpToRow(row)}
-                  className="w-full px-1 py-1 -mx-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    {breakdownTab === 'status' ? (
-                      <StatusIcon statusName={row.key} size={13} />
-                    ) : (
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: row.color }}
-                      />
-                    )}
-                    <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] truncate">
-                      {breakdownLabel(row)}
+              {breakdownRows.map((row) => {
+                const content = (
+                  <>
+                    <span className="flex items-center gap-2 min-w-0">
+                      {breakdownTab === 'status' ? (
+                        <StatusIcon statusName={row.key} size={13} />
+                      ) : (
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: row.color }}
+                        />
+                      )}
+                      <span className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] truncate">
+                        {breakdownLabel(row)}
+                      </span>
                     </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
-                    <MiniProgressRing pct={row.pct} size={13} />
-                    <span>{t('properties.pctOfTotal', { pct: row.percent, total: row.count })}</span>
-                  </span>
-                </button>
-              ))}
+                    <span className="inline-flex items-center gap-1.5 text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
+                      <MiniProgressRing pct={row.pct} size={13} />
+                      <span>{t('properties.pctOfTotal', { pct: row.percent, total: row.count })}</span>
+                    </span>
+                  </>
+                )
+                if (breakdownTab === 'status') {
+                  return (
+                    <button
+                      key={`${breakdownTab}:${row.key}`}
+                      type="button"
+                      onClick={() => jumpToRow(row)}
+                      className="w-full px-1 py-1 -mx-1 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 text-left transition-colors"
+                    >
+                      {content}
+                    </button>
+                  )
+                }
+                return (
+                  <div
+                    key={`${breakdownTab}:${row.key}`}
+                    className="w-full px-1 py-1 -mx-1 flex items-center justify-between gap-2 text-left"
+                  >
+                    {content}
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>

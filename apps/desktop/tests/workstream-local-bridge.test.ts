@@ -48,7 +48,7 @@ async function setupWorkspace() {
     db.close()
     fs.rmSync(base, { recursive: true, force: true })
   })
-  return { root, bridge }
+  return { root, bridge, pluginDataDir: path.join(base, 'plugin-data') }
 }
 
 describe('WorkstreamBridge local data and milestone writes', () => {
@@ -204,16 +204,34 @@ function renderDrawer(input: {
   onClose: ReturnType<typeof vi.fn>
 }) {
   const hooks: unknown[] = []
+  const effects: Array<{ deps?: unknown[]; cleanup?: () => void }> = []
   let cursor = 0
+  let effectCursor = 0
+  let pendingEffects: Array<{
+    index: number
+    effect: () => void | (() => void)
+    deps?: unknown[]
+  }> = []
   const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
   const modules: Record<string, unknown> = {
     react: {
       useState: (initial: unknown) => {
         const index = cursor++
         if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
-        return [hooks[index], (next: unknown) => { hooks[index] = next }]
+        return [hooks[index], (next: unknown) => {
+          hooks[index] = typeof next === 'function'
+            ? (next as (previous: unknown) => unknown)(hooks[index])
+            : next
+        }]
       },
-      useEffect: () => {},
+      useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
+        const index = effectCursor++
+        const previous = effects[index]
+        const changed = !previous || !deps || !previous.deps ||
+          deps.length !== previous.deps.length ||
+          deps.some((dep, i) => !Object.is(dep, previous.deps![i]))
+        if (changed) pendingEffects.push({ index, effect, deps })
+      },
       useMemo: (factory: () => unknown) => factory()
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
@@ -254,13 +272,25 @@ function renderDrawer(input: {
   }).TaskDetailDrawer
   return () => {
     cursor = 0
-    return Drawer({
+    effectCursor = 0
+    pendingEffects = []
+    const tree = Drawer({
       task: input.task,
       tasks: input.tasks,
       workspaceRoot: input.workspaceRoot,
       workstreamId: undefined,
       onClose: input.onClose
     })
+    for (const pending of pendingEffects) {
+      const previous = effects[pending.index]
+      if (typeof previous?.cleanup === 'function') previous.cleanup()
+      const cleanup = pending.effect()
+      effects[pending.index] = {
+        deps: pending.deps,
+        cleanup: typeof cleanup === 'function' ? cleanup : undefined
+      }
+    }
+    return tree
   }
 }
 
@@ -312,5 +342,65 @@ describe('TaskDetailDrawer real bridge integration', () => {
     const saved = bridge.getLocalProject(root).tasks.find((task) => task.id === child.id)
     expect(saved?.parentTaskId).toBeNull()
     expect(saved?.fields.milestone).toBe(true)
+  })
+
+  it('does not submit a stale parent when the milestone was deleted and only the title changes', async () => {
+    const { root, bridge, pluginDataDir } = await setupWorkspace()
+    const milestone = bridge.createLocalMilestone({ workspaceRoot: root, title: 'Milestone' })
+    const child = bridge.createLocalTask({ workspaceRoot: root, title: 'Child', parentTaskId: milestone.id })
+    const updateLocalTask = vi.fn((input: Parameters<WorkstreamBridge['updateLocalTask']>[0]) =>
+      bridge.updateLocalTask(input)
+    )
+    const setTaskParent = vi.fn((input: Parameters<WorkstreamBridge['setTaskParent']>[0]) =>
+      bridge.setTaskParent(input)
+    )
+    const onClose = vi.fn()
+    const drawerInput = {
+      workspaceRoot: root,
+      task: child,
+      tasks: bridge.getLocalProject(root).tasks,
+      updateLocalTask,
+      setTaskParent,
+      onClose
+    }
+    const render = renderDrawer(drawerInput)
+    let tree = render()
+    const titleInput = findDrawerNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel')!
+    ;(titleInput.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'Renamed child' }
+    })
+    tree = render()
+
+    const store = new WorkstreamStore({
+      workspaceRoot: root,
+      pluginDataDir,
+      createIfMissing: false
+    })
+    expect(store.deleteTask(milestone.id).deleted).toBe(true)
+    const localAfterDelete = bridge.getLocalProject(root)
+    const refreshed = localAfterDelete.tasks.find((task) => task.id === child.id)!
+    expect(refreshed.parentTaskId).toBeNull()
+    // Simulate a stale snapshot whose external parent change did not bump updatedAt.
+    drawerInput.task = { ...refreshed, updatedAt: child.updatedAt }
+    drawerInput.tasks = localAfterDelete.tasks
+    tree = render()
+    tree = render()
+
+    const form = findDrawerNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(setTaskParent).not.toHaveBeenCalled()
+    expect(updateLocalTask).toHaveBeenCalledTimes(1)
+    expect(updateLocalTask).toHaveBeenCalledWith({
+      workspaceRoot: root,
+      taskId: child.id,
+      title: 'Renamed child'
+    })
+    expect(onClose).toHaveBeenCalled()
+    const saved = bridge.getLocalProject(root).tasks.find((task) => task.id === child.id)
+    expect(saved?.title).toBe('Renamed child')
+    expect(saved?.parentTaskId).toBeNull()
   })
 })

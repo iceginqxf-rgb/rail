@@ -181,23 +181,38 @@ export function wouldCreateCycle(
   return false
 }
 
+export type ParentAssignmentErrorCode = 'self' | 'cycle' | 'missing' | 'nested' | 'children'
+
+const PARENT_ASSIGNMENT_ERROR_MESSAGES: Record<ParentAssignmentErrorCode, string> = {
+  self: 'A task cannot be its own parent.',
+  cycle: 'Parent assignment would create a cycle.',
+  missing: 'Parent task not found.',
+  nested: 'Milestones cannot be nested.',
+  children: 'A task with child tasks cannot belong to another parent.'
+}
+
+export function parentAssignmentErrorCode(
+  tasks: readonly LocalTaskRow[],
+  taskId: string,
+  parentTaskId: string | null | undefined
+): ParentAssignmentErrorCode | null {
+  if (!parentTaskId) return null
+  if (taskId === parentTaskId) return 'self'
+  if (wouldCreateCycle(tasks, taskId, parentTaskId)) return 'cycle'
+  const parent = tasks.find((task) => task.id === parentTaskId)
+  if (!parent) return 'missing'
+  if (parent.parentTaskId) return 'nested'
+  if (tasks.some((task) => task.id !== taskId && task.parentTaskId === taskId)) return 'children'
+  return null
+}
+
 export function validateParentAssignment(
   tasks: readonly LocalTaskRow[],
   taskId: string,
   parentTaskId: string | null | undefined
 ): string | null {
-  if (!parentTaskId) return null
-  if (taskId === parentTaskId) return 'A task cannot be its own parent.'
-  if (wouldCreateCycle(tasks, taskId, parentTaskId)) {
-    return 'Parent assignment would create a cycle.'
-  }
-  const parent = tasks.find((task) => task.id === parentTaskId)
-  if (!parent) return 'Parent task not found.'
-  if (parent.parentTaskId) return 'Milestones cannot be nested.'
-  if (tasks.some((task) => task.id !== taskId && task.parentTaskId === taskId)) {
-    return 'A task with child tasks cannot belong to another parent.'
-  }
-  return null
+  const code = parentAssignmentErrorCode(tasks, taskId, parentTaskId)
+  return code ? PARENT_ASSIGNMENT_ERROR_MESSAGES[code] : null
 }
 
 export function isStartedStatus(status: string): boolean {

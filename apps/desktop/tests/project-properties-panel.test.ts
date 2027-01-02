@@ -139,28 +139,32 @@ function renderPanel(
     updatedAt: '2026-01-02T00:00:00.000Z',
     ...options.workstream
   }
-  const tree = Panel({
-    workspace: {
-      root: '/workspace',
-      name: 'Workspace',
-      icon: 'terminal',
-      color: 'forest',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-      githubRepos: ['org/remote'],
-      repos: [
-        { id: 'legacy-local', name: 'legacy-local', path: 'legacy-local' },
-        {
-          id: 'org-remote',
-          name: 'remote',
-          github: { owner: 'org', repo: 'remote', accountLogin: 'alice' }
-        }
-      ],
-      workstreams: [workstream],
-      ...options.workspace
-    },
-    workstream
-  })
-  return { tree, state, openLocalDirectory }
+  const render = () => {
+    cursor = 0
+    return Panel({
+      workspace: {
+        root: '/workspace',
+        name: 'Workspace',
+        icon: 'terminal',
+        color: 'forest',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        githubRepos: ['org/remote'],
+        repos: [
+          { id: 'legacy-local', name: 'legacy-local', path: 'legacy-local' },
+          {
+            id: 'org-remote',
+            name: 'remote',
+            github: { owner: 'org', repo: 'remote', accountLogin: 'alice' }
+          }
+        ],
+        workstreams: [workstream],
+        ...options.workspace
+      },
+      workstream
+    })
+  }
+  const tree = render()
+  return { tree, render, state, openLocalDirectory }
 }
 
 describe('ProjectPropertiesPanel local overview cards', () => {
@@ -309,6 +313,64 @@ describe('ProjectPropertiesPanel local overview cards', () => {
       workstream
     })
     expect(textContent(tree)).toContain('overview.onlyLocal')
+  })
+
+  it('renders priority breakdown rows as read-only stats without a fake task jump', () => {
+    const makeLocalTask = (id: string, status: string, priority: string) => ({
+      id,
+      title: id,
+      status,
+      priority,
+      parentTaskId: null,
+      fields: {},
+      notes: '',
+      stage: null,
+      links: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-02T00:00:00.000Z'
+    })
+    const local = {
+      ...projectWorkspace.emptyLocalProjectData(),
+      tasks: [makeLocalTask('T1', 'todo', 'High'), makeLocalTask('T2', 'done', 'Low')]
+    }
+    const subscribeSharedProjectData = vi.fn((options: { onData: (data: unknown) => void }) => {
+      options.onData({ brief: null, local })
+      return () => {}
+    })
+    const workspaceModule = {
+      ...projectWorkspace,
+      subscribeSharedProjectData
+    } as unknown as typeof projectWorkspace
+    const { render, state } = renderPanel([], vi.fn(async () => true), {
+      workspaceModule,
+      runEffects: true
+    })
+    let tree = render()
+    const statusRow = findNodes(tree, (node) => node.type === 'button' && textContent(node).includes('Todo'))
+    expect(statusRow.length).toBeGreaterThan(0)
+    expect(typeof statusRow[0].props?.onClick).toBe('function')
+
+    const priorityTab = findNodes(
+      tree,
+      (node) => node.type === 'button' && textContent(node) === 'properties.priority'
+    )[0]
+    ;(priorityTab.props?.onClick as () => void)()
+    tree = render()
+    const priorityRowButtons = findNodes(
+      tree,
+      (node) =>
+        node.type === 'button' &&
+        ['High', 'Low'].some((label) => textContent(node).includes(label))
+    )
+    expect(priorityRowButtons).toHaveLength(0)
+    const priorityRows = findNodes(
+      tree,
+      (node) => node.type === 'div' && textContent(node) === 'Highproperties.pctOfTotal'
+    )
+    expect(priorityRows.length).toBeGreaterThan(0)
+    expect(priorityRows[0].props?.onClick).toBeUndefined()
+    expect(state.setFilters).not.toHaveBeenCalled()
+    expect(state.setActiveTab).not.toHaveBeenCalled()
   })
 
   it('shows an empty state and stops loading when no visible workstream remains', () => {

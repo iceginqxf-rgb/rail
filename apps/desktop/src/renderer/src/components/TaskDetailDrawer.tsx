@@ -1,20 +1,45 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { X } from 'lucide-react'
-import { statusDisplayLabel } from '../../../shared/project-views'
 import {
   isExplicitMilestone,
   isMilestoneTask,
+  parentAssignmentErrorCode,
   taskTargetDate,
-  validateParentAssignment
+  type ParentAssignmentErrorCode
 } from '../../../shared/local-milestones'
 import type { LocalTaskRow, UpdateLocalTaskInput } from '../../../shared/types'
 import { useEscapeLayer } from '../hooks/useEscapeLayer'
-import { useI18n } from '../i18n'
+import { useI18n, type MessageKey } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { formatShortDate, StatusIcon } from './StatusIcons'
 
-const STATUS_OPTIONS = ['backlog', 'todo', 'in_progress', 'in_review', 'staging', 'done', 'canceled']
-const PRIORITY_OPTIONS = ['Low', 'Medium', 'High', 'Urgent']
+const STATUS_OPTIONS = ['backlog', 'todo', 'in_progress', 'in_review', 'staging', 'done', 'canceled'] as const
+const PRIORITY_OPTIONS = ['Low', 'Medium', 'High', 'Urgent'] as const
+
+const STATUS_LABEL_KEYS: Record<(typeof STATUS_OPTIONS)[number], MessageKey> = {
+  backlog: 'taskDrawer.statusBacklog',
+  todo: 'taskDrawer.statusTodo',
+  in_progress: 'taskDrawer.statusInProgress',
+  in_review: 'taskDrawer.statusInReview',
+  staging: 'taskDrawer.statusStaging',
+  done: 'taskDrawer.statusDone',
+  canceled: 'taskDrawer.statusCanceled'
+}
+
+const PRIORITY_LABEL_KEYS: Record<(typeof PRIORITY_OPTIONS)[number], MessageKey> = {
+  Low: 'taskDrawer.priorityLow',
+  Medium: 'taskDrawer.priorityMedium',
+  High: 'taskDrawer.priorityHigh',
+  Urgent: 'taskDrawer.priorityUrgent'
+}
+
+const PARENT_ERROR_KEYS: Record<ParentAssignmentErrorCode, MessageKey> = {
+  self: 'taskDrawer.parentErrorSelf',
+  cycle: 'taskDrawer.parentErrorCycle',
+  missing: 'taskDrawer.parentErrorMissing',
+  nested: 'taskDrawer.parentErrorNested',
+  children: 'taskDrawer.parentErrorChildren'
+}
 
 export function TaskDetailDrawer({
   task,
@@ -41,10 +66,16 @@ export function TaskDetailDrawer({
   const [targetDate, setTargetDate] = useState(task ? taskTargetDate(task) ?? '' : '')
   const [milestone, setMilestone] = useState(task ? isExplicitMilestone(task) : false)
   const [parentTaskId, setParentTaskId] = useState<string>(task?.parentTaskId ?? '')
+  const [parentDirty, setParentDirty] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEscapeLayer(open, onClose, { isModal: true })
+
+  useEffect(() => {
+    setParentTaskId(task?.parentTaskId ?? '')
+    setParentDirty(false)
+  }, [task?.id])
 
   useEffect(() => {
     if (!task) return
@@ -54,17 +85,21 @@ export function TaskDetailDrawer({
     setNotes(task.notes ?? '')
     setTargetDate(taskTargetDate(task) ?? '')
     setMilestone(isExplicitMilestone(task))
-    setParentTaskId(task.parentTaskId ?? '')
     setError(null)
     setBusy(false)
   }, [task?.id, task?.updatedAt])
+
+  useEffect(() => {
+    if (!task || parentDirty) return
+    setParentTaskId(task.parentTaskId ?? '')
+  }, [task?.id, task?.parentTaskId, parentDirty])
 
   const milestoneOptions = useMemo(() => {
     if (!task) return []
     return tasks
       .filter((candidate) => candidate.id !== task.id)
       .filter((candidate) =>
-        isMilestoneTask(candidate, tasks) && !validateParentAssignment(tasks, task.id, candidate.id)
+        isMilestoneTask(candidate, tasks) && !parentAssignmentErrorCode(tasks, task.id, candidate.id)
       )
       .sort((a, b) => a.title.localeCompare(b.title))
   }, [tasks, task?.id])
@@ -87,11 +122,11 @@ export function TaskDetailDrawer({
       return
     }
     const nextParent = parentTaskId || null
-    const parentChanged = nextParent !== (task.parentTaskId ?? null)
+    const parentChanged = parentDirty && nextParent !== (task.parentTaskId ?? null)
     if (parentChanged) {
-      const parentError = validateParentAssignment(tasks, task.id, nextParent)
+      const parentError = parentAssignmentErrorCode(tasks, task.id, nextParent)
       if (parentError) {
-        setError(parentError)
+        setError(t(PARENT_ERROR_KEYS[parentError]))
         return
       }
     }
@@ -203,7 +238,7 @@ export function TaskDetailDrawer({
               >
                 {STATUS_OPTIONS.map((option) => (
                   <option key={option} value={option}>
-                    {statusDisplayLabel(option)}
+                    {t(STATUS_LABEL_KEYS[option])}
                   </option>
                 ))}
               </select>
@@ -223,7 +258,7 @@ export function TaskDetailDrawer({
             >
               {PRIORITY_OPTIONS.map((option) => (
                 <option key={option} value={option}>
-                  {option}
+                  {t(PRIORITY_LABEL_KEYS[option])}
                 </option>
               ))}
             </select>
@@ -236,7 +271,10 @@ export function TaskDetailDrawer({
           </span>
           <select
             value={parentTaskId}
-            onChange={(event) => setParentTaskId(event.target.value)}
+            onChange={(event) => {
+              setParentTaskId(event.target.value)
+              setParentDirty(true)
+            }}
             disabled={busy || disabled || parentLocked || milestoneOptions.length === 0}
             aria-label={t('taskDrawer.milestone')}
             className="w-full h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"

@@ -79,7 +79,7 @@ const probe = `
   };
   const settings = async () => {
     await click('.ws-plus-wrap > button');
-    await click('.ws-popover-item', -1);
+    await click('[data-view="settings"]');
     check(document.querySelector('fieldset'), 'settings not open');
   };
   window.saves = [];
@@ -267,7 +267,7 @@ const probe = `
     window.delivery = null;
     await click('.ws-dtab.active .ws-dtab-close');
     await click('.ws-plus-wrap > button');
-    await click('.ws-popover-item', 2);
+    await click('[data-view="prs"]');
     const fontTargets = [document.body, document.getElementById('root'), document.querySelector('.ws-pr-split > button')];
     // Let Chrome resolve platform aliases (e.g. BlinkMacSystemFont) on both sides.
     const reference = document.createElement('span');
@@ -507,6 +507,8 @@ const probe = `
     await show('/a', true);
     await settings();
     check(!document.body.innerText.includes('Task source'), 'Projects v2 controls removed');
+    check(!document.querySelector('.ws-workstream-switcher') && !document.querySelector('.ws-workstream-select'),
+      'top workstream bar removed');
     window.snapshot = { ...window.snapshot,
       workstream: { id: 'ws_a', name: 'Alpha' },
       workstreams: [
@@ -515,28 +517,46 @@ const probe = `
       ] };
     window.bridge.ontoolresult({ structuredContent: window.snapshot });
     await tick();
-    const select = document.querySelector('.ws-workstream-select');
-    check(select?.value === 'ws_a' && all('.ws-workstream-select option').length === 2, 'workstream switcher');
+    const activeItem = () => document.querySelector('.ws-popover [data-workstream-id][data-active="true"]');
+    await click('.ws-plus-wrap > button');
+    check(activeItem()?.getAttribute('data-workstream-id') === 'ws_a' &&
+      all('.ws-popover [data-workstream-id]').length === 2, 'workstream menu');
+    check(document.querySelector('.ws-popover [data-action="new-workstream"]')?.textContent.includes('+ New Workstream'),
+      'new workstream entry');
+    check(document.querySelector('.ws-popover-divider'), 'workstream divider');
     window.switchBusy = true;
-    select.value = 'ws_b';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-    await tick();
+    await click('[data-workstream-id="ws_b"]');
     check(window.workstreamCalls[0]?.[0] === 'switch' && window.workstreamCalls[0][1].workstreamId === 'ws_b' &&
       window.workstreamCalls[0][1].workspaceRoot === '/a', 'switch args');
     check(document.querySelector('.ws-workstream-error')?.textContent.includes('running or pending workers'), 'busy error mapped');
+    check(!document.querySelector('.ws-popover'), 'menu closed after busy response');
+    await click('[data-action="dismiss-workstream-error"]');
+    check(!document.querySelector('.ws-workstream-error'), 'busy error dismissed');
     window.switchBusy = false;
-    document.querySelector('.ws-workstream-select').value = 'ws_b';
-    document.querySelector('.ws-workstream-select').dispatchEvent(new Event('change', { bubbles: true }));
-    await tick();
-    check(window.workstreamCalls.length === 2 && document.querySelector('.ws-workstream-select')?.value === 'ws_b' &&
+    await click('.ws-plus-wrap > button');
+    await click('[data-workstream-id="ws_b"]');
+    check(window.workstreamCalls.length === 2, 'switch count after success');
+    await click('.ws-plus-wrap > button');
+    check(activeItem()?.getAttribute('data-workstream-id') === 'ws_b' &&
       document.querySelector('.ws-toast')?.textContent.includes('Beta'),
       'switch applied ' + JSON.stringify([window.workstreamCalls.length,
-        document.querySelector('.ws-workstream-select')?.value, document.querySelector('.ws-toast')?.textContent,
+        activeItem()?.getAttribute('data-workstream-id'), document.querySelector('.ws-toast')?.textContent,
         document.querySelector('.ws-workstream-error')?.textContent]));
-    await click('.ws-workstream-new');
+    await click('[data-action="new-workstream"]');
+    check(!document.querySelector('.ws-popover'), 'menu remained open for create');
     check(document.querySelector('.ws-workstream-dialog'), 'create dialog open');
+    const modal = document.querySelector('.ws-workstream-dialog');
+    check(modal instanceof HTMLDialogElement && modal.open && modal.matches(':modal'), 'create dialog not modal');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await tick();
+    check(!document.querySelector('.ws-workstream-dialog'), 'Esc did not close create dialog');
+    check(document.activeElement === document.querySelector('.ws-plus-wrap > button'),
+      'Esc did not restore focus to plus button');
+    await click('.ws-plus-wrap > button');
+    await click('[data-action="new-workstream"]');
+    check(document.querySelector('.ws-workstream-dialog'), 'create dialog reopen');
     await click('.ws-workstream-dialog-actions .primary');
-    check(document.querySelector('.ws-workstream-error')?.textContent.includes('Enter a workstream name.'), 'empty validation');
+    check(document.querySelector('.ws-workstream-dialog .ws-workstream-error')?.textContent.includes('Enter a workstream name.'), 'empty validation');
     const setValue = (el, value) => {
       const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
@@ -545,17 +565,21 @@ const probe = `
     setValue(document.querySelector('#ws-workstream-name'), 'Alpha');
     await tick();
     await click('.ws-workstream-dialog-actions .primary');
-    check(document.querySelector('.ws-workstream-error')?.textContent.includes('already exists'), 'duplicate validation');
+    check(document.querySelector('.ws-workstream-dialog .ws-workstream-error')?.textContent.includes('already exists'), 'duplicate validation');
     setValue(document.querySelector('#ws-workstream-name'), 'Gamma');
     setValue(document.querySelector('#ws-workstream-description'), 'Cross-repo work');
     await tick();
-    await click('.ws-workstream-dialog-actions .primary');
+    const nameInput = document.querySelector('#ws-workstream-name');
+    nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await tick();
     const createCall = window.workstreamCalls.find(call => call[0] === 'create');
     check(createCall?.[1].name === 'Gamma' && createCall[1].description === 'Cross-repo work' &&
       createCall[1].activate === true && createCall[1].workspaceRoot === '/a', 'create args');
-    check(!document.querySelector('.ws-workstream-dialog') && document.querySelector('.ws-workstream-select')?.value === 'ws_gamma' &&
+    check(!document.querySelector('.ws-workstream-dialog') && window.snapshot.workstream?.id === 'ws_gamma' &&
       document.querySelector('.ws-toast')?.textContent.includes('Gamma'), 'create applied');
+    await click('.ws-plus-wrap > button');
+    check(activeItem()?.getAttribute('data-workstream-id') === 'ws_gamma', 'created workstream active in menu');
+    await click('.ws-plus-wrap > button');
     await show('/a', true);
     await click('fieldset .ws-select-trigger');
     await click('.ws-select-item', 1);

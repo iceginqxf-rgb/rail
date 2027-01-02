@@ -13,7 +13,11 @@ import { PrsTab } from './components/PrsTab';
 import { SettingsTab } from './components/SettingsTab';
 import { TabBar } from './components/TabBar';
 import { TasksTab } from './components/TasksTab';
-import { WorkstreamSwitcher } from './components/WorkstreamSwitcher';
+import {
+  useWorkstreamController,
+  WorkstreamCreateDialog,
+  WorkstreamErrorBanner,
+} from './components/WorkstreamSwitcher';
 import type {
   BuiltinTabKey,
   CodexServiceTier,
@@ -369,6 +373,28 @@ export function App({
       if (generation === bindingRef.current) markHydrated();
     }
   }, [bridge, applySnapshot, wsArg, markHydrated, isPicker]);
+
+  const workstream = useWorkstreamController({
+    snapshot,
+    bridge,
+    bindingToken: binding,
+    t,
+    embedded: Boolean(embeddedTab),
+    onSnapshot: (next) => {
+      if (bindingRef.current !== binding) return false;
+      if ((next.state.workspaceRoot || null) !== boundWorkspaceRef.current) return false;
+      if (isPicker && next.pickerState?.bindingVersion !== pickerVersion.current) return false;
+      appliedPollRef.current = pollRef.current;
+      applySnapshot(next);
+      return true;
+    },
+    onRefresh: () => {
+      if (bindingRef.current !== binding) return false;
+      void refreshSnapshot();
+      return true;
+    },
+    onNotice: flashNotice,
+  });
 
   const notifyOrchestratorForWorker = useCallback(
     async (worker: WorkerRunMeta) => {
@@ -1107,26 +1133,6 @@ export function App({
           {activeTab.kind === 'agent_session' ? activeTab.title : t('tab.settings')}
         </div>
       )}
-      <WorkstreamSwitcher
-        snapshot={snapshot}
-        bridge={bridge}
-        bindingToken={binding}
-        embedded={Boolean(embeddedTab)}
-        onSnapshot={(next) => {
-          if (bindingRef.current !== binding) return false;
-          if ((next.state.workspaceRoot || null) !== boundWorkspaceRef.current) return false;
-          if (isPicker && next.pickerState?.bindingVersion !== pickerVersion.current) return false;
-          appliedPollRef.current = pollRef.current;
-          applySnapshot(next);
-          return true;
-        }}
-        onRefresh={() => {
-          if (bindingRef.current !== binding) return false;
-          void refreshSnapshot();
-          return true;
-        }}
-        onNotice={flashNotice}
-      />
       {!embeddedTab && <TabBar
         tabs={tabs}
         activeTabId={activeTabId}
@@ -1137,7 +1143,17 @@ export function App({
         onSelect={setActiveTabId}
         onOpenBuiltin={openBuiltinTab}
         onCloseTab={closeTab}
+        embedded={Boolean(embeddedTab)}
+        workstreams={workstream.editable && workstream.active ? workstream.streams : undefined}
+        activeWorkstreamId={workstream.active?.id}
+        switchingWorkstream={workstream.switching}
+        switchingWorkstreamId={workstream.switchingId}
+        onSwitchWorkstream={workstream.switchTo}
+        onCreateWorkstream={workstream.openCreate}
       />}
+      {!embeddedTab && workstream.error && (
+        <WorkstreamErrorBanner message={workstream.error} onDismiss={workstream.dismissError} />
+      )}
 
       {notice && (
         <div className={`ws-toast-layer${showWave ? ' above-dock' : ''}`}>
@@ -1323,6 +1339,16 @@ export function App({
           </div>
         )}
       </main>
+
+      {!embeddedTab && workstream.creating && (
+        <WorkstreamCreateDialog
+          submitting={workstream.createSubmitting}
+          error={workstream.createError}
+          onSubmit={workstream.submitCreate}
+          onCancel={workstream.closeCreate}
+          onDismissError={workstream.dismissCreateError}
+        />
+      )}
 
       {showWave && <MilestoneBar wave={wave} taskLabel={taskLabelRef.current} onOpenAgentSession={openAgentSession} />}
     </div>

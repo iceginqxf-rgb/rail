@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { DATA_DIR, pluginDataDir } from './data-dir.js';
+import { pluginDataDir } from './data-dir.js';
 import { approvalRepository, hasMergeAction } from './github/pr-approval.js';
 import { GitHubProjectSync, type GitHubAuthentication } from './github/github-sync.js';
 import { compactSnapshot, compactTranscript, handoffSummary, jsonBytes, KiB, preview, workerSummary } from './mcp-frame.js';
@@ -14,6 +14,7 @@ import {
 import {
   hasProjectFields, isDisallowedWorkspaceRoot, listKnownProjects, readGlobalProfiles, updateGlobalProfiles, WorkstreamStore,
 } from './storage.js';
+import { resolveStreamStatePath } from './workstreams.js';
 import type { WorkstreamSnapshot } from './types.js';
 import { detectAllClis, invalidateCliCache, loadAntigravityModels, pickBestAvailableProfile, startCliInstall } from './workers/adapters.js';
 import { detectWorkspaceCapabilities } from './workers/capabilities.js';
@@ -55,7 +56,7 @@ export function buildSnapshot(runtime: WorkstreamRuntime, picker?: ProjectPicker
       githubProject: ghProject,
       initialized: store.isInitialized(),
     },
-    tasks: tasks.map(task => ({ ...task, planPath: store.taskPlanPath(task.id) })),
+    tasks: tasks.map(task => ({ ...task, planPath: store.taskPlanPath(task.id) })) as WorkstreamSnapshot['tasks'],
     waitingTaskIds,
     ledger: store.getLedger(),
     workers,
@@ -193,8 +194,14 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
       let profiles;
       if (hasProjectFields(profilePatch)) {
         const root = selected ?? (workspaceRoot && path.isAbsolute(workspaceRoot) ? explicitRoot(workspaceRoot) : null);
+        let stateFile: string | null = null;
+        try {
+          stateFile = root ? resolveStreamStatePath(root) : null;
+        } catch {
+          stateFile = null;
+        }
         if (!root || isDisallowedWorkspaceRoot(root) ||
-            !fs.statSync(path.join(root, DATA_DIR, 'state.json'), { throwIfNoEntry: false })?.isFile()) {
+            !stateFile || !fs.statSync(stateFile, { throwIfNoEntry: false })?.isFile()) {
           throw new Error('Select an initialized project before saving worker settings.');
         }
         profiles = getOrCreateRuntime(root, { createIfMissing: false }).store.updateProfiles(profilePatch);

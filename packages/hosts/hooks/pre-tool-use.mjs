@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, isOrchestrator, pluginDataDir } from './plugin-data.mjs';
+import { DATA_DIR, isOrchestrator, locateWorkstream, pluginDataDir } from './plugin-data.mjs';
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -24,7 +24,7 @@ function findActiveWorkstream(conversationId, workspacePaths = []) {
   const candidates = [];
   for (const ws of workspacePaths) {
     if (typeof ws === 'string' && ws.length > 0) {
-      candidates.push(path.join(ws, DATA_DIR, 'state.json'));
+      candidates.push(path.join(ws, DATA_DIR));
     }
   }
   const registryPath = path.join(pluginDataDir(), 'active-orchestrators.json');
@@ -32,18 +32,19 @@ function findActiveWorkstream(conversationId, workspacePaths = []) {
     try {
       const reg = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
       if (reg && reg[conversationId]) {
-        candidates.push(path.join(reg[conversationId], 'state.json'));
+        candidates.push(reg[conversationId]);
       }
     } catch {
       // Ignore malformed registry
     }
   }
-  for (const file of candidates) {
-    if (!fs.existsSync(file)) continue;
+  for (const dataRoot of candidates) {
+    const located = locateWorkstream(dataRoot);
+    if (!fs.existsSync(located.stateFile)) continue;
     try {
-      const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const state = JSON.parse(fs.readFileSync(located.stateFile, 'utf8'));
       if (isOrchestrator(state, conversationId)) {
-        return { state, stateFile: file, workstreamDir: path.dirname(file) };
+        return { state, stateFile: located.stateFile, workstreamDir: located.workstreamDir };
       }
     } catch {
       // Ignore malformed state

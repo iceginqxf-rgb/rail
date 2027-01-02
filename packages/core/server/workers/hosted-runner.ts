@@ -87,7 +87,7 @@ export class HostedWorkerRunner extends WorkerRunner {
             reject(err);
           }
         });
-        channel.write(JSON.stringify({ root, request, env }) + '\n');
+        channel.write(JSON.stringify({ root, request, env, workstreamId: this.store.workstreamId }) + '\n');
         if (launch.interrupted) channel.write('{"op":"interrupt"}\n');
       });
     } finally {

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -28,7 +27,9 @@ it('注册 Grok Bot 的独立品牌和设置，不提供原生 Worker', () => {
 });
 
 it('桌面模型和独立界面共享绑定，阶段锁覆盖整个旧项目', async t => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ws-picker-')));
+  const base = path.resolve(import.meta.dirname, '.tmp');
+  fs.mkdirSync(base, { recursive: true });
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(base, 'ws-picker-')));
   const a = path.join(home, 'A'), b = path.join(home, 'B'), data = path.join(home, 'data');
   const clients: Client[] = [];
   t.after(async () => {

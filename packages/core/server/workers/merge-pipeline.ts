@@ -6,7 +6,7 @@ import { StaleApprovalError, TaskLookupError, type DeliveryIdentity, type Workst
 import type { TaskRecord, WorkerRunMeta, WorkspaceCapabilities } from '../types.js';
 import type { CleanupResult, MergedHead } from './worktree-cleanup.js';
 import { resolveBinary } from './adapters.js';
-import { detectWorkspaceCapabilities } from './capabilities.js';
+import { resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
 import { isWritingRole, type WorkerRunner } from './runner.js';
 
 export interface MergeVerifyStepResult {
@@ -60,7 +60,9 @@ export interface MergePipelineDeps {
     remoteBranch?: RemoteBranchResult;
   } & MergedHead>;
   cleanupWorktreesForTask(taskId: string, head: MergedHead): CleanupResult;
-  capabilities(): WorkspaceCapabilities;
+  capabilities(targetRepo?: string | null): WorkspaceCapabilities;
+  /** Working tree for the target repository; defaults to the workspace root. */
+  workspaceRootFor?(targetRepo?: string | null): string;
   claimTaskDelivery?: WorkstreamStore['claimTaskDelivery'];
   readTask(identity: DeliveryIdentity): TaskRecord | null;
   listWorkers(): WorkerRunMeta[];
@@ -112,9 +114,14 @@ export function detectLockfileInstallCommand(
 interface PipelineContext {
   deps: MergePipelineDeps;
   result: MergeAndVerifyResult;
+  cwd: string;
   fail(error: string): MergeAndVerifyResult;
   run(command: string, args: string[]): Promise<CommandResult>;
   inRoot(name: string): string;
+}
+
+function switchContextRepo(ctx: PipelineContext, deps: MergePipelineDeps, targetRepo?: string | null): void {
+  ctx.cwd = deps.workspaceRootFor ? deps.workspaceRootFor(targetRepo) : deps.workspaceRoot;
 }
 
 /** Installs when the lockfile changed, then runs the verify scripts. Returns the error, if any. */
@@ -224,13 +231,13 @@ export async function runMergeAndVerifyPipeline(
     needsPluginReload: false,
     error: null,
   };
-  const cwd = deps.workspaceRoot;
   const ctx: PipelineContext = {
     deps,
     result,
+    cwd: deps.workspaceRoot,
     fail: (error) => ({ ...result, ok: false, error }),
-    run: (command, args) => deps.runCommand(command, args, { cwd, timeoutMs: COMMAND_TIMEOUT_MS }),
-    inRoot: (name) => path.join(cwd, name),
+    run: (command, args) => deps.runCommand(command, args, { cwd: ctx.cwd, timeoutMs: COMMAND_TIMEOUT_MS }),
+    inRoot: (name) => path.join(ctx.cwd, name),
   };
 
   const prNumbers = [...new Set(input.prNumbers ?? [])];
@@ -273,6 +280,9 @@ async function mergePullRequests(
 ): Promise<MergeAndVerifyResult> {
   const { deps, result, fail, run } = ctx;
   result.mode = 'pr';
+  // PR merges refresh the repository that owns the delivered task's writers.
+  const linkedWorker = deps.listWorkers().find((w) => isWritingRole(w.role) && w.targetRepo);
+  if (linkedWorker) switchContextRepo(ctx, deps, linkedWorker.targetRepo);
   if (!input.expectedRepo) return fail('Missing expected GitHub repository. Refresh before merging.');
   const linkedTaskIds: string[] = [];
   for (const prNumber of prNumbers) {
@@ -298,7 +308,7 @@ async function mergePullRequests(
     }
   }
 
-  const branch = deps.capabilities().defaultBranch;
+  const branch = deps.capabilities(linkedWorker?.targetRepo).defaultBranch;
   if (!branch) return fail('Merged, but the default branch could not be determined.');
   result.baseBranch = branch;
   const checkout = await run('git', ['checkout', branch]);
@@ -442,15 +452,20 @@ async function deliverTask(
   let taskId = task.id;
   const label = deps.taskLabel?.(taskId) ?? taskId;
 
-  const capabilities = deps.capabilities();
+  const writers = deps.listWorkers().filter((w) => w.taskId === taskId && isWritingRole(w.role));
+  const busy = writers.find((w) => w.status === 'running' || w.status === 'pending');
+  if (busy) return fail(`${busy.workerId} is still ${busy.status} on ${label}.`);
+  const scopedWorker = input.workerId
+    ? writers.find((w) => w.workerId === input.workerId)
+    : writers.find((w) => w.status === 'completed' && w.targetRepo) ?? writers.find((w) => w.targetRepo);
+  const targetRepo = scopedWorker?.targetRepo ?? null;
+  switchContextRepo(ctx, deps, targetRepo);
+  const capabilities = deps.capabilities(targetRepo);
   const action: TaskDeliveryAction = capabilities.hasGitWorktree ? 'local_merge' : 'accept';
   result.mode = action;
   if (input.action && input.action !== action) {
     return fail('The Git state of the workspace changed since this decision was shown.');
   }
-  const writers = deps.listWorkers().filter((w) => w.taskId === taskId && isWritingRole(w.role));
-  const busy = writers.find((w) => w.status === 'running' || w.status === 'pending');
-  if (busy) return fail(`${busy.workerId} is still ${busy.status} on ${label}.`);
 
   let mergedHead: MergedHead | undefined;
   if (action === 'local_merge') {
@@ -570,7 +585,9 @@ export function createDefaultMergePipelineDeps(runtime: {
     },
     mergePullRequest: (input) => github.mergePullRequest(input),
     cleanupWorktreesForTask: (taskId, head) => runner.cleanupWorktreesForTask(taskId, head),
-    capabilities: () => detectWorkspaceCapabilities(store.workspaceRoot),
+    capabilities: (targetRepo) =>
+      resolveTargetRepo(store.workspaceRoot, targetRepo ?? undefined, { readOnly: true }).capabilities,
+    workspaceRootFor: (targetRepo) => resolveWorkerRepoRoot(store.workspaceRoot, targetRepo ?? undefined),
     claimTaskDelivery: (ref, approval) => store.claimTaskDelivery(ref, approval),
     readTask: identity => store.readDeliveryTask(identity),
     listWorkers: () => store.listWorkers(),

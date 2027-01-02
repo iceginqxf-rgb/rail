@@ -7,7 +7,14 @@ import type { TaskRecord } from './types.js';
 import { lockWorktree } from './workers/worktree-release.js';
 
 /** Only stored references move. An ID may also be a status, repository name or ordinary word. */
-function replaceRecordIds(file: string, text: string, ids: ReadonlyMap<string, string>): string {
+function replaceRecordIds(
+  file: string,
+  text: string,
+  ids: ReadonlyMap<string, string>,
+  dir: string,
+  absoluteTaskPaths = false
+): string {
+  const tasksRoot = path.join(dir, 'tasks') + path.sep;
   const json = (record: string, indent?: number) => {
     if (!record.trim()) return record;
     let changed = false;
@@ -16,8 +23,29 @@ function replaceRecordIds(file: string, text: string, ids: ReadonlyMap<string, s
       if (next !== value) changed = true;
       return next;
     };
-    const taskPath = (value: string) =>
-      value.replace(/^tasks\/([^/]+)(?=\/|$)/, (_, id: string) => `tasks/${taskId(id)}`);
+    const taskPath = (value: string) => {
+      let rest: string;
+      let format: 'relative' | 'document' | 'absolute';
+      if (value.startsWith('tasks/')) {
+        format = 'relative';
+        rest = value.slice('tasks/'.length);
+      } else if (value.startsWith('document://tasks/')) {
+        format = 'document';
+        rest = value.slice('document://tasks/'.length);
+      } else if (absoluteTaskPaths && path.isAbsolute(value) && value.startsWith(tasksRoot)) {
+        format = 'absolute';
+        rest = value.slice(tasksRoot.length);
+      } else {
+        return value;
+      }
+      const slash = rest.indexOf('/');
+      const current = slash < 0 ? rest : rest.slice(0, slash);
+      const next = taskId(current);
+      if (next === current) return value;
+      if (format === 'relative') return `tasks/${next}${slash < 0 ? '' : rest.slice(slash)}`;
+      if (format === 'document') return `document://tasks/${next}${slash < 0 ? '' : rest.slice(slash)}`;
+      return path.join(dir, 'tasks', next + (slash < 0 ? '' : `${path.sep}${rest.slice(slash + 1)}`));
+    };
 
     const data = JSON.parse(record);
     if (file.startsWith(`tasks${path.sep}`)) {
@@ -73,12 +101,16 @@ function recordFiles(dir: string): string[] {
  * Every file that changes is first copied to `renumbered/<time>`, with the map in `ids.json`. The
  * folders move last and in two steps, so an interrupted run leaves the old state to restore.
  */
-export function renumberTasks(dir: string, ids: ReadonlyMap<string, string>): string {
+export function renumberTasks(
+  dir: string,
+  ids: ReadonlyMap<string, string>,
+  options?: { absoluteTaskPaths?: boolean }
+): string {
   // The Inbox snapshot must stay current through both writeback and rollback.
-  return withInboxLock(dir, () => renumberTasksLocked(dir, ids));
+  return withInboxLock(dir, () => renumberTasksLocked(dir, ids, options?.absoluteTaskPaths === true));
 }
 
-function renumberTasksLocked(dir: string, ids: ReadonlyMap<string, string>): string {
+function renumberTasksLocked(dir: string, ids: ReadonlyMap<string, string>, absoluteTaskPaths: boolean): string {
   const tasks = path.join(dir, 'tasks');
   for (const [from, to] of ids) {
     if (!fs.existsSync(path.join(tasks, from))) throw new Error(`Task ${from} not found`);
@@ -86,7 +118,7 @@ function renumberTasksLocked(dir: string, ids: ReadonlyMap<string, string>): str
   }
   const changed = recordFiles(dir).flatMap((file) => {
     const before = fs.readFileSync(path.join(dir, file), 'utf8');
-    const after = replaceRecordIds(file, before, ids);
+    const after = replaceRecordIds(file, before, ids, dir, absoluteTaskPaths);
     return after === before ? [] : [{ file, before, after }];
   });
   // Only publish a map for former drafts once every record was readable.

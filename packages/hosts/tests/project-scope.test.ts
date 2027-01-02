@@ -19,7 +19,9 @@ import {
 import { defaultWorkerProfiles } from '../../core/server/storage.js';
 
 function makeTempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const base = path.resolve(import.meta.dirname, '.tmp');
+  fs.mkdirSync(base, { recursive: true });
+  return fs.mkdtempSync(path.join(base, prefix));
 }
 
 function runHook(script: string, input: Record<string, unknown>, env?: Record<string, string>) {
@@ -632,7 +634,7 @@ describe('track-workspace hook', () => {
     const child = path.join(tempLink, path.basename(project));
     assert.equal(isDisallowedWorkspaceRoot(child), false);
     track('child', [child]);
-    assert.equal(JSON.parse(fs.readFileSync(ctxPath, 'utf8')).workspaceRoot, child);
+    assert.equal(JSON.parse(fs.readFileSync(ctxPath, 'utf8')).workspaceRoot, project);
   });
 
   it('marks a first conversation without a workspace as unbound instead of allowing cwd fallback', (t) => {

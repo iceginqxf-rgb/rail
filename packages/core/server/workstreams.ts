@@ -1,0 +1,629 @@
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR } from './data-dir.js';
+import { parseGitHubRemote } from './github/remote-url.js';
+import type { WorkspaceCapabilities, WorkspaceManifest, WorkspaceRepo } from './types.js';
+import { detectWorkspaceCapabilities } from './workers/capabilities.js';
+
+export const WORKSTREAMS_FILE = 'workstreams.json';
+export const STREAMS_DIR = 'streams';
+export const DEFAULT_STREAM_ID = 'ws_default';
+export const DEFAULT_STREAM_NAME = 'Default';
+
+/** Entries that belong to a stream directory in the v2 layout. */
+export const STREAM_ENTRIES = [
+  'state.json',
+  'tasks',
+  'runs',
+  'handoffs',
+  'shared',
+  'pending-questions.json',
+  'attention-requests.json',
+  'attention.json',
+  'threads.jsonl',
+  'ledger',
+  'ledger.json',
+  'renumbered',
+] as const;
+
+/** Root-level entries that are shared by every stream and stay in `.workstream/`. */
+export const SHARED_ROOT_ENTRIES = new Set([
+  'worktrees',
+  'backups',
+  STREAMS_DIR,
+  WORKSTREAMS_FILE,
+]);
+
+function ensureDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  ensureDir(path.dirname(filePath));
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+function readJson<T>(file: string, fallback: T): T {
+  try {
+    if (!fs.existsSync(file)) return fallback;
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function workspaceDataDir(workspaceRoot: string): string {
+  return path.join(path.resolve(workspaceRoot), DATA_DIR);
+}
+
+export function manifestPathFor(workspaceRoot: string): string {
+  return path.join(workspaceDataDir(workspaceRoot), WORKSTREAMS_FILE);
+}
+
+export function streamDirFor(workspaceRoot: string, streamId: string): string {
+  return path.join(workspaceDataDir(workspaceRoot), STREAMS_DIR, streamId);
+}
+
+export function hasWorkspaceManifest(workspaceRoot: string): boolean {
+  return fs.existsSync(manifestPathFor(workspaceRoot));
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function normalizeRepos(raw: unknown): WorkspaceRepo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WorkspaceRepo[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const id = stringValue(record.id);
+    const name = stringValue(record.name);
+    const repoPath = stringValue(record.path);
+    if (!id || !name || !repoPath) continue;
+    const githubRaw = record.github;
+    const github = githubRaw && typeof githubRaw === 'object'
+      ? (() => {
+          const owner = stringValue((githubRaw as Record<string, unknown>).owner);
+          const repo = stringValue((githubRaw as Record<string, unknown>).repo);
+          if (!owner || !repo) return undefined;
+          const remoteUrl = stringValue((githubRaw as Record<string, unknown>).remoteUrl);
+          return { owner, repo, ...(remoteUrl && { remoteUrl }) };
+        })()
+      : undefined;
+    out.push({ id, name, path: repoPath, ...(github && { github }) });
+  }
+  return out;
+}
+
+function normalizeStreams(raw: unknown): WorkspaceManifest['streams'] {
+  if (!Array.isArray(raw)) return [];
+  const out: WorkspaceManifest['streams'] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const id = stringValue(record.id);
+    const name = stringValue(record.name);
+    if (!id || !name) continue;
+    const createdAt = stringValue(record.createdAt) ?? new Date().toISOString();
+    const updatedAt = stringValue(record.updatedAt) ?? createdAt;
+    const description = stringValue(record.description);
+    out.push({
+      id,
+      name,
+      ...(description && { description }),
+      createdAt,
+      updatedAt,
+      ...(record.archived === true && { archived: true }),
+    });
+  }
+  return out;
+}
+
+export function readWorkspaceManifest(workspaceRoot: string): WorkspaceManifest | null {
+  const file = manifestPathFor(workspaceRoot);
+  if (!fs.existsSync(file)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw new Error(`Unreadable ${DATA_DIR}/${WORKSTREAMS_FILE}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid ${DATA_DIR}/${WORKSTREAMS_FILE}`);
+  }
+  const raw = parsed as Record<string, unknown>;
+  const streams = normalizeStreams(raw.streams);
+  const repos = normalizeRepos(raw.repos);
+  const activeWorkstreamId = stringValue(raw.activeWorkstreamId) ??
+    streams.find((stream) => !stream.archived)?.id ?? streams[0]?.id ?? '';
+  const name = stringValue(raw.name);
+  const icon = stringValue(raw.icon);
+  return {
+    schemaVersion: 2,
+    ...(name && { name }),
+    ...(icon && { icon }),
+    repos,
+    activeWorkstreamId,
+    streams,
+  };
+}
+
+export function writeWorkspaceManifest(workspaceRoot: string, manifest: WorkspaceManifest): void {
+  writeJsonAtomic(manifestPathFor(workspaceRoot), {
+    schemaVersion: 2,
+    ...(manifest.name && { name: manifest.name }),
+    ...(manifest.icon && { icon: manifest.icon }),
+    repos: manifest.repos,
+    activeWorkstreamId: manifest.activeWorkstreamId,
+    streams: manifest.streams,
+  });
+}
+
+export function requireStream(
+  manifest: WorkspaceManifest,
+  id: string,
+  workspaceRoot: string
+): WorkspaceManifest['streams'][number] {
+  const stream = manifest.streams.find((candidate) => candidate.id === id);
+  if (!stream) {
+    const available = manifest.streams.map((candidate) => `${candidate.name} (${candidate.id})`).join(', ') || '(none)';
+    throw new Error(`Workstream "${id}" not found in ${workspaceRoot}. Available workstreams: ${available}`);
+  }
+  return stream;
+}
+
+export function resolveStreamStatePath(workspaceRoot: string, workstreamId?: string): string {
+  const manifest = readWorkspaceManifest(workspaceRoot);
+  if (!manifest) {
+    if (workstreamId && workstreamId !== DEFAULT_STREAM_ID) {
+      throw new Error(`Workstream "${workstreamId}" not found in ${workspaceRoot}.`);
+    }
+    return path.join(workspaceDataDir(workspaceRoot), 'state.json');
+  }
+  const id = workstreamId ?? manifest.activeWorkstreamId;
+  requireStream(manifest, id, workspaceRoot);
+  return path.join(streamDirFor(workspaceRoot, id), 'state.json');
+}
+
+export function generateStreamId(streams: ReadonlyArray<{ id: string }>): string {
+  const taken = new Set(streams.map((stream) => stream.id));
+  for (;;) {
+    const id = `ws_${crypto.randomBytes(4).toString('hex')}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
+/** Trim and enforce a non-empty, case-insensitively unique stream name. */
+export function validateWorkstreamName(
+  name: string,
+  streams: ReadonlyArray<{ id: string; name: string }>,
+  exceptId?: string
+): string {
+  const trimmed = typeof name === 'string' ? name.trim() : '';
+  if (!trimmed) throw new Error('Workstream name must not be empty.');
+  if (trimmed.length > 120) throw new Error('Workstream name must be at most 120 characters.');
+  const collision = streams.find((stream) =>
+    stream.id !== exceptId && stream.name.trim().toLowerCase() === trimmed.toLowerCase());
+  if (collision) {
+    throw new Error(`A workstream named "${collision.name}" already exists in this workspace (${collision.id}).`);
+  }
+  return trimmed;
+}
+
+export function matchStream(
+  manifest: WorkspaceManifest,
+  target: string
+): WorkspaceManifest['streams'][number] | null {
+  const needle = target.trim().toLowerCase();
+  if (!needle) return null;
+  return manifest.streams.find((stream) => stream.id.toLowerCase() === needle) ??
+    manifest.streams.find((stream) => stream.name.trim().toLowerCase() === needle) ?? null;
+}
+
+function gitRemoteUrl(repoRoot: string): string | undefined {
+  try {
+    const output = execFileSync('git', ['-C', repoRoot, 'remote', '-v'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    const remotes: Array<{ name: string; url: string; kind: string }> = [];
+    for (const line of output.split(/\r?\n/)) {
+      const match = /^(\S+)\s+(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
+      if (match) remotes.push({ name: match[1], url: match[2], kind: match[3] });
+    }
+    return (remotes.find((remote) => remote.name === 'origin' && remote.kind === 'fetch') ??
+      remotes.find((remote) => remote.kind === 'fetch') ?? remotes[0])?.url;
+  } catch {
+    return undefined;
+  }
+}
+
+function slugify(value: string): string {
+  const slug = value.trim().toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'repo';
+}
+
+function uniqueRepoId(name: string, used: Set<string>): string {
+  const base = slugify(name);
+  let id = base;
+  for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`;
+  used.add(id);
+  return id;
+}
+
+function describeRepo(
+  repoPath: string,
+  relativePath: string,
+  nameHint: string,
+  used: Set<string>,
+  resolveSshHost?: Parameters<typeof parseGitHubRemote>[1]
+): WorkspaceRepo {
+  const remoteUrl = gitRemoteUrl(repoPath);
+  const parsed = remoteUrl ? parseGitHubRemote(remoteUrl, resolveSshHost) : null;
+  const name = parsed?.repo ?? nameHint;
+  return {
+    id: uniqueRepoId(name, used),
+    name,
+    path: relativePath,
+    ...(parsed && {
+      github: { owner: parsed.owner, repo: parsed.repo, ...(remoteUrl && { remoteUrl }) },
+    }),
+  };
+}
+
+function hasGitDir(dir: string): boolean {
+  try {
+    fs.lstatSync(path.join(dir, '.git'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Detect the Git repositories of a workspace. A repository root is one repo at
+ * `.`; otherwise direct, non-hidden, non-symlink child directories are scanned.
+ */
+export function detectWorkspaceRepos(
+  workspaceRoot: string,
+  resolveSshHost?: Parameters<typeof parseGitHubRemote>[1]
+): WorkspaceRepo[] {
+  const root = path.resolve(workspaceRoot);
+  if (!fs.existsSync(root)) return [];
+  const used = new Set<string>();
+  if (hasGitDir(root)) {
+    const remoteUrl = gitRemoteUrl(root);
+    const parsed = remoteUrl ? parseGitHubRemote(remoteUrl, resolveSshHost) : null;
+    const name = parsed?.repo ?? (path.basename(root) || 'repo');
+    return [{
+      id: uniqueRepoId(name, used),
+      name,
+      path: '.',
+      ...(parsed && {
+        github: { owner: parsed.owner, repo: parsed.repo, ...(remoteUrl && { remoteUrl }) },
+      }),
+    }];
+  }
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const repos: WorkspaceRepo[] = [];
+  const realRoot = (() => {
+    try { return fs.realpathSync(root); } catch { return root; }
+  })();
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    const child = path.join(root, entry.name);
+    if (!hasGitDir(child)) continue;
+    try {
+      const realChild = fs.realpathSync(child);
+      const rel = path.relative(realRoot, realChild);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      repos.push(describeRepo(child, entry.name, entry.name, used, resolveSshHost));
+    } catch {
+      // A vanished or unreadable child is not a repository.
+    }
+  }
+  return repos;
+}
+
+export function listWorkspaceRepos(workspaceRoot: string): WorkspaceRepo[] {
+  const manifest = readWorkspaceManifest(workspaceRoot);
+  return manifest ? manifest.repos : detectWorkspaceRepos(workspaceRoot);
+}
+
+export function repoAbsolutePath(workspaceRoot: string, repo: WorkspaceRepo): string {
+  return path.isAbsolute(repo.path) ? path.resolve(repo.path) : path.resolve(workspaceRoot, repo.path);
+}
+
+export function matchWorkspaceRepo(
+  repos: ReadonlyArray<WorkspaceRepo>,
+  target: string
+): WorkspaceRepo | null {
+  const needle = target.trim().toLowerCase();
+  if (!needle) return null;
+  return repos.find((repo) => repo.id.toLowerCase() === needle) ??
+    repos.find((repo) => repo.name.toLowerCase() === needle) ??
+    repos.find((repo) => repo.path.toLowerCase() === needle) ??
+    repos.find((repo) => repo.path !== '.' && path.basename(repo.path).toLowerCase() === needle) ??
+    repos.find((repo) => repo.github && `${repo.github.owner}/${repo.github.repo}`.toLowerCase() === needle) ??
+    null;
+}
+
+export interface ResolvedTargetRepo {
+  repo: WorkspaceRepo | null;
+  repoRoot: string;
+  capabilities: WorkspaceCapabilities;
+  availableRepos: WorkspaceRepo[];
+  direct: boolean;
+}
+
+const DIRECT_CAPABILITIES: WorkspaceCapabilities = {
+  hasGitRepo: false,
+  hasGitWorktree: false,
+  defaultBranch: null,
+  hasGitHubRemote: false,
+};
+
+export function resolveTargetRepo(
+  workspaceRoot: string,
+  targetRepo: string | undefined,
+  options?: { readOnly?: boolean }
+): ResolvedTargetRepo {
+  const root = path.resolve(workspaceRoot);
+  const repos = listWorkspaceRepos(root);
+  const available = repos.map((repo) =>
+    `${repo.id}${repo.name !== repo.id ? `/${repo.name}` : ''}${repo.github ? ` (${repo.github.owner}/${repo.github.repo})` : ''}`).join(', ') ||
+    '(none)';
+  if (targetRepo !== undefined && targetRepo.trim()) {
+    const repo = matchWorkspaceRepo(repos, targetRepo);
+    if (!repo) {
+      throw new Error(`Unknown targetRepo "${targetRepo}" in ${root}. Available repositories: ${available}.`);
+    }
+    const repoRoot = repoAbsolutePath(root, repo);
+    return { repo, repoRoot, capabilities: detectWorkspaceCapabilities(repoRoot), availableRepos: repos, direct: false };
+  }
+  if (repos.length === 0) {
+    return {
+      repo: null,
+      repoRoot: root,
+      capabilities: DIRECT_CAPABILITIES,
+      availableRepos: repos,
+      direct: true,
+    };
+  }
+  if (repos.length === 1) {
+    const repo = repos[0];
+    const repoRoot = repoAbsolutePath(root, repo);
+    return { repo, repoRoot, capabilities: detectWorkspaceCapabilities(repoRoot), availableRepos: repos, direct: false };
+  }
+  if (options?.readOnly) {
+    return {
+      repo: null,
+      repoRoot: root,
+      capabilities: DIRECT_CAPABILITIES,
+      availableRepos: repos,
+      direct: true,
+    };
+  }
+  throw new Error(
+    `This workspace has ${repos.length} repositories; pass targetRepo to choose one. Available repositories: ${available}.`
+  );
+}
+
+export function resolveWorkerRepoRoot(workspaceRoot: string, targetRepo?: string | null): string {
+  const root = path.resolve(workspaceRoot);
+  if (!targetRepo) return root;
+  try {
+    const repos = listWorkspaceRepos(root);
+    const repo = matchWorkspaceRepo(repos, targetRepo);
+    return repo ? repoAbsolutePath(root, repo) : root;
+  } catch {
+    return root;
+  }
+}
+
+function copyDir(src: string, dest: string): void {
+  fs.cpSync(src, dest, { recursive: true, preserveTimestamps: true });
+}
+
+export function backupTimestamp(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
+    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+export function createBackupDir(workspaceRoot: string, prefix = 'pre-v2-single-mode'): string {
+  const base = path.join(workspaceDataDir(workspaceRoot), 'backups');
+  ensureDir(base);
+  const stamp = backupTimestamp();
+  let candidate = path.join(base, `${prefix}-${stamp}`);
+  for (let n = 2; fs.existsSync(candidate); n += 1) candidate = path.join(base, `${prefix}-${stamp}-${n}`);
+  ensureDir(candidate);
+  return candidate;
+}
+
+export function copyWorkspaceDataForBackup(workspaceRoot: string, backupDir: string): void {
+  const dataDir = workspaceDataDir(workspaceRoot);
+  if (!fs.existsSync(dataDir)) return;
+  for (const entry of fs.readdirSync(dataDir)) {
+    if (entry === 'worktrees' || entry === 'backups') continue;
+    copyDir(path.join(dataDir, entry), path.join(backupDir, entry));
+  }
+}
+
+/** Restore `.workstream/` from a backup while preserving worktrees and all backups. */
+export function restoreWorkspaceDataBackup(workspaceRoot: string, backupDir: string): void {
+  const dataDir = workspaceDataDir(workspaceRoot);
+  if (!fs.existsSync(backupDir)) return;
+  if (fs.existsSync(dataDir)) {
+    for (const entry of fs.readdirSync(dataDir)) {
+      if (entry === 'worktrees' || entry === 'backups') continue;
+      fs.rmSync(path.join(dataDir, entry), { recursive: true, force: true });
+    }
+  }
+  ensureDir(dataDir);
+  for (const entry of fs.readdirSync(backupDir)) {
+    copyDir(path.join(backupDir, entry), path.join(dataDir, entry));
+  }
+}
+
+/** Ensure `.workstream/` is ignored when the workspace root itself is a Git checkout. */
+export function ensureWorkstreamGitExcluded(workspaceRoot: string): void {
+  const root = path.resolve(workspaceRoot);
+  try {
+    const dotGit = path.join(root, '.git');
+    if (!fs.existsSync(dotGit)) return;
+    let gitDir = dotGit;
+    if (fs.statSync(dotGit).isFile()) {
+      const match = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+      if (!match) return;
+      gitDir = path.resolve(root, match[1].trim());
+    }
+    const infoDir = path.join(gitDir, 'info');
+    if (!fs.existsSync(infoDir)) return;
+    const excludePath = path.join(infoDir, 'exclude');
+    const gitignorePath = path.join(root, '.gitignore');
+    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    const gitignore = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf8') : '';
+    const covered = `${existing}\n${gitignore}`.split('\n')
+      .some((line) => line.trim().replace(/\/$/, '') === DATA_DIR);
+    if (covered) return;
+    const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(excludePath, `${prefix}${DATA_DIR}/\n`, 'utf8');
+  } catch {
+    // Excluding the data dir is best-effort; never block migration.
+  }
+}
+
+export function flatPayloadEntries(workspaceRoot: string): string[] {
+  const dataDir = workspaceDataDir(workspaceRoot);
+  const out: string[] = [];
+  for (const entry of STREAM_ENTRIES) {
+    if (fs.existsSync(path.join(dataDir, entry))) out.push(entry);
+  }
+  return out;
+}
+
+function defaultStreamState(workspaceRoot: string, streamDir: string, title: string, description?: string, createdAt?: string) {
+  const timestamp = new Date().toISOString();
+  return {
+    ...(description && { description }),
+    active: true,
+    title,
+    workspaceRoot,
+    workstreamDir: streamDir,
+    initialized: true,
+    taskSource: 'native' as const,
+    githubProject: {
+      enabled: false,
+      autoSyncOnTaskUpdate: true,
+      lastSyncedAt: null,
+      lastError: null,
+      lastErrorCode: null,
+      lastErrorDetail: null,
+      syncing: false,
+    },
+    createdAt: createdAt ?? timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+export interface UpgradeLayoutResult {
+  manifest: WorkspaceManifest;
+  moved: string[];
+  createdDefaultState: boolean;
+}
+
+/**
+ * Move flat `.workstream/*` stream data into `.workstream/streams/ws_default/`
+ * without touching task contents. Used by the migration tool and when a second
+ * workstream is added to an older project.
+ */
+export function upgradeFlatLayoutToMultiStream(
+  workspaceRoot: string,
+  options?: { streamName?: string; cleanState?: (state: Record<string, unknown>, streamDir: string) => void }
+): UpgradeLayoutResult {
+  const root = path.resolve(workspaceRoot);
+  const dataDir = workspaceDataDir(root);
+  const existingManifest = readWorkspaceManifest(root);
+  if (existingManifest) return { manifest: existingManifest, moved: [], createdDefaultState: false };
+
+  const flatStatePath = path.join(dataDir, 'state.json');
+  const flatState = readJson<Record<string, unknown> | null>(flatStatePath, null);
+  const createdDefaultState = !flatState;
+  const temporary = !fs.existsSync(manifestPathFor(root));
+  const streamId = DEFAULT_STREAM_ID;
+  const streamDir = streamDirFor(root, streamId);
+  const movedEntries = flatPayloadEntries(root);
+  const moved: Array<{ from: string; to: string }> = [];
+  const createdStreamsDir = !fs.existsSync(path.join(dataDir, STREAMS_DIR));
+
+  const timestamp = new Date().toISOString();
+  const title = typeof flatState?.title === 'string' && flatState.title.trim()
+    ? flatState.title.trim()
+    : (path.basename(root) || DEFAULT_STREAM_NAME);
+  const description = typeof flatState?.description === 'string' && flatState.description.trim()
+    ? flatState.description.trim()
+    : undefined;
+  const manifest: WorkspaceManifest = {
+    schemaVersion: 2,
+    ...(title && { name: title }),
+    repos: detectWorkspaceRepos(root),
+    activeWorkstreamId: streamId,
+    streams: [{
+      id: streamId,
+      name: options?.streamName?.trim() || title || DEFAULT_STREAM_NAME,
+      ...(description && { description }),
+      createdAt: typeof flatState?.createdAt === 'string' ? flatState.createdAt : timestamp,
+      updatedAt: timestamp,
+    }],
+  };
+
+  try {
+    ensureDir(streamDir);
+    for (const entry of movedEntries) {
+      if (entry === 'state.json') continue;
+      const from = path.join(dataDir, entry);
+      const to = path.join(streamDir, entry);
+      if (fs.existsSync(to)) throw new Error(`Cannot upgrade layout: ${path.relative(root, to)} already exists`);
+      fs.renameSync(from, to);
+      moved.push({ from, to });
+    }
+    let nextState: Record<string, unknown>;
+    if (flatState) {
+      nextState = { ...flatState, workspaceRoot: root, workstreamDir: streamDir, updatedAt: timestamp };
+      if (nextState.initialized === undefined) nextState.initialized = true;
+    } else {
+      nextState = defaultStreamState(root, streamDir, title, description);
+    }
+    options?.cleanState?.(nextState, streamDir);
+    if (fs.existsSync(flatStatePath)) fs.rmSync(flatStatePath, { force: true });
+    writeJsonAtomic(path.join(streamDir, 'state.json'), nextState);
+    writeWorkspaceManifest(root, manifest);
+    return { manifest, moved: movedEntries, createdDefaultState };
+  } catch (error) {
+    if (temporary) {
+      fs.rmSync(manifestPathFor(root), { force: true });
+      for (const { from, to } of moved.reverse()) {
+        try {
+          if (fs.existsSync(to) && !fs.existsSync(from)) fs.renameSync(to, from);
+        } catch { /* best-effort rollback */ }
+      }
+      fs.rmSync(path.join(streamDir, 'state.json'), { force: true });
+      if (createdStreamsDir) fs.rmSync(path.join(dataDir, STREAMS_DIR), { recursive: true, force: true });
+    }
+    throw error;
+  }
+}

@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DATA_DIR, HOST, NATIVE_PROVIDER } from '../data-dir.js';
+import { HOST, NATIVE_PROVIDER } from '../data-dir.js';
 import { assertNativeDispatchFits, type NativeDispatch } from '../mcp-result.js';
 import { serviceTierFields, supportsServiceTier } from '../service-tier.js';
 import { isNativeWorker } from '../types.js';
 import { HANDOFF_JSON_SCHEMA, HandoffSubmissionSchema, WorkerSkillsSchema } from '../schemas.js';
 import { isSameRealPath, type WorkstreamStore } from '../storage.js';
+import { resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
 import type {
   CodexServiceTier,
   DelegationMode,
@@ -41,7 +42,6 @@ import {
 import { SkillApprovals } from './skill-approvals.js';
 import type { SkillRoute } from './types.js';
 import { lockWorkspaceWriteSlot } from './workspace-write-slot.js';
-import { detectWorkspaceCapabilities } from './capabilities.js';
 import {
   finishReleases, listAbandonedWorktrees, LOCK_TIMEOUT_MS, lockWorktree, releaseAbandonedWorktree, restoreWorktree,
   type ReleaseResult,
@@ -58,6 +58,8 @@ export interface SpawnWorkerOptions {
   serviceTier?: CodexServiceTier;
   /** Inline the task's plan.md into the worker brief (default true). */
   includePlan?: boolean;
+  /** Workspace repo id/name/owner-repo; required for writing roles in multi-repo workspaces. */
+  targetRepo?: string;
   skills?: string[];
   /** Reply metadata for the preflight in the worker host. */
   nativeDispatch?: NativeDispatch;
@@ -478,23 +480,23 @@ export class WorkerRunner {
     return { file, deferFailure, record };
   }
 
-  private prepareWorktree(workerId: string, capabilities: WorkspaceCapabilities): {
+  private prepareWorktree(workerId: string, capabilities: WorkspaceCapabilities, repoRoot: string): {
     worktreePath: string;
     branchName: string | null;
     baseCommit?: string;
+    repoRoot: string;
   } {
-    const root = this.store.workspaceRoot;
-    if (!capabilities.hasGitWorktree) return { worktreePath: root, branchName: null };
+    if (!capabilities.hasGitWorktree) return { worktreePath: repoRoot, branchName: null, repoRoot };
     // Never silently fall back to the shared workspace if Git isolation fails.
-    const baseCommit = execFileSync('git', ['-C', root, 'rev-parse', '--verify', 'HEAD'], {
+    const baseCommit = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', 'HEAD'], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
     const worktreePath = path.join(this.store.worktreesDir, workerId);
     const branchName = `ws/${workerId}`;
-    execFileSync('git', ['-C', root, 'worktree', 'add', '-b', branchName, worktreePath, baseCommit], {
+    execFileSync('git', ['-C', repoRoot, 'worktree', 'add', '-b', branchName, worktreePath, baseCommit], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return { worktreePath, branchName, baseCommit };
+    return { worktreePath, branchName, baseCommit, repoRoot };
   }
 
   private intentFile(workerId: string): string {
@@ -508,10 +510,10 @@ export class WorkerRunner {
   }
 
   private prepareDispatch(
-    workerId: string, capabilities: WorkspaceCapabilities, provider: WorkerProvider,
+    workerId: string, capabilities: WorkspaceCapabilities, repoRoot: string, provider: WorkerProvider,
     role: WorkerRole, taskTitle: string, skills: string[] | undefined, restarting = false
   ) {
-    const tree = this.prepareWorktree(workerId, capabilities);
+    const tree = this.prepareWorktree(workerId, capabilities, repoRoot);
     try {
       const skillRoutes = this.routeApprovedSkills({ ...tree, provider, role, taskTitle, skills });
       if (!restarting) {
@@ -539,9 +541,9 @@ export class WorkerRunner {
       }).trim();
       const ref = 'refs/heads/' + tree.branchName;
       const wt = tree.worktreePath;
-      const root = this.store.workspaceRoot;
+      const root = tree.repoRoot || this.store.workspaceRoot;
       try {
-        if (fs.realpathSync(wt) === path.join(fs.realpathSync(root), DATA_DIR, 'worktrees', workerId) &&
+        if (fs.realpathSync(wt) === path.join(fs.realpathSync(this.store.worktreesDir), workerId) &&
             git(wt, 'symbolic-ref', 'HEAD') === ref && git(wt, 'rev-parse', 'HEAD') === tree.baseCommit &&
             !git(wt, 'status', '--porcelain', '--ignored', '--untracked-files=all')) {
           git(root, 'worktree', 'remove', wt);
@@ -584,8 +586,11 @@ export class WorkerRunner {
   private sharesWriteSlot(meta: WorkerRunMeta): boolean {
     // A workspace can gain a first commit between dispatch and resume. Use the
     // actual checkout of this worker, not the workspace's current capabilities.
-    return isWritingRole(meta.role) &&
-      (!meta.worktreePath || isSameRealPath(meta.worktreePath, this.store.workspaceRoot));
+    if (!isWritingRole(meta.role)) return false;
+    if (!meta.worktreePath) return true;
+    const repoRoot = resolveWorkerRepoRoot(this.store.workspaceRoot, meta.targetRepo);
+    return isSameRealPath(meta.worktreePath, this.store.workspaceRoot) ||
+      isSameRealPath(meta.worktreePath, repoRoot);
   }
 
   /** Called under the workspace lock, immediately before publishing running. */
@@ -632,7 +637,10 @@ export class WorkerRunner {
     this.store.requireActiveTask(opts.taskId);
 
     const role: WorkerRole = opts.role || 'default';
-    const capabilities = detectWorkspaceCapabilities(this.store.workspaceRoot);
+    const target = resolveTargetRepo(this.store.workspaceRoot, opts.targetRepo, {
+      readOnly: !isWritingRole(role),
+    });
+    const capabilities = target.capabilities;
     const storedProfile = this.store.resolveProfileForRole(role);
     const detectedClis = detectAllClis();
     const profile = opts.provider
@@ -656,10 +664,11 @@ export class WorkerRunner {
     // A missing CLI has no checkout to authorize an explicit request against.
     if (!available && skills?.length) throw new Error(SKILLS_UNAVAILABLE);
     const { tree, skillRoutes } = available
-      ? this.prepareDispatch(workerId, capabilities, provider, role, task.title, skills)
-      : { tree: { worktreePath: '', branchName: null, baseCommit: undefined }, skillRoutes: [] };
+      ? this.prepareDispatch(workerId, capabilities, target.repoRoot, provider, role, task.title, skills)
+      : { tree: { worktreePath: '', branchName: null, baseCommit: undefined, repoRoot: target.repoRoot }, skillRoutes: [] };
     if (!available) saveSkillIntent(this.intentFile(workerId), skills, []);
     const { worktreePath, branchName, baseCommit } = tree;
+    const targetRepo = target.repo?.id ?? null;
     const prompt = isWritingRole(role)
       ? `${brief}\n\n${buildDeliveryInstruction(capabilities, { worktreePath, branchName })}`
       : brief;
@@ -682,6 +691,7 @@ export class WorkerRunner {
       worktreePath: worktreePath || null,
       branchName,
       baseCommit: baseCommit ?? null,
+      targetRepo,
       latestActivity: 'Initializing worker...',
       exitCode: null,
       handoffPath: null,
@@ -911,9 +921,16 @@ export class WorkerRunner {
         restartSkills = intent.skills;
         const taskTitle = task?.title ?? '';
         if (!meta.worktreePath && meta.failureReason === 'cli_not_found') {
-          const capabilities = detectWorkspaceCapabilities(this.store.workspaceRoot);
-          const dispatch = this.prepareDispatch(workerId, capabilities, meta.provider, meta.role, taskTitle, intent.skills, true);
-          Object.assign(meta, dispatch.tree);
+          const target = resolveTargetRepo(this.store.workspaceRoot, meta.targetRepo ?? undefined, {
+            readOnly: !isWritingRole(meta.role),
+          });
+          const dispatch = this.prepareDispatch(
+            workerId, target.capabilities, target.repoRoot, meta.provider, meta.role, taskTitle, intent.skills, true
+          );
+          meta.worktreePath = dispatch.tree.worktreePath || null;
+          meta.branchName = dispatch.tree.branchName;
+          meta.baseCommit = dispatch.tree.baseCommit ?? null;
+          meta.targetRepo = target.repo?.id ?? null;
           skillRoutes = dispatch.skillRoutes;
         } else {
           skillRoutes = this.routeApprovedSkills({

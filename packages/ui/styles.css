@@ -2098,32 +2098,6 @@ pre, code { font-family: var(--ws-mono); }
 .ws-card-path, .ws-gate-path { color: var(--text-tertiary); }
 .ws-card-path { margin-top: var(--space-2); }
 
-/* Task source card foot: sync status left, unbind right; wraps when narrow. */
-.ws-source-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-3) var(--space-4);
-  margin-top: var(--space-4);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border-primary);
-}
-/* Same type colour and size as the project card's path, so the two read as one line of meta. */
-.ws-source-status {
-  font-size: var(--text-meta-size);
-  line-height: var(--leading-meta);
-  color: var(--text-tertiary);
-  min-width: 0;
-}
-/* Mode description under the task source card, aligned with the card's text inset. */
-.ws-source-desc {
-  font-size: var(--text-ui-size);
-  line-height: var(--leading-ui);
-  color: var(--text-secondary);
-  margin-top: var(--space-3);
-  padding-left: 12px;
-}
 .ws-gate-path { margin-bottom: var(--space-5); }
 .ws-empty.compact { padding: 14px 0; }
 .ws-notice { overflow-wrap: anywhere; margin-inline: var(--space-5); }
@@ -2772,34 +2746,6 @@ pre, code { font-family: var(--ws-mono); }
 }
 .ws-cli-copy:hover { color: var(--danger); text-decoration: underline; }
 
-.ws-source-busy {
-  margin-top: var(--space-4);
-  margin-bottom: var(--space-3);
-  overflow-wrap: anywhere;
-  color: var(--warning);
-  font-size: var(--text-meta-size);
-  line-height: var(--leading-meta);
-}
-.ws-source-busy::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin: 0 7px 0 4px;
-  vertical-align: middle;
-  border-radius: 50%;
-  background: var(--warning);
-  box-shadow: 0 0 0 2px var(--warning-bg);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .ws-source-busy::before {
-    animation: ws-source-pulse 2.4s ease-in-out infinite;
-  }
-}
-@keyframes ws-source-pulse {
-  50% { box-shadow: 0 0 2px 4px var(--warning-bg); }
-}
-
 /* === Inline callouts (missing CLI, sync warnings) === */
 .ws-inline-callout {
   display: flex;
@@ -2894,18 +2840,6 @@ pre, code { font-family: var(--ws-mono); }
   color: var(--danger);
   font-size: var(--text-ui-size);
   line-height: var(--leading-ui);
-}
-
-/* === Subtle non-interactive GitHub sync indicator === */
-.ws-sync-indicator {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
-  flex-shrink: 0;
 }
 
 /* === Agent row warning subtitle === */
@@ -3492,3 +3426,153 @@ pre, code { font-family: var(--ws-mono); }
 }
 .ws-picker select:has(+ input), .ws-picker [role="status"] { grid-column: 1 / -1; }
 .ws-picker [role="status"] { color: var(--warning); }
+
+/* === Workstream switcher === */
+.ws-workstream-switcher {
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+}
+.ws-workstream-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.ws-workstream-label {
+  flex-shrink: 0;
+  font-size: var(--text-meta-size);
+  line-height: var(--leading-meta);
+  color: var(--text-tertiary);
+}
+.ws-workstream-current {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-ui-size);
+  line-height: var(--leading-ui);
+  font-weight: var(--weight-medium);
+}
+.ws-workstream-select {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-md);
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--bg-group);
+  color: var(--text-primary);
+  font-size: var(--text-ui-size);
+}
+.ws-workstream-new { flex-shrink: 0; }
+.ws-workstream-status {
+  margin-top: var(--space-3);
+  font-size: var(--text-meta-size);
+  line-height: var(--leading-meta);
+  color: var(--text-secondary);
+}
+.ws-workstream-error {
+  margin-top: var(--space-3);
+  overflow-wrap: anywhere;
+  font-size: var(--text-meta-size);
+  line-height: var(--leading-meta);
+  color: var(--danger);
+}
+.ws-workstream-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+  padding: 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+}
+.ws-workstream-dialog-title {
+  margin: 0;
+  font-size: var(--text-title-size);
+  line-height: var(--leading-title);
+  font-weight: var(--weight-strong);
+}
+.ws-workstream-dialog .ws-field { margin-bottom: 0; }
+.ws-workstream-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  font: inherit;
+  font-size: var(--text-ui-size);
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+}
+.ws-workstream-description { resize: vertical; }
+.ws-workstream-activate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-ui-size);
+  line-height: var(--leading-ui);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.ws-workstream-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-4);
+}
+
+/* === Cross-repo link badges === */
+.ws-repo-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-group);
+  color: var(--text-secondary);
+  font-family: var(--ws-mono);
+  font-size: var(--text-meta-size);
+  line-height: var(--leading-meta);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ws-link-chip { max-width: 100%; }
+.ws-pr-linked { margin: 0 0 var(--space-4); }
+.ws-pr-linked .ws-hairline-head { cursor: default; }
+.ws-pr-linked-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: 0 12px 6px;
+}
+.ws-pr-linked-row {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 2px 7px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-meta-size);
+  line-height: var(--leading-meta);
+  cursor: pointer;
+}
+.ws-pr-linked-row:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ws-pr-linked-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

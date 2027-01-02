@@ -736,12 +736,9 @@ describe('settings project card disconnect', () => {
     delegationMode: 'default' as const,
     onChangeDelegationMode: () => {},
     onSaveProfile: () => {},
-    onTriggerGitHubSync: noopAsync,
     onRefreshClis: noopAsync,
+    onRefreshCliStatus: () => {},
     onInstallCli: () => {},
-    onListGitHubProjects: async () => ({ owner: null, repo: null, projects: [] }),
-    onBindGitHubProject: noopAsync,
-    onUnbindGitHubProject: noopAsync,
   });
 
   it('keeps the language outside disabled project controls until initialized and confirmed', () => {

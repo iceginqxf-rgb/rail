@@ -2,7 +2,7 @@
   "name": "harness-workstream",
   "displayName": "Workstream",
   "version": "0.1.0",
-  "description": "Factory-style Workstream orchestrator: the main conversation plans and reviews while local coding CLI workers (codex, droid, pi, claude) execute tasks in isolated worktrees, with optional GitHub Projects v2 sync.",
+  "description": "Local-first Workstream orchestrator: the main conversation plans and reviews while local coding CLI workers (codex, droid, pi, claude) execute tasks in isolated worktrees across multiple repositories and workstreams.",
   "author": {
     "name": "iceginqxf-rgb",
     "url": "https://github.com/iceginqxf-rgb"

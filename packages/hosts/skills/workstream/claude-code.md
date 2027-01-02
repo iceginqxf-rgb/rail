@@ -10,6 +10,8 @@ The sidebar is for the user. Its buttons record the user's decisions, so never p
 
 Claude Code and Antigravity work on the same `.workstream/` in the project: tasks, plans, workers, Inbox and documents. Only the settings are separate, in `.workstream/profiles.claude-code.json` here. One host orchestrates at a time, see `take_over_workstream` in `SKILL.md`.
 
+A workspace holds 0..N repositories and 1..N local-first workstreams. Use `list_workstreams`, `create_workstream` and `switch_workstream` as `SKILL.md` describes; `open_workstream` also accepts `workstreamId`. Switching is refused while the current workstream has running or pending workers. When the workspace has multiple repositories, pass `targetRepo` to `spawn_worker` (required for writing workers, and preferred explicitly for read-only workers).
+
 ## Start
 
 The host check in `SKILL.md` shows three values. Call `open_workstream` with:

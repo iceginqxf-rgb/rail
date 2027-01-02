@@ -11,6 +11,8 @@ export function createFallbackSnapshot(): WorkstreamSnapshot {
       taskSource: 'native',
       githubProject: { enabled: false, autoSyncOnTaskUpdate: true },
     },
+    workstreams: [],
+    workspaceRepos: [],
     tasks: [],
     waitingTaskIds: [],
     ledger: {

@@ -121,7 +121,7 @@ pnpm dev:ui         # Vite dev server for UI iteration
    - Do NOT hardcode agent-attribution HTML comments (e.g. `<!-- rail:agent ... -->`) inside the plugin; that belongs in user-controlled skills such as `rail-kanban`.
 5. **Zero-directory-exposure UX**:
    - Do NOT ask users to configure workspace directories, git worktree paths, shared folder paths, or handoff schema file paths in the Settings UI.
-   - Settings exposes global language, known projects, task source / GitHub binding, delegation mode, default CLI / model / effort and per-role overrides. Save Worker settings and mode to the host's own profiles file in `.workstream/`. Global `profiles.json` supplies language and an initial template. Ignore legacy `worker-profiles.json`.
+   - Settings exposes global language, known projects, workstream switching/creation, delegation mode, default CLI / model / effort and per-role overrides. Save Worker settings and mode to the host's own profiles file in `.workstream/`. Global `profiles.json` supplies language and an initial template. Ignore legacy `worker-profiles.json`.
 6. **MCP App CSP & Isolation**:
    - `../ui/dist/index.html` MUST compile to a single self-contained HTML document via `vite-plugin-singlefile` (under 1 MiB).
    - Register `app.ontoolinput`, `app.ontoolresult`, `app.onhostcontextchanged` BEFORE calling `app.connect()`.

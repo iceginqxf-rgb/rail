@@ -13,6 +13,7 @@ import { PrsTab } from './components/PrsTab';
 import { SettingsTab } from './components/SettingsTab';
 import { TabBar } from './components/TabBar';
 import { TasksTab } from './components/TasksTab';
+import { WorkstreamSwitcher } from './components/WorkstreamSwitcher';
 import type {
   BuiltinTabKey,
   CodexServiceTier,
@@ -67,8 +68,8 @@ const DEFAULT_TABS: DynamicTab[] = [
 type InboxMessage = BufferedInboxAnswer | string;
 const inboxScope = (key = '') => ({ key, refused: false, sending: false, submitting: new Set<string>() });
 
-function inboxKey({ workspaceRoot, taskSource, githubProject }: WorkstreamSnapshot['state']) {
-  return JSON.stringify([workspaceRoot, taskSource, githubProject.owner, githubProject.repo, githubProject.projectId]);
+function inboxKey({ workspaceRoot, taskSource, githubProject }: WorkstreamSnapshot['state'], workstreamId = '') {
+  return JSON.stringify([workspaceRoot, workstreamId, taskSource, githubProject.owner, githubProject.repo, githubProject.projectId]);
 }
 
 async function sendOrThrow(bridge: UiHostBridge, text: string) {
@@ -139,6 +140,7 @@ export function App({
   // previous conversation never hijacks this panel.
   const acceptAfterRef = useRef<string>(new Date().toISOString());
   const taskSourceRef = useRef<WorkstreamSnapshot['state']['taskSource'] | null>(null);
+  const workstreamRef = useRef<string | null>(null);
   const blockedReasonRef = useRef<WorkstreamSnapshot['workspaceBlockedReason']>(undefined);
   const hydratedRef = useRef(false);
   const connectClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -211,6 +213,20 @@ export function App({
   const resetProjectScopedUi = useCallback(() => {
     setTabs(DEFAULT_TABS);
     setActiveTabId('tasks');
+    reportingRef.current = new Set();
+    mergeInFlightRef.current = false;
+    setMergingSetId(null);
+  }, []);
+
+  const resetWorkstreamScopedUi = useCallback(() => {
+    setTabs((prev) => {
+      const builtin = prev.filter((tab) => tab.kind === 'builtin');
+      return builtin.length ? builtin : DEFAULT_TABS;
+    });
+    setActiveTabId((prev) => (prev.startsWith('agent:') ? 'tasks' : prev));
+    reportingRef.current = new Set();
+    mergeInFlightRef.current = false;
+    setMergingSetId(null);
   }, []);
 
   // A root may be disconnected and reconnected before an old response arrives.
@@ -233,6 +249,7 @@ export function App({
     }
     boundWorkspaceRef.current = null;
     taskSourceRef.current = null;
+    workstreamRef.current = null;
     resetInbox();
     resetProjectScopedUi();
     reportingRef.current = new Set();
@@ -254,7 +271,12 @@ export function App({
       }
       if (nextRoot) {
         boundWorkspaceRef.current = nextRoot;
-        const key = inboxKey(snap.state);
+        const nextWorkstreamId = snap.workstream?.id ?? '';
+        if (nextRoot === prevRoot && workstreamRef.current !== null && workstreamRef.current !== nextWorkstreamId) {
+          resetWorkstreamScopedUi();
+        }
+        workstreamRef.current = nextWorkstreamId;
+        const key = inboxKey(snap.state, nextWorkstreamId);
         if (key !== inboxRef.current.key) resetInbox(key);
         // Open sessions belong to workers that the new task source hides.
         const nextSource = snap.state.taskSource;
@@ -289,7 +311,7 @@ export function App({
       markHydrated();
       setSnapshot({ ...snap, requiresProjectConfirmation: requiresConfirmation, workspaceBlockedReason: blockedReasonRef.current });
     },
-    [isPicker, resetBindingUi, resetProjectScopedUi, resetInbox, markHydrated, advanceBinding]
+    [isPicker, resetBindingUi, resetProjectScopedUi, resetWorkstreamScopedUi, resetInbox, markHydrated, advanceBinding]
   );
 
   const flashNotice = useCallback((msg: string) => {
@@ -357,6 +379,7 @@ export function App({
         await sendOrThrow(bridge, workerReportMessage(worker, taskLabelRef.current));
       } catch {
         reports.delete(worker.workerId);
+        if (reports !== reportingRef.current) return;
         flashNotice(t('session.sendError.generic'));
         return;
       }
@@ -368,8 +391,10 @@ export function App({
           arguments: { workerId: worker.workerId, finishedAt: worker.finishedAt ?? null, ...wsArg() },
         });
         if (ack.isError) throw new Error(ack.text);
+        if (reports !== reportingRef.current) return;
         flashNotice(t('app.updateSent'));
       } catch {
+        if (reports !== reportingRef.current) return;
         flashNotice(locale.startsWith('zh')
           ? '消息已送达，但状态确认失败，请勿重复发送。'
           : 'Message delivered, but status confirmation failed. Do not resend.');
@@ -473,10 +498,11 @@ export function App({
 
   const openAgentSession = (worker: WorkerRunMeta) => {
     const tabId = `agent:${worker.workerId}`;
+    const workstreamId = snapshot.workstream?.id ?? workstreamRef.current ?? '';
     setTabs((prev) =>
       prev.some((t) => t.id === tabId)
         ? prev
-        : [...prev, { id: tabId, kind: 'agent_session', workerId: worker.workerId, title: worker.title }]
+        : [...prev, { id: tabId, kind: 'agent_session', workerId: worker.workerId, title: worker.title, workstreamId }]
     );
     setActiveTabId(tabId);
   };
@@ -597,7 +623,8 @@ export function App({
   const flushBufferedAnswers = useCallback(async () => {
     const scope = inboxRef.current;
     const items = bufferedAnswers;
-    if (!bridge.canSendToOrchestrator || scope.sending || !items.length || scope.key !== inboxKey(snapshot.state)) return;
+    if (!bridge.canSendToOrchestrator || scope.sending || !items.length ||
+        scope.key !== inboxKey(snapshot.state, snapshot.workstream?.id)) return;
     scope.sending = true;
     scope.refused = false;
     const answers = items.filter(item => typeof item !== 'string');
@@ -727,7 +754,7 @@ export function App({
       }
       await refreshSnapshot();
     } finally {
-      if (version === pickerVersion.current) {
+      if (version === pickerVersion.current && scope === inboxRef.current) {
         mergeInFlightRef.current = false;
         setMergingSetId(null);
       }
@@ -739,7 +766,7 @@ export function App({
     answers: Array<{ header: string; question: string; answer: string | string[] }>
   ) => {
     const scope = inboxRef.current;
-    if (scope.key !== inboxKey(snapshot.state) || scope.submitting.has(set.id) ||
+    if (scope.key !== inboxKey(snapshot.state, snapshot.workstream?.id) || scope.submitting.has(set.id) ||
         bufferedAnswers.some(item => typeof item !== 'string' && item.setId === set.id)) return;
     scope.submitting.add(set.id);
     try {
@@ -846,79 +873,6 @@ export function App({
     await saveSettings({ kind: 'worker', patch: workerProfilePatch(profile, roles) });
   };
 
-  const handleTriggerGitHubSync = async (opts?: { silent?: boolean; ifStaleMs?: number }) => {
-    const args: { workspaceRoot?: string; ifStaleMs?: number } = { ...wsArg() };
-    if (opts?.ifStaleMs !== undefined) args.ifStaleMs = opts.ifStaleMs;
-    const result = await bridge.callTool({ name: 'app_trigger_github_sync', arguments: args });
-    if (!opts?.silent) {
-      const syncError = result.structuredContent?.syncError;
-      if (typeof syncError === 'string' && syncError) flashNotice(syncError);
-      else if (result.isError) flashNotice(result.text || 'GitHub sync failed');
-      else flashNotice(t('app.githubSyncDone'));
-    }
-    await refreshSnapshot();
-  };
-
-  useEffect(() => {
-    const { taskSource, githubProject } = snapshot.state;
-    if (bridge.pushesSnapshots || activeTabId !== 'tasks' || taskSource !== 'github_project' || !githubProject.enabled) return;
-    const timer = setInterval(() => {
-      if (!document.hidden) {
-        void bridge.callTool({
-          name: 'app_trigger_github_sync',
-          arguments: { ...wsArg(), ifStaleMs: 60_000 },
-        }).catch(() => undefined);
-      }
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, [bridge, activeTabId, snapshot.state.taskSource, snapshot.state.githubProject.enabled, wsArg]);
-
-  const handleListGitHubProjects = useCallback(async () => {
-    try {
-      const res = await bridge.callTool({
-        name: 'app_list_github_projects',
-        arguments: wsArg(),
-      });
-      if (res.structuredContent && typeof res.structuredContent === 'object') {
-        return res.structuredContent as unknown as {
-          owner: string | null;
-          repo: string | null;
-          projects: Array<{ number: number; title: string; url: string; closed: boolean }>;
-        };
-      }
-    } catch {
-      // Ignore
-    }
-    return { owner: null, repo: null, projects: [] };
-  }, [bridge, wsArg]);
-
-  const switchTaskSource = useCallback(
-    async (name: string, args: Record<string, unknown>, done: string) => {
-      const res = await bridge.callTool({ name, arguments: { ...args, ...wsArg() } });
-      // Tool errors resolve normally, e.g. a worker started after the dialog opened.
-      flashNotice(
-        res.isError ? (res.text ?? '') : done
-      );
-      await refreshSnapshot();
-    },
-    [bridge, flashNotice, refreshSnapshot, wsArg]
-  );
-
-  const handleBindGitHubProject = useCallback(
-    (projectNumber: number) =>
-      switchTaskSource(
-        'app_bind_github_project',
-        { projectNumber },
-        t('app.projectConnected', { number: projectNumber })
-      ),
-    [switchTaskSource, t]
-  );
-
-  const handleUnbindGitHubProject = useCallback(
-    () => switchTaskSource('app_unbind_github_project', {}, t('app.projectDisconnected')),
-    [switchTaskSource, t]
-  );
-
   const handleInitWorkstream = async (workspaceRoot: string) => {
     const generation = advanceBinding();
     try {
@@ -965,7 +919,6 @@ export function App({
   }, [bridge, advanceBinding, flashNotice, t]);
 
   const picker = snapshot.pickerState;
-  const hiddenSource = picker?.blockingSources.find(source => source !== snapshot.state.taskSource);
   const changeProject = async (workspaceRoot?: string) => {
     if (!picker || picker.locked || switching) return;
     const from = picker.selectedWorkspaceRoot;
@@ -1097,6 +1050,7 @@ export function App({
     hydrated &&
     activeTab.kind !== 'agent_session' && activeTab.id !== 'settings' &&
     (!snapshot.state.workspaceRoot || snapshot.state.initialized === false);
+  const workstreamKey = snapshot.workstream?.id ?? '';
 
   return (
     <I18nProvider rawLocale={effectiveRawLocale}>
@@ -1124,9 +1078,6 @@ export function App({
           {picker.locked && (
             <div role="status">
               {t('picker.locked', { busy: picker.busyCount, review: picker.unreviewedCount })}
-              {hiddenSource && ' ' + t('picker.hidden', {
-                source: t(hiddenSource === 'native' ? 'settings.taskSource.native' : 'settings.githubProject'),
-              })}
             </div>
           )}
         </form>
@@ -1156,6 +1107,26 @@ export function App({
           {activeTab.kind === 'agent_session' ? activeTab.title : t('tab.settings')}
         </div>
       )}
+      <WorkstreamSwitcher
+        snapshot={snapshot}
+        bridge={bridge}
+        bindingToken={binding}
+        embedded={Boolean(embeddedTab)}
+        onSnapshot={(next) => {
+          if (bindingRef.current !== binding) return false;
+          if ((next.state.workspaceRoot || null) !== boundWorkspaceRef.current) return false;
+          if (isPicker && next.pickerState?.bindingVersion !== pickerVersion.current) return false;
+          appliedPollRef.current = pollRef.current;
+          applySnapshot(next);
+          return true;
+        }}
+        onRefresh={() => {
+          if (bindingRef.current !== binding) return false;
+          void refreshSnapshot();
+          return true;
+        }}
+        onNotice={flashNotice}
+      />
       {!embeddedTab && <TabBar
         tabs={tabs}
         activeTabId={activeTabId}
@@ -1196,7 +1167,7 @@ export function App({
         </div>
       )}
 
-      <main key={isPicker ? binding + activeTab.id : activeTab.id} className="ws-content">
+      <main key={isPicker ? binding + activeTab.id : `${activeTab.id}:${workstreamKey}`} className="ws-content">
         {connectionFailed ? (
           <div className="ws-card ws-gate-center" role="alert">
             <div className="ws-card-title">{t('app.bindProjectFailed')}</div>
@@ -1290,12 +1261,11 @@ export function App({
           />
         ) : activeTab.id === 'tasks' ? (
           <TasksTab
-            key={JSON.stringify([snapshot.state.workspaceRoot, snapshot.state.taskSource, snapshot.state.githubProject.projectId])}
+            key={JSON.stringify([snapshot.workstream?.id, snapshot.state.workspaceRoot, snapshot.state.taskSource, snapshot.state.githubProject.projectId])}
             snapshot={snapshot}
             onOpenFile={handleOpenFile}
             onOpenExternal={handleOpenExternal}
             onOpenAgentSession={openAgentSession}
-            githubSyncing={Boolean(snapshot.state.githubProject.syncing)}
             controlledStatusKeys={controlledStatusKeys as readonly TaskStatus[] | undefined}
             controlledExcludedStatusKeys={controlledExcludedStatusKeys as readonly TaskStatus[] | undefined}
             onControlledStatusesChange={onControlledStatusesChange}
@@ -1311,12 +1281,14 @@ export function App({
           />
         ) : activeTab.id === 'prs' ? (
           <PrsTab
-            key={JSON.stringify([binding, snapshot.state.workspaceRoot, snapshot.state.githubProject.owner,
+            key={JSON.stringify([binding, snapshot.workstream?.id, snapshot.state.workspaceRoot, snapshot.state.githubProject.owner,
               snapshot.state.githubProject.repo, snapshot.state.githubProject.projectId, snapshot.capabilities?.githubOrigin])}
             loadPrs={loadPrs}
             onOpenExternal={handleOpenExternal}
             onMergePr={handleMergePr}
             confirmReviewedHead={confirmReviewedHead}
+            tasks={snapshot.tasks}
+            workspaceRepos={snapshot.workspaceRepos}
           />
         ) : activeTab.id === 'files' ? (
           <FilesTab snapshot={snapshot} onOpenFile={handleOpenFile} />
@@ -1341,13 +1313,9 @@ export function App({
               delegationMode={effectiveDelegationMode}
               onChangeDelegationMode={handleChangeDelegationMode}
               onSaveProfile={handleSaveProfile}
-              onTriggerGitHubSync={handleTriggerGitHubSync}
               onRefreshClis={handleRefreshClis}
               onRefreshCliStatus={handleRefreshCliStatus}
               onInstallCli={handleInstallCli}
-              onListGitHubProjects={handleListGitHubProjects}
-              onBindGitHubProject={handleBindGitHubProject}
-              onUnbindGitHubProject={handleUnbindGitHubProject}
               onDisconnectProject={isPicker ? undefined : handleDisconnectProject}
               onSelectKnownProject={isPicker ? undefined : (root) => void handleBindKnownProject(root)}
               saving={saving}

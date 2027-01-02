@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createElement, type ReactElement } from 'react';
+import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -16,8 +16,7 @@ import { inferRecordTaskSource, inferStateTaskSource, WorkstreamStore } from '..
 import type { DetectedCliInfo, TaskRecord, WorkerRunMeta, WorkstreamSnapshot } from '../../core/server/types.js';
 import { createDefaultMergePipelineDeps, runMergeAndVerifyPipeline } from '../../core/server/workers/merge-pipeline.js';
 import { WorkerRunner } from '../../core/server/workers/runner.js';
-import { TaskSourceConfirmDialog } from '../../ui/components/TaskSourceConfirmDialog.js';
-import { I18nProvider, SUPPORTED_LOCALES, translate, type MessageKey, type SupportedLocale } from '../../ui/i18n/index.js';
+import { I18nProvider } from '../../ui/i18n/index.js';
 import type { WorkstreamSnapshot as UiSnapshot } from '../../ui/types.js';
 
 // SettingsTab imports icon files, which only Vite can load.
@@ -1330,174 +1329,57 @@ echo codex-cli 1.0.0
 });
 
 describe('task source Settings UI', () => {
-  const render = (locale: SupportedLocale, child: ReactElement) =>
-    renderToStaticMarkup(createElement(I18nProvider, { rawLocale: locale, children: child }));
-  const escaped = (locale: SupportedLocale, key: MessageKey, vars?: Record<string, string | number>) =>
-    renderToStaticMarkup(createElement('i', null, translate(locale, key, vars))).slice(3, -4);
-  const noop = () => {};
-
-  it('confirms bind and unbind with isolation and sync terms in every locale', () => {
-    for (const locale of SUPPORTED_LOCALES) {
-      for (const action of ['bind', 'unbind'] as const) {
-        const props = { action, project: 'Board', onConfirm: noop, onCancel: noop };
-        const html = render(locale, createElement(TaskSourceConfirmDialog, { ...props, busyCount: 0 }));
-        assert.match(html, /^<dialog [^>]*class="ws-modal"/);
-        for (const part of ['Isolation', 'Sync'] as const) {
-          assert.ok(html.includes(escaped(locale, `settings.taskSource.confirm.${action}${part}`)));
-        }
-        assert.equal(html.match(/<button /g)?.length, 2);
-        assert.ok(!html.includes('disabled=""'));
-        assert.ok(!html.includes('{{'));
-
-        const busy = render(locale, createElement(TaskSourceConfirmDialog, { ...props, busyCount: 2 }));
-        assert.ok(busy.includes(escaped(locale, 'settings.taskSource.busy', { count: 2 })));
-        assert.match(busy, /<button [^>]*class="ws-btn primary"[^>]*disabled=""/);
-      }
-    }
-  });
-
-  function settings(
-    state: Partial<UiSnapshot['state']>,
-    running: boolean,
-    locale: SupportedLocale = 'en'
-  ): string {
+  it('renders no GitHub Projects bind or unbind controls', () => {
     const snapshot = {
       state: {
         workspaceRoot: '/w',
         initialized: true,
-        taskSource: 'native',
-        githubProject: { enabled: false, autoSyncOnTaskUpdate: true },
-        ...state,
+        taskSource: 'github_project',
+        githubProject: {
+          enabled: true,
+          autoSyncOnTaskUpdate: true,
+          projectNumber: 1,
+          projectTitle: 'Board',
+          owner: 'acme',
+          repo: 'widgets',
+        },
       },
-      workers: running ? [{ status: 'running' }] : [],
-      profiles: { defaultProfile: { provider: 'codex', model: 'm', reasoningEffort: 'low' } },
+      workers: [{ status: 'running' }],
+      profiles: {
+        defaultProfile: { provider: 'codex', model: 'm', reasoningEffort: 'low' },
+        roleOverrides: {},
+      },
       detectedClis: [],
     } as unknown as UiSnapshot;
-    const props = {
-      snapshot,
-      hostLocale: locale,
-      uiLanguage: 'auto' as const,
-      onChangeLanguage: noop,
-      delegationMode: 'default' as const,
-      onChangeDelegationMode: noop,
-      onSaveProfile: noop,
-      onTriggerGitHubSync: noop,
-      onRefreshClis: noop,
-      onRefreshCliStatus: noop,
-      onInstallCli: noop,
-      onListGitHubProjects: async () => ({ owner: null, repo: null, projects: [] }),
-      onBindGitHubProject: async () => {},
-      onUnbindGitHubProject: async () => {},
-    };
-    return render(locale, createElement(SettingsTab, props));
-  }
-
-  const boundState = {
-    taskSource: 'github_project' as const,
-    githubProject: { enabled: true, autoSyncOnTaskUpdate: true, projectNumber: 1 },
-  };
-  const unbindButton = (html: string) =>
-    html.match(/<button[^>]*>Unbind, use private tasks<\/button>/)?.[0];
-
-  it('shows the current source and disables unbinding while a worker runs', () => {
-    assert.ok(settings({}, false).includes(escaped('en', 'settings.taskSource.nativeDesc')));
-    assert.equal(unbindButton(settings({}, false)), undefined);
-
-    const idle = settings(boundState, false);
-    assert.ok(idle.includes(escaped('en', 'settings.taskSource.githubDesc')));
-    assert.ok(!unbindButton(idle)!.includes('disabled'));
-    assert.ok(!idle.includes('ws-source-busy'));
-
-    const busy = settings(boundState, true);
-    assert.ok(unbindButton(busy)!.includes('disabled'));
-  });
-
-  it('renders the running count as a localized status for either source', () => {
-    for (const locale of SUPPORTED_LOCALES) {
-      const message = escaped(locale, 'settings.taskSource.busy', { count: 1 });
-      if (locale === 'zh-CN') assert.equal(message, '1 个 Worker 运行中，暂不可切换任务源');
-      for (const source of [{}, boundState]) {
-        const html = settings(source, true, locale);
-        assert.ok(html.includes(`<div class="ws-source-busy" role="status">${message}</div>`));
-      }
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        rawLocale: 'en',
+        children: createElement(SettingsTab, {
+          snapshot,
+          hostLocale: 'en',
+          uiLanguage: 'auto' as const,
+          onChangeLanguage: () => {},
+          delegationMode: 'default' as const,
+          onChangeDelegationMode: () => {},
+          onSaveProfile: () => {},
+          onRefreshClis: () => {},
+          onRefreshCliStatus: () => {},
+          onInstallCli: () => {},
+        }),
+      })
+    );
+    for (const forbidden of [
+      'Task source',
+      'Bind Project',
+      'Unbind, use private tasks',
+      'ws-source-busy',
+      'ws-source-foot',
+      'ws-source-status',
+      'ws-source-desc',
+      'ws-inline-callout-actions',
+    ]) {
+      assert.ok(!html.includes(forbidden), forbidden);
     }
-  });
-
-  it('asks an uninitialized project to initialize first', () => {
-    const html = settings({ initialized: false }, false);
-    assert.ok(html.includes(escaped('en', 'settings.taskSource.initFirst')));
-    assert.ok(!html.includes(escaped('en', 'settings.noProjects')));
-  });
-
-  it('names the mode in the section title, not as a badge inside the card', () => {
-    const html = settings(boundState, false);
-    // The section title carries the mode; the card itself has no mode badge or description.
-    assert.ok(html.includes(`Task source · ${escaped('en', 'settings.githubProject')}`));
-    assert.ok(!html.includes('ws-badge info'));
-    // The mode name appears once, in the section title — no badge inside the card.
-    assert.equal(html.split(escaped('en', 'settings.githubProject')).length - 1, 1);
-    // The description moved below the card.
-    assert.ok(html.includes(escaped('en', 'settings.taskSource.githubDesc')));
-    assert.ok(html.indexOf('ws-source-desc') > html.indexOf('ws-source-foot'));
-  });
-
-  it('gives the sync status the project path size and colour without the mono face', () => {
-    const html = settings(boundState, false);
-    assert.ok(html.includes('ws-source-foot'));
-    assert.ok(!html.includes('ws-card-status'));
-    // The repo path keeps the project card's mono look; the sync status shares its size and
-    // colour but stays in the sans face, as `.ws-source-status` defines it.
-    const pathLine = html.match(/<div class="ws-mono ws-card-path">([^<]+)/);
-    assert.ok(pathLine, 'repo path drawn with the project path classes');
-    const statusLine = html.match(/<span class="ws-source-status">/);
-    assert.ok(statusLine, 'sync status drawn with its own meta styling');
-    assert.ok(!html.includes('ws-mono ws-source-status'), 'sync status is not monospace');
-    const css = fs.readFileSync(path.join(repoRoot, '../ui/styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-    // Collect every declaration block whose selector list mentions `selector` (rules may group).
-    const declsFor = (selector: string) => {
-      const out: string[] = [];
-      for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-        const selectors = m[1].split(',').map((s) => s.trim());
-        if (selectors.includes(selector)) out.push(m[2]);
-      }
-      return out.join(' ');
-    };
-    const pathDecl = `${declsFor('.ws-mono')} ${declsFor('.ws-card-path')}`;
-    const statusDecl = declsFor('.ws-source-status');
-    for (const token of ['--text-tertiary', '--text-meta-size', '--leading-meta']) {
-      assert.ok(pathDecl.includes(token), `project path keeps ${token}`);
-      assert.ok(statusDecl.includes(token), `sync status matches project path ${token}`);
-    }
-    assert.ok(pathDecl.includes('var(--ws-mono)'), 'project path stays monospace');
-    assert.ok(!statusDecl.includes('var(--ws-mono)'), 'sync status drops the mono face');
-  });
-
-  it('keeps the mode name out of the title until the project is initialized', () => {
-    const bound = { ...boundState, initialized: true };
-    const on = settings(bound, false);
-    assert.ok(on.includes(`Task source · ${escaped('en', 'settings.githubProject')}`));
-    const off = settings({ ...bound, initialized: false }, false);
-    // Uninitialized: the title is just "Task source", with no mode suffix.
-    assert.ok(off.includes(`>${escaped('en', 'settings.taskSource.title')}<`));
-    assert.ok(!off.includes(`Task source ·`));
-    assert.ok(!off.includes(escaped('en', 'settings.githubProject')));
-  });
-
-  it('renders the mode description below the card, not inside it', () => {
-    const html = settings(boundState, false);
-    const footAt = html.indexOf('ws-source-foot');
-    // Find the task-source card (the ws-card that contains ws-source-foot) and pair its divs.
-    const cardTag = html.lastIndexOf('<div', html.lastIndexOf('class="ws-card"', footAt));
-    const tagRe = /<\/?div\b[^>]*>/g;
-    tagRe.lastIndex = cardTag;
-    let depth = 0, cardClose = -1, m: RegExpExecArray | null;
-    while ((m = tagRe.exec(html))) {
-      depth += m[0].startsWith('</') ? -1 : 1;
-      if (depth === 0) { cardClose = m.index; break; }
-    }
-    assert.ok(cardClose > 0, 'task-source card close found');
-    const descAt = html.indexOf('ws-source-desc');
-    assert.ok(descAt > cardClose, 'ws-source-desc follows the card close');
   });
 });
 

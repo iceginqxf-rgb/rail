@@ -40,14 +40,13 @@ import type { TaskSortDirection, TaskSortField } from '../../../ui/utils/task-fi
 import { errorText, resultData, resultText, type Host } from './host';
 
 export const POLL_MS = 3_000;
-const GITHUB_SYNC_MS = 60_000;
 
 export type OverridableRole = Exclude<WorkerRole, 'default'>;
 export type RoleDrafts = Partial<Record<OverridableRole, WorkerProfileSelection>>;
 
 export type Tab =
   | { id: BuiltinTabKey; kind: 'builtin' }
-  | { id: string; kind: 'session'; workerId: string; title: string }
+  | { id: string; kind: 'session'; workerId: string; title: string; workstreamId?: string }
   | { id: string; kind: 'file'; path: string; title: string };
 
 const PINNED: BuiltinTabKey[] = ['tasks', 'agents', 'inbox'];
@@ -79,15 +78,9 @@ export class Field {
   }
 }
 
-export interface GitHubProjectOption {
-  number: number;
-  title: string;
-  url: string;
-  closed: boolean;
-}
-
 export interface Session {
   worker: WorkerRunMeta | null;
+  workstreamId?: string;
   handoff: HandoffRecord | null;
   transcript: WorkerTranscript | null;
   loading: boolean;
@@ -149,12 +142,12 @@ const settingsView = () => ({
   rolesOpen: false,
   modeHelp: null as DelegationMode | null,
   requestedMode: null as DelegationMode | null,
-  projects: null as GitHubProjectOption[] | null,
-  projectsLoading: false,
-  selectedProject: '',
-  confirming: null as 'bind' | 'unbind' | null,
-  binding: false,
-  syncing: false,
+  creatingWorkstream: false,
+  newWorkstreamName: new Field(),
+  newWorkstreamDescription: new Field(),
+  newWorkstreamActivate: true,
+  workstreamBusy: null as 'switch' | 'create' | null,
+  workstreamError: null as string | null,
 });
 
 type SettingsPatch = {
@@ -179,6 +172,7 @@ export class Sidebar {
   activeId: string = 'tasks';
   waveOpen = false;
   menuOpen = false;
+  workstreamOpen = false;
   /** The picker whose list floats open on the desktop app, and what the person typed to narrow it. */
   popup: string | null = null;
   popupQuery = new Field();
@@ -202,20 +196,24 @@ export class Sidebar {
 
   buffered: BufferedInboxAnswer[] = [];
   mergingSetId: string | null = null;
+  private mergeLock: object | null = null;
   reporting = new Set<string>();
   saving = false;
   language: UiLanguagePreference | null = null;
   mode: DelegationMode | null = null;
 
   private root: string | null = null;
+  /** Scope of the last applied snapshot, kept when connect clears root so an early poll still cleans up. */
+  private lastScopeRoot: string | null = null;
+  private lastScopeWorkstreamId = '';
   /** Set by Disconnect. The session's own project would otherwise bind again on the next poll. */
   private detached = false;
-  private generation = 0;
+  private scopeGeneration = 0;
+  private pollGeneration = 0;
   private pollSent = 0;
   private pollApplied = 0;
   private polling = false;
   private flushRefused = false;
-  private lastGitHubSync = 0;
   private drawn = '';
   private prsRequest = 0;
 
@@ -259,6 +257,23 @@ export class Sidebar {
     return this.host.call(tool, { ...args, ...this.args() });
   }
 
+  private captureScope() {
+    return {
+      generation: this.scopeGeneration,
+      root: this.root,
+      bindingVersion: this.snapshot.pickerState?.bindingVersion,
+      workstreamId: this.snapshot.workstream?.id ?? '',
+    };
+  }
+
+  private scopeCurrent(scope: ReturnType<Sidebar['captureScope']>): boolean {
+    return !this.detached &&
+      scope.generation === this.scopeGeneration &&
+      scope.root === this.root &&
+      scope.bindingVersion === this.snapshot.pickerState?.bindingVersion &&
+      scope.workstreamId === (this.snapshot.workstream?.id ?? '');
+  }
+
   /** Runs an action from a press. Its failure is shown instead of being lost with the promise. */
   run(action: Promise<unknown>): void {
     action.catch((err: unknown) => this.host.toast(errorText(err))).finally(() => this.host.redraw());
@@ -267,7 +282,7 @@ export class Sidebar {
   // ---------------------------------------------------------------- Snapshot
 
   /** One beat of the timer that runs while the pane is open. */
-  async tick(now: number): Promise<void> {
+  async tick(_now: number): Promise<void> {
     if (this.polling) return;
     this.polling = true;
     try {
@@ -278,14 +293,6 @@ export class Sidebar {
         // Also moves the running time on, when nothing else has changed.
         this.host.redraw();
       }
-      const { taskSource, githubProject } = this.snapshot.state;
-      if (
-        tab.id === 'tasks' && taskSource === 'github_project' && githubProject.enabled &&
-        now - this.lastGitHubSync >= GITHUB_SYNC_MS
-      ) {
-        this.lastGitHubSync = now;
-        await this.call('app_trigger_github_sync', { ifStaleMs: GITHUB_SYNC_MS }).catch(() => undefined);
-      }
     } finally {
       this.polling = false;
     }
@@ -293,13 +300,13 @@ export class Sidebar {
 
   async refresh(): Promise<void> {
     if (this.detached) return;
-    const generation = this.generation;
+    const generation = this.pollGeneration;
     const poll = ++this.pollSent;
     const asked = this.root;
     try {
       const res = await this.host.call('app_get_snapshot', this.args());
       // A poll sent before the pane was bound again may name another project.
-      if (generation !== this.generation || poll <= this.pollApplied) return;
+      if (generation !== this.pollGeneration || poll <= this.pollApplied) return;
       const snap = res.isError ? null : resultData<WorkstreamSnapshot>(res);
       if (!snap?.state) throw new Error(resultText(res) || 'The Workstream server sent no snapshot');
       if (asked && snap.state.workspaceRoot !== asked) return;
@@ -307,7 +314,7 @@ export class Sidebar {
       this.apply(snap, true);
       this.error = null;
     } catch (err) {
-      if (generation === this.generation) this.error = errorText(err);
+      if (generation === this.pollGeneration) this.error = errorText(err);
     }
     this.redrawIfChanged();
   }
@@ -333,24 +340,37 @@ export class Sidebar {
   }
 
   apply(snap: WorkstreamSnapshot, poll = false): void {
-    const previous = this.root;
+    const previous = this.lastScopeRoot;
     const next = snap.state.workspaceRoot || null;
     const before = this.snapshot;
-    if (next && previous && next !== previous) this.resetProject();
-    // The task source hides the workers of the other one, and with them their sessions.
-    if (next && next === previous && before.state.taskSource !== snap.state.taskSource) {
-      this.closeTabs((tab) => tab.kind === 'session');
+    const previousWorkstream = this.lastScopeWorkstreamId;
+    const rootChanged = Boolean(next && previous && next !== previous);
+    const workstreamChanged = Boolean(next && next === previous &&
+      previousWorkstream !== (snap.workstream?.id ?? ''));
+    const workstreamListChanged = Boolean(next && next === previous && !workstreamChanged &&
+      (before.workstreams ?? []).map((stream) => stream.id).join('\0') !==
+      (snap.workstreams ?? []).map((stream) => stream.id).join('\0'));
+    if (rootChanged) {
+      // Invalidate in-flight polls and callbacks from the previous workspace.
+      this.invalidateScope();
+      this.resetProject();
+    } else if (workstreamChanged) {
+      // Invalidate in-flight polls and callbacks from the previous workstream.
+      this.invalidateScope();
+      this.resetWorkstream();
+    } else if (workstreamListChanged) {
+      // A newly created inactive workstream must not disturb the active scope.
+      this.invalidatePolls();
     }
     const confirm = Boolean(
       snap.requiresProjectConfirmation || (poll && next === previous && before.requiresProjectConfirmation)
     );
-    const repo = ({ state, capabilities }: WorkstreamSnapshot) =>
-      [state.githubProject.owner, state.githubProject.repo, state.githubProject.projectId, capabilities?.githubOrigin].join();
     if (next) this.root = next;
-    if (next !== previous || repo(before) !== repo(snap)) {
+    this.lastScopeRoot = next;
+    this.lastScopeWorkstreamId = snap.workstream?.id ?? '';
+    if (next !== previous) {
       this.prsRequest += 1;
       this.prs = prsView();
-      this.settings.projects = null;
     }
     this.hydrated = true;
     this.snapshot = { ...snap, requiresProjectConfirmation: confirm };
@@ -375,6 +395,7 @@ export class Sidebar {
     this.rowsShown.clear();
     this.pickers.clear();
     this.popup = null;
+    this.workstreamOpen = false;
     this.tasks = tasksView();
     this.agents = agentsView();
     this.inbox = inboxView();
@@ -384,13 +405,37 @@ export class Sidebar {
     this.files.clear();
     this.buffered = [];
     this.flushRefused = false;
+    this.mergingSetId = null;
+    this.mergeLock = null;
+    this.reporting = new Set();
+  }
+
+  private resetWorkstream(): void {
+    this.closeTabs((tab) => tab.kind === 'session');
+    this.sessions.clear();
+    this.inbox = inboxView();
+    this.buffered = [];
+    this.flushRefused = false;
+    this.mergingSetId = null;
+    this.mergeLock = null;
+    this.reporting = new Set();
+  }
+
+  private invalidatePolls(): void {
+    this.pollGeneration += 1;
+  }
+
+  private invalidateScope(): void {
+    this.scopeGeneration += 1;
+    this.pollGeneration += 1;
   }
 
   private advance(): number {
     this.saving = false;
     this.language = null;
     this.mode = null;
-    return ++this.generation;
+    this.invalidateScope();
+    return this.scopeGeneration;
   }
 
   /** The project this Claude Code session runs in. */
@@ -400,7 +445,7 @@ export class Sidebar {
     const before = this.root;
     this.root = null;
     await this.refresh();
-    if (before && before !== this.root) this.resetProject();
+    if (before && !this.root) this.resetProject();
     if (!this.snapshot.state.workspaceRoot) this.host.toast(this.t('app.connectHint'));
   }
 
@@ -408,21 +453,21 @@ export class Sidebar {
     const generation = this.advance();
     try {
       const res = await this.host.call('app_get_snapshot', { workspaceRoot });
-      if (generation !== this.generation) return;
+      if (generation !== this.scopeGeneration) return;
       const snap = res.isError ? null : resultData<WorkstreamSnapshot>(res);
       // The server answers for the project, which is the main checkout when given a session worktree.
       if (!snap?.state?.workspaceRoot) throw new Error('Snapshot not loaded');
       this.detached = false;
       this.apply(snap);
     } catch {
-      if (generation === this.generation) this.host.toast(this.t('app.bindProjectFailed'));
+      if (generation === this.scopeGeneration) this.host.toast(this.t('app.bindProjectFailed'));
     }
   }
 
   async init(workspaceRoot: string): Promise<void> {
     const generation = this.advance();
     const res = await this.host.call('app_init_workstream', { workspaceRoot }).catch(() => null);
-    if (generation !== this.generation) return;
+    if (generation !== this.scopeGeneration) return;
     const snap = res && !res.isError ? resultData<WorkstreamSnapshot>(res) : null;
     if (!snap?.state) {
       this.host.toast(this.t('app.initFailed'));
@@ -451,7 +496,7 @@ export class Sidebar {
   }
 
   get menuOpenForPage(): boolean {
-    return this.popup !== null || this.menuOpen
+    return this.popup !== null || this.menuOpen || this.workstreamOpen
       || (this.activeId === 'tasks' && this.tasks.filterOpen) || (this.activeId === 'agents' && this.agents.menu !== null)
       || (this.activeId === 'settings' && (this.settings.modeHelp !== null || this.settings.requestedMode !== null));
   }
@@ -459,7 +504,11 @@ export class Sidebar {
   closeFloating(surface = 'desktop'): void {
     this.popup = null;
     this.menuOpen = false;
+    this.workstreamOpen = false;
     if (surface === 'desktop') this.waveOpen = false;
+    if (this.activeId !== 'settings' && this.settings.creatingWorkstream) {
+      this.cancelWorkstreamCreate();
+    }
     this.tasks.filterOpen = false;
     this.agents.menu = null;
     this.settings.modeHelp = null;
@@ -467,6 +516,10 @@ export class Sidebar {
   }
 
   select(id: string): void {
+    if (this.workstreamOpen) {
+      this.workstreamOpen = false;
+      this.cancelWorkstreamCreate();
+    }
     this.activeId = id;
     this.waveOpen = false;
     this.menuOpen = false;
@@ -488,10 +541,14 @@ export class Sidebar {
   openSession(worker: WorkerRunMeta): void {
     const { workerId, title } = worker;
     const id = `agent:${workerId}`;
-    if (!this.tabs.some((tab) => tab.id === id)) this.tabs.push({ id, kind: 'session', workerId, title });
+    const workstreamId = this.snapshot.workstream?.id ?? '';
+    if (!this.tabs.some((tab) => tab.id === id)) {
+      this.tabs.push({ id, kind: 'session', workerId, title, workstreamId });
+    }
     if (!this.sessions.has(workerId)) {
       this.sessions.set(workerId, {
         worker,
+        workstreamId,
         handoff: this.snapshot.handoffs[workerId] ?? null,
         transcript: null,
         loading: true,
@@ -558,10 +615,12 @@ export class Sidebar {
   }
 
   async loadSession(workerId: string): Promise<void> {
-    const generation = this.generation;
+    const generation = this.scopeGeneration;
+    const workstreamId = this.snapshot.workstream?.id ?? '';
     const res = await this.call('app_get_worker_transcript', { workerId }).catch(() => null);
     const session = this.sessions.get(workerId);
-    if (!session || generation !== this.generation) return;
+    if (!session || generation !== this.scopeGeneration ||
+        (session.workstreamId ?? workstreamId) !== workstreamId) return;
     const data = res && !res.isError
       ? resultData<{ worker: WorkerRunMeta; handoff: HandoffRecord | null; transcript: WorkerTranscript }>(res)
       : null;
@@ -633,6 +692,8 @@ export class Sidebar {
   async report(worker: WorkerRunMeta): Promise<void> {
     const { workerId } = worker;
     if (this.reporting.has(workerId)) return;
+    const reporting = this.reporting;
+    const scope = this.captureScope();
     this.reporting.add(workerId);
     try {
       this.host.toast(this.t('app.updateSent'));
@@ -641,10 +702,12 @@ export class Sidebar {
         this.host.toast(refused);
         return;
       }
+      if (!this.scopeCurrent(scope)) return;
       await this.call('app_ack_worker_event', { workerId, finishedAt: worker.finishedAt ?? null });
+      if (!this.scopeCurrent(scope)) return;
       await this.refresh();
     } finally {
-      this.reporting.delete(workerId);
+      reporting.delete(workerId);
     }
   }
 
@@ -654,6 +717,7 @@ export class Sidebar {
   flushAnswers(): void {
     const items = this.buffered;
     if (items.length === 0) return;
+    const scope = this.captureScope();
     this.buffered = [];
     this.flushRefused = false;
     this.host.toast(
@@ -661,7 +725,7 @@ export class Sidebar {
     );
     this.run(
       this.host.say(answersMessage(items, this.taskLabel), 'user').then((refused) => {
-        if (!refused) return;
+        if (!refused || !this.scopeCurrent(scope)) return;
         this.buffered = [...items, ...this.buffered];
         this.flushRefused = true;
         this.host.toast(refused);
@@ -670,12 +734,14 @@ export class Sidebar {
   }
 
   async answer(set: PendingQuestionSet, answers: BufferedInboxAnswer['answers']): Promise<void> {
+    const scope = this.captureScope();
     const action = resolveBackendAction(set, answers, this.snapshot);
     if (action) {
       await this.deliver(set, answers, action);
       return;
     }
     const res = await this.call('app_answer_question', { questionSetId: set.id, answers });
+    if (!this.scopeCurrent(scope)) return;
     if (res.isError) {
       this.host.toast(resultText(res) || 'Answer rejected');
       await this.refresh();
@@ -697,13 +763,16 @@ export class Sidebar {
     action: BackendAction
   ): Promise<void> {
     if (this.mergingSetId) return;
+    const lock = {};
+    this.mergeLock = lock;
     this.mergingSetId = set.id;
     this.host.redraw();
     const accept = action.kind === 'accept';
     const what = action.kind === 'pr' ? action.prNumbers.map((n) => `#${n}`).join(', ') : this.taskLabel(action.taskId);
     // Computed before the pipeline runs, while the snapshot still matches the decision.
     const rest = unhandledAnswers(action, set, answers, this.snapshot.capabilities);
-    const scope = this.args();
+    const args = this.args();
+    const scope = this.captureScope();
     const tell = (text: string) => this.run(this.host.say(text, 'sidebar'));
     try {
       let res: MergeAndVerifyResult | undefined;
@@ -716,13 +785,14 @@ export class Sidebar {
           verify: true,
           questionSetId: set.id,
           answers,
-          ...scope,
+          ...args,
         });
         res = resultData<MergeAndVerifyResult>(out) ?? undefined;
         if (out.isError || res?.ok !== true) failure = mergeFailureSummary(res, resultText(out) || 'unknown error');
       } catch (err) {
         failure = mergeFailureSummary(undefined, errorText(err));
       }
+      if (!this.scopeCurrent(scope)) return;
 
       if (res?.staleApproval === true) {
         this.host.toast(res.error || failure || 'Approval is still pending. Review the linked pull request.');
@@ -735,7 +805,8 @@ export class Sidebar {
       if (failure !== null) {
         // The pipeline may fail before persisting the answer, which would leave the card
         // approvable a second time. Re-writing the same answer is harmless.
-        await this.host.call('app_answer_question', { questionSetId: set.id, answers, ...scope }).catch(() => undefined);
+        await this.host.call('app_answer_question', { questionSetId: set.id, answers, ...args }).catch(() => undefined);
+        if (!this.scopeCurrent(scope)) return;
         tell(`[Workstream] ${accept ? 'Auto-accept' : 'Auto-merge'} failed for ${what}: ${failure}. Please inspect and resolve.`);
         this.host.toast(this.t(accept ? 'app.acceptFailedFallback' : 'app.mergeFailedFallback'));
       } else {
@@ -750,7 +821,10 @@ export class Sidebar {
       }
       await this.refresh();
     } finally {
-      this.mergingSetId = null;
+      if (this.mergeLock === lock) {
+        this.mergeLock = null;
+        if (this.mergingSetId === set.id) this.mergingSetId = null;
+      }
     }
   }
 
@@ -816,36 +890,138 @@ export class Sidebar {
 
   private enterSettings(): void {
     this.run(this.host.call('app_detect_clis', {}).then(() => this.refresh()));
-    this.run(this.loadProjects());
-    const { githubProject } = this.snapshot.state;
-    if (this.editable && githubProject.enabled) {
-      this.run(this.call('app_trigger_github_sync', { ifStaleMs: GITHUB_SYNC_MS }).then(() => this.refresh()));
+  }
+
+  startWorkstreamCreate(fromBar = false): void {
+    const view = this.settings;
+    view.creatingWorkstream = true;
+    view.workstreamError = null;
+    view.newWorkstreamName.set('');
+    view.newWorkstreamDescription.set('');
+    view.newWorkstreamActivate = true;
+    if (fromBar) this.workstreamOpen = true;
+  }
+
+  cancelWorkstreamCreate(): void {
+    const view = this.settings;
+    view.creatingWorkstream = false;
+    view.workstreamError = null;
+    view.newWorkstreamName.set('');
+    view.newWorkstreamDescription.set('');
+    view.newWorkstreamActivate = true;
+  }
+
+  private finishWorkstreamChange(): void {
+    this.workstreamOpen = false;
+    this.settings.creatingWorkstream = false;
+    this.settings.workstreamError = null;
+    this.settings.newWorkstreamName.set('');
+    this.settings.newWorkstreamDescription.set('');
+    this.settings.newWorkstreamActivate = true;
+  }
+
+  private failWorkstream(raw: string, fallbackName?: string): void {
+    const message = raw.trim();
+    if (/running or pending|Cannot switch workstreams/i.test(message)) {
+      this.settings.workstreamError = this.t('workstream.busy');
+    } else if (/must not be empty|name is required/i.test(message)) {
+      this.settings.workstreamError = this.t('workstream.error.empty');
+    } else {
+      const named = /workstream named "([^"]+)" already exists/i.exec(message)?.[1];
+      const duplicateName = /already exists/i.test(message) ? named ?? fallbackName : undefined;
+      this.settings.workstreamError = duplicateName
+        ? this.t('workstream.error.duplicate', { name: duplicateName })
+        : this.t('workstream.error.failed', { message: message || 'unknown error' });
+    }
+    this.host.redraw();
+  }
+
+  async switchWorkstream(workstreamId: string): Promise<void> {
+    const view = this.settings;
+    if (!this.editable || view.workstreamBusy) return;
+    const target = (this.snapshot.workstreams ?? []).find((stream) => stream.id === workstreamId);
+    const scope = this.captureScope();
+    view.workstreamBusy = 'switch';
+    view.workstreamError = null;
+    this.host.redraw();
+    try {
+      const res = await this.call('app_switch_workstream', { workstreamId });
+      if (!this.scopeCurrent(scope)) return;
+      if (res.isError) throw new Error(resultText(res) || 'Could not switch workstreams.');
+      const snap = resultData<WorkstreamSnapshot>(res);
+      if (snap?.state) {
+        if ((snap.state.workspaceRoot || null) !== scope.root ||
+            (scope.bindingVersion !== undefined && snap.pickerState?.bindingVersion !== scope.bindingVersion)) return;
+        this.apply(snap);
+      } else {
+        await this.refresh();
+      }
+      const name = snap?.workstream?.name ?? target?.name ?? workstreamId;
+      this.finishWorkstreamChange();
+      this.host.toast(this.t('workstream.switched', { name }));
+    } catch (err) {
+      if (!this.scopeCurrent(scope)) return;
+      this.failWorkstream(errorText(err), target?.name ?? workstreamId);
+    } finally {
+      if (view === this.settings) view.workstreamBusy = null;
+      this.host.redraw();
     }
   }
 
-  async loadProjects(): Promise<void> {
-    // Listing boards for an uninitialized project would create .workstream/ there.
-    if (!this.editable) return;
-    const generation = this.generation;
+  async createWorkstream(name: string, description: string, activate = true): Promise<void> {
     const view = this.settings;
-    view.projectsLoading = true;
+    if (!this.editable || view.workstreamBusy) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      view.workstreamError = this.t('workstream.error.empty');
+      this.host.redraw();
+      return;
+    }
+    const streams = this.snapshot.workstreams ?? [];
+    const duplicate = streams.find((stream) => stream.name.trim().toLowerCase() === trimmedName.toLowerCase());
+    if (duplicate) {
+      view.workstreamError = this.t('workstream.error.duplicate', { name: duplicate.name });
+      this.host.redraw();
+      return;
+    }
+    const scope = this.captureScope();
+    view.workstreamBusy = 'create';
+    view.workstreamError = null;
+    this.host.redraw();
+    const trimmedDescription = description.trim();
     try {
-      const res = await this.call('app_list_github_projects').catch(() => null);
-      if (generation !== this.generation || view !== this.settings) return;
-      view.projects = (res && resultData<{ projects?: GitHubProjectOption[] }>(res)?.projects) ?? [];
-      const current = this.snapshot.state.githubProject.projectNumber;
-      const chosen = view.projects.find((p) => p.number === current) ?? view.projects[0];
-      view.selectedProject = chosen ? String(chosen.number) : '';
+      const res = await this.call('app_create_workstream', {
+        name: trimmedName,
+        ...(trimmedDescription && { description: trimmedDescription }),
+        activate,
+      });
+      if (!this.scopeCurrent(scope)) return;
+      if (res.isError) throw new Error(resultText(res) || 'Could not create workstream.');
+      const snap = resultData<WorkstreamSnapshot>(res);
+      if (snap?.state) {
+        if ((snap.state.workspaceRoot || null) !== scope.root ||
+            (scope.bindingVersion !== undefined && snap.pickerState?.bindingVersion !== scope.bindingVersion)) return;
+        this.apply(snap);
+      } else {
+        await this.refresh();
+      }
+      const activeName = activate ? snap?.workstream?.name ?? trimmedName : trimmedName;
+      this.finishWorkstreamChange();
+      this.host.toast(this.t('workstream.created', { name: activeName }));
+    } catch (err) {
+      if (!this.scopeCurrent(scope)) return;
+      this.failWorkstream(errorText(err), trimmedName);
     } finally {
-      view.projectsLoading = false;
+      if (view === this.settings) view.workstreamBusy = null;
+      this.host.redraw();
     }
   }
 
   private async save(patch: SettingsPatch, success: () => string): Promise<boolean> {
-    const generation = this.generation;
+    const generation = this.scopeGeneration;
     const workspaceRoot = this.root ?? undefined;
     const res = await this.host.call('app_update_worker_profile', { ...patch, workspaceRoot }).catch(() => null);
-    if (generation !== this.generation) return false;
+    if (generation !== this.scopeGeneration) return false;
     if (!res || res.isError) {
       this.host.toast(this.t('settings.saveFailed'));
       return false;
@@ -893,41 +1069,6 @@ export class Sidebar {
     if (saved) {
       this.settings.profile = null;
       this.settings.roles = null;
-    }
-  }
-
-  async syncGitHub(): Promise<void> {
-    if (this.settings.syncing) return;
-    this.settings.syncing = true;
-    this.host.redraw();
-    try {
-      const res = await this.call('app_trigger_github_sync');
-      this.host.toast(res.isError ? resultText(res) : this.t('app.githubSyncDone'));
-      await this.refresh();
-    } finally {
-      this.settings.syncing = false;
-    }
-  }
-
-  async switchTaskSource(action: 'bind' | 'unbind'): Promise<void> {
-    const view = this.settings;
-    view.confirming = null;
-    view.binding = true;
-    this.host.redraw();
-    try {
-      const projectNumber = Number(view.selectedProject);
-      const res = action === 'bind'
-        ? await this.call('app_bind_github_project', { projectNumber })
-        : await this.call('app_unbind_github_project');
-      // Tool errors resolve normally, e.g. a worker started after the dialog opened.
-      this.host.toast(
-        res.isError ? resultText(res)
-          : action === 'bind' ? this.t('app.projectConnected', { number: projectNumber })
-          : this.t('app.projectDisconnected')
-      );
-      await this.refresh();
-    } finally {
-      view.binding = false;
     }
   }
 

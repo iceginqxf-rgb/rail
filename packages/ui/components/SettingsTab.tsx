@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { positionMenu } from './positionMenu';
 import type {
   DelegationMode,
@@ -14,7 +14,6 @@ import {
   SUPPORTED_LOCALES,
   resolveLocale,
   useI18n,
-  formatTimeShort,
   type MessageKey,
 } from '../i18n';
 import {
@@ -29,14 +28,6 @@ import { KnownProjectList } from './KnownProjectList';
 import { RoleChip } from './WorkerIdentity';
 import { ModeBreakdown } from './ModeBreakdown';
 import { ModeConfirmDialog } from './ModeConfirmDialog';
-import { TaskSourceConfirmDialog } from './TaskSourceConfirmDialog';
-
-interface GitHubProjectOption {
-  number: number;
-  title: string;
-  url: string;
-  closed: boolean;
-}
 
 interface SettingsTabProps {
   snapshot: WorkstreamSnapshot;
@@ -46,13 +37,9 @@ interface SettingsTabProps {
   delegationMode: DelegationMode;
   onChangeDelegationMode: (mode: DelegationMode) => void;
   onSaveProfile: (profile: WorkerProfileSelection, roles: RoleDrafts) => void;
-  onTriggerGitHubSync: (opts?: { silent?: boolean; ifStaleMs?: number }) => void;
   onRefreshClis: (opts?: { silent?: boolean }) => void;
   onRefreshCliStatus: () => void;
   onInstallCli: (provider: WorkerProvider) => void;
-  onListGitHubProjects: () => Promise<{ owner: string | null; repo: string | null; projects: GitHubProjectOption[] }>;
-  onBindGitHubProject: (projectNumber: number) => Promise<void>;
-  onUnbindGitHubProject: () => Promise<void>;
   onDisconnectProject?: () => void;
   onSelectKnownProject?: (workspaceRoot: string) => void;
   saving?: boolean;
@@ -172,18 +159,14 @@ export function SettingsTab({
   delegationMode,
   onChangeDelegationMode,
   onSaveProfile,
-  onTriggerGitHubSync,
   onRefreshClis,
   onRefreshCliStatus,
   onInstallCli,
-  onListGitHubProjects,
-  onBindGitHubProject,
-  onUnbindGitHubProject,
   onDisconnectProject,
   onSelectKnownProject,
   saving,
 }: SettingsTabProps) {
-  const { t, rawLocale } = useI18n();
+  const { t } = useI18n();
   const [provider, setProvider] = useState<WorkerProvider>(snapshot.profiles.defaultProfile.provider);
   const [model, setModel] = useState<string>(snapshot.profiles.defaultProfile.model);
   const [effort, setEffort] = useState<ReasoningEffort>(
@@ -222,55 +205,13 @@ export function SettingsTab({
   const editable = initialized && !snapshot.requiresProjectConfirmation;
 
   // Silently refresh CLI detection once when the Settings tab mounts so
-  // versions / install states are fresh without a manual click. Also kick a
-  // throttled background GitHub sync when a project is already bound.
-  const ghEnabledRef = useRef(editable && snapshot.state.githubProject.enabled);
+  // versions / install states are fresh without a manual click.
   useEffect(() => {
     if (cliScanRef.current) return;
     cliScanRef.current = true;
     onRefreshClis({ silent: true });
-    if (ghEnabledRef.current) {
-      onTriggerGitHubSync({ silent: true, ifStaleMs: 60_000 });
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [projects, setProjects] = useState<GitHubProjectOption[]>([]);
-  const [, setProjectsOwner] = useState<string | null>(null);
-  const [projectsLoading, setProjectsLoading] = useState(false);
-  const [binding, setBinding] = useState(false);
-  const [confirming, setConfirming] = useState<'bind' | 'unbind' | null>(null);
-  const [selectedProject, setSelectedProject] = useState<string>('');
-  const [syncRetrying, setSyncRetrying] = useState(false);
-
-  const bound = snapshot.state.githubProject.enabled && snapshot.state.taskSource === 'github_project';
-  const busyCount = snapshot.workers.filter(
-    (w) => w.status === 'running' || w.status === 'pending'
-  ).length;
-
-  const loadProjects = useCallback(async () => {
-    // Listing boards for an uninitialized project would create .workstream/ there.
-    if (!editable) return;
-    setProjectsLoading(true);
-    try {
-      const res = await onListGitHubProjects();
-      setProjects(res.projects);
-      setProjectsOwner(res.owner);
-      const current = snapshot.state.githubProject.projectNumber;
-      if (current && res.projects.some((p) => p.number === current)) {
-        setSelectedProject(String(current));
-      } else if (res.projects.length > 0) {
-        setSelectedProject(String(res.projects[0].number));
-      }
-    } catch {
-      setProjects([]);
-    } finally {
-      setProjectsLoading(false);
-    }
-  }, [editable, onListGitHubProjects, snapshot.state.githubProject.projectNumber]);
-
-  useEffect(() => {
-    void loadProjects();
-  }, [loadProjects]);
 
   const selectedCli = snapshot.detectedClis.find((c) => c.provider === provider);
 
@@ -368,20 +309,6 @@ export function SettingsTab({
     projectStatus === 'active' ? 'ok' : projectStatus === 'uninitialized' ? 'warn' : '';
   const statusLabelKey: MessageKey =
     projectStatus === 'active' ? 'settings.status.active' : projectStatus === 'uninitialized' ? 'settings.status.uninitialized' : 'settings.status.none';
-
-  const selectedTitle =
-    projects.find((p) => String(p.number) === selectedProject)?.title ?? `#${selectedProject}`;
-
-  const switchTaskSource = async (action: 'bind' | 'unbind') => {
-    setConfirming(null);
-    setBinding(true);
-    try {
-      if (action === 'bind') await onBindGitHubProject(Number(selectedProject));
-      else await onUnbindGitHubProject();
-    } finally {
-      setBinding(false);
-    }
-  };
 
   return (
     <div>
@@ -771,146 +698,7 @@ export function SettingsTab({
         </div>
       </div>
 
-      <div className="ws-section">
-        <div className="ws-section-title">
-          <span>{initialized ? `${t('settings.taskSource.title')} · ${t(bound ? 'settings.githubProject' : 'settings.taskSource.native')}` : t('settings.taskSource.title')}</span>
-        </div>
-        <div className="ws-card">
-          {initialized && busyCount > 0 && (
-            <div className="ws-source-busy" role="status">
-              {t('settings.taskSource.busy', { count: busyCount })}
-            </div>
-          )}
-          {bound ? (
-            <>
-              <div className="ws-card-head">
-                <div className="ws-card-title">
-                  {snapshot.state.githubProject.projectTitle || `Project #${snapshot.state.githubProject.projectNumber}`}
-                </div>
-                <span className="ws-badge ok">{t('settings.connected')}</span>
-              </div>
-              <div className="ws-mono ws-card-path">
-                {snapshot.state.githubProject.owner}/{snapshot.state.githubProject.repo} #{snapshot.state.githubProject.projectNumber}
-              </div>
-              {snapshot.state.githubProject.lastError && (
-                <div
-                  className="ws-inline-callout ws-inline-callout-warn"
-                  title={snapshot.state.githubProject.lastErrorDetail || snapshot.state.githubProject.lastError}
-                >
-                  <span className="ws-inline-callout-text">
-                    {snapshot.state.githubProject.lastError}
-                  </span>
-                  <span className="ws-inline-callout-actions">
-                    <button
-                      type="button"
-                      className="ws-btn ws-btn-sm"
-                      disabled={syncRetrying}
-                      onClick={async () => {
-                        setSyncRetrying(true);
-                        try {
-                          await onTriggerGitHubSync();
-                        } finally {
-                          setSyncRetrying(false);
-                        }
-                      }}
-                    >
-                      {syncRetrying ? t('settings.retrying') : t('settings.retry')}
-                    </button>
-                  </span>
-                </div>
-              )}
-              <div className="ws-source-foot">
-                <span className="ws-source-status">
-                  {snapshot.state.githubProject.syncing ? (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      <IconRefresh spin />
-                      {t('settings.syncing')}
-                    </span>
-                  ) : snapshot.state.githubProject.lastSyncedAt ? (
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      {t('settings.autoSync')} · {t('settings.synced', { time: formatTimeShort(snapshot.state.githubProject.lastSyncedAt, rawLocale) })}
-                    </span>
-                  ) : (
-                    <span>{t('settings.autoSyncEnabled')}</span>
-                  )}
-                </span>
-                <button
-                  type="button"
-                  className="ws-btn"
-                  disabled={binding || busyCount > 0}
-                  onClick={() => setConfirming('unbind')}
-                >
-                  {binding ? t('settings.taskSource.unbinding') : t('settings.taskSource.unbind')}
-                </button>
-              </div>
-            </>
-          ) : !editable ? (
-            <div className="ws-description">
-              {t(hasWorkspace && !initialized ? 'settings.taskSource.initFirst' : 'settings.waitingContext')}
-            </div>
-          ) : projects.length === 0 ? (
-            <div className="ws-description">
-              {projectsLoading ? (
-                t('settings.loadingProjects')
-              ) : (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span>{t('settings.noProjects')}</span>
-                  <button
-                    type="button"
-                    className="ws-btn ws-btn-sm"
-                    onClick={() => void loadProjects()}
-                  >
-                    {t('settings.checkAgain')}
-                  </button>
-                </span>
-              )}
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div className="ws-field">
-                <label className="ws-label">{t('settings.project')}</label>
-                <SelectMenu
-                  searchable
-                  value={selectedProject}
-                  options={projects.map((p) => ({
-                    value: String(p.number),
-                    label: p.title,
-                    sublabel: `#${p.number}`,
-                    badge: p.closed ? t('settings.badge.closed') : undefined,
-                  }))}
-                  menuWidth={280}
-                  onChange={(val) => setSelectedProject(val)}
-                />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button
-                  className="ws-btn primary"
-                  type="button"
-                  disabled={binding || !selectedProject || busyCount > 0}
-                  onClick={() => setConfirming('bind')}
-                >
-                  {binding ? t('settings.binding') : t('settings.bindProject')}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-        {initialized && (
-          <div className="ws-source-desc">
-            {t(bound ? 'settings.taskSource.githubDesc' : 'settings.taskSource.nativeDesc')}
-          </div>
-        )}
-      </div>
       </fieldset>
-      {confirming && (
-        <TaskSourceConfirmDialog
-          action={confirming}
-          project={selectedTitle}
-          busyCount={busyCount}
-          onConfirm={() => void switchTaskSource(confirming)}
-          onCancel={() => setConfirming(null)}
-        />
-      )}
     </div>
   );
 }

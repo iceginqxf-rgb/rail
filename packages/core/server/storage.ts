@@ -77,6 +77,22 @@ export function compareTasks(a: TaskRecord, b: TaskRecord) {
 
 const TERMINAL_WORKER_STATUSES = new Set<WorkerRunMeta['status']>(['completed', 'failed', 'interrupted']);
 
+const activeDeliveries = new Map<string, number>();
+
+/** Keep a legacy layout from moving files while a merge or acceptance is still reading them. */
+export function beginWorkstreamDelivery(workspaceRoot: string): () => void {
+  const key = path.resolve(workspaceRoot);
+  activeDeliveries.set(key, (activeDeliveries.get(key) ?? 0) + 1);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const remaining = (activeDeliveries.get(key) ?? 1) - 1;
+    if (remaining > 0) activeDeliveries.set(key, remaining);
+    else activeDeliveries.delete(key);
+  };
+}
+
 /** Serialize all Inbox writers, including task ID migrations, across hosts. */
 export function withInboxLock<T>(workstreamDir: string, run: () => T): T {
   const unlock = lockFileSync(workstreamDir, 'pending-questions');
@@ -839,6 +855,37 @@ export class WorkstreamStore {
     this.workstreamDir = streamDirFor(this.workspaceRoot, streamId);
   }
 
+  /** A second store pinned to the same stream, independent of later switches on this instance. */
+  pin(workstreamId = this.workstreamId): WorkstreamStore {
+    return new WorkstreamStore({
+      workspaceRoot: this.workspaceRoot,
+      pluginDataDir: this.pluginDataDir,
+      createIfMissing: this.createIfMissing,
+      workstreamId,
+      followProjectHost: this.followProjectHost,
+      sourceView: this.sourceView,
+    });
+  }
+
+  /** Rebinds this instance without changing the workspace manifest. */
+  bindWorkstream(streamId: string): void {
+    const manifest = readWorkspaceManifest(this.workspaceRoot);
+    if (manifest) {
+      this.bindStream(manifest, streamId);
+      return;
+    }
+    if (streamId !== DEFAULT_STREAM_ID) {
+      throw new Error(`Workstream "${streamId}" not found in ${this.workspaceRoot}.`);
+    }
+    this.workstreamId = undefined;
+    this.workstreamDir = workspaceDataDir(this.workspaceRoot);
+  }
+
+  /** The stream this store is bound to, resolving the legacy flat layout to its default id. */
+  getWorkstreamId(): string {
+    return this.workstreamId ?? DEFAULT_STREAM_ID;
+  }
+
   /** Current stream metadata, synthesizing the legacy single stream for flat projects. */
   getWorkstreamMeta(): WorkstreamMeta {
     const manifest = readWorkspaceManifest(this.workspaceRoot);
@@ -944,6 +991,12 @@ export class WorkstreamStore {
     let manifest = readWorkspaceManifest(root);
     if (!manifest) {
       if (this.isInitialized()) {
+        if ((activeDeliveries.get(path.resolve(root)) ?? 0) > 0) {
+          throw new Error(
+            'Cannot create a second workstream while a merge or acceptance is still in progress. ' +
+              'Wait for the current merge or acceptance to finish, then retry.'
+          );
+        }
         const legacy = this.getWorkstreamMeta();
         validateWorkstreamName(input.name, [legacy]);
         upgradeFlatLayoutToMultiStream(root);

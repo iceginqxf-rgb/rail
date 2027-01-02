@@ -603,6 +603,8 @@ export interface WorkspaceApi {
   createOneStep(input: OneStepCreateWorkspaceInput): Promise<OneStepCreateWorkspaceResult>
   adoptWorkstreams(root: string, ids: string[]): Promise<RailWorkspace[]>
   removeWorkstream(root: string, workstreamId: string): Promise<RailWorkspace[]>
+  renameWorkspace(root: string, name: string): Promise<RailWorkspace[]>
+  renameWorkstream(root: string, workstreamId: string, name: string): Promise<RailWorkspace[]>
   setWorkspaceIdentity(root: string, patch: WorkspaceIdentityPatch): Promise<RailWorkspace[]>
   setWorkstreamIdentity(root: string, workstreamId: string, patch: WorkstreamIdentityPatch): Promise<RailWorkspace[]>
   addRepo(root: string, input: AddWorkspaceRepoInput): Promise<RailWorkspace[]>
@@ -630,12 +632,17 @@ export interface WorkstreamApi {
 export interface WorkspaceRepoRef {
   id: string
   name: string
-  /** Path relative to the workspace root, or absolute for manually linked repositories. */
-  path: string
+  /**
+   * Path relative to the workspace root, or absolute for manually linked
+   * repositories. Omitted for remote-only links identified by `github`.
+   */
+  path?: string
   github?: {
     owner: string
     repo: string
     remoteUrl?: string
+    accountLogin?: string
+    provider?: 'github'
   }
 }
 
@@ -698,8 +705,10 @@ export interface OneStepCreateWorkspaceInput {
   root: string
   /** Optional workspace display name override. */
   name?: string
-  /** Selected repository IDs; omitted means keep all detected repositories. */
+  /** Selected local repository IDs; omitted means keep all detected repositories. */
   repoIds?: string[]
+  /** Remote GitHub repositories linked atomically while creating the workspace. */
+  remoteRepos?: AddWorkspaceRepoInput[]
   /** Existing unshown workstreams adopted in one click. */
   adoptWorkstreamIds?: string[]
   /** Name of a new workstream created in this workspace. */
@@ -728,7 +737,13 @@ export interface AddWorkspaceRepoInput {
   path?: string
   name?: string
   id?: string
-  github?: { owner: string; repo: string; remoteUrl?: string }
+  github?: {
+    owner: string
+    repo: string
+    remoteUrl?: string
+    accountLogin?: string
+    provider?: 'github'
+  }
 }
 
 export interface WorkspaceRelocationResult {

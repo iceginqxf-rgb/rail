@@ -6,7 +6,7 @@ import { StaleApprovalError, TaskLookupError, type DeliveryIdentity, type Workst
 import type { TaskRecord, WorkerRunMeta, WorkspaceCapabilities } from '../types.js';
 import type { CleanupResult, MergedHead } from './worktree-cleanup.js';
 import { resolveBinary } from './adapters.js';
-import { listWorkspaceRepos, repoAbsolutePath, resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
+import { listLocalWorkspaceRepos, repoAbsolutePath, resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
 import { isWritingRole, type WorkerRunner } from './runner.js';
 
 export interface MergeVerifyStepResult {
@@ -753,7 +753,7 @@ export function createDefaultMergePipelineDeps(runtime: {
     capabilities: (targetRepo) =>
       resolveTargetRepo(store.workspaceRoot, targetRepo ?? undefined, { readOnly: true }).capabilities,
     workspaceRootFor: (targetRepo) => resolveWorkerRepoRoot(store.workspaceRoot, targetRepo ?? undefined),
-    workspaceRepositories: () => listWorkspaceRepos(store.workspaceRoot).map((repo) => ({
+    workspaceRepositories: () => listLocalWorkspaceRepos(store.workspaceRoot).map((repo) => ({
       targetRepo: repo.id,
       workspaceRoot: repoAbsolutePath(store.workspaceRoot, repo),
       githubRepo: repo.github ? `${repo.github.owner}/${repo.github.repo}` : null,

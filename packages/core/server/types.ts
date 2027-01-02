@@ -19,12 +19,22 @@ export type TaskLink =
 /** Link shapes older sidebars and adapters already know. */
 export type LegacyTaskLink = Exclude<TaskLink, { issue: unknown }>;
 
-/** A Git repository participating in a workspace, at `.` or an external sibling path. */
+/**
+ * A repository linked to a workspace. Local repositories carry a checkout
+ * `path` (relative to the workspace root or absolute); remote-only links omit
+ * `path` and are identified by `github.owner` + `github.repo`.
+ */
 export interface WorkspaceRepo {
   id: string;
   name: string;
-  path: string;
-  github?: { owner: string; repo: string; remoteUrl?: string };
+  path?: string;
+  github?: {
+    owner: string;
+    repo: string;
+    remoteUrl?: string;
+    accountLogin?: string;
+    provider?: 'github';
+  };
 }
 
 /** Metadata for one workstream under `.workstream/streams/<id>/`. */
@@ -42,6 +52,7 @@ export interface WorkspaceManifest {
   schemaVersion: 2;
   name?: string;
   icon?: string;
+  color?: string;
   repos: WorkspaceRepo[];
   activeWorkstreamId: string;
   streams: WorkstreamMeta[];

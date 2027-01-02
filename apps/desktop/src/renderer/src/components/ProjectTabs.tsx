@@ -10,6 +10,7 @@ import {
   ListTodo
 } from 'lucide-react'
 import { projectTabs, type ProjectView } from '../../../shared/project-navigation'
+import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
@@ -32,21 +33,18 @@ export function ProjectTabs({ width }: { width: number }): React.ReactElement {
   const menu = useRef<HTMLDivElement>(null)
 
   useEffect(() => setOpen(false), [width, active])
+  useEscapeLayer(open, () => {
+    setOpen(false)
+    menu.current?.querySelector('button')?.focus()
+  })
   useEffect(() => {
     if (!open) return
     const outside = (event: MouseEvent): void => {
       if (!menu.current?.contains(event.target as Node)) setOpen(false)
     }
-    const escape = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      setOpen(false)
-      menu.current?.querySelector('button')?.focus()
-    }
     document.addEventListener('mousedown', outside)
-    document.addEventListener('keydown', escape)
     return () => {
       document.removeEventListener('mousedown', outside)
-      document.removeEventListener('keydown', escape)
     }
   }, [open])
 

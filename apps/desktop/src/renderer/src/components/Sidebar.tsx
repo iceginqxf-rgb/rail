@@ -3,20 +3,26 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
+  FolderOpen,
   GitPullRequest,
   Inbox,
+  Palette,
+  Pencil,
   Pin,
   Plus,
   Search,
   Settings,
+  Trash2,
   X
 } from 'lucide-react'
 import type { IconKitKind } from '../../../shared/icon-kit'
 import type { RailWorkspace } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
+import { ContextMenu, type ContextMenuItem } from './ContextMenu'
 import { RailLogo } from './RailLogo'
 import { IconPicker, WorkstreamLineIcon, WorkspaceBadgeIcon } from './ProjectIcon'
+import { RenameDialog } from './RenameDialog'
 
 interface PickerState {
   kind: IconKitKind
@@ -27,11 +33,39 @@ interface PickerState {
   style: React.CSSProperties
 }
 
-function pickerStyle(rect: DOMRect): React.CSSProperties {
+type SidebarMenuState =
+  | {
+      kind: 'workspace'
+      workspace: RailWorkspace
+      x: number
+      y: number
+    }
+  | {
+      kind: 'workstream'
+      workspace: RailWorkspace
+      streamId: string
+      streamName: string
+      streamIcon: string
+      streamColor: string
+      x: number
+      y: number
+    }
+
+interface RenameState {
+  root: string
+  streamId: string
+  name: string
+}
+
+function pickerStyleAtPoint(x: number, y: number): React.CSSProperties {
   const width = 304
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
-  const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 396))
+  const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
+  const top = Math.max(8, Math.min(y, window.innerHeight - 396))
   return { position: 'fixed', left, top, zIndex: 60 }
+}
+
+function pickerStyle(rect: DOMRect): React.CSSProperties {
+  return pickerStyleAtPoint(rect.left, rect.bottom + 6)
 }
 
 export function Sidebar({
@@ -60,12 +94,18 @@ export function Sidebar({
     setCommandPaletteOpen,
     toggleAlwaysOnTop,
     toggleCompactWidth,
+    setWorkspaceSettingsRoot,
     setWorkspaceIdentity,
     setWorkstreamIdentity,
-    removeWorkstream
+    renameWorkstream,
+    removeWorkstream,
+    removeWorkspace,
+    showToast
   } = useRailStore()
   const { t } = useI18n()
   const [picker, setPicker] = useState<PickerState | null>(null)
+  const [menu, setMenu] = useState<SidebarMenuState | null>(null)
+  const [rename, setRename] = useState<RenameState | null>(null)
 
   if (collapsed || !snapshot) return null
 
@@ -133,14 +173,109 @@ export function Sidebar({
     )
   }
 
+  const renderMenu = (): React.ReactElement | null => {
+    if (!menu) return null
+    const currentWorkspace = workspaces.find((workspace) => workspace.root === menu.workspace.root) ?? menu.workspace
+    let items: ContextMenuItem[]
+    if (menu.kind === 'workspace') {
+      items = [
+        {
+          id: 'settings',
+          label: t('workspaceSettings.title'),
+          icon: <Settings className="w-3.5 h-3.5" />,
+          onSelect: () => setWorkspaceSettingsRoot(currentWorkspace.root)
+        },
+        {
+          id: 'new-workstream',
+          label: t('sidebar.newWorkstream'),
+          icon: <Plus className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            closeIfOverlay()
+            setCreateProjectOpen(true, currentWorkspace.root)
+          }
+        },
+        {
+          id: 'open-local-dir',
+          label: t('sidebar.context.openLocalDir'),
+          icon: <FolderOpen className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            void window.rail.openLocalDirectory(currentWorkspace.root)
+              .then((ok) => { if (!ok) showToast(t('workspace.error'), 'waiting') })
+              .catch(() => showToast(t('workspace.error'), 'waiting'))
+          }
+        },
+        {
+          id: 'remove-workspace',
+          label: t('sidebar.context.removeWorkspace'),
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          separatorBefore: true,
+          onSelect: () => {
+            void removeWorkspace(currentWorkspace.root).catch((error) => {
+              showToast(error instanceof Error ? error.message : t('workspace.error'), 'waiting')
+            })
+          }
+        }
+      ]
+    } else {
+      items = [
+        {
+          id: 'rename-workstream',
+          label: t('sidebar.renameWorkstream'),
+          icon: <Pencil className="w-3.5 h-3.5" />,
+          onSelect: () => setRename({
+            root: currentWorkspace.root,
+            streamId: menu.streamId,
+            name: menu.streamName
+          })
+        },
+        {
+          id: 'change-workstream-icon',
+          label: t('overview.changeIcon'),
+          icon: <Palette className="w-3.5 h-3.5" />,
+          onSelect: () => setPicker({
+            kind: 'workstream',
+            root: currentWorkspace.root,
+            streamId: menu.streamId,
+            iconId: menu.streamIcon,
+            color: menu.streamColor,
+            style: pickerStyleAtPoint(menu.x, menu.y)
+          })
+        },
+        {
+          id: 'remove-workstream',
+          label: t('sidebar.removeWorkstream'),
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          separatorBefore: true,
+          onSelect: () => {
+            void removeWorkstream(currentWorkspace.root, menu.streamId).catch((error) => {
+              showToast(error instanceof Error ? error.message : t('workspace.error'), 'waiting')
+            })
+          }
+        }
+      ]
+    }
+    return (
+      <ContextMenu
+        x={menu.x}
+        y={menu.y}
+        items={items}
+        onClose={() => setMenu(null)}
+        ariaLabel={menu.kind === 'workspace' ? currentWorkspace.name : menu.streamName}
+      />
+    )
+  }
+
   return (
-    <aside
-      className={
-        overlay
-          ? 'absolute inset-y-0 left-0 z-40 w-[262px] max-w-[82vw] bg-[var(--bg-shell)] shadow-[var(--shadow-popover)] flex flex-col select-none px-2.5 pb-2.5 pt-1.5'
-          : 'w-[250px] shrink-0 bg-[var(--bg-shell)] flex flex-col select-none px-2.5 pb-2.5 pt-1'
-      }
-    >
+    <>
+      <aside
+        className={
+          overlay
+            ? 'absolute inset-y-0 left-0 z-40 w-[262px] max-w-[82vw] bg-[var(--bg-shell)] shadow-[var(--shadow-popover)] flex flex-col select-none px-2.5 pb-2.5 pt-1.5'
+            : 'w-[250px] shrink-0 bg-[var(--bg-shell)] flex flex-col select-none px-2.5 pb-2.5 pt-1'
+        }
+      >
       <div className="flex items-center justify-between px-1.5 py-1.5 mb-2">
         <div className="flex items-center gap-2 min-w-0">
           <RailLogo size={22} className="shrink-0 shadow-xs" />
@@ -233,6 +368,16 @@ export function Sidebar({
             return (
               <div key={workspace.root} className="space-y-0.5">
                 <div
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setMenu({
+                      kind: 'workspace',
+                      workspace,
+                      x: event.clientX,
+                      y: event.clientY
+                    })
+                  }}
                   className={`group flex items-center gap-0.5 rounded-[6px] pr-1 transition-colors ${
                     workspaceActive && !selectedWorkstreamId
                       ? 'bg-[var(--bg-active-nav)]'
@@ -292,12 +437,26 @@ export function Sidebar({
                 </div>
 
                 {!collapsedRow && workspace.workstreams.length > 0 && (
-                  <div className="pl-[22px] space-y-0.5">
+                  <div className="pl-[40px] space-y-0.5">
                     {workspace.workstreams.map((stream) => {
                       const active = workspaceActive && selectedWorkstreamId === stream.id
                       return (
                         <div
                           key={stream.id}
+                          onContextMenu={(event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            setMenu({
+                              kind: 'workstream',
+                              workspace,
+                              streamId: stream.id,
+                              streamName: stream.name,
+                              streamIcon: stream.icon,
+                              streamColor: stream.color,
+                              x: event.clientX,
+                              y: event.clientY
+                            })
+                          }}
                           className={`group flex items-center rounded-[6px] pr-1 ${
                             active
                               ? 'bg-[var(--bg-active-nav)] text-[var(--text-primary)]'
@@ -399,6 +558,21 @@ export function Sidebar({
         </div>
       </div>
       {renderPicker()}
-    </aside>
+      </aside>
+      {renderMenu()}
+      <RenameDialog
+        open={Boolean(rename)}
+        title={t('renameDialog.workstreamTitle')}
+        initialValue={rename?.name ?? ''}
+        placeholder={t('renameDialog.placeholder')}
+        confirmLabel={t('common.save')}
+        invalidMessage={t('createProject.nameInvalid')}
+        onClose={() => setRename(null)}
+        onConfirm={async (nextName) => {
+          if (!rename) return
+          await renameWorkstream(rename.root, rename.streamId, nextName)
+        }}
+      />
+    </>
   )
 }

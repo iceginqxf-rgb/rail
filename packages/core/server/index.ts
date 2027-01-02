@@ -699,7 +699,8 @@ server.registerTool(
     const lines = registry.streams.map((candidate) =>
       `${candidate.active ? '*' : ' '} ${candidate.name} (${candidate.id}) · ${candidate.incompleteTasks} open / ${candidate.completedTasks} done` +
       (candidate.runningWorkers ? ` · ${candidate.runningWorkers} running` : ''));
-    const repos = registry.repos.map((repo) => `${repo.name} (${repo.id}${repo.path !== '.' ? ` @ ${repo.path}` : ''})`).join(', ');
+    const repos = registry.repos.map((repo) =>
+      `${repo.name} (${repo.id}${repo.path ? (repo.path !== '.' ? ` @ ${repo.path}` : '') : repo.github ? ` · ${repo.github.owner}/${repo.github.repo} (remote)` : ''})`).join(', ');
     return jsonResult(
       `${registry.streams.length} workstream(s)` +
         (stream ? `; active: ${stream.name} (${stream.id})` : '') +

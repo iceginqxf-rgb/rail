@@ -207,11 +207,11 @@ export function ProjectPropertiesPanel({
                     >
                       <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                       <div className="min-w-0 flex-1">
-                        <div className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] truncate" title={repo.path}>
+                        <div className="text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)] truncate" title={repo.path ?? full}>
                           {repo.name}
                         </div>
                         <div className="text-[length:var(--fs-xs)] text-[var(--text-muted)] truncate" title={full}>
-                          {repo.github ? full : repo.path}
+                          {repo.github ? full : repo.path ?? repo.name}
                         </div>
                       </div>
                       {repo.github && (

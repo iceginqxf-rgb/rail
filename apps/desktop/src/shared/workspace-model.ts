@@ -88,13 +88,15 @@ export function normalizeWorkspaceRepo(repo: WorkspaceRepoRef): WorkspaceRepoRef
   const owner = repo.github?.owner?.trim()
   const githubRepo = repo.github?.repo?.trim()
   const github = owner && githubRepo
-    ? {
-        owner,
-        repo: githubRepo,
-        ...(repo.github?.remoteUrl ? { remoteUrl: repo.github.remoteUrl } : {})
-      }
+    ? { ...repo.github, owner, repo: githubRepo }
     : undefined
-  return { id, name, path: repoPath || '.', ...(github ? { github } : {}) }
+  if (!repoPath && !github) return null
+  return {
+    id,
+    name,
+    ...(repoPath ? { path: repoPath } : {}),
+    ...(github ? { github } : {})
+  }
 }
 
 export function normalizeWorkspace(entry: WorkspaceTreeEntry): RailWorkspace | null {
@@ -412,7 +414,7 @@ export function removeWorkspaceRepoEntry(
       .map((repo, index) => ({ repo, index }))
       .filter(({ repo }) =>
         repo.name.toLowerCase() === needle ||
-        repo.path.toLowerCase() === needle ||
+        repo.path?.toLowerCase() === needle ||
         (repoGithubFullName(repo)?.toLowerCase() ?? '') === needle
       )
     if (nameOrPathMatches.length === 1) matchedIndex = nameOrPathMatches[0].index
@@ -427,11 +429,12 @@ export function removeWorkspaceRepoEntry(
 export function workspaceReposByPath(
   repos: ReadonlyArray<WorkspaceRepoRef>,
   root: string
-): Array<WorkspaceRepoRef & { absolutePath: string }> {
+): Array<WorkspaceRepoRef & { path: string; absolutePath: string }> {
   const normalizedRoot = root.replace(/\/+$/, '')
-  return repos.map((repo) => {
-    const repoPath = repo.path || '.'
+  return repos.flatMap((repo) => {
+    const repoPath = typeof repo.path === 'string' ? repo.path.trim() : ''
+    if (!repoPath) return []
     const absolutePath = repoPath.startsWith('/') ? repoPath : repoPath === '.' ? normalizedRoot : `${normalizedRoot}/${repoPath}`
-    return { ...repo, absolutePath }
+    return [{ ...repo, path: repoPath, absolutePath }]
   })
 }

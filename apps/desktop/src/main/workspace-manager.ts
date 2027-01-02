@@ -134,20 +134,23 @@ function normalizeRepoList(raw: unknown): WorkspaceRepoRef[] {
     if (!item || typeof item !== 'object') continue
     const record = item as Record<string, unknown>
     const id = stringValue(record.id)
-    const name = stringValue(record.name)
-    if (!id || !name) continue
-    const repoPath = stringValue(record.path) ?? '.'
-    const githubRaw = record.github && typeof record.github === 'object'
+    const repoPath = stringValue(record.path)
+    const githubRaw = record.github && typeof record.github === 'object' && !Array.isArray(record.github)
       ? record.github as Record<string, unknown>
       : null
     const owner = githubRaw ? stringValue(githubRaw.owner) : undefined
     const repo = githubRaw ? stringValue(githubRaw.repo) : undefined
-    const remoteUrl = githubRaw ? stringValue(githubRaw.remoteUrl) : undefined
+    const github = owner && repo
+      ? { ...githubRaw, owner, repo }
+      : undefined
+    if (!id || (!repoPath && !github)) continue
+    const name = stringValue(record.name) ?? repo
+    if (!name) continue
     out.push({
       id,
       name,
-      path: repoPath,
-      ...(owner && repo ? { github: { owner, repo, ...(remoteUrl ? { remoteUrl } : {}) } } : {})
+      ...(repoPath ? { path: repoPath } : {}),
+      ...(github ? { github: github as WorkspaceRepoRef['github'] } : {})
     })
   }
   return out
@@ -545,6 +548,7 @@ export class WorkspaceManager {
       schemaVersion: 2,
       ...(manifest.name ? { name: manifest.name } : {}),
       ...(manifest.icon ? { icon: manifest.icon } : {}),
+      ...(manifest.color ? { color: manifest.color } : {}),
       repos: manifest.repos,
       activeWorkstreamId: manifest.activeWorkstreamId,
       streams: manifest.streams
@@ -554,6 +558,7 @@ export class WorkspaceManager {
       schemaVersion: 2,
       ...(stringValue(raw.name) ? { name: stringValue(raw.name) } : {}),
       ...(stringValue(raw.icon) ? { icon: stringValue(raw.icon) } : {}),
+      ...(stringValue(raw.color) ? { color: stringValue(raw.color) } : {}),
       repos: normalizeRepoList(raw.repos) as WorkspaceRepo[],
       activeWorkstreamId: stringValue(raw.activeWorkstreamId) ??
         (Array.isArray(raw.streams)
@@ -1103,12 +1108,22 @@ export class WorkspaceManager {
       if (rawManifestBeforeCore?.icon && !stringValue(raw.icon)) raw.icon = rawManifestBeforeCore.icon
       if (rawInput.name && stringValue(rawInput.name)) raw.name = stringValue(rawInput.name)
       if (!raw.name) raw.name = stringValue(rawManifestBefore.name) ?? basename(root)
-      if (rawInput.repoIds !== undefined) {
-        const selected = new Set(rawInput.repoIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+      const remoteInputs = Array.isArray(rawInput.remoteRepos) ? rawInput.remoteRepos : []
+      if (rawInput.repoIds !== undefined || remoteInputs.length > 0) {
         const currentRepos = normalizeRepoList(raw.repos ?? manifest.repos)
         const detected = normalizeRepoList(detectWorkspaceRepos(root))
         const base = currentRepos.length > 0 ? currentRepos : detected
-        raw.repos = base.filter((repo) => selected.has(repo.id))
+        const selected = rawInput.repoIds !== undefined
+          ? new Set(rawInput.repoIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+          : null
+        let merged = selected ? base.filter((repo) => selected.has(repo.id)) : base
+        const used = new Set(merged.map((repo) => repo.id.toLowerCase()))
+        for (const input of remoteInputs) {
+          const remote = this.remoteRepoInput(input, used)
+          if (!remote) continue
+          merged = addWorkspaceRepoEntry(merged, remote).repos
+        }
+        raw.repos = merged
       }
     })
 
@@ -1181,6 +1196,52 @@ export class WorkspaceManager {
     this.refreshCache(root)
     this.notifyWorkspaceLayoutChanged(root)
     return this.listWorkspaces()
+  }
+
+  renameWorkspace(rootInput: string, nameInput: string): RailWorkspace[] {
+    const root = this.resolveDirectory(rootInput)
+    const name = stringValue(nameInput)
+    if (!name || name.length > 120) throw new Error('Invalid workspace name')
+    this.ensureManifest(root)
+    this.updateManifest(root, (raw) => {
+      raw.name = name
+    })
+    this.db.upsertLocalWorkstreamProject(root, name)
+    this.refreshCache(root)
+    this.notifyWorkspaceLayoutChanged(root)
+    return this.listWorkspaces()
+  }
+
+  renameWorkstream(rootInput: string, streamId: string, nameInput: string): RailWorkspace[] {
+    const root = this.resolveDirectory(rootInput)
+    if (typeof streamId !== 'string' || !streamId.trim()) throw new Error('Workstream not found')
+    const name = stringValue(nameInput)
+    if (!name) throw new Error('Invalid workstream name')
+    if (!existsSync(manifestPathFor(root))) this.ensureManifest(root)
+    const manifest = readWorkspaceManifest(root)
+    if (!manifest) throw new Error('Workspace is not initialized')
+    const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: false, followProjectHost: true })
+    store.renameWorkstream(streamId.trim(), name)
+    this.refreshCache(root)
+    this.notifyWorkspaceLayoutChanged(root)
+    return this.listWorkspaces()
+  }
+
+  private remoteRepoInput(input: AddWorkspaceRepoInput, used: Set<string>): WorkspaceRepoRef | null {
+    const owner = stringValue(input?.github?.owner)
+    const repo = stringValue(input?.github?.repo)
+    if (!owner || !repo) return null
+    const name = stringValue(input.name) ?? repo
+    return normalizeWorkspaceRepo({
+      id: stringValue(input.id) ?? uniqueId(`${owner}/${repo}`, used),
+      name,
+      github: {
+        ...input.github,
+        owner,
+        repo,
+        provider: input.github?.provider ?? 'github'
+      }
+    })
   }
 
   setWorkspaceIdentity(rootInput: string, patch: WorkspaceIdentityPatch): RailWorkspace[] {
@@ -1279,14 +1340,7 @@ export class WorkspaceManager {
         ...(effectiveGithub ? { github: effectiveGithub } : {})
       })
     } else if (input.github?.owner && input.github?.repo) {
-      const name = stringValue(input.name) ?? input.github.repo
-      const githubFull = `${input.github.owner}/${input.github.repo}`
-      repoInput = normalizeWorkspaceRepo({
-        id: stringValue(input.id) ?? uniqueId(githubFull, used),
-        name,
-        path: stringValue(input.path) ?? `${name}`,
-        github: input.github
-      })
+      repoInput = this.remoteRepoInput(input, used)
     }
     if (!repoInput) throw new Error('Repository path or GitHub owner/name is required')
     const merged = addWorkspaceRepoEntry(workspace.repos, repoInput)

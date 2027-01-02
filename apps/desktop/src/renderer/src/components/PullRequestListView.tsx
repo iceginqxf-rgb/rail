@@ -25,6 +25,7 @@ import {
   aggregateWorkspaceGithubRepos,
   filterPullRequestsByRepos
 } from '../../../shared/workspace-model'
+import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { describeActionError, useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { MarkdownContent } from './MarkdownContent'
@@ -93,6 +94,7 @@ export function PullRequestListView({
   const [errorByPrId, setErrorByPrId] = useState<Record<string, string>>({})
   const [openMethodMenuPrId, setOpenMethodMenuPrId] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+  useEscapeLayer(Boolean(openMethodMenuPrId), () => setOpenMethodMenuPrId(null))
   const searchRef = useRef<HTMLInputElement | null>(null)
   const syncing = Boolean(snapshot?.syncStatus.syncing) || refreshing
 

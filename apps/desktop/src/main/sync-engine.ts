@@ -313,6 +313,16 @@ export class RailSyncEngine {
     }
     // Reauthorizing in the browser can rotate the token while the login stays the same.
     this.tokenCache.clear()
+    if (typeof this.db.listAccounts === 'function') {
+      for (const account of this.db.listAccounts()) {
+        if (account.enabled === false) continue
+        try {
+          await this.fetchAndStoreViewerRepos(account.login)
+        } catch {
+          // Keep the previously cached catalog when a refresh fails.
+        }
+      }
+    }
     this.emitSnapshot()
   }
 
@@ -507,6 +517,24 @@ export class RailSyncEngine {
     ))
   }
 
+  private async fetchAndStoreViewerRepos(login: string): Promise<void> {
+    await this.withToken(login, async (token) => {
+      const repos = await fetchViewerRepos(token, login)
+      this.db.replaceAccountRepos(login, repos)
+    })
+    this.lastCatalogAtByAccount.set(login, Date.now())
+  }
+
+  /** Force-refresh the remote repository catalog for one authorized GitHub account. */
+  async refreshAccountRepos(loginInput: string): Promise<void> {
+    const login = typeof loginInput === 'string' ? loginInput.trim() : ''
+    if (!login) throw new Error('Missing GitHub account')
+    await withApiUsage({ source: 'manual' }, async () => {
+      await this.fetchAndStoreViewerRepos(login)
+      this.emitSnapshot()
+    })
+  }
+
   private async refreshAccount(login: string): Promise<SyncRefreshResult> {
     if (this.syncingAccounts.has(login)) return { status: 'cooldown', cooldownRemainingSec: 2 }
     const retryAt = this.getEarliestRetryAt([login])
@@ -521,10 +549,8 @@ export class RailSyncEngine {
           avatarUrl: viewer.avatarUrl,
           source: this.db.getPatToken(login) ? 'pat' : 'gh'
         })
-        const repos = await fetchViewerRepos(token, login)
-        this.db.replaceAccountRepos(login, repos)
       })
-      this.lastCatalogAtByAccount.set(login, Date.now())
+      await this.fetchAndStoreViewerRepos(login)
       this.db.setAccountSyncState(login, new Date().toISOString(), null)
       return { status: 'refreshed' }
     } catch (err) {

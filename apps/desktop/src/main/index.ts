@@ -37,6 +37,7 @@ import { WorkspaceManager } from './workspace-manager'
 import { RailDatabase } from './db'
 import { buildGhWebLoginTerminalCommand, readGhWebLoginStatus } from './gh-auth'
 import { mergePullRequestAndCleanup, RailSyncEngine } from './sync-engine'
+import { withApiUsage } from './api-usage'
 import { MacWindowDockManager } from './window-dock'
 import { applyWindowBackgroundColor, getLiveWindow } from './window-lifecycle'
 import {
@@ -234,6 +235,20 @@ function registerIpc(): void {
     syncEngine.notifyAppearanceChanged()
     return workspaces
   })
+  ipcMain.handle('rail:workspace-rename', (_e, root: string, name: string) => {
+    const workspaces = workspaceManager.renameWorkspace(root, name)
+    workstream.syncWorkspaceLayout(root)
+    workstream.listWorkspaces()
+    syncEngine.notifyAppearanceChanged()
+    return workspaces
+  })
+  ipcMain.handle('rail:workspace-rename-workstream', (_e, root: string, workstreamId: string, name: string) => {
+    const workspaces = workspaceManager.renameWorkstream(root, workstreamId, name)
+    workstream.syncWorkspaceLayout(root)
+    workstream.listWorkspaces()
+    syncEngine.notifyAppearanceChanged()
+    return workspaces
+  })
   ipcMain.handle('rail:workspace-set-identity', (_e, root: string, patch: WorkspaceIdentityPatch) => {
     const workspaces = workspaceManager.setWorkspaceIdentity(root, patch)
     workstream.syncWorkspaceLayout(root)
@@ -340,7 +355,12 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('rail:refresh-accounts', async () => {
-    await syncEngine.scanConfiguredAccounts()
+    await withApiUsage({ source: 'manual' }, () => syncEngine.scanConfiguredAccounts())
+    return syncEngine.getSnapshot()
+  })
+
+  ipcMain.handle('rail:refresh-account-repos', async (_e, login: string) => {
+    await syncEngine.refreshAccountRepos(login)
     return syncEngine.getSnapshot()
   })
 

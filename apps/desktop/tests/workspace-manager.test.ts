@@ -445,6 +445,65 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
     expect(fs.existsSync(manifestPath)).toBe(true)
   })
 
+  it('creates workspaces with remote repositories atomically and preserves manifest color and remote metadata', async () => {
+    const { root, manager } = await setup()
+    const folder = path.join(root, 'atomic-remote')
+    fs.mkdirSync(folder, { recursive: true })
+    const result = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [],
+      workstreamName: 'Remote',
+      remoteRepos: [
+        {
+          name: 'web',
+          github: { owner: 'org-a', repo: 'web', accountLogin: 'alice', provider: 'github' }
+        },
+        {
+          github: { owner: 'org-b', repo: 'api', accountLogin: 'bob', provider: 'github' }
+        }
+      ]
+    })
+    expect(result.workspace.repos.map((repo) => repo.id)).toEqual(['org-a-web', 'org-b-api'])
+    expect(result.workspace.repos.map((repo) => repo.path)).toEqual([undefined, undefined])
+    expect(result.workspace.repos[0].github).toMatchObject({
+      owner: 'org-a',
+      repo: 'web',
+      accountLogin: 'alice',
+      provider: 'github'
+    })
+    expect(result.workspace.githubRepos).toEqual(['org-a/web', 'org-b/api'])
+
+    const manifestPath = path.join(folder, '.workstream', 'workstreams.json')
+    const manifestBefore = readJson(manifestPath)
+    manifestBefore.color = 'teal'
+    writeJson(manifestPath, manifestBefore)
+
+    manager.renameWorkspace(folder, 'Renamed Workspace')
+    const streamId = result.workstream.id
+    manager.renameWorkstream(folder, streamId, 'Renamed Stream')
+    manager.setWorkspaceIdentity(folder, { icon: 'terminal' })
+
+    const manifestAfter = readJson(manifestPath)
+    expect(manifestAfter.name).toBe('Renamed Workspace')
+    expect(manifestAfter.color).toBe('teal')
+    expect(manifestAfter.icon).toBe('terminal')
+    const repos = manifestAfter.repos as Array<{
+      path?: string
+      github?: { owner: string; repo: string; accountLogin?: string; provider?: string }
+    }>
+    expect(repos[0].path).toBeUndefined()
+    expect(repos[0].github).toMatchObject({
+      owner: 'org-a',
+      repo: 'web',
+      accountLogin: 'alice',
+      provider: 'github'
+    })
+    const streams = manifestAfter.streams as Array<{ id: string; name: string }>
+    expect(streams.find((stream) => stream.id === streamId)?.name).toBe('Renamed Stream')
+    const state = readJson(path.join(folder, '.workstream', 'streams', streamId, 'state.json'))
+    expect(state.title).toBe('Renamed Stream')
+  })
+
   it('distinguishes remote repositories by normalized owner/repo even when short names and paths collide', async () => {
     const { root, manager } = await setup()
     const folder = path.join(root, 'remote-repos')
@@ -455,7 +514,7 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
     manager.addWorkspaceRepo(folder, { github: { owner: 'org-b', repo: 'api' } })
     let workspace = manager.getWorkspace(folder)!
     expect(workspace.repos.map((repo) => repo.id)).toEqual(['org-a-api', 'org-b-api'])
-    expect(workspace.repos.map((repo) => repo.path)).toEqual(['api', 'api'])
+    expect(workspace.repos.map((repo) => repo.path)).toEqual([undefined, undefined])
     expect(workspace.githubRepos).toEqual(['org-a/api', 'org-b/api'])
 
     manager.addWorkspaceRepo(folder, { github: { owner: 'ORG-A', repo: 'API' } })

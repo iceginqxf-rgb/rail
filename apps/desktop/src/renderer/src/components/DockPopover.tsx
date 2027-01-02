@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Magnet, Pin, RefreshCw, Search, ShieldAlert, X } from 'lucide-react'
 import { classifyDockTarget, sortDockApps } from '../../../shared/dock-targets'
 import type { RunningAppInfo } from '../../../shared/types'
+import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 
@@ -55,6 +56,7 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([])
+  useEscapeLayer(open, () => setOpen(false))
 
   useEffect(() => {
     if (!open) return
@@ -68,17 +70,10 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
         setOpen(false)
       }
     }
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        setOpen(false)
-      }
-    }
 
     document.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
     return () => {
       document.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
     }
   }, [open, refreshRunningApps])
 
@@ -130,9 +125,6 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
       if (target) {
         selectApp(target)
       }
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      setOpen(false)
     }
   }
 

@@ -2,12 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, FolderOpen, Plus, X } from 'lucide-react'
 import {
   duplicateWorkstreamNameError,
+  isDuplicateWorkstreamName,
   isValidWorkstreamName,
   normalizeWorkstreamName
 } from '../../../shared/workspace-model'
+import { toRemoteWorkspaceRepoInput, type PendingRemoteRepo } from '../../../shared/remote-repos'
 import type { WorkspaceInspection, WorkspaceRepoRef } from '../../../shared/types'
+import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
+import { RemoteRepoPicker } from './RemoteRepoPicker'
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path
@@ -22,11 +26,14 @@ function repoSubtitle(repo: WorkspaceRepoRef): string {
 export function CreateProjectModal(): React.ReactElement | null {
   const { t } = useI18n()
   const {
+    snapshot,
     createProjectOpen,
     createProjectInitialRoot,
     setCreateProjectOpen,
+    setSettingsOpen,
     createWorkspaceOneStep,
     addWorkspaceRepo,
+    refreshAccountRepos,
     showToast
   } = useRailStore()
 
@@ -38,6 +45,7 @@ export function CreateProjectModal(): React.ReactElement | null {
   const [selectedAdoptIds, setSelectedAdoptIds] = useState<string[]>([])
   const [moreOpen, setMoreOpen] = useState(false)
   const [extraRepoPaths, setExtraRepoPaths] = useState<string[]>([])
+  const [selectedRemoteRepos, setSelectedRemoteRepos] = useState<PendingRemoteRepo[]>([])
   const [workstreamName, setWorkstreamName] = useState('')
   const [workstreamDescription, setWorkstreamDescription] = useState('')
   const [busy, setBusy] = useState(false)
@@ -50,6 +58,7 @@ export function CreateProjectModal(): React.ReactElement | null {
     setScanError(null)
     setSelectedAdoptIds([])
     setExtraRepoPaths([])
+    setSelectedRemoteRepos([])
     setMoreOpen(false)
     setScanning(true)
     setFormError(null)
@@ -81,6 +90,7 @@ export function CreateProjectModal(): React.ReactElement | null {
       setWorkstreamName('')
       setWorkstreamDescription('')
       setExtraRepoPaths([])
+      setSelectedRemoteRepos([])
       setMoreOpen(false)
       setScanError(null)
     }
@@ -97,18 +107,31 @@ export function CreateProjectModal(): React.ReactElement | null {
 
   const duplicateError = useMemo(() => {
     if (!inspection) return null
+    const trimmed = normalizeWorkstreamName(workstreamName)
+    if (!trimmed) return t('createProject.nameInvalid')
     const streams = inspection.existingWorkstreams.map((stream) => ({ id: stream.id, name: stream.name }))
-    const duplicate = duplicateWorkstreamNameError(workstreamName, streams)
-    if (duplicate) return t('createProject.duplicateWorkstream', { name: normalizeWorkstreamName(workstreamName) })
-    if (workstreamName.length > 0 && !isValidWorkstreamName(workstreamName)) return t('createProject.nameInvalid')
+    const duplicate = duplicateWorkstreamNameError(trimmed, streams)
+    if (duplicate && isDuplicateWorkstreamName(trimmed, streams)) {
+      return t('createProject.duplicateWorkstream', { name: trimmed })
+    }
+    if (!isValidWorkstreamName(trimmed)) return t('createProject.nameInvalid')
     return null
   }, [inspection, workstreamName, t])
 
-  if (!createProjectOpen) return null
+  const linkedGithubRepos = useMemo(
+    () => (inspection?.repos ?? [])
+      .map((repo) => repo.github ? `${repo.github.owner}/${repo.github.repo}` : '')
+      .filter(Boolean),
+    [inspection]
+  )
 
   const close = (): void => {
     if (!busy) setCreateProjectOpen(false)
   }
+
+  useEscapeLayer(createProjectOpen, close)
+
+  if (!createProjectOpen) return null
 
   const chooseFolder = async (): Promise<void> => {
     const picked = await window.rail.pickLocalDirectory()
@@ -159,6 +182,8 @@ export function CreateProjectModal(): React.ReactElement | null {
     }
   }
 
+  const remoteReposInput = () => selectedRemoteRepos.map(toRemoteWorkspaceRepoInput)
+
   const adopt = async (ids: string[]): Promise<void> => {
     if (!inspection || busy || ids.length === 0) return
     setBusy(true)
@@ -167,6 +192,7 @@ export function CreateProjectModal(): React.ReactElement | null {
       const result = await createWorkspaceOneStep({
         root: inspection.root,
         repoIds: reposForCreate(),
+        ...(selectedRemoteRepos.length > 0 ? { remoteRepos: remoteReposInput() } : {}),
         adoptWorkstreamIds: ids,
         activateWorkstreamId: ids[0]
       })
@@ -181,16 +207,14 @@ export function CreateProjectModal(): React.ReactElement | null {
   const submit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault()
     if (!inspection || busy) return
-    if (!workstreamName.trim() || duplicateError) {
-      setFormError(duplicateError ?? t('createProject.nameInvalid'))
-      return
-    }
+    if (duplicateError) return
     setBusy(true)
     setFormError(null)
     try {
       const result = await createWorkspaceOneStep({
         root: inspection.root,
         repoIds: reposForCreate(),
+        ...(selectedRemoteRepos.length > 0 ? { remoteRepos: remoteReposInput() } : {}),
         workstreamName,
         workstreamDescription: workstreamDescription.trim() || undefined
       })
@@ -284,41 +308,6 @@ export function CreateProjectModal(): React.ReactElement | null {
                       <span className="font-medium">{inspection.repos[0].name}</span>
                       <span className="text-[var(--text-muted)] truncate">{repoSubtitle(inspection.repos[0])}</span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setMoreOpen((open) => !open)}
-                      className="inline-flex items-center gap-1 text-[length:var(--fs-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      {moreOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                      {t('createProject.associateMoreRepos')}
-                    </button>
-                    {moreOpen && (
-                      <div className="rounded-[8px] bg-[var(--bg-surface)] p-2.5 space-y-2">
-                        <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
-                          {t('createProject.associateMoreReposHint')}
-                        </p>
-                        {extraRepoPaths.map((extra) => (
-                          <div key={extra} className="flex items-center justify-between gap-2 text-[length:var(--fs-xs)]">
-                            <span className="truncate text-[var(--text-primary)]" title={extra}>{extra}</span>
-                            <button
-                              type="button"
-                              onClick={() => setExtraRepoPaths((prev) => prev.filter((item) => item !== extra))}
-                              className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            >
-                              {t('common.remove')}
-                            </button>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() => void chooseExtraRepo()}
-                          className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        >
-                          <Plus className="w-3 h-3" />
-                          {t('createProject.addAnotherRepo')}
-                        </button>
-                      </div>
-                    )}
                   </div>
                 )}
 
@@ -357,6 +346,57 @@ export function CreateProjectModal(): React.ReactElement | null {
                     </div>
                   </div>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => setMoreOpen((open) => !open)}
+                  className="inline-flex items-center gap-1 text-[length:var(--fs-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  {moreOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  {t('createProject.associateMoreRepos')}
+                </button>
+                {moreOpen && (
+                  <div className="rounded-[8px] bg-[var(--bg-surface)] p-2.5 space-y-2.5">
+                    <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+                      {t('createProject.associateMoreReposHint')}
+                    </p>
+                    <RemoteRepoPicker
+                      accounts={snapshot?.accounts ?? []}
+                      repos={snapshot?.repos ?? []}
+                      repoLocalPaths={snapshot?.repoLocalPaths}
+                      selected={selectedRemoteRepos}
+                      onChange={setSelectedRemoteRepos}
+                      linkedRepos={linkedGithubRepos}
+                      onRefresh={refreshAccountRepos
+                        ? async (login) => { await refreshAccountRepos(login) }
+                        : undefined}
+                      onOpenSettings={setSettingsOpen ? () => setSettingsOpen(true) : undefined}
+                      disabled={busy}
+                    />
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                      {extraRepoPaths.map((extra) => (
+                        <div key={extra} className="flex items-center justify-between gap-2 text-[length:var(--fs-xs)]">
+                          <span className="truncate text-[var(--text-primary)]" title={extra}>{extra}</span>
+                          <button
+                            type="button"
+                            onClick={() => setExtraRepoPaths((prev) => prev.filter((item) => item !== extra))}
+                            className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          >
+                            {t('common.remove')}
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => void chooseExtraRepo()}
+                        className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-elevated)] text-[length:var(--fs-xs)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        <Plus className="w-3 h-3" />
+                        {t('createProject.addAnotherRepo')}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </section>
 
               {adoptable.length > 0 && (
@@ -388,14 +428,6 @@ export function CreateProjectModal(): React.ReactElement | null {
                             )}
                           </div>
                         </label>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void adopt([stream.id])}
-                          className="h-[26px] px-2.5 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-xs)] font-medium disabled:opacity-45 shrink-0"
-                        >
-                          {t('createProject.adoptWorkstream')}
-                        </button>
                       </div>
                     ))}
                   </div>
@@ -430,12 +462,12 @@ export function CreateProjectModal(): React.ReactElement | null {
                     autoFocus={Boolean(createProjectInitialRoot)}
                     placeholder={t('createProject.workstreamNamePlaceholder')}
                     className={`w-full h-[34px] px-3 rounded-[8px] bg-[var(--bg-surface)] border text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none ${
-                      duplicateError && workstreamName.trim()
+                      duplicateError
                         ? 'border-red-500/60 focus:border-red-500'
                         : 'border-[var(--border-subtle)] focus:border-[var(--accent)]'
                     }`}
                   />
-                  {duplicateError && workstreamName.trim().length > 0 && (
+                  {duplicateError && (
                     <p className="text-[length:var(--fs-xs)] text-red-500">{duplicateError}</p>
                   )}
                 </div>
@@ -452,9 +484,9 @@ export function CreateProjectModal(): React.ReactElement | null {
                     className="w-full px-3 py-2 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none resize-y"
                   />
                 </div>
-                {(formError || duplicateError) && (
+                {formError && (
                   <div className="text-[length:var(--fs-xs)] text-red-500">
-                    {formError ?? duplicateError}
+                    {formError}
                   </div>
                 )}
                 <div className="flex justify-end pt-1">

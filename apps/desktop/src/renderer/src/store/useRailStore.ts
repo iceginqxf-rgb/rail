@@ -111,6 +111,7 @@ interface RailState {
   // Settings
   createProjectOpen: boolean
   createProjectInitialRoot: string | null
+  workspaceSettingsRoot: string | null
   settingsOpen: boolean
   commandPaletteOpen: boolean
   language: LanguagePreference
@@ -157,6 +158,8 @@ interface RailState {
   createWorkspaceOneStep: (input: OneStepCreateWorkspaceInput) => Promise<OneStepCreateWorkspaceResult>
   adoptWorkstreams: (root: string, ids: string[]) => Promise<void>
   removeWorkstream: (root: string, workstreamId: string) => Promise<void>
+  renameWorkspace: (root: string, name: string) => Promise<void>
+  renameWorkstream: (root: string, workstreamId: string, name: string) => Promise<void>
   addWorkspaceRepo: (root: string, input: AddWorkspaceRepoInput) => Promise<void>
   removeWorkspaceRepo: (root: string, target: string) => Promise<void>
   removeWorkspace: (root: string) => Promise<void>
@@ -167,6 +170,7 @@ interface RailState {
   syncAccount: (login: string) => Promise<SyncRefreshResult>
   syncPullRequests: (scope?: PullRequestSyncScope) => Promise<SyncRefreshResult>
   refreshAccounts: () => Promise<void>
+  refreshAccountRepos: (login: string) => Promise<void>
   setAccountEnabled: (login: string, enabled: boolean) => Promise<void>
   addPatAccount: (token: string) => Promise<void>
   removeAccount: (login: string) => Promise<void>
@@ -183,6 +187,7 @@ interface RailState {
 
   // Settings / workers / hosts / dock
   setCreateProjectOpen: (open: boolean, initialRoot?: string | null) => void
+  setWorkspaceSettingsRoot: (root: string | null) => void
   setSettingsOpen: (open: boolean) => void
   setCommandPaletteOpen: (open: boolean) => void
   loadOsIdentity: () => Promise<void>
@@ -256,6 +261,7 @@ export const useRailStore = create<RailState>((set, get) => {
 
     createProjectOpen: false,
     createProjectInitialRoot: null,
+    workspaceSettingsRoot: null,
     settingsOpen: false,
     commandPaletteOpen: false,
     language,
@@ -475,6 +481,16 @@ export const useRailStore = create<RailState>((set, get) => {
       }
     },
 
+    renameWorkspace: async (root, name) => {
+      const workspaces = await window.rail.workspaces.renameWorkspace(root, name)
+      set({ workspaces })
+    },
+
+    renameWorkstream: async (root, workstreamId, name) => {
+      const workspaces = await window.rail.workspaces.renameWorkstream(root, workstreamId, name)
+      set({ workspaces })
+    },
+
     addWorkspaceRepo: async (root, input) => {
       const workspaces = await window.rail.workspaces.addRepo(root, input)
       set({ workspaces })
@@ -495,7 +511,8 @@ export const useRailStore = create<RailState>((set, get) => {
         workspaces,
         selectedWorkspaceRoot: selected.root,
         selectedWorkstreamId: selected.workstreamId,
-        activeNav: selected.root ? current.activeNav : 'inbox'
+        activeNav: selected.root ? current.activeNav : 'inbox',
+        workspaceSettingsRoot: current.workspaceSettingsRoot === root ? null : current.workspaceSettingsRoot
       })
       if (selected.root) void window.rail.workstream.watchProject(selected.root, selected.workstreamId ?? undefined).catch(() => {})
       else void window.rail.workstream.watchProject(null).catch(() => {})
@@ -511,7 +528,8 @@ export const useRailStore = create<RailState>((set, get) => {
       set({
         workspaces: result.workspaces,
         selectedWorkspaceRoot: selected.root,
-        selectedWorkstreamId: selected.workstreamId
+        selectedWorkstreamId: selected.workstreamId,
+        workspaceSettingsRoot: current.workspaceSettingsRoot === root ? result.root : current.workspaceSettingsRoot
       })
       if (selected.root) void window.rail.workstream.watchProject(selected.root, selected.workstreamId ?? undefined).catch(() => {})
       return result
@@ -535,6 +553,11 @@ export const useRailStore = create<RailState>((set, get) => {
 
     refreshAccounts: async () => {
       const snapshot = await window.rail.refreshAccounts()
+      set({ snapshot })
+    },
+
+    refreshAccountRepos: async (login) => {
+      const snapshot = await window.rail.refreshAccountRepos(login)
       set({ snapshot })
     },
 
@@ -628,6 +651,7 @@ export const useRailStore = create<RailState>((set, get) => {
       createProjectOpen,
       createProjectInitialRoot: createProjectOpen ? initialRoot : null
     }),
+    setWorkspaceSettingsRoot: (workspaceSettingsRoot) => set({ workspaceSettingsRoot }),
     setSettingsOpen: (settingsOpen) => set(
       settingsOpen ? { settingsOpen, workerClis: null } : { settingsOpen }
     ),

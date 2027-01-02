@@ -133,9 +133,28 @@ describe('workspace-model tree grouping', () => {
     expect(normalizeWorkspaceRepo(repo({ path: '  ' }))).toEqual({
       id: 'rail',
       name: 'rail',
-      path: '.',
       github: { owner: 'alice', repo: 'rail' }
     })
+    expect(normalizeWorkspaceRepo({
+      id: 'remote',
+      name: 'remote',
+      github: {
+        owner: 'org-a',
+        repo: 'api',
+        accountLogin: 'alice',
+        provider: 'github'
+      }
+    })).toEqual({
+      id: 'remote',
+      name: 'remote',
+      github: {
+        owner: 'org-a',
+        repo: 'api',
+        accountLogin: 'alice',
+        provider: 'github'
+      }
+    })
+    expect(normalizeWorkspaceRepo({ id: 'nowhere', name: 'nowhere' })).toBeNull()
     expect(normalizeWorkspaceRepo({ id: '', name: 'x', path: '.' })).toBeNull()
     expect(normalizeWorkspaceRepo({
       id: 'x',
@@ -144,6 +163,23 @@ describe('workspace-model tree grouping', () => {
       github: { owner: ' ', repo: 'x' }
     })).toEqual({ id: 'x', name: 'x', path: '.' })
     expect(workspaceRepoNameWithOwner(repo())).toBe('alice/rail')
+  })
+
+  it('handles remote-only repos without fabricating a local checkout path', () => {
+    const remoteOnly: WorkspaceRepoRef = {
+      id: 'org-api',
+      name: 'api',
+      github: { owner: 'org', repo: 'api', accountLogin: 'alice', provider: 'github' }
+    }
+    const local: WorkspaceRepoRef = { id: 'local', name: 'local', path: 'packages/local' }
+    const added = addWorkspaceRepoEntry([local], remoteOnly)
+    expect(added.added).toBe(true)
+    expect(added.repos).toHaveLength(2)
+    expect(added.repos[1].path).toBeUndefined()
+    expect(added.repos[1].github).toMatchObject({ owner: 'org', repo: 'api', accountLogin: 'alice', provider: 'github' })
+
+    expect(removeWorkspaceRepoEntry(added.repos, 'org/api').repos.map((item) => item.id)).toEqual(['local'])
+    expect(workspaceReposByPath(added.repos, '/workspace').map((item) => item.id)).toEqual(['local'])
   })
 })
 

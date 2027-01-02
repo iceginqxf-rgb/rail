@@ -12,6 +12,8 @@ import { ProjectPropertiesPanel } from './components/ProjectPropertiesPanel'
 import { PullRequestListView } from './components/PullRequestListView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
+import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal'
+import { useEscapeLayer } from './hooks/useEscapeLayer'
 import { GlobalInboxView, WorkstreamViews } from './components/WorkstreamViews'
 import { useI18n } from './i18n'
 import { useRailStore } from './store/useRailStore'
@@ -51,6 +53,8 @@ export function App(): React.ReactElement {
   const [windowWidth, setWindowWidth] = useState(window.innerWidth)
   const compact = windowWidth < 680
   const { resolvedLanguage, t } = useI18n()
+
+  useEscapeLayer(compact && !sidebarCollapsed, () => setSidebarCollapsed(true))
 
   useEffect(() => {
     const unsubscribeLocal = window.rail.workstream.onUpdated((event) => {
@@ -192,10 +196,7 @@ export function App(): React.ReactElement {
         void setFontSize('md')
         return
       }
-      if (event.key === 'Escape') {
-        if (compact && !sidebarCollapsed) setSidebarCollapsed(true)
-        return
-      }
+      if (event.key === 'Escape') return
       if (isInput) return
       if (event.key.toLowerCase() === 'f' && !event.metaKey && !event.ctrlKey &&
           !event.altKey && activeNav === 'workspace' && activeTab === 'tasks') {
@@ -207,12 +208,10 @@ export function App(): React.ReactElement {
   }, [
     activeNav,
     activeTab,
-    compact,
     fontSize,
     refreshCurrentView,
     setCommandPaletteOpen,
-    setFontSize,
-    sidebarCollapsed
+    setFontSize
   ])
 
   const workspace = useMemo(
@@ -388,6 +387,7 @@ export function App(): React.ReactElement {
 
       <CreateProjectModal />
       <CommandPalette />
+      <WorkspaceSettingsModal />
       <SettingsModal compact={compact} />
       {toastMessage && (
         <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">

@@ -32,7 +32,7 @@ export function TaskDetailDrawer({
   disabled?: boolean
 }): React.ReactElement | null {
   const { t, resolvedLanguage } = useI18n()
-  const { updateLocalTask, setTaskParent, setActiveTab } = useRailStore()
+  const { updateLocalTask, setActiveTab } = useRailStore()
   const open = Boolean(task)
   const [title, setTitle] = useState(task?.title ?? '')
   const [status, setStatus] = useState(task?.status || 'todo')
@@ -87,7 +87,8 @@ export function TaskDetailDrawer({
       return
     }
     const nextParent = parentTaskId || null
-    if (nextParent !== (task.parentTaskId ?? null)) {
+    const parentChanged = nextParent !== (task.parentTaskId ?? null)
+    if (parentChanged) {
       const parentError = validateParentAssignment(tasks, task.id, nextParent)
       if (parentError) {
         setError(parentError)
@@ -129,15 +130,11 @@ export function TaskDetailDrawer({
         patch.milestone = milestone
         changed = true
       }
-      if (changed) await updateLocalTask(patch)
-      if (nextParent !== (task.parentTaskId ?? null)) {
-        await setTaskParent({
-          workspaceRoot,
-          ...(workstreamId ? { workstreamId } : {}),
-          taskId: task.id,
-          parentTaskId: nextParent
-        })
+      if (parentChanged) {
+        patch.parentTaskId = nextParent
+        changed = true
       }
+      if (changed) await updateLocalTask(patch)
       onClose()
     } catch (err) {
       setError(t('milestones.saveError', { message: err instanceof Error ? err.message : String(err) }))

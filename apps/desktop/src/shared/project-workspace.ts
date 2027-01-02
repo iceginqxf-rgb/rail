@@ -271,7 +271,7 @@ function releaseProjectWatch(api: ProjectDataApi, root: string, workstreamId?: s
   releaseSharedWatch(api, root, workstreamId, { deferred: true })
 }
 
-export function subscribeProjectData<T>(input: {
+function subscribeProjectDataInternal<T>(input: {
   api: ProjectDataApi
   root: string
   workstreamId?: string
@@ -279,7 +279,7 @@ export function subscribeProjectData<T>(input: {
   onData: (data: T) => void
   onError?: (error: unknown) => void
   onWatchError?: () => void
-}): () => void {
+}): { stop: () => void; refresh: () => void } {
   const { api, root, workstreamId, load, onData, onError, onWatchError } = input
   let disposed = false
   let request = 0
@@ -306,13 +306,30 @@ export function subscribeProjectData<T>(input: {
       onWatchError?.()
       void run()
     })
-  return () => {
-    if (disposed) return
-    disposed = true
-    request++
-    unsubscribe()
-    releaseProjectWatch(api, root, workstreamId)
+  return {
+    refresh: () => {
+      if (!disposed) void run()
+    },
+    stop: () => {
+      if (disposed) return
+      disposed = true
+      request++
+      unsubscribe()
+      releaseProjectWatch(api, root, workstreamId)
+    }
   }
+}
+
+export function subscribeProjectData<T>(input: {
+  api: ProjectDataApi
+  root: string
+  workstreamId?: string
+  load: () => Promise<T>
+  onData: (data: T) => void
+  onError?: (error: unknown) => void
+  onWatchError?: () => void
+}): () => void {
+  return subscribeProjectDataInternal(input).stop
 }
 
 interface SharedProjectListener {
@@ -326,9 +343,11 @@ interface SharedProjectEntry {
   data: ProjectOverviewData | null
   error: unknown
   stop: () => void
+  refresh: () => void
 }
 
 const sharedProjectRegistries = new WeakMap<ProjectDataApi, Map<string, SharedProjectEntry>>()
+const activeSharedProjectEntries = new Set<SharedProjectEntry>()
 
 function sharedProjectMap(api: ProjectDataApi): Map<string, SharedProjectEntry> {
   let map = sharedProjectRegistries.get(api)
@@ -348,14 +367,15 @@ export function subscribeSharedProjectData(input: {
   api: ProjectDataApi
   root: string
   workstreamId?: string
+  /** Kept for compatibility; project events refresh in place instead of recreating the subscription. */
   revision?: number
   onData: (data: ProjectOverviewData) => void
   onError?: (error: unknown) => void
   onWatchError?: () => void
 }): () => void {
-  const { api, root, workstreamId, revision = 0, onData, onError, onWatchError } = input
+  const { api, root, workstreamId, onData, onError, onWatchError } = input
   const map = sharedProjectMap(api)
-  const key = `${root}\u0000${workstreamId ?? ''}\u0000${revision}`
+  const key = `${root}\u0000${workstreamId ?? ''}`
   let entry = map.get(key)
   if (!entry) {
     const listeners = new Set<SharedProjectListener>()
@@ -363,9 +383,10 @@ export function subscribeSharedProjectData(input: {
       listeners,
       data: null,
       error: null,
-      stop: () => {}
+      stop: () => {},
+      refresh: () => {}
     }
-    created.stop = subscribeProjectData({
+    const subscription = subscribeProjectDataInternal({
       api,
       root,
       workstreamId,
@@ -383,6 +404,9 @@ export function subscribeSharedProjectData(input: {
         for (const listener of [...created.listeners]) listener.onWatchError?.()
       }
     })
+    created.stop = subscription.stop
+    created.refresh = subscription.refresh
+    activeSharedProjectEntries.add(created)
     map.set(key, created)
     entry = created
   }
@@ -396,6 +420,13 @@ export function subscribeSharedProjectData(input: {
     if (current.listeners.size > 0) return
     const registry = sharedProjectRegistries.get(api)
     if (registry?.get(key) === current) registry.delete(key)
+    activeSharedProjectEntries.delete(current)
     current.stop()
+  }
+}
+
+export function refreshSharedProjectData(): void {
+  for (const entry of [...activeSharedProjectEntries]) {
+    if (entry.listeners.size > 0) entry.refresh()
   }
 }

@@ -2,8 +2,12 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import vm from 'node:vm'
+import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkstreamStore } from '@rail/core/storage'
+import * as localMilestones from '../src/shared/local-milestones'
+import * as projectViews from '../src/shared/project-views'
 import { RailDatabase } from '../src/main/db'
 import { WorkstreamBridge } from '../src/main/workstream-bridge'
 import { WorkspaceManager } from '../src/main/workspace-manager'
@@ -169,5 +173,144 @@ describe('WorkstreamBridge local data and milestone writes', () => {
     expect(() => bridge.createLocalTask({ workspaceRoot: root, title: 'Bad status', status: 'bogus' as never })).toThrow(/Invalid task status/)
     const task = bridge.createLocalTask({ workspaceRoot: root, title: 'Task' })
     expect(() => bridge.setTaskParent({ workspaceRoot: root, taskId: task.id, parentTaskId: 'MISSING' })).toThrow(/not found/)
+  })
+})
+
+interface DrawerNode {
+  type?: unknown
+  props?: Record<string, unknown>
+}
+
+function findDrawerNode(node: unknown, predicate: (node: DrawerNode) => boolean): DrawerNode | null {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findDrawerNode(item, predicate)
+      if (found) return found
+    }
+    return null
+  }
+  if (!node || typeof node !== 'object') return null
+  const current = node as DrawerNode
+  if (predicate(current)) return current
+  return findDrawerNode(current.props?.children, predicate)
+}
+
+function renderDrawer(input: {
+  workspaceRoot: string
+  task: unknown
+  tasks: unknown[]
+  updateLocalTask: ReturnType<typeof vi.fn>
+  setTaskParent: ReturnType<typeof vi.fn>
+  onClose: ReturnType<typeof vi.fn>
+}) {
+  const hooks: unknown[] = []
+  let cursor = 0
+  const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  const modules: Record<string, unknown> = {
+    react: {
+      useState: (initial: unknown) => {
+        const index = cursor++
+        if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
+        return [hooks[index], (next: unknown) => { hooks[index] = next }]
+      },
+      useEffect: () => {},
+      useMemo: (factory: () => unknown) => factory()
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    'lucide-react': { X: 'X' },
+    '../../../shared/project-views': projectViews,
+    '../../../shared/local-milestones': localMilestones,
+    '../hooks/useEscapeLayer': { useEscapeLayer: () => {} },
+    '../i18n': { useI18n: () => ({ t: (key: string) => key, resolvedLanguage: 'en-US' }) },
+    '../store/useRailStore': {
+      useRailStore: () => ({
+        updateLocalTask: input.updateLocalTask,
+        setTaskParent: input.setTaskParent,
+        setActiveTab: vi.fn()
+      })
+    },
+    './StatusIcons': { StatusIcon: 'StatusIcon', formatShortDate: (value: string) => value.slice(0, 10) }
+  }
+  const sandbox: Record<string, unknown> = {
+    exports: {},
+    require: (name: string) => modules[name]
+  }
+  const source = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/src/components/TaskDetailDrawer.tsx'),
+    'utf8'
+  )
+  vm.runInNewContext(
+    transpileModule(source, {
+      compilerOptions: {
+        target: ScriptTarget.ES2022,
+        module: ModuleKind.CommonJS,
+        jsx: JsxEmit.ReactJSX
+      }
+    }).outputText,
+    sandbox
+  )
+  const Drawer = (sandbox.exports as {
+    TaskDetailDrawer: (props: Record<string, unknown>) => unknown
+  }).TaskDetailDrawer
+  return () => {
+    cursor = 0
+    return Drawer({
+      task: input.task,
+      tasks: input.tasks,
+      workspaceRoot: input.workspaceRoot,
+      workstreamId: undefined,
+      onClose: input.onClose
+    })
+  }
+}
+
+describe('TaskDetailDrawer real bridge integration', () => {
+  it('unbinds a child from a milestone and marks it as a milestone in one bridge write', async () => {
+    const { root, bridge } = await setupWorkspace()
+    const milestone = bridge.createLocalMilestone({ workspaceRoot: root, title: 'Milestone' })
+    const child = bridge.createLocalTask({ workspaceRoot: root, title: 'Child', parentTaskId: milestone.id })
+    const updateLocalTask = vi.fn((input: Parameters<WorkstreamBridge['updateLocalTask']>[0]) =>
+      bridge.updateLocalTask(input)
+    )
+    const setTaskParent = vi.fn((input: Parameters<WorkstreamBridge['setTaskParent']>[0]) =>
+      bridge.setTaskParent(input)
+    )
+    const onClose = vi.fn()
+    const render = renderDrawer({
+      workspaceRoot: root,
+      task: child,
+      tasks: bridge.getLocalProject(root).tasks,
+      updateLocalTask,
+      setTaskParent,
+      onClose
+    })
+    let tree = render()
+    const select = findDrawerNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
+    ;(select.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '' }
+    })
+    tree = render()
+    const checkbox = findDrawerNode(tree, (node) => node.props?.id === `task-milestone-${child.id}`)!
+    ;(checkbox.props?.onChange as (event: { target: { checked: boolean } }) => void)({
+      target: { checked: true }
+    })
+    tree = render()
+    const form = findDrawerNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(setTaskParent).not.toHaveBeenCalled()
+    expect(updateLocalTask).toHaveBeenCalledTimes(1)
+    expect(updateLocalTask).toHaveBeenCalledWith({
+      workspaceRoot: root,
+      taskId: child.id,
+      milestone: true,
+      parentTaskId: null
+    })
+    expect(onClose).toHaveBeenCalled()
+    const saved = bridge.getLocalProject(root).tasks.find((task) => task.id === child.id)
+    expect(saved?.parentTaskId).toBeNull()
+    expect(saved?.fields.milestone).toBe(true)
   })
 })

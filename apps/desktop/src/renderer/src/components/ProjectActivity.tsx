@@ -29,7 +29,6 @@ export function ProjectActivity({
 }): React.ReactElement {
   const { t, resolvedLanguage } = useI18n()
   const {
-    localRevision,
     osUsername,
     loadOsIdentity,
     setActiveTab,
@@ -53,7 +52,6 @@ export function ProjectActivity({
       api,
       root: workspace.root,
       workstreamId,
-      revision: localRevision,
       onData: (data) => {
         setDataScope(scopeKey)
         setBriefState(data.brief)
@@ -70,7 +68,7 @@ export function ProjectActivity({
         setTasksState([])
       }
     })
-  }, [scopeKey, workspace.root, workstreamId, localRevision])
+  }, [scopeKey, workspace.root, workstreamId])
 
   const inScope = dataScope === scopeKey
   const brief = inScope ? briefState : null

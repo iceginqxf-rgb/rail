@@ -1488,6 +1488,10 @@ export class WorkstreamStore {
   }
 
   createTask(input: CreateTaskInput): TaskRecord {
+    return this.withHierarchyLock(() => this.createTaskLocked(input));
+  }
+
+  private createTaskLocked(input: CreateTaskInput): TaskRecord {
     const taskSource = input.taskSource ?? this.getTaskSource();
     if (this.sourceView && taskSource !== this.sourceView) throw new Error('Task belongs to another source');
     const id = input.id || this.newTaskId(taskSource, input.importedIssue);
@@ -1668,7 +1672,19 @@ export class WorkstreamStore {
   }
 
   updateTask(taskId: string, input: UpdateTaskInput): TaskRecord {
-    return this.withTaskLock(taskId, () => this.updateTaskLocked(taskId, input));
+    const run = (): TaskRecord => this.withTaskLock(taskId, () => this.updateTaskLocked(taskId, input));
+    const hierarchyChanged = input.parentTaskId !== undefined ||
+      Boolean(input.fields && Object.prototype.hasOwnProperty.call(input.fields, 'milestone'));
+    return hierarchyChanged ? this.withHierarchyLock(run) : run();
+  }
+
+  private withHierarchyLock<T>(run: () => T): T {
+    const unlock = lockFileSync(this.workstreamDir, 'tasks-hierarchy');
+    try {
+      return run();
+    } finally {
+      unlock();
+    }
   }
 
   private withTaskLock<T>(taskId: string, run: () => T): T {
@@ -1791,12 +1807,18 @@ export class WorkstreamStore {
   }
 
   deleteTask(taskId: string): { deleted: boolean; files: string[] } {
+    return this.withHierarchyLock(() => this.withTaskLock(taskId, () => this.deleteTaskLocked(taskId)));
+  }
+
+  private deleteTaskLocked(taskId: string): { deleted: boolean; files: string[] } {
     const tDir = this.taskDir(taskId);
     if (!fs.existsSync(tDir)) return { deleted: false, files: [] };
     for (const task of this.listAllTasks().tasks) {
       if (task.id === taskId || task.parentTaskId !== taskId) continue;
       if (this.sourceView && task.taskSource !== this.sourceView) continue;
-      this.updateTask(task.id, { parentTaskId: null, preserveUpdatedAt: true });
+      this.withTaskLock(task.id, () => {
+        this.updateTaskLocked(task.id, { parentTaskId: null, preserveUpdatedAt: true });
+      });
     }
     const files: string[] = [];
     const walk = (dir: string) => {

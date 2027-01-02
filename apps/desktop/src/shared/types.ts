@@ -491,6 +491,7 @@ export interface UpdateLocalTaskInput {
   notes?: string
   targetDate?: string | null
   milestone?: boolean
+  parentTaskId?: string | null
 }
 
 export interface SetTaskParentInput {

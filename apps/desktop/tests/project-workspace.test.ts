@@ -163,6 +163,34 @@ describe('shared project data subscription', () => {
     expect(watchProject).toHaveBeenLastCalledWith(null)
   })
 
+  it('keeps one shared entry across revision bumps without rebuilding the watcher', async () => {
+    const { api, watchProject } = createApi()
+    const un1 = subscribeSharedProjectData({
+      api,
+      root,
+      workstreamId: 'ws_a',
+      revision: 1,
+      onData: () => {}
+    })
+    const un2 = subscribeSharedProjectData({
+      api,
+      root,
+      workstreamId: 'ws_a',
+      revision: 2,
+      onData: () => {}
+    })
+    await settle()
+    expect(api.getLocalProject).toHaveBeenCalledTimes(1)
+    expect(api.getProjectBrief).toHaveBeenCalledTimes(1)
+    expect(watchProject).toHaveBeenCalledTimes(1)
+    un1()
+    await tick()
+    expect(watchProject).toHaveBeenCalledTimes(1)
+    un2()
+    await tick()
+    expect(watchProject).toHaveBeenLastCalledWith(null)
+  })
+
   it('switches ws_a -> ws_b without a trailing null and reads once per shared workstream', async () => {
     const { api, watchProject } = createApi()
     const unA1 = subscribeSharedProjectData({

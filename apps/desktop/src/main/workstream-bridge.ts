@@ -765,20 +765,15 @@ export class WorkstreamBridge {
     if (raw.notes !== undefined) patch.notes = optionalNotes(raw.notes) ?? ''
     if (raw.status !== undefined) patch.status = optionalStatus(raw.status)
     if (raw.priority !== undefined) patch.priority = optionalPriority(raw.priority)
+    if (raw.parentTaskId !== undefined) {
+      patch.parentTaskId = raw.parentTaskId === null ? null : requireTaskId(raw.parentTaskId)
+    }
     const fields: Record<string, string | number | boolean | string[] | null> = {}
     if (raw.targetDate !== undefined) {
       fields.targetDate = optionalTargetDate(raw.targetDate) ?? null
     }
     if (raw.milestone !== undefined) {
       if (typeof raw.milestone !== 'boolean') throw new Error('Invalid milestone flag')
-      if (raw.milestone) {
-        const existing = store.readTask(taskId)
-        if (existing?.parentTaskId) {
-          throw new Error(
-            `Milestones cannot be nested: task ${taskId} already belongs to ${existing.parentTaskId}.`
-          )
-        }
-      }
       fields.milestone = raw.milestone ? true : null
     }
     if (Object.keys(fields).length > 0) patch.fields = fields

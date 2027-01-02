@@ -1,9 +1,47 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { WorkstreamStore } from '../../core/server/storage.js'
+
+const HOSTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const STORAGE_MODULE_URL = new URL('../../core/server/storage.ts', import.meta.url).href
+
+function spawnStoreScript(script: string) {
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+    cwd: HOSTS_DIR,
+    env: process.env,
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.setEncoding('utf8')
+  child.stderr.setEncoding('utf8')
+  child.stdout.on('data', (chunk: string) => { stdout += chunk })
+  child.stderr.on('data', (chunk: string) => { stderr += chunk })
+  const done = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    child.on('error', reject)
+    child.on('close', (code) => resolve({ code, stdout, stderr }))
+  })
+  return { child, done }
+}
+
+async function waitForFile(file: string, timeoutMs = 10000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!fs.existsSync(file)) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${path.basename(file)}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+function parseOutput(stdout: string): Record<string, unknown> {
+  const line = stdout.trim().split('\n').filter(Boolean).pop()
+  assert.ok(line, `Missing child output: ${stdout}`)
+  return JSON.parse(line) as Record<string, unknown>
+}
 
 function makeStore(): { store: WorkstreamStore; cleanup: () => void } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rail-parent-guard-'))
@@ -158,6 +196,146 @@ describe('local task parent guards', () => {
       assert.equal(store.readTask('TASK-1'), null)
       assert.equal(store.readTask('TASK-2')?.parentTaskId ?? null, null)
       assert.equal(store.readTask('TASK-3')?.parentTaskId ?? null, null)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('serializes concurrent parent assignments across store processes without creating a cycle', async () => {
+    const { store, cleanup } = makeStore()
+    const marker = path.join(store.workspaceRoot, 'race-parent.marker')
+    const ready = path.join(store.workspaceRoot, 'race-parent.ready')
+    try {
+      store.createTask({ id: 'A', title: 'Task A' })
+      store.createTask({ id: 'B', title: 'Task B' })
+      const config = JSON.stringify({
+        workspaceRoot: store.workspaceRoot,
+        pluginDataDir: store.pluginDataDir
+      })
+      const waiter = spawnStoreScript(`
+        import fs from 'node:fs';
+        import { WorkstreamStore } from ${JSON.stringify(STORAGE_MODULE_URL)};
+        const store = new WorkstreamStore(${config});
+        fs.writeFileSync(${JSON.stringify(ready)}, '1');
+        const deadline = Date.now() + 10000;
+        while (!fs.existsSync(${JSON.stringify(marker)})) {
+          if (Date.now() > deadline) throw new Error('marker timeout');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        }
+        try {
+          const task = store.updateTask('B', { parentTaskId: 'A' });
+          console.log(JSON.stringify({ ok: true, parentTaskId: task.parentTaskId }));
+        } catch (error) {
+          console.log(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        }
+      `)
+      await waitForFile(ready)
+      const actor = spawnStoreScript(`
+        import fs from 'node:fs';
+        import { WorkstreamStore } from ${JSON.stringify(STORAGE_MODULE_URL)};
+        const store = new WorkstreamStore(${config});
+        const original = fs.writeFileSync;
+        let delayed = false;
+        fs.writeFileSync = (file, data, ...rest) => {
+          if (!delayed && String(file).includes(${JSON.stringify(path.join('tasks', 'A', 'task.json'))})) {
+            delayed = true;
+            original(${JSON.stringify(marker)}, '1');
+            const until = Date.now() + 450;
+            while (Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          }
+          return original(file, data, ...rest);
+        };
+        try {
+          const task = store.updateTask('A', { parentTaskId: 'B' });
+          console.log(JSON.stringify({ ok: true, parentTaskId: task.parentTaskId }));
+        } catch (error) {
+          console.log(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        }
+      `)
+      const [waiterResult, actorResult] = await Promise.all([waiter.done, actor.done])
+      assert.equal(actorResult.code, 0, actorResult.stderr)
+      assert.equal(waiterResult.code, 0, waiterResult.stderr)
+      const actorOut = parseOutput(actorResult.stdout)
+      const waiterOut = parseOutput(waiterResult.stdout)
+      assert.equal(actorOut.ok, true)
+      assert.equal(waiterOut.ok, false)
+      assert.match(String(waiterOut.error), /cycle/)
+      const finalStore = new WorkstreamStore({
+        workspaceRoot: store.workspaceRoot,
+        pluginDataDir: store.pluginDataDir
+      })
+      assert.equal(finalStore.readTask('A')?.parentTaskId, 'B')
+      assert.equal(finalStore.readTask('B')?.parentTaskId ?? null, null)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('serializes deleting a parent against attaching a child so no dangling parent remains', async () => {
+    const { store, cleanup } = makeStore()
+    const marker = path.join(store.workspaceRoot, 'race-delete.marker')
+    const ready = path.join(store.workspaceRoot, 'race-delete.ready')
+    try {
+      store.createTask({ id: 'P', title: 'Parent' })
+      store.createTask({ id: 'C', title: 'Child' })
+      const config = JSON.stringify({
+        workspaceRoot: store.workspaceRoot,
+        pluginDataDir: store.pluginDataDir
+      })
+      const waiter = spawnStoreScript(`
+        import fs from 'node:fs';
+        import { WorkstreamStore } from ${JSON.stringify(STORAGE_MODULE_URL)};
+        const store = new WorkstreamStore(${config});
+        fs.writeFileSync(${JSON.stringify(ready)}, '1');
+        const deadline = Date.now() + 10000;
+        while (!fs.existsSync(${JSON.stringify(marker)})) {
+          if (Date.now() > deadline) throw new Error('marker timeout');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        }
+        try {
+          const task = store.updateTask('C', { parentTaskId: 'P' });
+          console.log(JSON.stringify({ ok: true, parentTaskId: task.parentTaskId }));
+        } catch (error) {
+          console.log(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        }
+      `)
+      await waitForFile(ready)
+      const actor = spawnStoreScript(`
+        import fs from 'node:fs';
+        import { WorkstreamStore } from ${JSON.stringify(STORAGE_MODULE_URL)};
+        const store = new WorkstreamStore(${config});
+        const original = fs.rmSync;
+        let delayed = false;
+        fs.rmSync = (target, ...rest) => {
+          if (!delayed && String(target).includes(${JSON.stringify(path.join('tasks', 'P'))})) {
+            delayed = true;
+            fs.writeFileSync(${JSON.stringify(marker)}, '1');
+            const until = Date.now() + 450;
+            while (Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          }
+          return original(target, ...rest);
+        };
+        try {
+          const result = store.deleteTask('P');
+          console.log(JSON.stringify({ ok: true, deleted: result.deleted }));
+        } catch (error) {
+          console.log(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        }
+      `)
+      const [waiterResult, actorResult] = await Promise.all([waiter.done, actor.done])
+      assert.equal(actorResult.code, 0, actorResult.stderr)
+      assert.equal(waiterResult.code, 0, waiterResult.stderr)
+      const actorOut = parseOutput(actorResult.stdout)
+      const waiterOut = parseOutput(waiterResult.stdout)
+      assert.equal(actorOut.ok, true)
+      assert.equal(waiterOut.ok, false)
+      assert.match(String(waiterOut.error), /not found/)
+      const finalStore = new WorkstreamStore({
+        workspaceRoot: store.workspaceRoot,
+        pluginDataDir: store.pluginDataDir
+      })
+      assert.equal(finalStore.readTask('P'), null)
+      assert.equal(finalStore.readTask('C')?.parentTaskId ?? null, null)
     } finally {
       cleanup()
     }

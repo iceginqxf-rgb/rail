@@ -149,7 +149,7 @@ describe('TaskDetailDrawer', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
-  it('moves a task under another milestone through setTaskParent', async () => {
+  it('moves a task under another milestone in a single updateLocalTask call', async () => {
     const milestone = makeTask({ id: 'M1', title: 'Milestone', fields: { milestone: true } })
     const task = makeTask({ id: 'T1', title: 'Child' })
     const { render, updateLocalTask, setTaskParent } = setup(task, [milestone, task])
@@ -165,13 +165,47 @@ describe('TaskDetailDrawer', () => {
     })
     await Promise.resolve()
     await Promise.resolve()
-    expect(updateLocalTask).not.toHaveBeenCalled()
-    expect(setTaskParent).toHaveBeenCalledWith({
+    expect(setTaskParent).not.toHaveBeenCalled()
+    expect(updateLocalTask).toHaveBeenCalledTimes(1)
+    expect(updateLocalTask).toHaveBeenCalledWith({
       workspaceRoot: '/ws',
       workstreamId: 'ws_a',
       taskId: 'T1',
       parentTaskId: 'M1'
     })
+  })
+
+  it('unbinds from a milestone and marks it as one in a single updateLocalTask call', async () => {
+    const milestone = makeTask({ id: 'M1', title: 'Milestone', fields: { milestone: true } })
+    const task = makeTask({ id: 'T1', title: 'Child', parentTaskId: 'M1' })
+    const { render, updateLocalTask, setTaskParent, onClose } = setup(task, [milestone, task])
+    let tree = render()
+    const select = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
+    ;(select.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '' }
+    })
+    tree = render()
+    const checkbox = findNode(tree, (node) => node.props?.id === 'task-milestone-T1')!
+    ;(checkbox.props?.onChange as (event: { target: { checked: boolean } }) => void)({
+      target: { checked: true }
+    })
+    tree = render()
+    const form = findNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(setTaskParent).not.toHaveBeenCalled()
+    expect(updateLocalTask).toHaveBeenCalledTimes(1)
+    expect(updateLocalTask).toHaveBeenCalledWith({
+      workspaceRoot: '/ws',
+      workstreamId: 'ws_a',
+      taskId: 'T1',
+      milestone: true,
+      parentTaskId: null
+    })
+    expect(onClose).toHaveBeenCalled()
   })
 
   it('lets a childless explicit milestone be unmarked', async () => {

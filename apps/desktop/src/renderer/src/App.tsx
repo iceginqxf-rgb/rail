@@ -74,11 +74,8 @@ export function App(): React.ReactElement {
         void refreshWorkspaces()
         return
       }
-      const state = useRailStore.getState()
-      if (event.workspaceRoot === state.selectedWorkspaceRoot &&
-          (!event.workstreamId || event.workstreamId === state.selectedWorkstreamId)) {
-        bumpLocalRevision()
-      }
+      // Shared project subscriptions already refresh from this event; bumping
+      // localRevision here would trigger a second read.
       void refreshWorkspaces()
     })
     const onFocus = (): void => {

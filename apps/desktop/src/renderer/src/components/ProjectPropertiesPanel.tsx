@@ -130,7 +130,6 @@ export function ProjectPropertiesPanel({
   const { t, resolvedLanguage: lang } = useI18n()
   const {
     snapshot,
-    localRevision,
     osUsername,
     loadOsIdentity,
     setActiveTab,
@@ -158,7 +157,6 @@ export function ProjectPropertiesPanel({
       api,
       root: workspace.root,
       workstreamId,
-      revision: localRevision,
       onData: (data) => {
         setDataScope(scopeKey)
         setBriefState(data.brief)
@@ -175,7 +173,7 @@ export function ProjectPropertiesPanel({
         setLocalState(emptyLocalProjectData())
       }
     })
-  }, [scopeKey, workspace.root, workstreamId, localRevision])
+  }, [scopeKey, workspace.root, workstreamId])
 
   useEffect(() => {
     setDetailTaskId(null)

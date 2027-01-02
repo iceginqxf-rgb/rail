@@ -35,7 +35,6 @@ export function ProjectOverview({
   const { t } = useI18n()
   const {
     snapshot,
-    localRevision,
     selectedWorkspaceRoot,
     setWorkstreamIdentity
   } = useRailStore()
@@ -66,7 +65,6 @@ export function ProjectOverview({
       api,
       root: workspace.root,
       workstreamId,
-      revision: localRevision,
       onData: (data) => {
         setDataScope(scopeKey)
         setBriefState(data.brief)
@@ -77,7 +75,7 @@ export function ProjectOverview({
       onError: () => setFailed(true),
       onWatchError: () => setFailed(true)
     })
-  }, [scopeKey, workspace.root, workstreamId, localRevision])
+  }, [scopeKey, workspace.root, workstreamId])
 
   const inScope = dataScope === scopeKey
   const brief = inScope ? briefState : null

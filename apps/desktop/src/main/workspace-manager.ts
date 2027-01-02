@@ -156,6 +156,15 @@ function normalizeRepoList(raw: unknown): WorkspaceRepoRef[] {
   return out
 }
 
+function stripAutoDetectedChildGithub(repo: WorkspaceRepoRef): WorkspaceRepoRef | null {
+  if (repo.path === '.') return repo
+  return normalizeWorkspaceRepo({
+    id: repo.id,
+    name: repo.name,
+    ...(repo.path ? { path: repo.path } : {})
+  })
+}
+
 function slugify(value: string): string {
   const slug = value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
   return slug || 'repo'
@@ -932,6 +941,12 @@ export class WorkspaceManager {
       path: repo.path,
       ...(repo.github ? { github: repo.github } : {})
     })).filter((repo): repo is WorkspaceRepoRef => Boolean(repo))
+    const newWorkspaceDetected = manifest || legacyInitialized
+      ? detected
+      : detected.flatMap((repo) => {
+          const stripped = stripAutoDetectedChildGithub(repo)
+          return stripped ? [stripped] : []
+        })
     const manifestRepos = manifest ? normalizeRepoList(this.readRawManifest(root)?.repos ?? manifest.repos) : []
     const visible = this.listWorkspaces().find((workspace) => workspace.root === root) ?? null
     const shownIds = visible ? visible.workstreams.map((stream) => stream.id) : []
@@ -958,7 +973,7 @@ export class WorkspaceManager {
       alreadyShown: stream.alreadyShown,
       active: stream.active
     }))
-    const repos = manifest ? manifestRepos : detected
+    const repos = manifest ? manifestRepos : newWorkspaceDetected
     return {
       root,
       name: visible?.name ?? manifest?.name ?? stringValue(legacyState?.title) ?? basename(root),
@@ -1002,6 +1017,7 @@ export class WorkspaceManager {
     const rawManifestBeforeCore = this.readRawManifest(root)
     const legacyState = manifestBefore ? null : validatedFlatState
     const legacyInitialized = Boolean(legacyState && legacyState.initialized !== false)
+    const isNewWorkspace = !manifestBefore && !legacyInitialized
     const existingStreams = manifestBefore?.streams.filter((stream) => !stream.archived) ??
       (legacyInitialized
         ? [{
@@ -1115,10 +1131,24 @@ export class WorkspaceManager {
       if (rawInput.name && stringValue(rawInput.name)) raw.name = stringValue(rawInput.name)
       if (!raw.name) raw.name = stringValue(rawManifestBefore.name) ?? basename(root)
       const remoteInputs = Array.isArray(rawInput.remoteRepos) ? rawInput.remoteRepos : []
-      if (rawInput.repoIds !== undefined || remoteInputs.length > 0) {
+      if (isNewWorkspace || rawInput.repoIds !== undefined || remoteInputs.length > 0) {
         const currentRepos = normalizeRepoList(raw.repos ?? manifest.repos)
         const detected = normalizeRepoList(detectWorkspaceRepos(root))
-        const base = currentRepos.length > 0 ? currentRepos : detected
+        const detectedByGithub = new Map<string, WorkspaceRepoRef>()
+        if (isNewWorkspace) {
+          for (const repo of detected) {
+            if (repo.path === '.') continue
+            const full = workspaceRepoNameWithOwner(repo)?.trim().toLowerCase()
+            if (full && !detectedByGithub.has(full)) detectedByGithub.set(full, repo)
+          }
+        }
+        const sanitizeForNewWorkspace = (repo: WorkspaceRepoRef): WorkspaceRepoRef | null =>
+          isNewWorkspace ? stripAutoDetectedChildGithub(repo) : repo
+        const rawBase = currentRepos.length > 0 ? currentRepos : detected
+        const base = rawBase.flatMap((repo) => {
+          const sanitized = sanitizeForNewWorkspace(repo)
+          return sanitized ? [sanitized] : []
+        })
         const hasManifestMainCheckout = hadExistingMainCheckout
         const selected = rawInput.repoIds !== undefined
           ? new Set(rawInput.repoIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
@@ -1154,6 +1184,18 @@ export class WorkspaceManager {
                   : {})
               }
             })
+          }
+          if (remote && isNewWorkspace && remoteGithub && remote.path !== '.') {
+            const localDetected = detectedByGithub.get(
+              `${remoteGithub.owner}/${remoteGithub.repo}`.trim().toLowerCase()
+            )
+            if (localDetected) {
+              remote = normalizeWorkspaceRepo({
+                ...remote,
+                id: localDetected.id,
+                path: localDetected.path
+              })
+            }
           }
           if (!remote) continue
           merged = upsertWorkspaceRepoEntry(merged, remote).repos

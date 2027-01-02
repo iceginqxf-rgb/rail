@@ -308,6 +308,32 @@ describe('multi-repo PR aggregation and account matching', () => {
     expect(filterPullRequestsForWorkspace(prs, ['org/shared'], repos, enabledAlice).map((pr) => pr.id))
       .toEqual(['alice'])
   })
+
+  it('shows fallback account PRs only when the linked account has no cached rows for that repo', () => {
+    const repos = [repo({
+      id: 'shared',
+      name: 'shared',
+      path: undefined,
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })]
+    const bobRow = { id: 'bob', repoNameWithOwner: 'org/shared', accountLogin: 'bob' }
+    const aliceRow = { id: 'alice', repoNameWithOwner: 'org/shared', accountLogin: 'alice' }
+    const enabled = [
+      { login: 'alice', enabled: true },
+      { login: 'bob', enabled: true }
+    ]
+
+    expect(filterPullRequestsForWorkspace([bobRow], ['org/shared'], repos, enabled).map((pr) => pr.id))
+      .toEqual(['bob'])
+    expect(filterPullRequestsForWorkspace([bobRow, aliceRow], ['org/shared'], repos, enabled).map((pr) => pr.id))
+      .toEqual(['alice'])
+
+    const disabledBob = [
+      { login: 'alice', enabled: true },
+      { login: 'bob', enabled: false }
+    ]
+    expect(filterPullRequestsForWorkspace([bobRow], ['org/shared'], repos, disabledBob)).toEqual([])
+  })
 })
 
 describe('properties multi-repo mutations', () => {

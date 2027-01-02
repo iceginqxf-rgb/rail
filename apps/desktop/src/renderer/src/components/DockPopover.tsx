@@ -57,7 +57,10 @@ export function DockPopover({ compact }: DockPopoverProps): React.ReactElement |
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([])
-  useEscapeLayer(open, () => setOpen(false), { priority: ESCAPE_PRIORITY.popover })
+  useEscapeLayer(open, () => setOpen(false), {
+    priority: ESCAPE_PRIORITY.popover,
+    dismissOnModalOpen: true
+  })
 
   useEffect(() => {
     if (!open) return

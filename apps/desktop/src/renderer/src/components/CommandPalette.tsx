@@ -67,7 +67,10 @@ export function CommandPalette(): React.ReactElement | null {
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const theme = snapshot?.settings.resolvedTheme ?? 'light'
-  useEscapeLayer(commandPaletteOpen, () => closePalette(false), { priority: ESCAPE_PRIORITY.popover })
+  useEscapeLayer(commandPaletteOpen, () => closePalette(false), {
+    priority: ESCAPE_PRIORITY.popover,
+    dismissOnModalOpen: true
+  })
 
   useEffect(() => {
     if (!commandPaletteOpen) return

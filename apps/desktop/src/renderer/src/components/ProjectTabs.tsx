@@ -37,7 +37,7 @@ export function ProjectTabs({ width }: { width: number }): React.ReactElement {
   useEscapeLayer(open, () => {
     setOpen(false)
     menu.current?.querySelector('button')?.focus()
-  }, { priority: ESCAPE_PRIORITY.menu })
+  }, { priority: ESCAPE_PRIORITY.menu, dismissOnModalOpen: true })
   useEffect(() => {
     if (!open) return
     const outside = (event: MouseEvent): void => {

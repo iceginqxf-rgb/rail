@@ -111,10 +111,44 @@ describe('desktop Escape top-of-stack manager', () => {
     removeSidebar()
   })
 
+  it('keeps the compact sidebar when a modal opens while dismissing temporary menus', () => {
+    const closeSidebar = vi.fn()
+    const closeRenameMenu = vi.fn()
+    const closeRenameDialog = vi.fn()
+    const removeSidebar = pushEscapeLayer(closeSidebar, {
+      priority: 10,
+      dismissOnModalOpen: false
+    })
+    const removeRenameMenu = pushEscapeLayer(closeRenameMenu, {
+      priority: 40,
+      dismissOnModalOpen: true
+    })
+    const removeRenameDialog = pushEscapeLayer(closeRenameDialog, {
+      isModal: true,
+      priority: 30
+    })
+
+    expect(closeRenameMenu).toHaveBeenCalledTimes(1)
+    expect(closeSidebar).not.toHaveBeenCalled()
+    expect(closeRenameDialog).not.toHaveBeenCalled()
+    expect(escapeLayerCount()).toBe(2)
+
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(closeRenameDialog).toHaveBeenCalledTimes(1)
+    expect(closeSidebar).not.toHaveBeenCalled()
+
+    removeRenameDialog()
+    expect(handleEscapeKeyEvent({ key: 'Escape' })).toBe(true)
+    expect(closeSidebar).toHaveBeenCalledTimes(1)
+    removeRenameMenu()
+    removeSidebar()
+    expect(escapeLayerCount()).toBe(0)
+  })
+
   it('dismisses an open PR merge menu when Settings opens and closes Settings on Escape', () => {
     const closePrMenu = vi.fn()
     const closeSettings = vi.fn()
-    const removePrMenu = pushEscapeLayer(closePrMenu, { priority: 40 })
+    const removePrMenu = pushEscapeLayer(closePrMenu, { priority: 40, dismissOnModalOpen: true })
     const removeSettings = pushEscapeLayer(closeSettings, { isModal: true })
 
     expect(closePrMenu).toHaveBeenCalledTimes(1)
@@ -134,7 +168,10 @@ describe('desktop Escape top-of-stack manager', () => {
     const closeSettings = vi.fn()
     const closeIconPicker = vi.fn()
     const removeSettings = pushEscapeLayer(closeSettings, { isModal: true })
-    const removeIconPicker = pushEscapeLayer(closeIconPicker, { priority: 40 })
+    const removeIconPicker = pushEscapeLayer(closeIconPicker, {
+      priority: 40,
+      dismissOnModalOpen: true
+    })
 
     expect(closeIconPicker).not.toHaveBeenCalled()
     expect(closeSettings).not.toHaveBeenCalled()

@@ -194,18 +194,39 @@ function pressCommandK(harness: AppHarness): { preventDefault: ReturnType<typeof
   return { preventDefault }
 }
 
-function escapeLayerMockArguments(options?: boolean | { isModal?: boolean; priority?: number }): {
+function escapeLayerMockArguments(options?: boolean | {
   isModal?: boolean
   priority?: number
+  dismissOnModalOpen?: boolean
+}): {
+  isModal?: boolean
+  priority?: number
+  dismissOnModalOpen?: boolean
 } {
   if (typeof options === 'boolean') return { isModal: options }
-  return { isModal: options?.isModal, priority: options?.priority }
+  return {
+    isModal: options?.isModal,
+    priority: options?.priority,
+    dismissOnModalOpen: options?.dismissOnModalOpen
+  }
 }
 
 function renderRenameDialogHook(open: boolean, onClose: () => void): {
-  calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean; priority?: number }>
+  calls: Array<{
+    active: boolean
+    onEscape: () => void
+    isModal?: boolean
+    priority?: number
+    dismissOnModalOpen?: boolean
+  }>
 } {
-  const calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean; priority?: number }> = []
+  const calls: Array<{
+    active: boolean
+    onEscape: () => void
+    isModal?: boolean
+    priority?: number
+    dismissOnModalOpen?: boolean
+  }> = []
   const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
   const modules: Record<string, unknown> = {
     react: {
@@ -218,7 +239,7 @@ function renderRenameDialogHook(open: boolean, onClose: () => void): {
       useEscapeLayer: (
         active: boolean,
         onEscape: () => void,
-        options?: boolean | { isModal?: boolean; priority?: number }
+        options?: boolean | { isModal?: boolean; priority?: number; dismissOnModalOpen?: boolean }
       ) => {
         calls.push({ active, onEscape, ...escapeLayerMockArguments(options) })
       }
@@ -246,9 +267,21 @@ function renderRenameDialogHook(open: boolean, onClose: () => void): {
 }
 
 function renderContextMenuHook(onClose: () => void): {
-  calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean; priority?: number }>
+  calls: Array<{
+    active: boolean
+    onEscape: () => void
+    isModal?: boolean
+    priority?: number
+    dismissOnModalOpen?: boolean
+  }>
 } {
-  const calls: Array<{ active: boolean; onEscape: () => void; isModal?: boolean; priority?: number }> = []
+  const calls: Array<{
+    active: boolean
+    onEscape: () => void
+    isModal?: boolean
+    priority?: number
+    dismissOnModalOpen?: boolean
+  }> = []
   const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
   const modules: Record<string, unknown> = {
     react: {
@@ -261,7 +294,7 @@ function renderContextMenuHook(onClose: () => void): {
       useEscapeLayer: (
         active: boolean,
         onEscape: () => void,
-        options?: boolean | { isModal?: boolean; priority?: number }
+        options?: boolean | { isModal?: boolean; priority?: number; dismissOnModalOpen?: boolean }
       ) => {
         calls.push({ active, onEscape, ...escapeLayerMockArguments(options) })
       }
@@ -501,7 +534,7 @@ function renderAppWithEscapeLifecycle(options?: { innerWidth?: number }): Lifecy
     useEscapeLayer: (
       active: boolean,
       onEscape: () => void,
-      options?: boolean | { isModal?: boolean; priority?: number }
+      options?: boolean | { isModal?: boolean; priority?: number; dismissOnModalOpen?: boolean }
     ) => void
   }).useEscapeLayer
 
@@ -686,9 +719,11 @@ describe('App command palette shortcut', () => {
     expect(hook).toBeDefined()
     expect(hook?.isModal).not.toBe(true)
     expect(hook?.priority).toBe(escapeStack.ESCAPE_PRIORITY.menu)
+    expect(hook?.dismissOnModalOpen).toBe(true)
     const removeMenu = escapeStack.pushEscapeLayer(hook!.onEscape, {
       isModal: hook!.isModal,
-      priority: hook!.priority
+      priority: hook!.priority,
+      dismissOnModalOpen: hook!.dismissOnModalOpen
     })
     const harness = renderApp()
     try {
@@ -792,6 +827,68 @@ describe('App command palette shortcut', () => {
       )).toHaveLength(1)
     } finally {
       removeModal()
+      harness.dispose()
+    }
+  })
+
+  it('keeps the compact sidebar mounted when RenameDialog opens at 640px and closes rename first on Escape', () => {
+    const harness = renderAppWithEscapeLifecycle({ innerWidth: 640 })
+    let removeRename = (): void => {}
+    try {
+      harness.dispatchKeydown({
+        key: '\\',
+        metaKey: true,
+        ctrlKey: false,
+        repeat: false,
+        target: { tagName: 'DIV', isContentEditable: false },
+        preventDefault: vi.fn()
+      })
+      expect(findNodes(harness.getTree(), (node) =>
+        node.type === 'Sidebar' && node.props?.collapsed === false
+      )).toHaveLength(1)
+
+      const menuClose = vi.fn()
+      const { calls: menuCalls } = renderContextMenuHook(menuClose)
+      const menuHook = menuCalls.find((call) => call.active)
+      expect(menuHook).toBeDefined()
+      const removeMenu = escapeStack.pushEscapeLayer(menuHook!.onEscape, {
+        isModal: menuHook!.isModal,
+        priority: menuHook!.priority,
+        dismissOnModalOpen: menuHook!.dismissOnModalOpen
+      })
+      removeMenu()
+
+      const onRenameClose = vi.fn()
+      const { calls: renameCalls } = renderRenameDialogHook(true, onRenameClose)
+      const renameHook = renameCalls.find((call) => call.active)
+      expect(renameHook?.isModal).toBe(true)
+      const closeRename = vi.fn(() => {
+        onRenameClose()
+        removeRename()
+      })
+      removeRename = escapeStack.pushEscapeLayer(closeRename, {
+        isModal: renameHook!.isModal,
+        priority: renameHook!.priority,
+        dismissOnModalOpen: renameHook!.dismissOnModalOpen
+      })
+      expect(escapeStack.escapeLayerCount()).toBe(2)
+      expect(findNodes(harness.getTree(), (node) =>
+        node.type === 'Sidebar' && node.props?.collapsed === false
+      )).toHaveLength(1)
+
+      harness.dispatchKeydown({ key: 'Escape', preventDefault: vi.fn() })
+      expect(closeRename).toHaveBeenCalledTimes(1)
+      expect(onRenameClose).toHaveBeenCalledTimes(1)
+      expect(findNodes(harness.getTree(), (node) =>
+        node.type === 'Sidebar' && node.props?.collapsed === false
+      )).toHaveLength(1)
+      expect(escapeStack.escapeLayerCount()).toBe(1)
+
+      harness.dispatchKeydown({ key: 'Escape', preventDefault: vi.fn() })
+      expect(findNodes(harness.getTree(), (node) => node.type === 'Sidebar')).toHaveLength(0)
+      expect(escapeStack.escapeLayerCount()).toBe(0)
+    } finally {
+      removeRename()
       harness.dispose()
     }
   })

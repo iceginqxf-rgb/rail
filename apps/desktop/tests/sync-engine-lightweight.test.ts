@@ -12,6 +12,7 @@ import {
   SAVING_REFRESH_INTERVAL_MS
 } from '../src/shared/sync-policy'
 import type { RailPullRequest } from '../src/shared/types'
+import { filterPullRequestsForWorkspace } from '../src/shared/workspace-model'
 
 vi.mock('../src/main/gh-auth', () => ({
   discoverGhAccounts: async () => [],
@@ -213,6 +214,87 @@ describe('RailSyncEngine lightweight pull request sync', () => {
     expect(engine.accountForRepo('org/shared', dir)?.login).toBe('alice')
     expect(await engine.syncPullRequests({ workspaceRoot: dir })).toEqual({ status: 'refreshed' })
     expect(calls.map((call) => call.token)).toEqual(['token-alice'])
+  })
+
+  it('keeps the successful fallback account PRs when the linked account sync fails', async () => {
+    addAccount('alice', 'token-alice')
+    addAccount('bob', 'token-bob')
+    const shared = (accountLogin: string) => [{
+      id: `R_${accountLogin}`,
+      accountLogin,
+      nameWithOwner: 'org/shared',
+      isPrivate: false,
+      updatedAt: '2027-01-01T00:00:00.000Z'
+    }]
+    db.replaceAccountRepos('alice', shared('alice'))
+    db.replaceAccountRepos('bob', shared('bob'))
+    engine.setWorkspaceReposProvider({
+      allGithubRepos: () => ['org/shared'],
+      workspaceGithubRepos: () => ['org/shared'],
+      repoAccountLogins: () => ({ 'org/shared': 'alice' })
+    })
+    stubFetch((call) => {
+      if (call.token === 'token-alice') {
+        return Response.json({ errors: [{ message: 'Resource not accessible by integration' }] })
+      }
+      return Response.json({
+        data: {
+          repository: {
+            pullRequests: {
+              nodes: [{
+                id: 'PR_bob',
+                number: 2,
+                title: 'Bob fallback PR',
+                body: '',
+                url: 'https://github.com/org/shared/pull/2',
+                state: 'OPEN',
+                isDraft: false,
+                mergeable: 'MERGEABLE',
+                mergeStateStatus: 'CLEAN',
+                headRefName: 'feature',
+                headRefOid: 'a'.repeat(40),
+                baseRefName: 'main',
+                additions: 1,
+                deletions: 0,
+                changedFiles: 1,
+                reviewDecision: null,
+                createdAt: '2027-01-01T00:00:00Z',
+                updatedAt: '2027-01-01T00:00:00Z',
+                mergedAt: null,
+                author: { login: 'dev', avatarUrl: '' },
+                closingIssuesReferences: { nodes: [] },
+                commits: { nodes: [] }
+              }]
+            }
+          },
+          rateLimit: {
+            cost: 1,
+            limit: 5000,
+            remaining: 4000,
+            resetAt: new Date(nowMs + 3_600_000).toISOString()
+          }
+        }
+      })
+    })
+
+    expect(await engine.syncPullRequests({ workspaceRoot: dir })).toEqual({ status: 'refreshed' })
+    expect(calls.map((call) => call.token)).toEqual(['token-alice', 'token-bob'])
+    const snapshot = engine.getSnapshot()
+    expect(snapshot.pullRequests.map((pr) => [pr.id, pr.accountLogin])).toEqual([['PR_bob', 'bob']])
+    const workspace = {
+      repos: [{
+        id: 'org-shared',
+        name: 'shared',
+        path: '.',
+        github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+      }]
+    }
+    expect(filterPullRequestsForWorkspace(
+      snapshot.pullRequests,
+      ['org/shared'],
+      workspace,
+      snapshot.accounts
+    ).map((pr) => pr.id)).toEqual(['PR_bob'])
   })
 
   it('isolates PR cache and Issue lookup across workspaces linked to different accounts for one repository', async () => {

@@ -28,11 +28,12 @@ export function useEscapeLayer(
   const normalized = typeof options === 'boolean' ? { isModal: options } : options
   const isModal = normalized.isModal === true
   const priority = normalized.priority
+  const dismissOnModalOpen = normalized.dismissOnModalOpen
   const handlerRef = useRef(onEscape)
   handlerRef.current = onEscape
   useEffect(() => {
     if (!active) return
     ensureGlobalEscapeListener()
-    return pushEscapeLayer(() => handlerRef.current(), { isModal, priority })
-  }, [active, isModal, priority])
+    return pushEscapeLayer(() => handlerRef.current(), { isModal, priority, dismissOnModalOpen })
+  }, [active, isModal, priority, dismissOnModalOpen])
 }

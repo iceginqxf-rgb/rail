@@ -107,7 +107,7 @@ export function PullRequestListView({
   useEscapeLayer(
     Boolean(openMethodMenuPrId),
     () => setOpenMethodMenuPrId(null),
-    { priority: ESCAPE_PRIORITY.menu }
+    { priority: ESCAPE_PRIORITY.menu, dismissOnModalOpen: true }
   )
   const searchRef = useRef<HTMLInputElement | null>(null)
   const syncing = Boolean(snapshot?.syncStatus.syncing) || refreshing

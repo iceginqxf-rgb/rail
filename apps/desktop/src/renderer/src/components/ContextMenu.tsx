@@ -26,7 +26,7 @@ export function ContextMenu({
   ariaLabel?: string
 }): React.ReactElement {
   const ref = useRef<HTMLDivElement>(null)
-  useEscapeLayer(true, onClose, { priority: ESCAPE_PRIORITY.menu })
+  useEscapeLayer(true, onClose, { priority: ESCAPE_PRIORITY.menu, dismissOnModalOpen: true })
 
   useEffect(() => {
     const onPointerDown = (event: MouseEvent): void => {

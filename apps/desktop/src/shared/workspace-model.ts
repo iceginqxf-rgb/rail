@@ -443,10 +443,27 @@ export function filterPullRequestsForWorkspace<
         )
   }
   if (Object.keys(bindings).length === 0) return scoped
+  const rowsByRepo = new Map<string, typeof scoped>()
+  for (const pr of scoped) {
+    const key = pr.repoNameWithOwner.trim().toLowerCase()
+    const rows = rowsByRepo.get(key)
+    if (rows) rows.push(pr)
+    else rowsByRepo.set(key, [pr])
+  }
   return scoped.filter((pr) => {
-    const preferred = bindings[pr.repoNameWithOwner.trim().toLowerCase()]
+    const repoKey = pr.repoNameWithOwner.trim().toLowerCase()
+    const preferred = bindings[repoKey]
     if (!preferred) return true
-    return pr.accountLogin.trim().toLowerCase() === preferred.toLowerCase()
+    const repoRows = rowsByRepo.get(repoKey) ?? []
+    const hasPreferredRows = repoRows.some(
+      (candidate) => candidate.accountLogin.trim().toLowerCase() === preferred.toLowerCase()
+    )
+    // When the linked account has cached PRs, keep only its rows; when it
+    // failed or has no data yet, fall back to the enabled account that synced.
+    if (hasPreferredRows) {
+      return pr.accountLogin.trim().toLowerCase() === preferred.toLowerCase()
+    }
+    return true
   })
 }
 

@@ -24,11 +24,14 @@ interface EscapeLayer {
   onEscape: () => void
   isModal: boolean
   priority: number
+  dismissOnModalOpen: boolean
 }
 
 export interface EscapeLayerOptions {
   isModal?: boolean
   priority?: number
+  /** Whether opening a modal closes this layer. Temporary menus default to true. */
+  dismissOnModalOpen?: boolean
 }
 
 const layers: EscapeLayer[] = []
@@ -45,11 +48,15 @@ export function pushEscapeLayer(onEscape: () => void, options: EscapeLayerOption
   const priority = typeof options.priority === 'number' && Number.isFinite(options.priority)
     ? options.priority
     : isModal ? ESCAPE_PRIORITY.modal : 0
-  const layer: EscapeLayer = { id: nextLayerId++, onEscape, isModal, priority }
+  const dismissOnModalOpen = options.dismissOnModalOpen !== false
+  const layer: EscapeLayer = { id: nextLayerId++, onEscape, isModal, priority, dismissOnModalOpen }
   layers.push(layer)
-  // Opening a modal dismisses menus and popovers already open beneath it;
-  // popovers opened later from inside the modal remain registered above it.
-  if (isModal) dismissNonModalLayers()
+  // Opening a modal dismisses temporary menus and popovers already open beneath
+  // it, while surfaces like the compact sidebar stay mounted. Popovers opened
+  // later from inside the modal remain registered above it.
+  if (isModal) dismissLayers(layers.filter((candidate) =>
+    !candidate.isModal && candidate.dismissOnModalOpen
+  ))
   let active = true
   return () => {
     if (!active) return
@@ -67,15 +74,19 @@ export function hasActiveModalLayer(): boolean {
   return layers.some((layer) => layer.isModal)
 }
 
-/** Dismiss every open non-modal menu/popover while leaving modal layers intact. */
-export function dismissNonModalLayers(): number {
-  const targets = layers.filter((layer) => !layer.isModal).reverse()
-  for (const target of targets) {
+function dismissLayers(targets: readonly EscapeLayer[]): number {
+  const ordered = [...targets].reverse()
+  for (const target of ordered) {
     const index = layers.findIndex((candidate) => candidate.id === target.id)
     if (index >= 0) layers.splice(index, 1)
   }
-  for (const target of targets) target.onEscape()
-  return targets.length
+  for (const target of ordered) target.onEscape()
+  return ordered.length
+}
+
+/** Dismiss every open non-modal menu/popover while leaving modal layers intact. */
+export function dismissNonModalLayers(): number {
+  return dismissLayers(layers.filter((layer) => !layer.isModal))
 }
 
 function topEscapeLayer(): EscapeLayer | undefined {

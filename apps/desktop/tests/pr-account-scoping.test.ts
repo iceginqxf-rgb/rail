@@ -254,6 +254,65 @@ describe('PR display and write scoping by workspace-linked account', () => {
     expect(removedText).not.toContain('Alice PR')
   })
 
+  it('shows fallback account rows when the linked account failed and writes with the PR owner', async () => {
+    const accounts = [
+      { login: 'alice', enabled: true },
+      { login: 'bob', enabled: true }
+    ]
+    const fallbackText = collectStrings(renderPullRequestList({
+      workspace: workspaceWithAccount('alice'),
+      pullRequests: [pullRequest('bob', 'Bob PR')],
+      accounts
+    }))
+    expect(fallbackText).toContain('Bob PR')
+    expect(fallbackText).not.toContain('Alice PR')
+
+    const boundText = collectStrings(renderPullRequestList({
+      workspace: workspaceWithAccount('alice'),
+      pullRequests: [pullRequest('alice', 'Alice PR'), pullRequest('bob', 'Bob PR')],
+      accounts
+    }))
+    expect(boundText).toContain('Alice PR')
+    expect(boundText).not.toContain('Bob PR')
+
+    const { store, mergePullRequest, markPullRequestReady } = loadStore()
+    store.setState({
+      workspaces: [workspaceWithAccount('alice')],
+      selectedWorkspaceRoot: '/workspace',
+      snapshot: {
+        accounts,
+        repos: [],
+        pullRequests: [pullRequest('bob', 'Bob PR')]
+      },
+      language: 'en'
+    })
+    const actions = store.getState() as {
+      mergePrFromList: (pr: unknown, method: string) => Promise<void>
+      markPrReadyFromList: (pr: unknown) => Promise<void>
+    }
+    await actions.mergePrFromList({
+      id: 'PR_shared',
+      accountLogin: 'bob',
+      repoNameWithOwner: 'org/shared',
+      headRefOid: 'a'.repeat(40)
+    }, 'SQUASH')
+    expect(mergePullRequest).toHaveBeenLastCalledWith({
+      accountLogin: 'bob',
+      pullRequestId: 'PR_shared',
+      mergeMethod: 'SQUASH',
+      expectedHeadOid: 'a'.repeat(40)
+    })
+    await actions.markPrReadyFromList({
+      id: 'PR_shared',
+      accountLogin: 'bob',
+      repoNameWithOwner: 'org/shared'
+    })
+    expect(markPullRequestReady).toHaveBeenLastCalledWith({
+      accountLogin: 'bob',
+      pullRequestId: 'PR_shared'
+    })
+  })
+
   it('prefers the current workspace account for merge and ready actions and falls back when unbound', async () => {
     const { store, mergePullRequest, markPullRequestReady } = loadStore()
     store.setState({

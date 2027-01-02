@@ -775,6 +775,72 @@ describe('WorkspaceManager properties repositories and workspace list', () => {
       .toBe('.')
   })
 
+  it('does not auto-link unauthorized subdirectory GitHub remotes on new workspaces', async () => {
+    const { root, db, manager } = await setup()
+    grantRepos(db, 'alice', ['org/allowed'])
+
+    const folder = path.join(root, 'auto-detected-subdir')
+    fs.mkdirSync(folder, { recursive: true })
+    const unauthorizedChild = path.join(folder, 'private-child')
+    initRealGitCheckout(unauthorizedChild, 'git@github.com:org/unlisted.git')
+    const inspection = manager.inspectWorkspace(folder)
+    expect(inspection.repoDetection).toBe('single')
+    expect(inspection.repos[0]).toMatchObject({ path: 'private-child' })
+    expect(inspection.repos[0].github).toBeUndefined()
+
+    const unauthorized = manager.createWorkspaceOneStep({
+      root: folder,
+      repoIds: [inspection.repos[0].id],
+      workstreamName: 'Private Child'
+    })
+    expect(unauthorized.workspace.repos).toHaveLength(1)
+    expect(unauthorized.workspace.repos[0]).toMatchObject({
+      path: 'private-child'
+    })
+    expect(unauthorized.workspace.repos[0].github).toBeUndefined()
+    expect(unauthorized.workspace.githubRepos).toEqual([])
+    expect(manager.repoAccountLogins(folder)).toEqual({})
+    const manifest = readJson(path.join(folder, '.workstream', 'workstreams.json'))
+    expect((manifest.repos as Array<{ github?: unknown }>)[0].github).toBeUndefined()
+
+    // Auto-detection never links a subdirectory GitHub remote, even when the
+    // repository is in an authorized catalog; explicit selection does.
+    const authorizedFolder = path.join(root, 'authorized-subdir')
+    fs.mkdirSync(authorizedFolder, { recursive: true })
+    const allowedChild = path.join(authorizedFolder, 'allowed-child')
+    initRealGitCheckout(allowedChild, 'git@github.com:org/allowed.git')
+    const allowedInspection = manager.inspectWorkspace(authorizedFolder)
+    expect(allowedInspection.repos[0].github).toBeUndefined()
+    const authorized = manager.createWorkspaceOneStep({
+      root: authorizedFolder,
+      repoIds: [allowedInspection.repos[0].id],
+      workstreamName: 'Allowed Child',
+      remoteRepos: [{
+        github: { owner: 'org', repo: 'allowed', accountLogin: 'alice', provider: 'github' }
+      }]
+    })
+    expect(authorized.workspace.repos).toHaveLength(1)
+    expect(authorized.workspace.repos[0]).toMatchObject({
+      path: 'allowed-child',
+      github: { owner: 'org', repo: 'allowed', accountLogin: 'alice' }
+    })
+    expect(authorized.workspace.githubRepos).toEqual(['org/allowed'])
+
+    // The workspace's own main checkout keeps its local path and remote metadata.
+    const mainFolder = path.join(root, 'main-auto-link')
+    initRealGitCheckout(mainFolder, 'git@github.com:org/main.git')
+    const mainInspection = manager.inspectWorkspace(mainFolder)
+    const main = manager.createWorkspaceOneStep({
+      root: mainFolder,
+      repoIds: [mainInspection.repos[0].id],
+      workstreamName: 'Main Auto'
+    })
+    expect(main.workspace.repos[0]).toMatchObject({
+      path: '.',
+      github: { owner: 'org', repo: 'main' }
+    })
+  })
+
   it('only accepts newly linked remote repositories from enabled authorized account catalogs', async () => {
     const { root, db, manager } = await setup()
     grantRepos(db, 'alice', ['org/allowed'])

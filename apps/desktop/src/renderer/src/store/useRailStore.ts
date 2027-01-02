@@ -269,7 +269,29 @@ function preferredPullRequestAccount(
   if (workspace) {
     const bindings = workspaceRepoAccountBindings(workspace.repos, accounts)
     const linked = repoKey ? bindings[repoKey] : undefined
-    if (linked) return linked
+    if (linked) {
+      if (!accounts) return linked
+      const bound = findEnabledAccount(accounts, linked)
+      if (!bound) return fallbackEnabledPullRequestAccount(state, pr, repoKey)
+      const boundHasCachedRows = Boolean(repoKey) && (state.snapshot?.pullRequests ?? []).some(
+        (row) =>
+          row.repoNameWithOwner.trim().toLowerCase() === repoKey &&
+          row.accountLogin.trim().toLowerCase() === bound.login.trim().toLowerCase()
+      )
+      if (boundHasCachedRows) return bound.login
+      // A fallback account may have synced this repository while the bound
+      // account failed, so follow the PR's actual enabled account.
+      const syncedRows = repoKey
+        ? (state.snapshot?.pullRequests ?? []).filter(
+            (row) => row.repoNameWithOwner.trim().toLowerCase() === repoKey
+          )
+        : []
+      const syncedRow = syncedRows.find((row) => row.id === pr.id &&
+        Boolean(findEnabledAccount(accounts, row.accountLogin))) ??
+        syncedRows.find((row) => Boolean(findEnabledAccount(accounts, row.accountLogin)))
+      if (syncedRow) return findEnabledAccount(accounts, syncedRow.accountLogin)!.login
+      return fallbackEnabledPullRequestAccount(state, pr, repoKey)
+    }
   }
   return fallbackEnabledPullRequestAccount(state, pr, repoKey)
 }

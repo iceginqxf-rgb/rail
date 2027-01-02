@@ -158,7 +158,7 @@ export function IconPicker({
   const theme = useRailTheme()
   const zh = resolvedLanguage === 'zh-CN'
   const selectedColor = isIconColor(colorId) ? colorId : null
-  useEscapeLayer(true, onClose, { priority: ESCAPE_PRIORITY.menu })
+  useEscapeLayer(true, onClose, { priority: ESCAPE_PRIORITY.menu, dismissOnModalOpen: true })
 
   useEffect(() => {
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0)

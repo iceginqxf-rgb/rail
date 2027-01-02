@@ -60,7 +60,7 @@ export function App(): React.ReactElement {
   useEscapeLayer(
     compact && !sidebarCollapsed,
     () => setSidebarCollapsed(true),
-    { priority: ESCAPE_PRIORITY.sidebar }
+    { priority: ESCAPE_PRIORITY.sidebar, dismissOnModalOpen: false }
   )
 
   useEffect(() => {

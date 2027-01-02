@@ -444,6 +444,8 @@ function buildEmptyUnboundSnapshot(): WorkstreamSnapshot {
   const detectedClis = detectAllClis();
   const profiles = readGlobalProfiles(dataDir);
   return {
+    workstreams: [],
+    workspaceRepos: [],
     state: unboundState(),
     tasks: [],
     waitingTaskIds: [],

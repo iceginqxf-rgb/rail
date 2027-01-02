@@ -1,4 +1,4 @@
-import { LOCALE_NATIVE_LABELS, SUPPORTED_LOCALES, formatTimeShort, resolveLocale, type UiLanguagePreference } from '../../../ui/i18n/translate';
+import { LOCALE_NATIVE_LABELS, SUPPORTED_LOCALES, resolveLocale, type UiLanguagePreference } from '../../../ui/i18n/translate';
 import type { DelegationMode, DetectedCliInfo, ReasoningEffort, WorkerProfileSelection, WorkerProvider } from '../../../ui/types';
 import {
   bestAvailableCli, buildModelOptions, firstModel, resolveEffortChoices,
@@ -8,6 +8,7 @@ import { MODES, resolvePendingMode } from '../../../ui/utils/delegation-mode';
 import { WORKER_ROLES, workerRoleLabelKey } from '../../../ui/utils/worker-roles';
 import { brandSvg } from './icons';
 import type { OverridableRole, RoleDrafts } from './sidebar';
+import { workstreamSectionBody } from './workstreams';
 import {
   FILL, SIZE, SPACE, badge, button, buttonWhen, callout, caption, card, chevron, column, confirmation, dim, fixed, flatButton, flexible, floatingToggle, framed, hairline, hung, inset,
   isDesktop, isNarrow, listRow, picture, pillButton, ph, px, py, roleBadge, row, sectionTitle, segmented, select, setting, soft, spacer, text, textButton,
@@ -326,98 +327,17 @@ function localClis(v: View): Node {
   return framed(v, sb.snapshot.detectedClis.map(cliRow));
 }
 
-function taskSource(v: View): Node {
+
+function workstreamSection(v: View): Node {
   const { sb } = v;
-  const { snapshot, settings: view, t } = sb;
-  const { githubProject: gh, taskSource: source, workspaceRoot, initialized } = snapshot.state;
-  const bound = gh.enabled && source === 'github_project';
-  const busy = snapshot.workers.filter((w) => w.status === 'running' || w.status === 'pending').length;
-  const chosen = view.projects?.find((p) => String(p.number) === view.selectedProject);
-
-  if (view.confirming) {
-    const action = view.confirming;
-    return confirmation(
-      v, 'source', t(`settings.taskSource.confirm.${action}Title`, { project: chosen?.title ?? `#${view.selectedProject}` }),
-      [
-        note(v, `• ${t(`settings.taskSource.confirm.${action}Isolation`)}`),
-        note(v, `• ${t(`settings.taskSource.confirm.${action}Sync`)}`),
-        busy > 0 && callout(v, t('settings.taskSource.busy', { count: busy }), 'warning'),
-      ],
-      () => sb.run(sb.switchTaskSource(action)),
-      () => {
-        view.confirming = null;
-      },
-      busy === 0
-    );
+  const { t } = sb;
+  const section = (title: string, body: Node) => column(v, [sectionTitle(v, title), body], isDesktop(v) ? { rowGap: py(2) } : {});
+  if (!sb.editable) {
+    return section(t('workstream.label'), card(v, [
+      note(v, t(sb.snapshot.state.workspaceRoot ? 'settings.initFirst' : 'settings.waitingContext')),
+    ]));
   }
-
-  const projectPicker = (options: Parameters<typeof select>[3], pick: (value: string) => void) => isDesktop(v)
-    ? setting(v, t('settings.project'), select(v, 'project', view.selectedProject, options, pick, undefined, { right: true, bare: true }))
-    : pickSetting(v, t('settings.project'), 'project', view.selectedProject, options, pick);
-  const idle = !view.binding && busy === 0;
-  // Bound: the card mirrors the project card — board name over `owner/repo #n`, a hairline, then a
-  // status line and the unbind action. The mode name moved to the section title and the mode
-  // description below the card, so the card itself stays at two type sizes.
-  const body: Array<Node | null | false | undefined | ''> = bound ? [
-    // As `project()`: the board name over `owner/repo #n` in one column, the badge at the right edge.
-    ...(isDesktop(v) ? [row(v, [
-      column(v, [
-        text(v, gh.projectTitle || `Project #${gh.projectNumber}`, { size: 'caption', weight: 'semibold', wrap: 'truncate-end' }),
-        note(v, `${gh.owner}/${gh.repo} #${gh.projectNumber}`, { wrap: 'truncate-start' }),
-      ], { flexGrow: 1, flexShrink: 1, minWidth: 0, rowGap: py(2) }),
-      badge(v, t('settings.connected'), 'success'),
-    ], { columnGap: SPACE.gap })] : [
-      row(v, [
-        flexible(v, gh.projectTitle || `Project #${gh.projectNumber}`, { weight: 'semibold' }),
-        badge(v, t('settings.connected'), 'success'),
-      ]),
-      note(v, `${gh.owner}/${gh.repo} #${gh.projectNumber}`),
-    ]),
-    ...(isDesktop(v) ? [column(v, [hairline(v)], { paddingTop: py(4), paddingBottom: py(2) })] : []),
-    gh.lastError && callout(v, gh.lastError, 'error', [
-      buttonWhen(v, !view.syncing, 'sync-retry', t(view.syncing ? 'settings.retrying' : 'settings.retry'), () => sb.run(sb.syncGitHub())),
-    ]),
-    // Desktop: the status keeps its full text and wraps inside its box; the row wraps so a long
-    // status or a narrow pane drops the button onto its own line, still at the right edge.
-    isDesktop(v) ? row(v, [
-      v.el.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, children: [
-        text(v, gh.syncing ? t('settings.syncing')
-          : gh.lastSyncedAt ? `${t('settings.autoSync')} · ${t('settings.synced', { time: formatTimeShort(gh.lastSyncedAt, sb.locale.rawLocale) })}`
-          : t('settings.autoSyncEnabled'), { size: 'caption', dimColor: true }),
-      ] }),
-      buttonWhen(v, idle, 'unbind', t(view.binding ? 'settings.taskSource.unbinding' : 'settings.taskSource.unbind'), () => {
-        view.confirming = 'unbind';
-      }),
-    ], { flexWrap: 'wrap', justifyContent: 'flex-end', columnGap: SPACE.tight, rowGap: SPACE.blocks }) : row(v, [
-      flexible(v, gh.syncing ? t('settings.syncing')
-        : gh.lastSyncedAt ? `${t('settings.autoSync')} · ${t('settings.synced', { time: formatTimeShort(gh.lastSyncedAt, sb.locale.rawLocale) })}`
-        : t('settings.autoSyncEnabled'), { dimColor: true, size: 'footnote' }),
-      buttonWhen(v, idle, 'unbind', t(view.binding ? 'settings.taskSource.unbinding' : 'settings.taskSource.unbind'), () => {
-        view.confirming = 'unbind';
-      }),
-    ], { flexWrap: 'wrap', justifyContent: 'space-between' }),
-  ] : !sb.editable ? [
-    note(v, t(workspaceRoot && !initialized ? 'settings.taskSource.initFirst' : 'settings.waitingContext')),
-  ] : !view.projects || view.projects.length === 0 ? [
-    note(v, t(view.projectsLoading ? 'settings.loadingProjects' : 'settings.noProjects')),
-    !view.projectsLoading && button(v, 'projects-reload', t('settings.checkAgain'), () => sb.run(sb.loadProjects())),
-  ] : [
-    projectPicker(
-      view.projects.map((p) => ({ value: String(p.number), label: `${p.title} #${p.number}${p.closed ? ` · ${t('settings.badge.closed')}` : ''}` })),
-      (value) => {
-        view.selectedProject = value;
-      }),
-    row(v, [
-      buttonWhen(v, idle && Boolean(chosen), 'bind', t(view.binding ? 'settings.binding' : 'settings.bindProject'), () => {
-        view.confirming = 'bind';
-      }, { variant: 'primary' }),
-    ], { justifyContent: 'flex-end' }),
-  ];
-
-  return card(v, [
-    initialized && busy > 0 && callout(v, t('settings.taskSource.busy', { count: busy }), 'warning'),
-    ...body,
-  ]);
+  return section(t('workstream.label'), card(v, [workstreamSectionBody(v, 'settings-ws')]));
 }
 
 export function drawSettings(v: View): Node {
@@ -426,31 +346,11 @@ export function drawSettings(v: View): Node {
   const section = (title: string, body: Node) => column(v, [sectionTitle(v, title), body], isDesktop(v) ? { rowGap: py(2) } : {});
   return column(v, [
     section(t('settings.project'), project(v)),
+    workstreamSection(v),
     section(t(isDesktop(v) ? 'settings.appearance' : 'settings.language'), language(v)),
     !sb.snapshot.state.initialized && inset(v, note(v, t('settings.initFirst'))),
     sb.editable && section(t('settings.mode.title'), modes(v)),
     sb.editable && section(t('settings.defaultWorker'), defaultWorker(v)),
     section(t('settings.localClis'), localClis(v)),
-    taskSourceSection(v),
   ], { rowGap: isDesktop(v) ? py(10) : 1 });
-}
-
-function taskSourceSection(v: View): Node {
-  const { sb } = v;
-  const { snapshot, t } = sb;
-  const { githubProject: gh, taskSource: source, initialized } = snapshot.state;
-  const bound = gh.enabled && source === 'github_project';
-  // The mode is the state of the whole section, so it rides on the title once the workspace is
-  // initialized; before that there is no mode to name. The description sits under the card the
-  // way the language hint does, because it explains the mode, not the board.
-  const title = initialized
-    ? `${t('settings.taskSource.title')} · ${t(bound ? 'settings.githubProject' : 'settings.taskSource.native')}`
-    : t('settings.taskSource.title');
-  const body = taskSource(v);
-  const hint = initialized ? note(v, t(bound ? 'settings.taskSource.githubDesc' : 'settings.taskSource.nativeDesc')) : null;
-  // The hint sits under the card at the same gap the language hint keeps (SPACE.tight).
-  return column(v, [
-    sectionTitle(v, title),
-    column(v, [body, hint && inset(v, hint)], isDesktop(v) ? { rowGap: SPACE.tight } : {}),
-  ], isDesktop(v) ? { rowGap: py(2) } : {});
 }

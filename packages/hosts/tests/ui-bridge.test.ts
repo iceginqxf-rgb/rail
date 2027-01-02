@@ -450,7 +450,8 @@ if (hasChrome) it('drives the real sidebar through an injected page without load
         check(!path.isConnected, '关闭失败');
       }
       const picker = () => document.querySelector('.ws-picker');
-      check(picker().querySelectorAll(':disabled').length >= 4 && picker().innerText.includes('GitHub'), '锁定与任务源提示');
+      check(picker().querySelectorAll(':disabled').length >= 4 && picker().querySelector('[role="status"]') &&
+        !picker().innerText.includes('GitHub') && !picker().innerText.includes('任务源'), '锁定与任务源提示');
       snapshot.pickerState.locked = false;
       const old = structuredClone(snapshot);
       for (const result of results) result({ structuredContent: old });

@@ -67,7 +67,7 @@ export const ko: Messages = {
   'tabbar.prsDesc': '리포지토리에서 열린 모든 PR',
   'tabbar.filesDesc': '워크스트림 파일, 계획 및 산출물',
   'tabbar.inboxDesc': '사용자 결정과 검토가 필요한 항목',
-  'tabbar.settingsDesc': '워커 CLI, 모델, 추론 강도 및 GitHub Project 동기화',
+  'tabbar.settingsDesc': '워커 CLI, 모델, 추론 강도, 언어 및 워크스트림',
 
   // TasksTab
   'tasks.searchPlaceholder': '태스크 검색...',
@@ -212,6 +212,7 @@ export const ko: Messages = {
   'inbox.done': '완료',
 
   // PrsTab
+  'prs.linked': '연결됨',
   'prs.searchPlaceholder': '풀 리퀘스트 검색...',
   'prs.refresh': 'PR 새로고침',
   'prs.loading': '풀 리퀘스트를 불러오는 중...',
@@ -243,6 +244,25 @@ export const ko: Messages = {
   'files.close': '닫기',
 
   // SettingsTab
+  // Workstream switcher
+  'workstream.label': '워크스트림',
+  'workstream.new': '+ 새 워크스트림',
+  'workstream.create.title': '새 워크스트림',
+  'workstream.create.name': '이름',
+  'workstream.create.namePlaceholder': '워크스트림 이름',
+  'workstream.create.description': '설명(선택)',
+  'workstream.create.descriptionPlaceholder': '이 워크스트림이 다루는 내용',
+  'workstream.create.submit': '만들기',
+  'workstream.create.creating': '만드는 중...',
+  'workstream.create.cancel': '취소',
+  'workstream.create.activate': '만든 후 열기',
+  'workstream.error.empty': '워크스트림 이름을 입력하세요.',
+  'workstream.error.duplicate': '이름이 "{{name}}"인 워크스트림이 이미 있습니다.',
+  'workstream.error.failed': '워크스트림을 업데이트할 수 없습니다: {{message}}',
+  'workstream.busy': '이 워크스트림에 아직 실행 중이거나 대기 중인 Worker가 있습니다. 전환하기 전에 완료하거나 중지하세요.',
+  'workstream.created': '"{{name}}" 워크스트림을 만들었습니다.',
+  'workstream.switched': '"{{name}}" 워크스트림으로 전환했습니다.',
+  'workstream.switching': '전환 중...',
   'settings.project': '프로젝트',
   'settings.disconnect': '연결 해제',
   'settings.disconnectHint': '이 패널을 프로젝트에서 연결 해제하고 다른 프로젝트를 선택합니다. 서버나 프로젝트의 상태는 변경되지 않습니다.',

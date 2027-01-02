@@ -1,6 +1,6 @@
 import { isTerminalStatus, type StatusColumn } from '../../../core/server/task-status';
 import type { TaskRecord, WorkerRunMeta } from '../../../ui/types';
-import { extractPrNumber, formatShortDate } from '../../../ui/utils/format';
+import { formatShortDate } from '../../../ui/utils/format';
 import { labelledColumns } from '../../../ui/utils/task-columns';
 import {
   UNASSIGNED_AGENT_ID,
@@ -16,10 +16,11 @@ import {
 import { stripDuplicatedRolePrefix, workerRoleLabelKey } from '../../../ui/utils/worker-roles';
 import {
   FILL, LINE, SIZE, SPACE, button, caption, capped, card, check, chevron, cliChip, column, dim, empty, fixed, flatButton, flexible, floatingToggle, hairline, hung,
-  icon, inset, isDesktop, isNarrow, link, listRow, menuItem, menuLabel, page, picture, pillButton, px, py, roleBadge, row, search, sectionHead, sectionTitle, segmented, select,
+  icon, inset, isDesktop, link, listRow, menuItem, menuLabel, page, picture, pillButton, px, py, roleBadge, row, search, sectionHead, sectionTitle, segmented, select,
   shrinking, soft, spacer, statusGlyph, text, textButton, toggle, toolbar, workerIcon, type Node, type View,
 } from './kit';
 import { ICONS, PRIORITY_SVG, brandSvg, type Icon } from './icons';
+import { isMultiRepoSnapshot, refLabel, refUrl, taskLinkRefs, type EntityRef } from './references';
 
 const MAX_VISIBLE_ENTITIES = 4;
 const BOARD_COLUMN_WIDTH = 30;
@@ -58,6 +59,7 @@ function entities(v: View, scope: Scope, task: TaskRecord): Node[] {
   const { sb } = v;
   const { snapshot } = sb;
   const flat = isDesktop(v);
+  const multi = isMultiRepoSnapshot(snapshot);
   const items: Node[] = [];
   for (const [index, l] of task.links.entries()) {
     if (!('document' in l)) continue;
@@ -69,10 +71,18 @@ function entities(v: View, scope: Scope, task: TaskRecord): Node[] {
   }
   const external = (url: string, mark: Icon, label: string) =>
     items.push(flat ? linkEntry(v, url, label, icon(v, mark, '')) : link(v, url, `${mark.glyph} ${label}`));
-  if (task.githubIssue) external(task.githubIssue.url, ICONS.issue, `Issue #${task.githubIssue.number}`);
-  const prIcon = task.status === 'done' ? ICONS.prMerged : task.status === 'canceled' ? ICONS.prClosed : ICONS.prOpen;
-  for (const l of task.links) {
-    if ('pr_url' in l) external(l.pr_url, prIcon, `PR ${extractPrNumber(l.pr_url)}`);
+  const prIcon = (ref: EntityRef) =>
+    ref.kind === 'pr' && task.status === 'done' ? ICONS.prMerged
+      : ref.kind === 'pr' && task.status === 'canceled' ? ICONS.prClosed
+      : ref.kind === 'pr' ? ICONS.prOpen : ICONS.issue;
+  for (const ref of taskLinkRefs(task)) {
+    const url = refUrl(ref);
+    const label = refLabel(ref, multi);
+    if (!url) {
+      items.push(flat ? row(v, [icon(v, prIcon(ref), ''), text(v, label, { size: 'caption', color: 'subtle' })], ENTRY) : text(v, label));
+      continue;
+    }
+    external(url, prIcon(ref), label);
   }
   const workers = new Map(snapshot.workers.map((w) => [w.workerId, w]));
   for (const id of getTaskAgentIds(task, scope.workersByTask)) {
@@ -192,6 +202,7 @@ function list(v: View, scope: Scope, tasks: TaskRecord[]): Node[] {
 function board(v: View, scope: Scope, tasks: TaskRecord[]): Node {
   const { sb } = v;
   const byId = new Map(sb.snapshot.tasks.map((t) => [t.id, t]));
+  const multi = isMultiRepoSnapshot(sb.snapshot);
   const columns = scope.columns.map((col) => {
     const items = tasks.filter((t) => t.status === col.key);
     return column(v, [
@@ -203,7 +214,9 @@ function board(v: View, scope: Scope, tasks: TaskRecord[]): Node {
       ...capped(v, `board:${col.key}`, items, (task) => {
         const parent = task.parentTaskId ? byId.get(task.parentTaskId) : undefined;
         const [worker] = scope.workersByTask.get(task.id) ?? [];
-        const pr = task.links.find((l): l is { pr_url: string } => 'pr_url' in l);
+        const refs = taskLinkRefs(task);
+        const ref = refs.find((candidate) => candidate.kind === 'pr') ?? refs[0];
+        const refHref = ref ? refUrl(ref) : undefined;
         return [card(v, [
           parent && caption(v, `${sb.taskLabel(parent.id)} › ${parent.title}`, { wrap: 'truncate-end' }),
           text(v, task.title, { maxLines: 3, ...(isDesktop(v) && { size: 'footnote', weight: 'medium' }) }),
@@ -216,7 +229,7 @@ function board(v: View, scope: Scope, tasks: TaskRecord[]): Node {
                 cliChip(v, worker),
               ], { ...soft(FILL.none, 0, SIZE.inner), flexShrink: 0 })
               : button(v, `card-worker:${task.id}`, worker.provider, () => sb.openSession(worker), { plain: true })),
-            pr && link(v, pr.pr_url, extractPrNumber(pr.pr_url)),
+            ref && (refHref ? link(v, refHref, refLabel(ref, multi)) : text(v, refLabel(ref, multi), { size: 'caption' })),
           ]),
         ])];
       }),
@@ -410,14 +423,13 @@ export function drawTasks(v: View): Node {
       view.view = kind;
     },
   })));
-  const { syncing } = snapshot.state.githubProject;
   // As in `.ws-toolbar`, all on one line.
   const head = flat ? [toolbar(v, [
     v.el.Box({ flexShrink: 0, children: [hung(v, filterButton, view.filterOpen && filterMenu(v, scope, clearButton), { width: 248 })] }),
-    shrinking(v, field), syncing && !isNarrow(v) && fixed(v, '↻'), views,
+    shrinking(v, field), views,
   ])] : [
     field,
-    row(v, [filterButton, clearButton, spacer(v), syncing && dim(v, `↻ ${t('tasks.syncing')}`), views]),
+    row(v, [filterButton, clearButton, spacer(v), views]),
   ];
   return page(v, [
     ...head,

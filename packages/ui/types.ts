@@ -43,6 +43,32 @@ export interface WorkerProfileSelection {
   serviceTier?: CodexServiceTier;
 }
 
+/** Saved remote-sidebar identity, as referenced by task links and workspace repos. */
+export interface WorkspaceRepo {
+  id: string;
+  name: string;
+  path: string;
+  github?: { owner: string; repo: string; remoteUrl?: string };
+}
+
+export interface ActiveWorkstreamInfo {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface WorkstreamSummary extends ActiveWorkstreamInfo {
+  createdAt: string;
+  updatedAt: string;
+  archived?: boolean;
+  active: boolean;
+  incompleteTasks: number;
+  completedTasks: number;
+  totalTasks: number;
+  orchestratorHost?: OrchestratorHost | null;
+  runningWorkers: number;
+}
+
 export interface TaskRecord {
   planPath?: string;
   id: string;
@@ -57,7 +83,8 @@ export interface TaskRecord {
   parentTaskId?: string | null;
   links: Array<
     | { session_id: string }
-    | { pr_url: string }
+    | { pr_url: string; repo?: string }
+    | { issue: { owner: string; repo: string; number: number; url?: string; label?: string } }
     | { document: { path: string; label?: string } }
     | { url: { url: string; label?: string } }
     | { experiment: { path: string; label?: string } }
@@ -346,6 +373,12 @@ export interface PickerState {
 }
 
 export interface WorkstreamSnapshot {
+  /** Active workstream identity for the sidebar header and switcher. */
+  workstream?: ActiveWorkstreamInfo;
+  /** All workstreams in the current workspace. */
+  workstreams?: WorkstreamSummary[];
+  /** Unified repository list of the workspace (0..N). */
+  workspaceRepos?: WorkspaceRepo[];
   pickerState?: PickerState;
   /** Shared active-context discovery needs explicit confirmation before editing project settings. */
   requiresProjectConfirmation?: boolean;

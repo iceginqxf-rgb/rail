@@ -13,6 +13,7 @@ import { PrsTab } from './components/PrsTab';
 import { SettingsTab } from './components/SettingsTab';
 import { TabBar } from './components/TabBar';
 import { TasksTab } from './components/TasksTab';
+import { WorkstreamSwitcher } from './components/WorkstreamSwitcher';
 import type {
   BuiltinTabKey,
   CodexServiceTier,
@@ -846,79 +847,6 @@ export function App({
     await saveSettings({ kind: 'worker', patch: workerProfilePatch(profile, roles) });
   };
 
-  const handleTriggerGitHubSync = async (opts?: { silent?: boolean; ifStaleMs?: number }) => {
-    const args: { workspaceRoot?: string; ifStaleMs?: number } = { ...wsArg() };
-    if (opts?.ifStaleMs !== undefined) args.ifStaleMs = opts.ifStaleMs;
-    const result = await bridge.callTool({ name: 'app_trigger_github_sync', arguments: args });
-    if (!opts?.silent) {
-      const syncError = result.structuredContent?.syncError;
-      if (typeof syncError === 'string' && syncError) flashNotice(syncError);
-      else if (result.isError) flashNotice(result.text || 'GitHub sync failed');
-      else flashNotice(t('app.githubSyncDone'));
-    }
-    await refreshSnapshot();
-  };
-
-  useEffect(() => {
-    const { taskSource, githubProject } = snapshot.state;
-    if (bridge.pushesSnapshots || activeTabId !== 'tasks' || taskSource !== 'github_project' || !githubProject.enabled) return;
-    const timer = setInterval(() => {
-      if (!document.hidden) {
-        void bridge.callTool({
-          name: 'app_trigger_github_sync',
-          arguments: { ...wsArg(), ifStaleMs: 60_000 },
-        }).catch(() => undefined);
-      }
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, [bridge, activeTabId, snapshot.state.taskSource, snapshot.state.githubProject.enabled, wsArg]);
-
-  const handleListGitHubProjects = useCallback(async () => {
-    try {
-      const res = await bridge.callTool({
-        name: 'app_list_github_projects',
-        arguments: wsArg(),
-      });
-      if (res.structuredContent && typeof res.structuredContent === 'object') {
-        return res.structuredContent as unknown as {
-          owner: string | null;
-          repo: string | null;
-          projects: Array<{ number: number; title: string; url: string; closed: boolean }>;
-        };
-      }
-    } catch {
-      // Ignore
-    }
-    return { owner: null, repo: null, projects: [] };
-  }, [bridge, wsArg]);
-
-  const switchTaskSource = useCallback(
-    async (name: string, args: Record<string, unknown>, done: string) => {
-      const res = await bridge.callTool({ name, arguments: { ...args, ...wsArg() } });
-      // Tool errors resolve normally, e.g. a worker started after the dialog opened.
-      flashNotice(
-        res.isError ? (res.text ?? '') : done
-      );
-      await refreshSnapshot();
-    },
-    [bridge, flashNotice, refreshSnapshot, wsArg]
-  );
-
-  const handleBindGitHubProject = useCallback(
-    (projectNumber: number) =>
-      switchTaskSource(
-        'app_bind_github_project',
-        { projectNumber },
-        t('app.projectConnected', { number: projectNumber })
-      ),
-    [switchTaskSource, t]
-  );
-
-  const handleUnbindGitHubProject = useCallback(
-    () => switchTaskSource('app_unbind_github_project', {}, t('app.projectDisconnected')),
-    [switchTaskSource, t]
-  );
-
   const handleInitWorkstream = async (workspaceRoot: string) => {
     const generation = advanceBinding();
     try {
@@ -965,7 +893,6 @@ export function App({
   }, [bridge, advanceBinding, flashNotice, t]);
 
   const picker = snapshot.pickerState;
-  const hiddenSource = picker?.blockingSources.find(source => source !== snapshot.state.taskSource);
   const changeProject = async (workspaceRoot?: string) => {
     if (!picker || picker.locked || switching) return;
     const from = picker.selectedWorkspaceRoot;
@@ -1097,6 +1024,7 @@ export function App({
     hydrated &&
     activeTab.kind !== 'agent_session' && activeTab.id !== 'settings' &&
     (!snapshot.state.workspaceRoot || snapshot.state.initialized === false);
+  const workstreamKey = snapshot.workstream?.id ?? '';
 
   return (
     <I18nProvider rawLocale={effectiveRawLocale}>
@@ -1124,9 +1052,6 @@ export function App({
           {picker.locked && (
             <div role="status">
               {t('picker.locked', { busy: picker.busyCount, review: picker.unreviewedCount })}
-              {hiddenSource && ' ' + t('picker.hidden', {
-                source: t(hiddenSource === 'native' ? 'settings.taskSource.native' : 'settings.githubProject'),
-              })}
             </div>
           )}
         </form>
@@ -1156,6 +1081,17 @@ export function App({
           {activeTab.kind === 'agent_session' ? activeTab.title : t('tab.settings')}
         </div>
       )}
+      <WorkstreamSwitcher
+        snapshot={snapshot}
+        bridge={bridge}
+        embedded={Boolean(embeddedTab)}
+        onSnapshot={(next) => {
+          appliedPollRef.current = pollRef.current;
+          applySnapshot(next);
+        }}
+        onRefresh={() => void refreshSnapshot()}
+        onNotice={flashNotice}
+      />
       {!embeddedTab && <TabBar
         tabs={tabs}
         activeTabId={activeTabId}
@@ -1196,7 +1132,7 @@ export function App({
         </div>
       )}
 
-      <main key={isPicker ? binding + activeTab.id : activeTab.id} className="ws-content">
+      <main key={isPicker ? binding + activeTab.id : `${activeTab.id}:${workstreamKey}`} className="ws-content">
         {connectionFailed ? (
           <div className="ws-card ws-gate-center" role="alert">
             <div className="ws-card-title">{t('app.bindProjectFailed')}</div>
@@ -1290,12 +1226,11 @@ export function App({
           />
         ) : activeTab.id === 'tasks' ? (
           <TasksTab
-            key={JSON.stringify([snapshot.state.workspaceRoot, snapshot.state.taskSource, snapshot.state.githubProject.projectId])}
+            key={JSON.stringify([snapshot.workstream?.id, snapshot.state.workspaceRoot, snapshot.state.taskSource, snapshot.state.githubProject.projectId])}
             snapshot={snapshot}
             onOpenFile={handleOpenFile}
             onOpenExternal={handleOpenExternal}
             onOpenAgentSession={openAgentSession}
-            githubSyncing={Boolean(snapshot.state.githubProject.syncing)}
             controlledStatusKeys={controlledStatusKeys as readonly TaskStatus[] | undefined}
             controlledExcludedStatusKeys={controlledExcludedStatusKeys as readonly TaskStatus[] | undefined}
             onControlledStatusesChange={onControlledStatusesChange}
@@ -1311,12 +1246,14 @@ export function App({
           />
         ) : activeTab.id === 'prs' ? (
           <PrsTab
-            key={JSON.stringify([binding, snapshot.state.workspaceRoot, snapshot.state.githubProject.owner,
+            key={JSON.stringify([binding, snapshot.workstream?.id, snapshot.state.workspaceRoot, snapshot.state.githubProject.owner,
               snapshot.state.githubProject.repo, snapshot.state.githubProject.projectId, snapshot.capabilities?.githubOrigin])}
             loadPrs={loadPrs}
             onOpenExternal={handleOpenExternal}
             onMergePr={handleMergePr}
             confirmReviewedHead={confirmReviewedHead}
+            tasks={snapshot.tasks}
+            workspaceRepos={snapshot.workspaceRepos}
           />
         ) : activeTab.id === 'files' ? (
           <FilesTab snapshot={snapshot} onOpenFile={handleOpenFile} />
@@ -1341,13 +1278,9 @@ export function App({
               delegationMode={effectiveDelegationMode}
               onChangeDelegationMode={handleChangeDelegationMode}
               onSaveProfile={handleSaveProfile}
-              onTriggerGitHubSync={handleTriggerGitHubSync}
               onRefreshClis={handleRefreshClis}
               onRefreshCliStatus={handleRefreshCliStatus}
               onInstallCli={handleInstallCli}
-              onListGitHubProjects={handleListGitHubProjects}
-              onBindGitHubProject={handleBindGitHubProject}
-              onUnbindGitHubProject={handleUnbindGitHubProject}
               onDisconnectProject={isPicker ? undefined : handleDisconnectProject}
               onSelectKnownProject={isPicker ? undefined : (root) => void handleBindKnownProject(root)}
               saving={saving}

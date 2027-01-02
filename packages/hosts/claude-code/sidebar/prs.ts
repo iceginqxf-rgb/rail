@@ -2,10 +2,11 @@ import type { MergeMethodUi, PullRequestSummary } from '../../../ui/types';
 import { relativeTime } from '../../../ui/utils/format';
 import { MERGE_METHOD_KEYS } from '../../../ui/utils/merge-methods';
 import {
-  SPACE, button, buttonWhen, callout, caption, column, dim, empty, fixed, icon, iconButton, isDesktop, link, page, picture, px, py, row, search,
-  sectionHead, select, shrinking, text, toggle, toolbar, type Node, type View,
+  SIZE, SPACE, badge, button, buttonWhen, callout, capped, caption, column, dim, empty, fixed, framed, icon, iconButton, isDesktop, link, page, picture, px, py, row,
+  search, sectionHead, select, shrinking, text, toggle, toolbar, type Node, type View,
 } from './kit';
 import { CI_SVG, ICONS } from './icons';
+import { isMultiRepoSnapshot, prRowRef, refLabel, refRepoKey, refUrl, snapshotRefs, type EntityRef } from './references';
 
 const GROUPS = [
   ['OPEN', 'prs.group.open', 'success'],
@@ -20,13 +21,13 @@ const STATE_ICONS = { OPEN: ICONS.prOpen, CLOSED: ICONS.prClosed, MERGED: ICONS.
 /** A link keeps lines of 20px, whatever the size of its text. */
 const LINE_HEIGHT = 1;
 
-function prRow(v: View, pr: PullRequestSummary, color: string): Node {
+function prRow(v: View, pr: PullRequestSummary, color: string, multi: boolean): Node {
   const { sb } = v;
   const { prs: view, t } = sb;
   const ci = CI_MARKS[pr.ciStatus];
   const merging = view.merging.has(pr.number);
   const method = view.method.get(pr.number) ?? 'squash';
-  const about = `${pr.repo} #${pr.number} · ${relativeTime(pr.updatedAt)}${pr.isDraft ? ` · ${t('prs.draft')}` : ''}`;
+  const about = `#${pr.number} · ${relativeTime(pr.updatedAt)}${pr.isDraft ? ` · ${t('prs.draft')}` : ''}`;
   const changed = pr.additions + pr.deletions > 0;
   const mergeable = pr.state === 'OPEN' && !pr.isDraft && !!pr.headRefOid;
   const flat = isDesktop(v);
@@ -44,6 +45,7 @@ function prRow(v: View, pr: PullRequestSummary, color: string): Node {
       row(v, [mark], { height: LINE_HEIGHT, flexShrink: 0 }),
       column(v, [
         row(v, [
+          multi && badge(v, pr.repo),
           shrinking(v, link(v, pr.url, pr.title, { size: 'footnote', weight: 'medium', color: 'text' })),
           row(v, [
             changed && fixed(v, `+${pr.additions}`, { color: 'success', dimColor: false, tabular: true }),
@@ -58,7 +60,7 @@ function prRow(v: View, pr: PullRequestSummary, color: string): Node {
     ], { alignItems: 'flex-start', columnGap: SPACE.gap, paddingX: SPACE.inset, paddingY: py(7) });
   }
   return column(v, [
-    row(v, [mark, shrinking(v, link(v, pr.url, pr.title)), ci && text(v, ci[0], { color: ci[1] })]),
+    row(v, [mark, multi && badge(v, pr.repo), shrinking(v, link(v, pr.url, pr.title)), ci && text(v, ci[0], { color: ci[1] })]),
     row(v, [
       dim(v, about),
       changed && text(v, `+${pr.additions}`, { color: 'success', size: 'footnote', tabular: true }),
@@ -68,9 +70,23 @@ function prRow(v: View, pr: PullRequestSummary, color: string): Node {
   ], { paddingBottom: 'xs' });
 }
 
+function linkedRefRow(v: View, ref: EntityRef, multi: boolean): Node {
+  const href = refUrl(ref);
+  const label = refLabel(ref, multi);
+  const mark = icon(v, ref.kind === 'pr' ? ICONS.prOpen : ICONS.issue, '');
+  if (isDesktop(v)) {
+    return row(v, [
+      mark,
+      href ? link(v, href, label, { size: 'footnote', color: 'text' }) : text(v, label, { size: 'footnote' }),
+    ], { paddingX: SPACE.inset, height: SIZE.line, columnGap: SPACE.gap });
+  }
+  return row(v, [mark, href ? link(v, href, label) : text(v, label)]);
+}
+
 export function drawPrs(v: View): Node {
   const { sb } = v;
   const { prs: view, t } = sb;
+  const multi = isMultiRepoSnapshot(sb.snapshot);
   const q = view.query.text.trim().toLowerCase();
   const found = view.prs.filter((pr) => [pr.title, String(pr.number), pr.headRefName].some((s) => s.toLowerCase().includes(q)));
   const groups = GROUPS.flatMap(([state, label, color]) => {
@@ -79,9 +95,18 @@ export function drawPrs(v: View): Node {
     const closed = view.collapsed.has(state);
     return [column(v, [
       sectionHead(v, `prs:${state}`, t(label), items.length, closed, () => toggle(view.collapsed, state)),
-      ...(closed ? [] : items.map((pr) => prRow(v, pr, color))),
+      ...(closed ? [] : items.map((pr) => prRow(v, pr, color, multi))),
     ])];
   });
+  const linkedRefs = snapshotRefs(sb.snapshot)
+    .filter((ref) => {
+      if (q) {
+        const hay = `${refLabel(ref, multi)} ${ref.owner ?? ''} ${ref.repo ?? ''} ${ref.number ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return !(ref.kind === 'pr' && view.prs.some((pr) => prRowRef(pr) === refRepoKey(ref)));
+    });
+  const linked = linkedRefs.length > 0 && framed(v, capped(v, 'prs:linked', linkedRefs, (ref) => [linkedRefRow(v, ref, multi)]));
 
   const field = search(v, 'prs-search', view.query, t('prs.searchPlaceholder'));
   const reload = () => sb.run(sb.loadPrs(true));
@@ -95,6 +120,7 @@ export function drawPrs(v: View): Node {
     ]),
     view.error && callout(v, view.error, 'error'),
     ...groups,
-    groups.length === 0 && !view.loading && empty(v, view.repo ? t('prs.emptyRepo', { repo: view.repo }) : t('prs.empty')),
+    linked,
+    groups.length === 0 && !view.loading && linkedRefs.length === 0 && empty(v, view.repo ? t('prs.emptyRepo', { repo: view.repo }) : t('prs.empty')),
   ]);
 }

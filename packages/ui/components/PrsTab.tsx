@@ -1,16 +1,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { positionMenu } from './positionMenu';
-import type { MergeMethodUi, PullRequestSummary } from '../types';
+import type { MergeMethodUi, PullRequestSummary, TaskRecord, WorkspaceRepo } from '../types';
 import { useI18n } from '../i18n';
 import { relativeTime } from '../utils/format';
+import {
+  collectTaskLinkRefs,
+  isMultiRepoContext,
+  resolvePullRequestRepo,
+} from '../utils/cross-repo-links';
 import { MERGE_METHOD_KEYS } from '../utils/merge-methods';
-import { IconCheck, IconChevronDown, IconPr, IconRefresh, IconSearch } from './Icons';
+import { IconCheck, IconChevronDown, IconIssue, IconPr, IconRefresh, IconSearch } from './Icons';
 
 interface PrsTabProps {
   loadPrs: (forceRefresh?: boolean) => Promise<{ repo: string | null; prs: PullRequestSummary[] }>;
   onOpenExternal: (url: string) => void;
   onMergePr: (prNumber: number, method: MergeMethodUi, deleteBranch: boolean, expectedRepo: string, expectedHeadOid: string) => Promise<unknown>;
   confirmReviewedHead?: (number: number, oid: string) => boolean;
+  tasks?: readonly TaskRecord[];
+  workspaceRepos?: ReadonlyArray<WorkspaceRepo>;
 }
 
 interface MergeState {
@@ -140,7 +147,7 @@ export function MergeSplitButton({ state = DEFAULT_MERGE, onSelect, onMerge }: M
   );
 }
 
-export function PrsTab({ loadPrs, onOpenExternal, onMergePr, confirmReviewedHead }: PrsTabProps) {
+export function PrsTab({ loadPrs, onOpenExternal, onMergePr, confirmReviewedHead, tasks, workspaceRepos }: PrsTabProps) {
   const { t } = useI18n();
   const [prs, setPrs] = useState<PullRequestSummary[]>([]);
   const [repo, setRepo] = useState<string | null>(null);
@@ -149,6 +156,19 @@ export function PrsTab({ loadPrs, onOpenExternal, onMergePr, confirmReviewedHead
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [mergeState, setMergeState] = useState<Record<number, MergeState>>({});
   const [mergeError, setMergeError] = useState<string | null>(null);
+
+  const linkedRefs = useMemo(() => collectTaskLinkRefs(tasks ?? []), [tasks]);
+  const prRepoLabels = useMemo(
+    () => new Map(prs.map((pr) => [pr.number, resolvePullRequestRepo(pr, repo)])),
+    [prs, repo]
+  );
+  const multiRepo = useMemo(
+    () => isMultiRepoContext(workspaceRepos, linkedRefs, [
+      repo,
+      ...prs.map((pr) => prRepoLabels.get(pr.number) ?? pr.repo),
+    ]),
+    [workspaceRepos, linkedRefs, repo, prs, prRepoLabels]
+  );
 
   const request = useRef(0);
   const refresh = async (force = false) => {
@@ -235,6 +255,32 @@ export function PrsTab({ loadPrs, onOpenExternal, onMergePr, confirmReviewedHead
 
       {mergeError && <div className="ws-notice">{mergeError}</div>}
 
+      {linkedRefs.length > 0 && (
+        <div className="ws-pr-linked">
+          <div className="ws-hairline-head">
+            <span>{t('prs.linked')}</span>
+            <span className="ws-hairline-rule" />
+            <span className="ws-hairline-count">{linkedRefs.length}</span>
+          </div>
+          <div className="ws-pr-linked-list">
+            {linkedRefs.map((link) => (
+              <button
+                key={link.key}
+                type="button"
+                className="ws-pr-linked-row"
+                data-ref={link.fullLabel}
+                title={link.fullLabel}
+                onClick={() => onOpenExternal(link.url)}
+              >
+                {link.kind === 'pr' ? <IconPr state="OPEN" /> : <IconIssue />}
+                {multiRepo && link.repoFull && <span className="ws-repo-badge">{link.repoFull}</span>}
+                <span className="ws-pr-linked-label">{link.shortLabel}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {loading && prs.length === 0 ? (
         <div className="ws-empty">{t('prs.loading')}</div>
       ) : groups.length === 0 ? (
@@ -271,7 +317,12 @@ export function PrsTab({ loadPrs, onOpenExternal, onMergePr, confirmReviewedHead
                         <div className="ws-pr-main">
                           <div className="ws-pr-title">{pr.title}</div>
                           <div className="ws-pr-sub">
-                            {pr.repo} #{pr.number} · {relativeTime(pr.updatedAt)}
+                            {multiRepo && prRepoLabels.get(pr.number) && (
+                              <>
+                                <span className="ws-repo-badge">{prRepoLabels.get(pr.number)}</span>{' '}
+                              </>
+                            )}
+                            #{pr.number} · {relativeTime(pr.updatedAt)}
                             {pr.isDraft ? ` · ${t('prs.draft')}` : ''}
                           </div>
                         </div>

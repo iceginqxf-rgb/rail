@@ -67,7 +67,7 @@ export const ja: Messages = {
   'tabbar.prsDesc': 'リポジトリで開かれたすべての PR',
   'tabbar.filesDesc': 'ワークストリームのファイル、プラン、成果物',
   'tabbar.inboxDesc': 'あなたの判断やレビューを待っている項目',
-  'tabbar.settingsDesc': 'ワーカー CLI、モデル、推論レベル、GitHub Project 同期',
+  'tabbar.settingsDesc': 'ワーカー CLI、モデル、推論レベル、言語、ワークストリーム',
 
   // TasksTab
   'tasks.searchPlaceholder': 'タスクを検索...',
@@ -212,6 +212,7 @@ export const ja: Messages = {
   'inbox.done': '完了',
 
   // PrsTab
+  'prs.linked': 'リンク済み',
   'prs.searchPlaceholder': 'プルリクエストを検索...',
   'prs.refresh': 'PR を更新',
   'prs.loading': 'プルリクエストを読み込み中...',
@@ -243,6 +244,25 @@ export const ja: Messages = {
   'files.close': '閉じる',
 
   // SettingsTab
+  // Workstream switcher
+  'workstream.label': 'ワークストリーム',
+  'workstream.new': '+ 新規ワークストリーム',
+  'workstream.create.title': '新規ワークストリーム',
+  'workstream.create.name': '名前',
+  'workstream.create.namePlaceholder': 'ワークストリーム名',
+  'workstream.create.description': '説明（任意）',
+  'workstream.create.descriptionPlaceholder': 'このワークストリームの内容',
+  'workstream.create.submit': '作成',
+  'workstream.create.creating': '作成中...',
+  'workstream.create.cancel': 'キャンセル',
+  'workstream.create.activate': '作成後に開く',
+  'workstream.error.empty': 'ワークストリーム名を入力してください。',
+  'workstream.error.duplicate': '名前「{{name}}」のワークストリームは既に存在します。',
+  'workstream.error.failed': 'ワークストリームを更新できませんでした：{{message}}',
+  'workstream.busy': 'このワークストリームには実行中または待機中の Worker が残っています。切り替える前に完了または停止してください。',
+  'workstream.created': 'ワークストリーム「{{name}}」を作成しました。',
+  'workstream.switched': 'ワークストリーム「{{name}}」に切り替えました。',
+  'workstream.switching': '切り替え中...',
   'settings.project': 'プロジェクト',
   'settings.disconnect': '切断',
   'settings.disconnectHint': 'このパネルをプロジェクトから切断して別のプロジェクトを選び直します。サーバーやプロジェクトの状態は変わりません。',

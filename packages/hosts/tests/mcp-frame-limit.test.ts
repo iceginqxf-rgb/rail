@@ -425,22 +425,6 @@ async function offlineProject(t: TestContext) {
   return { store, ...client };
 }
 
-it('#214 Claude sidebar shows the GitHub sync failure returned by MCP', async t => {
-  const { store, rpc } = await offlineProject(t);
-  const sidebar = new Sidebar();
-  const notices: string[] = [];
-  sidebar.host = {
-    async call(name, args) {
-      return rpc('tools/call', { name, arguments: args }, name, undefined, name === 'app_trigger_github_sync');
-    },
-    toast: text => notices.push(text),
-    say: async () => null, redraw() {}, scrollToEnd() {}, readFile: async () => '', copy: async () => false,
-  };
-  await sidebar.bind(store.workspaceRoot);
-  await sidebar.syncGitHub();
-  assert.match(notices.join(' '), /GitHub sync failed/);
-});
-
 it('#214 oversized task writes keep the local result and GitHub sync failure', async t => {
   const { store, call } = await offlineProject(t);
   const notes = long.repeat(4);

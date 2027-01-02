@@ -4,7 +4,7 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "description": "Factory-style Workstream orchestrator plugin for Antigravity with native GitHub Projects v2 Kanban sync and pluggable local Coding Agent CLI workers.",
+  "description": "Local-first Workstream orchestrator plugin with multi-repo workspaces, multiple workstreams and pluggable local Coding Agent CLI workers.",
   "scripts": {
     "build": "pnpm build:server && pnpm build:ui && node scripts/build-claude-sidebar.mjs",
     "build:codex": "pnpm build && node scripts/build-codex-package.mjs",

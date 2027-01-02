@@ -67,7 +67,7 @@ export const zhTW: Messages = {
   'tabbar.prsDesc': '儲存庫中開啟的所有 PR',
   'tabbar.filesDesc': 'Workstream 檔案、計畫與產出',
   'tabbar.inboxDesc': '等待你處理的決定與審查',
-  'tabbar.settingsDesc': 'Worker CLI、模型、推理強度與 GitHub Project 同步',
+  'tabbar.settingsDesc': 'Worker CLI、模型、推理強度、語言與工作流',
 
   // TasksTab
   'tasks.searchPlaceholder': '搜尋任務...',
@@ -212,6 +212,7 @@ export const zhTW: Messages = {
   'inbox.done': '完成',
 
   // PrsTab
+  'prs.linked': '關聯',
   'prs.searchPlaceholder': '搜尋 Pull Request...',
   'prs.refresh': '重新整理 PR',
   'prs.loading': '正在載入 Pull Request...',
@@ -243,6 +244,25 @@ export const zhTW: Messages = {
   'files.close': '關閉',
 
   // SettingsTab
+  // Workstream switcher
+  'workstream.label': '工作流',
+  'workstream.new': '+ 新建工作流',
+  'workstream.create.title': '新建工作流',
+  'workstream.create.name': '名稱',
+  'workstream.create.namePlaceholder': '工作流名稱',
+  'workstream.create.description': '描述（選填）',
+  'workstream.create.descriptionPlaceholder': '此工作流涵蓋的內容',
+  'workstream.create.submit': '建立',
+  'workstream.create.creating': '正在建立...',
+  'workstream.create.cancel': '取消',
+  'workstream.create.activate': '建立後開啟',
+  'workstream.error.empty': '請輸入工作流名稱。',
+  'workstream.error.duplicate': '名為「{{name}}」的工作流已存在。',
+  'workstream.error.failed': '無法更新工作流：{{message}}',
+  'workstream.busy': '此工作流仍有執行中或待處理的 Worker，請先完成或停止它們再切換。',
+  'workstream.created': '已建立工作流「{{name}}」。',
+  'workstream.switched': '已切換到工作流「{{name}}」。',
+  'workstream.switching': '正在切換...',
   'settings.project': '專案',
   'settings.disconnect': '中斷連線',
   'settings.disconnectHint': '中斷此面板與目前專案的連線以重新選擇專案，伺服器與專案內容不受影響。',

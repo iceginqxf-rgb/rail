@@ -67,7 +67,7 @@ export const fr: Messages = {
   'tabbar.prsDesc': 'Toutes les PR ouvertes par le dépôt',
   'tabbar.filesDesc': 'Fichiers, plans et productions du workstream',
   'tabbar.inboxDesc': 'Décisions et revues qui attendent votre validation',
-  'tabbar.settingsDesc': 'CLI worker, modèle, effort de raisonnement et sync GitHub Project',
+  'tabbar.settingsDesc': 'CLI worker, modèle, effort, langue et workstreams',
 
   // TasksTab
   'tasks.searchPlaceholder': 'Rechercher des tâches...',
@@ -212,6 +212,7 @@ export const fr: Messages = {
   'inbox.done': 'Terminé',
 
   // PrsTab
+  'prs.linked': 'Liés',
   'prs.searchPlaceholder': 'Rechercher des pull requests...',
   'prs.refresh': 'Actualiser les PR',
   'prs.loading': 'Chargement des pull requests...',
@@ -243,6 +244,25 @@ export const fr: Messages = {
   'files.close': 'Fermer',
 
   // SettingsTab
+  // Workstream switcher
+  'workstream.label': 'Flux de travail',
+  'workstream.new': '+ Nouveau flux de travail',
+  'workstream.create.title': 'Nouveau flux de travail',
+  'workstream.create.name': 'Nom',
+  'workstream.create.namePlaceholder': 'Nom du flux de travail',
+  'workstream.create.description': 'Description (facultative)',
+  'workstream.create.descriptionPlaceholder': 'Ce que couvre ce flux de travail',
+  'workstream.create.submit': 'Créer',
+  'workstream.create.creating': 'Création...',
+  'workstream.create.cancel': 'Annuler',
+  'workstream.create.activate': 'Ouvrir après création',
+  'workstream.error.empty': 'Saisissez un nom de flux de travail.',
+  'workstream.error.duplicate': 'Un flux de travail nommé « {{name}} » existe déjà.',
+  'workstream.error.failed': 'Impossible de mettre à jour les flux de travail : {{message}}',
+  'workstream.busy': 'Ce flux de travail contient encore des Workers en cours ou en attente. Terminez-les ou arrêtez-les avant de changer.',
+  'workstream.created': 'Flux de travail « {{name}} » créé.',
+  'workstream.switched': 'Passage au flux de travail « {{name}} ».',
+  'workstream.switching': 'Changement...',
   'settings.project': 'Projet',
   'settings.disconnect': 'Déconnecter',
   'settings.disconnectHint': 'Déconnecte ce panneau du projet pour en choisir un autre. Rien ne change sur le serveur ni dans le projet.',

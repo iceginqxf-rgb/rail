@@ -67,7 +67,7 @@ export const de: Messages = {
   'tabbar.prsDesc': 'Alle im Repository geöffneten PRs',
   'tabbar.filesDesc': 'Workstream-Dateien, Pläne und Ausgaben',
   'tabbar.inboxDesc': 'Entscheidungen und Reviews, die auf Sie warten',
-  'tabbar.settingsDesc': 'Worker-CLI, Modell, Reasoning-Aufwand und GitHub-Project-Sync',
+  'tabbar.settingsDesc': 'Worker-CLI, Modell, Aufwand, Sprache und Workstreams',
 
   // TasksTab
   'tasks.searchPlaceholder': 'Aufgaben suchen...',
@@ -212,6 +212,7 @@ export const de: Messages = {
   'inbox.done': 'Fertig',
 
   // PrsTab
+  'prs.linked': 'Verknüpft',
   'prs.searchPlaceholder': 'Pull Requests suchen...',
   'prs.refresh': 'PRs aktualisieren',
   'prs.loading': 'Pull Requests werden geladen...',
@@ -243,6 +244,25 @@ export const de: Messages = {
   'files.close': 'Schließen',
 
   // SettingsTab
+  // Workstream switcher
+  'workstream.label': 'Workstream',
+  'workstream.new': '+ Neuer Workstream',
+  'workstream.create.title': 'Neuer Workstream',
+  'workstream.create.name': 'Name',
+  'workstream.create.namePlaceholder': 'Workstream-Name',
+  'workstream.create.description': 'Beschreibung (optional)',
+  'workstream.create.descriptionPlaceholder': 'Was dieser Workstream umfasst',
+  'workstream.create.submit': 'Erstellen',
+  'workstream.create.creating': 'Wird erstellt...',
+  'workstream.create.cancel': 'Abbrechen',
+  'workstream.create.activate': 'Nach Erstellung öffnen',
+  'workstream.error.empty': 'Geben Sie einen Workstream-Namen ein.',
+  'workstream.error.duplicate': 'Ein Workstream namens „{{name}}" existiert bereits.',
+  'workstream.error.failed': 'Workstreams konnten nicht aktualisiert werden: {{message}}',
+  'workstream.busy': 'Dieser Workstream hat noch laufende oder ausstehende Worker. Schließen Sie sie ab oder stoppen Sie sie, bevor Sie wechseln.',
+  'workstream.created': 'Workstream „{{name}}" erstellt.',
+  'workstream.switched': 'Zu Workstream „{{name}}" gewechselt.',
+  'workstream.switching': 'Wird gewechselt...',
   'settings.project': 'Projekt',
   'settings.disconnect': 'Trennen',
   'settings.disconnectHint': 'Trennt dieses Panel vom Projekt, um ein anderes zu wählen. Auf dem Server oder im Projekt ändert sich nichts.',

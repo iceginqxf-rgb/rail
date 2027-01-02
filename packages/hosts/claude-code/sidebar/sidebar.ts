@@ -40,7 +40,6 @@ import type { TaskSortDirection, TaskSortField } from '../../../ui/utils/task-fi
 import { errorText, resultData, resultText, type Host } from './host';
 
 export const POLL_MS = 3_000;
-const GITHUB_SYNC_MS = 60_000;
 
 export type OverridableRole = Exclude<WorkerRole, 'default'>;
 export type RoleDrafts = Partial<Record<OverridableRole, WorkerProfileSelection>>;
@@ -77,13 +76,6 @@ export class Field {
   resume(): void {
     this.seed = this.text;
   }
-}
-
-export interface GitHubProjectOption {
-  number: number;
-  title: string;
-  url: string;
-  closed: boolean;
 }
 
 export interface Session {
@@ -149,12 +141,12 @@ const settingsView = () => ({
   rolesOpen: false,
   modeHelp: null as DelegationMode | null,
   requestedMode: null as DelegationMode | null,
-  projects: null as GitHubProjectOption[] | null,
-  projectsLoading: false,
-  selectedProject: '',
-  confirming: null as 'bind' | 'unbind' | null,
-  binding: false,
-  syncing: false,
+  creatingWorkstream: false,
+  newWorkstreamName: new Field(),
+  newWorkstreamDescription: new Field(),
+  newWorkstreamActivate: true,
+  workstreamBusy: null as 'switch' | 'create' | null,
+  workstreamError: null as string | null,
 });
 
 type SettingsPatch = {
@@ -179,6 +171,7 @@ export class Sidebar {
   activeId: string = 'tasks';
   waveOpen = false;
   menuOpen = false;
+  workstreamOpen = false;
   /** The picker whose list floats open on the desktop app, and what the person typed to narrow it. */
   popup: string | null = null;
   popupQuery = new Field();
@@ -215,7 +208,6 @@ export class Sidebar {
   private pollApplied = 0;
   private polling = false;
   private flushRefused = false;
-  private lastGitHubSync = 0;
   private drawn = '';
   private prsRequest = 0;
 
@@ -267,7 +259,7 @@ export class Sidebar {
   // ---------------------------------------------------------------- Snapshot
 
   /** One beat of the timer that runs while the pane is open. */
-  async tick(now: number): Promise<void> {
+  async tick(_now: number): Promise<void> {
     if (this.polling) return;
     this.polling = true;
     try {
@@ -277,14 +269,6 @@ export class Sidebar {
         await this.loadSession(tab.workerId);
         // Also moves the running time on, when nothing else has changed.
         this.host.redraw();
-      }
-      const { taskSource, githubProject } = this.snapshot.state;
-      if (
-        tab.id === 'tasks' && taskSource === 'github_project' && githubProject.enabled &&
-        now - this.lastGitHubSync >= GITHUB_SYNC_MS
-      ) {
-        this.lastGitHubSync = now;
-        await this.call('app_trigger_github_sync', { ifStaleMs: GITHUB_SYNC_MS }).catch(() => undefined);
       }
     } finally {
       this.polling = false;
@@ -337,20 +321,17 @@ export class Sidebar {
     const next = snap.state.workspaceRoot || null;
     const before = this.snapshot;
     if (next && previous && next !== previous) this.resetProject();
-    // The task source hides the workers of the other one, and with them their sessions.
-    if (next && next === previous && before.state.taskSource !== snap.state.taskSource) {
+    // Workers of another workstream have no session in the newly active one.
+    if (next && next === previous && before.workstream?.id !== snap.workstream?.id) {
       this.closeTabs((tab) => tab.kind === 'session');
     }
     const confirm = Boolean(
       snap.requiresProjectConfirmation || (poll && next === previous && before.requiresProjectConfirmation)
     );
-    const repo = ({ state, capabilities }: WorkstreamSnapshot) =>
-      [state.githubProject.owner, state.githubProject.repo, state.githubProject.projectId, capabilities?.githubOrigin].join();
     if (next) this.root = next;
-    if (next !== previous || repo(before) !== repo(snap)) {
+    if (next !== previous) {
       this.prsRequest += 1;
       this.prs = prsView();
-      this.settings.projects = null;
     }
     this.hydrated = true;
     this.snapshot = { ...snap, requiresProjectConfirmation: confirm };
@@ -375,6 +356,7 @@ export class Sidebar {
     this.rowsShown.clear();
     this.pickers.clear();
     this.popup = null;
+    this.workstreamOpen = false;
     this.tasks = tasksView();
     this.agents = agentsView();
     this.inbox = inboxView();
@@ -451,7 +433,7 @@ export class Sidebar {
   }
 
   get menuOpenForPage(): boolean {
-    return this.popup !== null || this.menuOpen
+    return this.popup !== null || this.menuOpen || this.workstreamOpen
       || (this.activeId === 'tasks' && this.tasks.filterOpen) || (this.activeId === 'agents' && this.agents.menu !== null)
       || (this.activeId === 'settings' && (this.settings.modeHelp !== null || this.settings.requestedMode !== null));
   }
@@ -459,7 +441,11 @@ export class Sidebar {
   closeFloating(surface = 'desktop'): void {
     this.popup = null;
     this.menuOpen = false;
+    this.workstreamOpen = false;
     if (surface === 'desktop') this.waveOpen = false;
+    if (this.activeId !== 'settings' && this.settings.creatingWorkstream) {
+      this.cancelWorkstreamCreate();
+    }
     this.tasks.filterOpen = false;
     this.agents.menu = null;
     this.settings.modeHelp = null;
@@ -467,6 +453,10 @@ export class Sidebar {
   }
 
   select(id: string): void {
+    if (this.workstreamOpen) {
+      this.workstreamOpen = false;
+      this.cancelWorkstreamCreate();
+    }
     this.activeId = id;
     this.waveOpen = false;
     this.menuOpen = false;
@@ -816,28 +806,114 @@ export class Sidebar {
 
   private enterSettings(): void {
     this.run(this.host.call('app_detect_clis', {}).then(() => this.refresh()));
-    this.run(this.loadProjects());
-    const { githubProject } = this.snapshot.state;
-    if (this.editable && githubProject.enabled) {
-      this.run(this.call('app_trigger_github_sync', { ifStaleMs: GITHUB_SYNC_MS }).then(() => this.refresh()));
+  }
+
+  startWorkstreamCreate(fromBar = false): void {
+    const view = this.settings;
+    view.creatingWorkstream = true;
+    view.workstreamError = null;
+    view.newWorkstreamName.set('');
+    view.newWorkstreamDescription.set('');
+    view.newWorkstreamActivate = true;
+    if (fromBar) this.workstreamOpen = true;
+  }
+
+  cancelWorkstreamCreate(): void {
+    const view = this.settings;
+    view.creatingWorkstream = false;
+    view.workstreamError = null;
+    view.newWorkstreamName.set('');
+    view.newWorkstreamDescription.set('');
+    view.newWorkstreamActivate = true;
+  }
+
+  private finishWorkstreamChange(): void {
+    this.workstreamOpen = false;
+    this.settings.creatingWorkstream = false;
+    this.settings.workstreamError = null;
+    this.settings.newWorkstreamName.set('');
+    this.settings.newWorkstreamDescription.set('');
+    this.settings.newWorkstreamActivate = true;
+  }
+
+  private failWorkstream(raw: string, fallbackName?: string): void {
+    const message = raw.trim();
+    if (/running or pending|Cannot switch workstreams/i.test(message)) {
+      this.settings.workstreamError = this.t('workstream.busy');
+    } else if (/must not be empty|name is required/i.test(message)) {
+      this.settings.workstreamError = this.t('workstream.error.empty');
+    } else {
+      const named = /workstream named "([^"]+)" already exists/i.exec(message)?.[1];
+      const duplicateName = /already exists/i.test(message) ? named ?? fallbackName : undefined;
+      this.settings.workstreamError = duplicateName
+        ? this.t('workstream.error.duplicate', { name: duplicateName })
+        : this.t('workstream.error.failed', { message: message || 'unknown error' });
+    }
+    this.host.redraw();
+  }
+
+  async switchWorkstream(workstreamId: string): Promise<void> {
+    const view = this.settings;
+    if (view.workstreamBusy) return;
+    const target = (this.snapshot.workstreams ?? []).find((stream) => stream.id === workstreamId);
+    view.workstreamBusy = 'switch';
+    view.workstreamError = null;
+    this.host.redraw();
+    try {
+      const res = await this.call('app_switch_workstream', { workstreamId });
+      if (res.isError) throw new Error(resultText(res) || 'Could not switch workstreams.');
+      const snap = resultData<WorkstreamSnapshot>(res);
+      if (snap?.state) this.apply(snap);
+      else await this.refresh();
+      const name = snap?.workstream?.name ?? target?.name ?? workstreamId;
+      this.finishWorkstreamChange();
+      this.host.toast(this.t('workstream.switched', { name }));
+    } catch (err) {
+      this.failWorkstream(errorText(err), target?.name ?? workstreamId);
+    } finally {
+      if (view === this.settings) view.workstreamBusy = null;
+      this.host.redraw();
     }
   }
 
-  async loadProjects(): Promise<void> {
-    // Listing boards for an uninitialized project would create .workstream/ there.
-    if (!this.editable) return;
-    const generation = this.generation;
+  async createWorkstream(name: string, description: string, activate = true): Promise<void> {
     const view = this.settings;
-    view.projectsLoading = true;
+    if (view.workstreamBusy) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      view.workstreamError = this.t('workstream.error.empty');
+      this.host.redraw();
+      return;
+    }
+    const streams = this.snapshot.workstreams ?? [];
+    const duplicate = streams.find((stream) => stream.name.trim().toLowerCase() === trimmedName.toLowerCase());
+    if (duplicate) {
+      view.workstreamError = this.t('workstream.error.duplicate', { name: duplicate.name });
+      this.host.redraw();
+      return;
+    }
+    view.workstreamBusy = 'create';
+    view.workstreamError = null;
+    this.host.redraw();
+    const trimmedDescription = description.trim();
     try {
-      const res = await this.call('app_list_github_projects').catch(() => null);
-      if (generation !== this.generation || view !== this.settings) return;
-      view.projects = (res && resultData<{ projects?: GitHubProjectOption[] }>(res)?.projects) ?? [];
-      const current = this.snapshot.state.githubProject.projectNumber;
-      const chosen = view.projects.find((p) => p.number === current) ?? view.projects[0];
-      view.selectedProject = chosen ? String(chosen.number) : '';
+      const res = await this.call('app_create_workstream', {
+        name: trimmedName,
+        ...(trimmedDescription && { description: trimmedDescription }),
+        activate,
+      });
+      if (res.isError) throw new Error(resultText(res) || 'Could not create workstream.');
+      const snap = resultData<WorkstreamSnapshot>(res);
+      if (snap?.state) this.apply(snap);
+      else await this.refresh();
+      const activeName = activate ? snap?.workstream?.name ?? trimmedName : trimmedName;
+      this.finishWorkstreamChange();
+      this.host.toast(this.t('workstream.created', { name: activeName }));
+    } catch (err) {
+      this.failWorkstream(errorText(err), trimmedName);
     } finally {
-      view.projectsLoading = false;
+      if (view === this.settings) view.workstreamBusy = null;
+      this.host.redraw();
     }
   }
 
@@ -893,41 +969,6 @@ export class Sidebar {
     if (saved) {
       this.settings.profile = null;
       this.settings.roles = null;
-    }
-  }
-
-  async syncGitHub(): Promise<void> {
-    if (this.settings.syncing) return;
-    this.settings.syncing = true;
-    this.host.redraw();
-    try {
-      const res = await this.call('app_trigger_github_sync');
-      this.host.toast(res.isError ? resultText(res) : this.t('app.githubSyncDone'));
-      await this.refresh();
-    } finally {
-      this.settings.syncing = false;
-    }
-  }
-
-  async switchTaskSource(action: 'bind' | 'unbind'): Promise<void> {
-    const view = this.settings;
-    view.confirming = null;
-    view.binding = true;
-    this.host.redraw();
-    try {
-      const projectNumber = Number(view.selectedProject);
-      const res = action === 'bind'
-        ? await this.call('app_bind_github_project', { projectNumber })
-        : await this.call('app_unbind_github_project');
-      // Tool errors resolve normally, e.g. a worker started after the dialog opened.
-      this.host.toast(
-        res.isError ? resultText(res)
-          : action === 'bind' ? this.t('app.projectConnected', { number: projectNumber })
-          : this.t('app.projectDisconnected')
-      );
-      await this.refresh();
-    } finally {
-      view.binding = false;
     }
   }
 

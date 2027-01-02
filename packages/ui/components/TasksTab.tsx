@@ -16,11 +16,15 @@ import {
   IconIssue,
   IconPr,
   IconPriorityBars,
-  IconRefresh,
   IconSearch,
   IconStatus,
 } from './Icons';
-import { extractPrNumber, formatShortDate } from '../utils/format';
+import { formatShortDate } from '../utils/format';
+import {
+  isMultiRepoContext,
+  resolveTaskLinkRefs,
+  type CrossRepoLinkRef,
+} from '../utils/cross-repo-links';
 import { labelledColumns } from '../utils/task-columns';
 import {
   UNASSIGNED_AGENT_ID,
@@ -44,7 +48,6 @@ interface TasksTabProps {
   onOpenFile: (absPath: string) => void;
   onOpenExternal: (url: string) => void;
   onOpenAgentSession: (worker: WorkerRunMeta) => void;
-  githubSyncing?: boolean;
   controlledStatusKeys?: readonly TaskStatus[];
   controlledExcludedStatusKeys?: readonly TaskStatus[];
   onControlledStatusesChange?: (selection: TaskStatusFilterSelection[]) => void;
@@ -82,12 +85,64 @@ export function TaskSessionRow({
   );
 }
 
+export function TaskLinkEntity({
+  link,
+  multiRepo,
+  prState,
+  onOpenExternal,
+}: {
+  link: CrossRepoLinkRef;
+  multiRepo: boolean;
+  prState?: 'OPEN' | 'MERGED' | 'CLOSED';
+  onOpenExternal: (url: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="ws-entity-item"
+      data-ref={link.fullLabel}
+      title={link.fullLabel}
+      onClick={() => onOpenExternal(link.url)}
+    >
+      {link.kind === 'pr' ? <IconPr state={prState} /> : <IconIssue />}
+      {multiRepo && link.repoFull && <span className="ws-repo-badge">{link.repoFull}</span>}
+      <span className="ws-entity-label">{link.shortLabel}</span>
+    </button>
+  );
+}
+
+export function TaskLinkChip({
+  link,
+  multiRepo,
+  onOpenExternal,
+}: {
+  link: CrossRepoLinkRef;
+  multiRepo: boolean;
+  onOpenExternal: (url: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="ws-agent-pill-mini ws-link-chip"
+      data-ref={link.fullLabel}
+      title={link.fullLabel}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpenExternal(link.url);
+      }}
+    >
+      {link.kind === 'pr' ? <IconPr state="OPEN" /> : <IconIssue />}
+      {multiRepo && link.repoFull && <span className="ws-repo-badge">{link.repoFull}</span>}
+      <span>{link.shortLabel}</span>
+    </button>
+  );
+}
+
 export function TasksTab({
   snapshot,
   onOpenFile,
   onOpenExternal,
   onOpenAgentSession,
-  githubSyncing,
   controlledStatusKeys,
   controlledExcludedStatusKeys,
   onControlledStatusesChange,
@@ -567,7 +622,8 @@ export function TasksTab({
     const docLinks = task.links.filter(
       (l): l is { document: { path: string; label?: string } } => 'document' in l
     );
-    const prLinks = task.links.filter((l): l is { pr_url: string } => 'pr_url' in l);
+    const linkRefs = resolveTaskLinkRefs(task);
+    const multiRepo = isMultiRepoContext(snapshot.workspaceRepos, linkRefs);
     const subTasks = snapshot.tasks.filter((s) => s.parentTaskId === task.id);
 
     const prState: 'OPEN' | 'MERGED' | 'CLOSED' =
@@ -591,29 +647,15 @@ export function TasksTab({
       );
     });
 
-    if (task.githubIssue) {
+    linkRefs.forEach((link) => {
       entityItems.push(
-        <button
-          key="issue"
-          className="ws-entity-item"
-          onClick={() => onOpenExternal(task.githubIssue!.url)}
-        >
-          <IconIssue />
-          <span className="ws-entity-label">Issue #{task.githubIssue.number}</span>
-        </button>
-      );
-    }
-
-    prLinks.forEach((p) => {
-      entityItems.push(
-        <button
-          key={`pr-${p.pr_url}`}
-          className="ws-entity-item"
-          onClick={() => onOpenExternal(p.pr_url)}
-        >
-          <IconPr state={prState} />
-          <span className="ws-entity-label">PR {extractPrNumber(p.pr_url)}</span>
-        </button>
+        <TaskLinkEntity
+          key={link.key}
+          link={link}
+          multiRepo={multiRepo}
+          prState={prState}
+          onOpenExternal={onOpenExternal}
+        />
       );
     });
 
@@ -712,16 +754,6 @@ export function TasksTab({
             {t('tasks.board')}
           </button>
         </div>
-
-        {githubSyncing && (
-          <span
-            className="ws-sync-indicator"
-            title={t('tasks.syncing')}
-            aria-label={t('tasks.syncing')}
-          >
-            <IconRefresh spin />
-          </span>
-        )}
       </div>
 
       {view === 'list' && snapshot.tasks.length === 0 ? (
@@ -820,7 +852,8 @@ export function TasksTab({
                   {items.map((task) => {
                     const parent = task.parentTaskId ? taskById.get(task.parentTaskId) : undefined;
                     const latestWorker = (workersByTask.get(task.id) || [])[0];
-                    const prLink = task.links.find((l): l is { pr_url: string } => 'pr_url' in l);
+                    const linkRefs = resolveTaskLinkRefs(task);
+                    const multiRepo = isMultiRepoContext(snapshot.workspaceRepos, linkRefs);
                     return (
                       <div
                         key={task.id}
@@ -861,17 +894,13 @@ export function TasksTab({
                               <span>{latestWorker.provider}</span>
                             </button>
                           )}
-                          {prLink && (
-                            <button
-                              className="ws-agent-pill-mini"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenExternal(prLink.pr_url);
-                              }}
-                            >
-                              <IconPr state="OPEN" />
-                              <span>{extractPrNumber(prLink.pr_url)}</span>
-                            </button>
+                          {linkRefs.length > 0 && (
+                            <TaskLinkChip
+                              key={linkRefs[0].key}
+                              link={linkRefs[0]}
+                              multiRepo={multiRepo}
+                              onOpenExternal={onOpenExternal}
+                            />
                           )}
                         </div>
                       </div>

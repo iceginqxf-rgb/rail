@@ -67,7 +67,7 @@ export const ptBR: Messages = {
   'tabbar.prsDesc': 'Todos os PRs abertos pelo repositório',
   'tabbar.filesDesc': 'Arquivos, planos e saídas do workstream',
   'tabbar.inboxDesc': 'Decisões e revisões aguardando você',
-  'tabbar.settingsDesc': 'CLI do worker, modelo, esforço de raciocínio e sync do GitHub Project',
+  'tabbar.settingsDesc': 'CLI do worker, modelo, esforço, idioma e workstreams',
 
   // TasksTab
   'tasks.searchPlaceholder': 'Buscar tarefas...',
@@ -212,6 +212,7 @@ export const ptBR: Messages = {
   'inbox.done': 'Concluído',
 
   // PrsTab
+  'prs.linked': 'Vinculados',
   'prs.searchPlaceholder': 'Buscar pull requests...',
   'prs.refresh': 'Atualizar PRs',
   'prs.loading': 'Carregando pull requests...',
@@ -243,6 +244,25 @@ export const ptBR: Messages = {
   'files.close': 'Fechar',
 
   // SettingsTab
+  // Workstream switcher
+  'workstream.label': 'Fluxo de trabalho',
+  'workstream.new': '+ Novo fluxo de trabalho',
+  'workstream.create.title': 'Novo fluxo de trabalho',
+  'workstream.create.name': 'Nome',
+  'workstream.create.namePlaceholder': 'Nome do fluxo de trabalho',
+  'workstream.create.description': 'Descrição (opcional)',
+  'workstream.create.descriptionPlaceholder': 'O que este fluxo de trabalho cobre',
+  'workstream.create.submit': 'Criar',
+  'workstream.create.creating': 'Criando...',
+  'workstream.create.cancel': 'Cancelar',
+  'workstream.create.activate': 'Abrir após criar',
+  'workstream.error.empty': 'Digite um nome de fluxo de trabalho.',
+  'workstream.error.duplicate': 'Já existe um fluxo de trabalho chamado "{{name}}".',
+  'workstream.error.failed': 'Não foi possível atualizar os fluxos de trabalho: {{message}}',
+  'workstream.busy': 'Este fluxo de trabalho ainda tem Workers em execução ou pendentes. Conclua-os ou pare-os antes de alternar.',
+  'workstream.created': 'Fluxo de trabalho "{{name}}" criado.',
+  'workstream.switched': 'Alternado para o fluxo de trabalho "{{name}}".',
+  'workstream.switching': 'Alternando...',
   'settings.project': 'Projeto',
   'settings.disconnect': 'Desconectar',
   'settings.disconnectHint': 'Desconecta este painel do projeto para escolher outro. Nada muda no servidor nem no projeto.',

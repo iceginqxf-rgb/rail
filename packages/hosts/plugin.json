@@ -1,7 +1,7 @@
 {
   "name": "harness-workstream",
   "displayName": "Workstream",
-  "description": "Factory-style Workstream orchestrator for Antigravity: right-sidebar control plane, native GitHub Projects v2 Kanban sync, and pluggable local Coding Agent CLI workers (codex, droid, pi, claude).",
+  "description": "Local-first Workstream orchestrator for Antigravity: a right-sidebar control plane for multi-repo workspaces and multiple workstreams, with pluggable local Coding Agent CLI workers (codex, droid, pi, claude).",
   "logo": "assets/logo.svg",
   "version": "0.1.0",
   "author": {
@@ -13,7 +13,7 @@
     "url": "https://github.com/iceginqxf-rgb/harness-workstream"
   },
   "suggestedPrompts": [
-    "Start a Workstream for this repo and bind our GitHub Project board",
+    "Start a Workstream for this repo and help me organize its workstreams",
     "Open the Workstream sidebar so I can configure worker CLIs, models, and effort",
     "Decompose this goal into deliverable tasks, write plan.md files, and dispatch workers"
   ]

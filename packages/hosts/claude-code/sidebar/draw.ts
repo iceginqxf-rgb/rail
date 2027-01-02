@@ -5,7 +5,7 @@ import { drawFile, drawFiles } from './files';
 import { drawInbox, queueOf } from './inbox';
 import {
   FILL, LIFT, LINE, RAISED, SIZE, SPACE, TINT, backdrop, badge, button, callout, caption, card, chevron, clip, column, dim, dot, empty, fixed, flatButton, flexible, floatingToggle, floated, hairline, hung, icon,
-  iconButton, isDesktop, listRow, nativeButton, page, ph, picture, press, px, py, row, soft, spacer, text, wordWidth, workerIcon, type Node, type View,
+  iconButton, isDesktop, listRow, nativeButton, page, ph, picture, pillButton, press, px, py, row, soft, spacer, text, wordWidth, workerIcon, type Node, type View,
 } from './kit';
 import { ICONS, brandSvg } from './icons';
 import { drawPrs } from './prs';
@@ -13,6 +13,7 @@ import { composerHeight, dockComposer, drawComposer, drawSession } from './sessi
 import { drawSettings, knownProjects } from './settings';
 import type { Session, Sidebar, Tab } from './sidebar';
 import { drawTasks } from './tasks';
+import { currentWorkstream, workstreamCreateForm, workstreamList } from './workstreams';
 
 const VIEWS: BuiltinTabKey[] = ['tasks', 'agents', 'prs', 'files', 'inbox', 'settings'];
 const MAX_TAB_LABEL = 16;
@@ -86,6 +87,61 @@ function flatTabs(v: View, tabs: Array<{ tab: Tab; title: string; tally: number;
     ], { columnGap: px(4) }),
     hairline(v),
   ], { rowGap: SPACE.blocks });
+}
+
+function workstreamBar(v: View): Node | null {
+  const { sb } = v;
+  const { t } = sb;
+  if (!sb.hydrated || sb.activeTab.kind === 'session' || sb.activeTab.id === 'settings' || !sb.editable) return null;
+  const current = currentWorkstream(sb);
+  if (!current) return null;
+  const flat = isDesktop(v);
+  const title = current.name;
+  const openList = () => {
+    sb.workstreamOpen = true;
+    sb.settings.creatingWorkstream = false;
+    sb.settings.workstreamError = null;
+    sb.settings.newWorkstreamName.set('');
+    sb.settings.newWorkstreamDescription.set('');
+  };
+  const toggle = floatingToggle(v, sb.workstreamOpen, openList);
+  const startCreate = () => {
+    sb.closeFloating(v.surface);
+    sb.workstreamOpen = true;
+    sb.startWorkstreamCreate(true);
+  };
+  const panel = sb.workstreamOpen
+    ? (sb.settings.creatingWorkstream ? [workstreamCreateForm(v, 'wsbar')] : workstreamList(v, 'wsbar', true))
+    : null;
+  if (!flat) {
+    return column(v, [
+      row(v, [
+        pillButton(v, 'wsbar:trigger', title, () => {
+          if (sb.workstreamOpen) sb.closeFloating(v.surface);
+          else openList();
+        }, { on: sb.workstreamOpen }),
+        spacer(v),
+        button(v, 'wsbar:new', t('workstream.new'), startCreate, { plain: true, dimColor: true }),
+      ], { columnGap: 2 }),
+      panel && card(v, panel),
+    ], { rowGap: 'xs' });
+  }
+  const trigger = flatButton(v, 'wsbar:trigger', title, toggle, [
+    icon(v, ICONS.logo, ''),
+    flexible(v, title, { size: 'caption', weight: 'medium' }),
+    chevron(v, !sb.workstreamOpen),
+  ], {
+    ...soft(sb.workstreamOpen ? FILL.group : FILL.none, SPACE.inset, SIZE.control),
+    columnGap: SPACE.tight, flexShrink: 1, minWidth: 0,
+  });
+  const create = flatButton(v, 'wsbar:new', t('workstream.new'), startCreate, [
+    fixed(v, t('workstream.new'), { weight: 'medium', dimColor: false }),
+  ], { ...soft(FILL.none, SPACE.inset, SIZE.control), flexShrink: 0 });
+  return row(v, [
+    hung(v, v.el.Box({ flexShrink: 1, minWidth: 0, children: [trigger] }), panel, { width: 280 }),
+    spacer(v),
+    create,
+  ], { columnGap: SPACE.tight, paddingX: SPACE.inset, flexShrink: 0 });
 }
 
 function tabBar(v: View): Node {
@@ -471,6 +527,7 @@ export function drawSidebar(v: View, scrolling = false, body?: Node): Node {
     // Heights use rows, spacing uses half rows. Reserve the controls, gap and hairline.
     pinned ? v.el.Box({ height: SIZE.control + SPACE.blocks / 2 + ph(1), flexShrink: 0, children: [] }) : tabBar(v),
     viewMenu(v),
+    workstreamBar(v),
     elsewhere(v),
     progress,
     sb.hydrated && sb.error && text(v, sb.error, { color: 'error', size: 'footnote', maxLines: 2 }),

@@ -47,7 +47,22 @@ export function buildSnapshot(runtime: WorkstreamRuntime, picker?: ProjectPicker
   const profiles = store.getProfiles();
   const detectedClis = detectAllClis();
   const waitingTaskIds = store.computeWaitingTaskIds(workers, pendingQuestions);
+  const registry = store.listWorkstreams();
+  const meta = store.getWorkstreamMeta();
+  const workstream = {
+    id: meta.id,
+    name: preview(meta.name, 512),
+    ...(meta.description && { description: preview(meta.description, 1024) }),
+  };
+  const workstreams = registry.streams.map((stream) => ({
+    ...stream,
+    name: preview(stream.name, 512),
+    ...(stream.description && { description: preview(stream.description, 1024) }),
+  }));
   return compactSnapshot({
+    workstream,
+    workstreams,
+    workspaceRepos: registry.repos,
     ...(picker && { pickerState: picker.snapshot(store, allWorkers) }),
     state: {
       ...state,
@@ -127,6 +142,52 @@ export function registerAppTools(registerTool: RegisterTool, context: AppContext
       _meta: APP_ONLY_META,
     },
     sidebarSnapshot
+  );
+
+  registerTool(
+    'app_switch_workstream',
+    {
+      title: 'Switch Workstream (UI)',
+      description: 'Switch the active workstream from the sidebar. Refused while the current workstream has running or pending workers.',
+      inputSchema: toolObject({
+        workstreamId: NonEmptyStringSchema.describe('Workstream id or name.'),
+        workspaceRoot: z.string().optional(),
+      }),
+      _meta: APP_ONLY_META,
+    },
+    async ({ workstreamId, workspaceRoot }) => withBinding(async () => {
+      const runtime = await resolveRuntime(workspaceRoot);
+      const switched = runtime.store.switchWorkstream(workstreamId);
+      const snapshot = buildSidebarSnapshot(runtime);
+      const text = switched.switched
+        ? `Switched to workstream "${switched.stream.name}".`
+        : `Workstream "${switched.stream.name}" is already active.`;
+      return jsonResult(text, snapshot);
+    })
+  );
+
+  registerTool(
+    'app_create_workstream',
+    {
+      title: 'Create Workstream (UI)',
+      description: 'Create a non-duplicate workstream in the current workspace from the sidebar, optionally activating it immediately.',
+      inputSchema: toolObject({
+        name: NonEmptyStringSchema,
+        description: z.string().optional(),
+        activate: z.boolean().optional(),
+        workspaceRoot: z.string().optional(),
+      }),
+      _meta: APP_ONLY_META,
+    },
+    async ({ name, description, activate, workspaceRoot }) => withBinding(async () => {
+      const runtime = await resolveRuntime(workspaceRoot);
+      const created = runtime.store.createWorkstream({ name, description, activate });
+      const snapshot = buildSidebarSnapshot(runtime);
+      const text = created.created
+        ? `Created workstream "${created.stream.name}"${activate ? ' and activated it.' : '.'}`
+        : `Workstream "${created.stream.name}" already exists.`;
+      return jsonResult(text, snapshot);
+    })
   );
 
   registerTool(

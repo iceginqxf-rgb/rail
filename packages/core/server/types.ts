@@ -63,6 +63,13 @@ export interface WorkstreamRegistry {
   streams: WorkstreamSummary[];
 }
 
+/** Lightweight identity of the active workstream in sidebar snapshots. */
+export interface ActiveWorkstreamInfo {
+  id: string;
+  name: string;
+  description?: string;
+}
+
 export interface GitHubIssueRef {
   owner: string;
   repo: string;
@@ -603,6 +610,12 @@ export interface WorkstreamBrief {
 }
 
 export interface WorkstreamSnapshot {
+  /** The active workstream, for the sidebar header and switcher. */
+  workstream?: ActiveWorkstreamInfo;
+  /** All workstreams in the current workspace, with task and worker counts. */
+  workstreams?: WorkstreamSummary[];
+  /** Unified repository list of the workspace (0..N). */
+  workspaceRepos?: WorkspaceRepo[];
   pickerState?: PickerState;
   /** The host this server runs in. */
   host?: OrchestratorHost;

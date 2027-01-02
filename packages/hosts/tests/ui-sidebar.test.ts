@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 import { it } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { I18nProvider } from '../../ui/i18n/index.js';
+import { I18nProvider, translate } from '../../ui/i18n/index.js';
 import type { HandoffRecord, TaskRecord, TranscriptRound, WorkerRunMeta, WorkstreamSnapshot } from '../../ui/types.js';
 import { dumpDom, hasChrome } from './fixtures/chrome.js';
 
@@ -15,7 +15,7 @@ registerHooks({
 });
 const { SessionConversation } = await import('../../ui/components/AgentSessionTab.js');
 const { getWaveState } = await import('../../ui/utils/agent-groups.js');
-const { TasksTab } = await import('../../ui/components/TasksTab.js');
+const { TasksTab, TaskLinkEntity, TaskLinkChip } = await import('../../ui/components/TasksTab.js');
 
 const timestamp = '2026-12-28T12:00:00Z';
 const task: TaskRecord = {
@@ -470,4 +470,123 @@ if (hasChrome) it('opens canonical plans and retries only undelivered Inbox mess
   fs.writeFileSync(page, '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="probe.js"></script>');
   const html = dumpDom(page, 30000, '--virtual-time-budget=5000');
   assert.match(html.slice(0, 500), /<body>PASS<\/body>/);
+});
+
+it('shows the workstream switcher only with a bound workspace and maps server errors', async () => {
+  const { WorkstreamSwitcher, describeWorkstreamError } = await import('../../ui/components/WorkstreamSwitcher.js');
+  const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate('en', key, vars);
+  assert.equal(
+    describeWorkstreamError('Cannot switch workstreams while "Alpha" has running or pending workers: wrk_1', t),
+    translate('en', 'workstream.busy')
+  );
+  assert.equal(
+    describeWorkstreamError('A workstream named "Beta" already exists in this workspace (ws_b).', t),
+    translate('en', 'workstream.error.duplicate', { name: 'Beta' })
+  );
+  assert.equal(describeWorkstreamError('Workstream name must not be empty.', t), translate('en', 'workstream.error.empty'));
+  assert.ok(describeWorkstreamError('transport offline', t).includes('transport offline'));
+
+  const bridge = { callTool: async () => ({}) } as never;
+  const stream = {
+    id: 'ws_a', name: 'Alpha', active: true, createdAt: '', updatedAt: '',
+    incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0,
+  };
+  const withOne: WorkstreamSnapshot = {
+    ...snapshot(),
+    workstream: { id: 'ws_a', name: 'Alpha' },
+    workstreams: [stream],
+  };
+  const renderSwitcher = (snap: WorkstreamSnapshot, props: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(createElement(I18nProvider, {
+      rawLocale: 'en',
+      children: createElement(WorkstreamSwitcher, { snapshot: snap, bridge, ...props } as never),
+    }));
+
+  const single = renderSwitcher(withOne);
+  assert.match(single, /class="ws-workstream-current"[^>]*>Alpha</);
+  assert.ok(single.includes('+ New Workstream'));
+  assert.ok(!single.includes('<select'));
+
+  const multi = renderSwitcher({
+    ...withOne,
+    workstreams: [stream, { ...stream, id: 'ws_b', name: 'Beta', active: false }],
+  });
+  assert.match(multi, /<select class="ws-workstream-select"/);
+  assert.match(multi, />Alpha<\/option>/);
+  assert.match(multi, />Beta<\/option>/);
+
+  assert.equal(renderSwitcher(withOne, { embedded: true }), '');
+  assert.equal(renderSwitcher({ ...withOne, workstream: undefined, workstreams: [] }), '');
+  assert.equal(renderSwitcher({ ...withOne, state: { ...withOne.state, workspaceRoot: '' } }), '');
+});
+
+it('shows compact single-repo links and repo badges for cross-repo links', async () => {
+  const { resolveTaskLinkRefs, isMultiRepoContext } = await import('../../ui/utils/cross-repo-links.js');
+  const linked: TaskRecord = {
+    ...task,
+    githubIssue: { owner: 'acme', repo: 'web', number: 34, url: 'https://github.com/acme/web/issues/34' },
+    links: [
+      { issue: { owner: 'acme', repo: 'web', number: 34, url: 'https://github.com/acme/web/issues/34' } },
+      { pr_url: 'https://github.com/acme/web/pull/12' },
+      { pr_url: 'https://github.com/acme/api/pull/9' },
+    ],
+  };
+  const refs = resolveTaskLinkRefs(linked);
+  assert.equal(refs.length, 3);
+  assert.deepEqual(refs.map(ref => ref.fullLabel), ['acme/web#34', 'acme/web#12', 'acme/api#9']);
+  assert.equal(isMultiRepoContext(undefined, refs.slice(0, 2)), false);
+  assert.equal(isMultiRepoContext(undefined, refs), true);
+
+  const renderRefs = (multiRepo: boolean, chip = false) =>
+    renderToStaticMarkup(createElement('div', null, refs.map(link => createElement(chip ? TaskLinkChip : TaskLinkEntity, {
+      key: link.key, link, multiRepo, onOpenExternal: noop,
+    }))));
+
+  for (const chip of [false, true]) {
+    const compact = renderRefs(false, chip);
+    assert.ok(compact.includes('PR #12') && compact.includes('Issue #34'));
+    assert.ok(!compact.includes('ws-repo-badge'));
+    const expanded = renderRefs(true, chip);
+    assert.ok(expanded.includes('ws-repo-badge'));
+    assert.ok(expanded.includes('>acme/web<') && expanded.includes('>acme/api<'));
+    assert.ok(expanded.includes('data-ref="acme/web#12"') && expanded.includes('data-ref="acme/api#9"'));
+  }
+});
+
+it('lists linked PR and issue references in the PRs tab even before PRs load', async () => {
+  const { PrsTab } = await import('../../ui/components/PrsTab.js');
+  const linked: TaskRecord = {
+    ...task,
+    githubIssue: undefined,
+    links: [
+      { issue: { owner: 'acme', repo: 'api', number: 34 } },
+      { pr_url: 'https://github.com/acme/web/pull/12' },
+    ],
+  };
+  const renderLinked = (workspaceRepos?: WorkstreamSnapshot['workspaceRepos'], tasks = [linked]) =>
+    renderToStaticMarkup(createElement(I18nProvider, {
+      rawLocale: 'en',
+      children: createElement(PrsTab, {
+        loadPrs: async () => ({ repo: 'acme/web', prs: [] }),
+        onOpenExternal: noop,
+        onMergePr: async () => {},
+        tasks,
+        workspaceRepos,
+      }),
+    }));
+
+  const single = renderLinked([{
+    id: 'r1', name: 'web', path: '/demo', github: { owner: 'acme', repo: 'web' },
+  }], [{
+    ...linked,
+    links: [{ pr_url: 'https://github.com/acme/web/pull/12' }],
+  }]);
+  assert.ok(single.includes(translate('en', 'prs.linked')));
+  assert.ok(single.includes('ws-pr-linked-row') && single.includes('PR #12'));
+  assert.ok(!single.includes('ws-repo-badge'));
+
+  const cross = renderLinked();
+  assert.ok(cross.includes('Issue #34') && cross.includes('PR #12'));
+  assert.ok(cross.includes('ws-repo-badge') && cross.includes('>acme/api<') && cross.includes('>acme/web<'));
+  assert.ok(cross.includes('data-ref="acme/api#34"'));
 });

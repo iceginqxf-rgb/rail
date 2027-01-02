@@ -14,9 +14,27 @@ const bridge = `
     getHostCapabilities() { return { message: {} }; }
     callServerTool({ name, arguments: args }) {
       if (window.delivery) return window.delivery(name, args);
-      if (name === 'app_trigger_github_sync' && !args.ifStaleMs) {
-        return { isError: true, content: [{ type: 'text', text: 'GitHub sync failed' }],
-          structuredContent: { truncated: true, syncError: 'GitHub sync failed' } };
+      if (name === 'app_switch_workstream') {
+        window.workstreamCalls.push(['switch', args]);
+        if (window.switchBusy) {
+          return { isError: true, content: [{ type: 'text', text: 'Cannot switch workstreams while "Alpha" has running or pending workers: wrk_1' }] };
+        }
+        const nameById = { ws_a: 'Alpha', ws_b: 'Beta' };
+        const activeId = args.workstreamId;
+        window.snapshot = { ...window.snapshot,
+          workstream: { id: activeId, name: nameById[activeId] },
+          workstreams: (window.snapshot.workstreams ?? []).map(s => ({ ...s, active: s.id === activeId })) };
+        return { structuredContent: window.snapshot };
+      }
+      if (name === 'app_create_workstream') {
+        window.workstreamCalls.push(['create', args]);
+        const id = 'ws_' + String(args.name).toLowerCase();
+        const summary = { id, name: args.name, description: args.description, active: args.activate !== false,
+          createdAt: '', updatedAt: '', incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0 };
+        window.snapshot = { ...window.snapshot,
+          workstream: { id, name: args.name, description: args.description },
+          workstreams: [...(window.snapshot.workstreams ?? []).map(s => ({ ...s, active: false })), summary] };
+        return { structuredContent: window.snapshot };
       }
       if (name === 'app_list_prs') {
         return args.forceRefresh ? { isError: true, content: [{ type: 'text', text: 'list offline' }] }
@@ -65,6 +83,7 @@ const probe = `
     check(document.querySelector('fieldset'), 'settings not open');
   };
   window.saves = [];
+  window.workstreamCalls = [];
   const show = async (root, initialized, mode = 'default') => {
     window.snapshot = {
       state: { workspaceRoot: root, initialized, title: root, taskSource: 'native', githubProject: {} },
@@ -487,12 +506,56 @@ const probe = `
 
     await show('/a', true);
     await settings();
-    window.snapshot.state = { ...window.snapshot.state, taskSource: 'github_project',
-      githubProject: { enabled: true, owner: 'org', repo: 'one', projectNumber: 1, lastError: 'offline' } };
-    window.bridge.ontoolresult({ structuredContent: { ...window.snapshot } });
+    check(!document.body.innerText.includes('Task source'), 'Projects v2 controls removed');
+    window.snapshot = { ...window.snapshot,
+      workstream: { id: 'ws_a', name: 'Alpha' },
+      workstreams: [
+        { id: 'ws_a', name: 'Alpha', active: true, createdAt: '', updatedAt: '', incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0 },
+        { id: 'ws_b', name: 'Beta', active: false, createdAt: '', updatedAt: '', incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0 },
+      ] };
+    window.bridge.ontoolresult({ structuredContent: window.snapshot });
     await tick();
-    await click('.ws-inline-callout-actions button');
-    check(document.querySelector('.ws-toast')?.textContent.includes('GitHub sync failed'), 'sync failure shown as success');
+    const select = document.querySelector('.ws-workstream-select');
+    check(select?.value === 'ws_a' && all('.ws-workstream-select option').length === 2, 'workstream switcher');
+    window.switchBusy = true;
+    select.value = 'ws_b';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await tick();
+    check(window.workstreamCalls[0]?.[0] === 'switch' && window.workstreamCalls[0][1].workstreamId === 'ws_b' &&
+      window.workstreamCalls[0][1].workspaceRoot === '/a', 'switch args');
+    check(document.querySelector('.ws-workstream-error')?.textContent.includes('running or pending workers'), 'busy error mapped');
+    window.switchBusy = false;
+    document.querySelector('.ws-workstream-select').value = 'ws_b';
+    document.querySelector('.ws-workstream-select').dispatchEvent(new Event('change', { bubbles: true }));
+    await tick();
+    check(window.workstreamCalls.length === 2 && document.querySelector('.ws-workstream-select')?.value === 'ws_b' &&
+      document.querySelector('.ws-toast')?.textContent.includes('Beta'),
+      'switch applied ' + JSON.stringify([window.workstreamCalls.length,
+        document.querySelector('.ws-workstream-select')?.value, document.querySelector('.ws-toast')?.textContent,
+        document.querySelector('.ws-workstream-error')?.textContent]));
+    await click('.ws-workstream-new');
+    check(document.querySelector('.ws-workstream-dialog'), 'create dialog open');
+    await click('.ws-workstream-dialog-actions .primary');
+    check(document.querySelector('.ws-workstream-error')?.textContent.includes('Enter a workstream name.'), 'empty validation');
+    const setValue = (el, value) => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    setValue(document.querySelector('#ws-workstream-name'), 'Alpha');
+    await tick();
+    await click('.ws-workstream-dialog-actions .primary');
+    check(document.querySelector('.ws-workstream-error')?.textContent.includes('already exists'), 'duplicate validation');
+    setValue(document.querySelector('#ws-workstream-name'), 'Gamma');
+    setValue(document.querySelector('#ws-workstream-description'), 'Cross-repo work');
+    await tick();
+    await click('.ws-workstream-dialog-actions .primary');
+    await tick();
+    const createCall = window.workstreamCalls.find(call => call[0] === 'create');
+    check(createCall?.[1].name === 'Gamma' && createCall[1].description === 'Cross-repo work' &&
+      createCall[1].activate === true && createCall[1].workspaceRoot === '/a', 'create args');
+    check(!document.querySelector('.ws-workstream-dialog') && document.querySelector('.ws-workstream-select')?.value === 'ws_gamma' &&
+      document.querySelector('.ws-toast')?.textContent.includes('Gamma'), 'create applied');
     await show('/a', true);
     await click('fieldset .ws-select-trigger');
     await click('.ws-select-item', 1);

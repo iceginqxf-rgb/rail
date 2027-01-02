@@ -65,7 +65,7 @@ export const en = {
   'tabbar.prsDesc': 'Every PR opened by the repository',
   'tabbar.filesDesc': 'Workstream files, plans, and outputs',
   'tabbar.inboxDesc': 'Decisions and reviews waiting on you',
-  'tabbar.settingsDesc': 'Worker CLI, model, effort, and GitHub Project sync',
+  'tabbar.settingsDesc': 'Worker CLI, model, effort, language, and workstreams',
 
   // TasksTab
   'tasks.searchPlaceholder': 'Search tasks...',
@@ -210,6 +210,7 @@ export const en = {
   'inbox.done': 'Done',
 
   // PrsTab
+  'prs.linked': 'Linked',
   'prs.searchPlaceholder': 'Search pull requests...',
   'prs.refresh': 'Refresh PRs',
   'prs.loading': 'Loading pull requests...',
@@ -241,6 +242,25 @@ export const en = {
   'files.close': 'Close',
 
   // SettingsTab
+  // Workstream switcher
+  'workstream.label': 'Workstream',
+  'workstream.new': '+ New Workstream',
+  'workstream.create.title': 'New Workstream',
+  'workstream.create.name': 'Name',
+  'workstream.create.namePlaceholder': 'Workstream name',
+  'workstream.create.description': 'Description (optional)',
+  'workstream.create.descriptionPlaceholder': 'What this workstream covers',
+  'workstream.create.submit': 'Create',
+  'workstream.create.creating': 'Creating...',
+  'workstream.create.cancel': 'Cancel',
+  'workstream.create.activate': 'Open after creating',
+  'workstream.error.empty': 'Enter a workstream name.',
+  'workstream.error.duplicate': 'A workstream named "{{name}}" already exists.',
+  'workstream.error.failed': 'Could not update workstreams: {{message}}',
+  'workstream.busy': 'This workstream still has running or pending workers. Finish or stop them before switching.',
+  'workstream.created': 'Created workstream "{{name}}".',
+  'workstream.switched': 'Switched to workstream "{{name}}".',
+  'workstream.switching': 'Switching...',
   'settings.project': 'Project',
   'settings.disconnect': 'Disconnect',
   'settings.disconnectHint': 'Disconnect this panel from the project and pick another one. Nothing on the server or in the project changes.',

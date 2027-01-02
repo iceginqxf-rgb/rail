@@ -231,6 +231,14 @@ function project(more: Partial<WorkstreamSnapshot> = {}): WorkstreamSnapshot {
   const empty = createFallbackSnapshot();
   return {
     ...empty,
+    workstream: { id: 'ws_default', name: 'Default', description: 'Main work' },
+    workstreams: [
+      {
+        id: 'ws_default', name: 'Default', description: 'Main work', createdAt: AT, updatedAt: AT, active: true,
+        incompleteTasks: 2, completedTasks: 1, totalTasks: 3, runningWorkers: 1,
+      },
+    ],
+    workspaceRepos: [{ id: 'r', name: 'r', path: ROOT, github: { owner: 'o', repo: 'r' } }],
     state: { ...empty.state, active: true, initialized: true, title: 'App', workspaceRoot: ROOT, workstreamDir: `${ROOT}/.workstream` },
     detectedClis: [
       {
@@ -336,8 +344,41 @@ class Fake implements Host {
       const id = String(args.workerId);
       return { structuredContent: transcript(id, this.snapshot.workers.find((w) => w.workerId === id)!) };
     }
-    if (tool === 'app_list_github_projects') {
-      return { structuredContent: { projects: [{ number: 11, title: 'Board', url: 'https://github.com/x', closed: false }] } };
+    if (tool === 'app_switch_workstream') {
+      const id = String(args.workstreamId ?? '');
+      const target = (this.snapshot.workstreams ?? []).find((stream) => stream.id === id || stream.name === id);
+      if (!target) {
+        return { isError: true, content: [{ type: 'text', text: `Workstream "${id}" not found.` }] };
+      }
+      const next = structuredClone(this.snapshot);
+      next.workstream = { id: target.id, name: target.name, ...(target.description && { description: target.description }) };
+      next.workstreams = (next.workstreams ?? []).map((stream) => ({ ...stream, active: stream.id === target.id }));
+      this.snapshot = next;
+      return { structuredContent: structuredClone(next) };
+    }
+    if (tool === 'app_create_workstream') {
+      const name = String(args.name ?? '').trim();
+      if (!name) return { isError: true, content: [{ type: 'text', text: 'Workstream name must not be empty.' }] };
+      const existing = (this.snapshot.workstreams ?? []).find((stream) => stream.name.trim().toLowerCase() === name.toLowerCase());
+      if (existing) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `A workstream named "${existing.name}" already exists in this workspace (${existing.id}).` }],
+        };
+      }
+      const next = structuredClone(this.snapshot);
+      const id = `ws_${(next.workstreams ?? []).length + 1}`;
+      const description = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : undefined;
+      const created = {
+        id, name, ...(description && { description }), createdAt: AT, updatedAt: AT,
+        active: false, incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0,
+      };
+      const streams = [...(next.workstreams ?? []), created];
+      const activeId = args.activate !== false ? id : next.workstream?.id ?? streams.find((stream) => stream.active)?.id;
+      next.workstreams = streams.map((stream) => ({ ...stream, active: stream.id === activeId }));
+      if (args.activate !== false) next.workstream = { id, name, ...(description && { description }) };
+      this.snapshot = next;
+      return { structuredContent: structuredClone(next) };
     }
     return { structuredContent: {} };
   }
@@ -394,7 +435,9 @@ describe('Claude Code sidebar: drawing', () => {
       () => sb.open('prs'),
       () => sb.open('files'),
       () => sb.open('settings'),
-      () => { sb.settings.confirming = 'bind'; },
+      () => sb.startWorkstreamCreate(false),
+      () => { sb.cancelWorkstreamCreate(); sb.select('tasks'); sb.workstreamOpen = true; },
+      () => { sb.workstreamOpen = false; sb.select('tasks'); },
       () => sb.openSession(w1!),
       () => sb.openSession(w2!),
       () => { for (const id of ['prompt:1', 'reply:1', 'reply:1:0', 'reply:1:1', 'reply:1:files', 'reply:2:receipt']) sb.sessions.get('w2')!.open.add(id); },
@@ -1567,6 +1610,21 @@ describe('Claude Code sidebar: project', () => {
 });
 
 describe('Claude Code sidebar: tasks', () => {
+  it('does not poll GitHub Projects or draw a sync indicator', async () => {
+    const snap = project();
+    snap.state.taskSource = 'github_project';
+    snap.state.githubProject = {
+      ...snap.state.githubProject, enabled: true, syncing: true, owner: 'org', repo: 'r', projectNumber: 11, projectTitle: 'Board',
+    };
+    const { host, sb, show } = await start(snap);
+    await sb.tick(Date.now());
+    assert.doesNotMatch(show().text, /Syncing|Sync now|GitHub Project|Task source/i);
+    assert.equal(host.of('app_trigger_github_sync').length, 0);
+    assert.equal(host.of('app_list_github_projects').length, 0);
+    assert.equal(host.of('app_bind_github_project').length, 0);
+    assert.equal(host.of('app_unbind_github_project').length, 0);
+  });
+
   it('filters by status but offers no status editor on any surface', async () => {
     const { sb, show, press } = await start();
     show().get(/^tasks-search/).props.onInput('task-3');
@@ -1626,17 +1684,6 @@ describe('Claude Code sidebar: tasks', () => {
     assert.match(host.said[0]!.text, /^\[Workstream Worker completed\] `TASK-188` — w2 /);
   });
 
-  it('syncs a bound board at most once a minute, and only on the tasks tab', async () => {
-    const snap = full();
-    snap.state.taskSource = 'github_project';
-    snap.state.githubProject = { ...snap.state.githubProject, enabled: true };
-    const { sb, host } = await start(snap);
-    await sb.tick(100_000);
-    await sb.tick(130_000);
-    sb.select('agents');
-    await sb.tick(200_000);
-    assert.equal(host.of('app_trigger_github_sync').length, 1);
-  });
 });
 
 describe('Claude Code sidebar: inbox', () => {
@@ -1862,118 +1909,280 @@ describe('Claude Code sidebar: PRs and settings', () => {
     ]);
   });
 
-  it('names the task source mode in the section title, not as a badge in the card', async () => {
+  it('draws no Projects v2 binding, task source or sync controls in settings', async () => {
     const snap = project();
     snap.state.taskSource = 'github_project';
     snap.state.githubProject = {
       ...snap.state.githubProject, enabled: true, owner: 'org', repo: 'r', projectNumber: 11,
       projectTitle: 'Board', lastSyncedAt: AT,
     };
-    const { sb, show } = await start(snap);
+    const { host, sb, show } = await start(snap);
     sb.open('settings');
     await settle();
-    const tree = show('desktop');
-    const text = tree.text;
-    // Title carries the mode; the card shows the board, path, status and unbind only.
-    assert.match(text, /Task source · GitHub mode/);
-    assert.match(text, /Board/);
-    assert.match(text, /org\/r #11/);
-    assert.match(text, /Connected/);
-    assert.match(text, /Unbind, use private tasks/);
-    // No mode badge inside the bound card: 'GitHub mode' appears once, in the title. The badge
-    // text can land in a Text child's string rather than a node's label, so scan every leaf.
-    const leaves = tree.nodes.flatMap((n) => [
-      ...n.children.filter((c): c is string => typeof c === 'string'),
-      ...(n.children.length === 0 ? [n.props.label ?? n.props.text ?? ''] : []),
-    ].filter((s): s is string => typeof s === 'string' && s.includes('GitHub mode')));
-    assert.equal(leaves.length, 1, `mode name drawn once, got ${JSON.stringify(leaves)}`);
-    assert.ok(leaves[0].includes('Task source'), 'the one mode mention is the section title');
-    // The sync status is secondary caption text: dimColor and the caption size.
-    const status = tree.nodes.find((n) => n.type === 'Text' && n.children.some((c) => typeof c === 'string' && /Auto-sync/.test(c)));
-    assert.ok(status, 'sync status text drawn');
-    assert.equal(status!.props.dimColor, true);
-    assert.equal(status!.props.size, 'caption');
-  });
-
-  it('names the task source section plainly until the project is initialized', async () => {
-    const snap = project();
-    snap.state.taskSource = 'github_project';
-    snap.state.initialized = false;
-    snap.state.githubProject = {
-      enabled: true, autoSyncOnTaskUpdate: true, owner: 'org', repo: 'r', projectNumber: 11, projectTitle: 'Board',
-    };
-    const { sb } = await start(snap);
-    sb.open('settings');
-    await settle();
-    const tree = new Screen(sb, 'desktop');
-    const titles = tree.nodes.filter((n) => n.type === 'Text'
-      && n.children.some((c) => typeof c === 'string' && c.includes('Task source')));
-    assert.ok(titles.length >= 1, 'task source section title drawn');
-    for (const title of titles) {
-      assert.ok(!title.children.some((c) => typeof c === 'string' && c.includes('·')), 'no mode suffix before init');
+    const text = show().text;
+    for (const forbidden of [/Task source/i, /GitHub mode/i, /Bind Project/i, /Unbind/i, /Auto-sync/i, /GitHub Project sync/i, /GitHub Projects/i]) {
+      assert.doesNotMatch(text, forbidden);
     }
-    assert.ok(!tree.text.includes('GitHub mode'), 'no mode name anywhere before init');
+    assert.equal(host.of('app_list_github_projects').length, 0);
+    assert.equal(host.of('app_trigger_github_sync').length, 0);
+    assert.equal(host.of('app_bind_github_project').length, 0);
+    assert.equal(host.of('app_unbind_github_project').length, 0);
+    assert.equal(host.of('app_switch_workstream').length, 0);
   });
 
-  it('draws the repo path and the sync status with identical text styling', async () => {
-    for (const surface of ['desktop', 'vscode'] as const) {
-      const snap = project();
-      snap.state.taskSource = 'github_project';
-      snap.state.githubProject = {
-        enabled: true, autoSyncOnTaskUpdate: true, owner: 'org', repo: 'r', projectNumber: 11,
-        projectTitle: 'Board', lastSyncedAt: AT,
-      };
-      const { sb } = await start(snap);
-      sb.open('settings');
-      await settle();
-      const tree = new Screen(sb, surface);
-      const has = (n: Drawn, re: RegExp) => n.children.some((c) => typeof c === 'string' && re.test(c));
-      const path = tree.nodes.find((n) => n.type === 'Text' && has(n, /org\/r #11/));
-      const status = tree.nodes.find((n) => n.type === 'Text' && has(n, /Auto-sync/));
-      assert.ok(path && status, `${surface}: path and status drawn`);
-      assert.equal(path!.props.dimColor, status!.props.dimColor, `${surface}: dimColor`);
-      assert.equal(path!.props.size, status!.props.size, `${surface}: size`);
-    }
-  });
-
-  it('lets the sync status wrap instead of truncating in a narrow pane', async () => {
-    const snap = project();
-    snap.state.taskSource = 'github_project';
-    snap.state.githubProject = {
-      enabled: true, autoSyncOnTaskUpdate: true, owner: 'org', repo: 'r', projectNumber: 11,
-      projectTitle: 'Board', lastSyncedAt: AT,
-    };
-    const { sb } = await start(snap);
+  it('lists every workstream in settings with its active marker and counts', async () => {
+    const snap = project({
+      workstreams: [
+        {
+          id: 'ws_default', name: 'Default', description: 'Main work', createdAt: AT, updatedAt: AT, active: true,
+          incompleteTasks: 2, completedTasks: 1, totalTasks: 3, runningWorkers: 1,
+        },
+        {
+          id: 'ws_feature', name: 'Feature', description: 'Feature work', createdAt: AT, updatedAt: AT, active: false,
+          incompleteTasks: 4, completedTasks: 2, totalTasks: 6, runningWorkers: 2,
+        },
+      ],
+    });
+    const { host, sb, show, press } = await start(snap);
     sb.open('settings');
     await settle();
-    const tree = new Screen(sb, 'desktop', 32);
-    const status = tree.nodes.find((n) => n.type === 'Text'
-      && n.children.some((c) => typeof c === 'string' && /Auto-sync/.test(c)));
-    assert.ok(status, 'sync status drawn');
-    assert.notEqual(status!.props.wrap, 'truncate-end', 'status not end-truncated');
-    assert.notEqual(status!.props.wrap, 'truncate-start', 'status not start-truncated');
-    const row = tree.nodes.find((n) => n.type === 'Box' && n.props.flexWrap === 'wrap' && walk(n).includes(status!));
-    assert.ok(row, 'the status row wraps so the action drops to its own line');
-    assert.equal(row!.props.justifyContent, 'flex-end');
+    const text = show().text;
+    assert.match(text, /Default/);
+    assert.match(text, /Main work/);
+    assert.match(text, /Feature/);
+    assert.match(text, /Feature work/);
+    assert.match(text, /Tasks 2\/3 · Agents 1/);
+    assert.match(text, /Tasks 4\/6 · Agents 2/);
+    assert.ok(show().get('settings-ws:switch:ws_default'));
+    assert.ok(show().get('settings-ws:switch:ws_feature'));
+    const activeRow = walk(show().get('settings-ws:switch:ws_default'));
+    assert.ok(activeRow.some((n) => n.children.includes('active')));
+    assert.ok(show().get('settings-ws:new'));
+    await press('settings-ws:switch:ws_feature');
+    assert.deepEqual(host.of('app_switch_workstream'), [{ workstreamId: 'ws_feature', workspaceRoot: ROOT }]);
+    assert.equal(sb.snapshot.workstream?.name, 'Feature');
   });
 
-  it('confirms before it switches the mode or the task source', async () => {
-    const { host, sb, show, press } = await start(project());
+  it('switches workstreams from the top bar and updates the current name', async () => {
+    const snap = project({
+      workstreams: [
+        {
+          id: 'ws_default', name: 'Default', description: 'Main work', createdAt: AT, updatedAt: AT, active: true,
+          incompleteTasks: 2, completedTasks: 1, totalTasks: 3, runningWorkers: 0,
+        },
+        {
+          id: 'ws_feature', name: 'Feature', description: 'Feature work', createdAt: AT, updatedAt: AT, active: false,
+          incompleteTasks: 4, completedTasks: 2, totalTasks: 6, runningWorkers: 0,
+        },
+      ],
+    });
+    const { host, sb, show, press } = await start(snap);
+    assert.match(show().get('wsbar:trigger').props.label, /Default/);
+    await press('wsbar:trigger');
+    assert.equal(sb.workstreamOpen, true);
+    assert.ok(show().get('wsbar:switch:ws_feature'));
+    assert.ok(show().get('close-floating'));
+    await press('wsbar:switch:ws_feature');
+    assert.deepEqual(host.of('app_switch_workstream'), [{ workstreamId: 'ws_feature', workspaceRoot: ROOT }]);
+    assert.equal(sb.snapshot.workstream?.name, 'Feature');
+    assert.equal(sb.workstreamOpen, false);
+    assert.match(show().get('wsbar:trigger').props.label, /Feature/);
+    assert.ok(host.toasts.some((toast) => toast.includes('Feature')));
+  });
+
+  it('refuses to switch while a workstream is busy and stays on the current one', async () => {
+    const snap = project({
+      workstreams: [
+        {
+          id: 'ws_default', name: 'Default', createdAt: AT, updatedAt: AT, active: true,
+          incompleteTasks: 1, completedTasks: 0, totalTasks: 1, runningWorkers: 1,
+        },
+        {
+          id: 'ws_feature', name: 'Feature', createdAt: AT, updatedAt: AT, active: false,
+          incompleteTasks: 0, completedTasks: 0, totalTasks: 0, runningWorkers: 0,
+        },
+      ],
+    });
+    const error = 'Cannot switch workstreams while "Default" has running or pending workers: w1 (TASK-1, running). Wait for them to finish or stop them with interrupt_worker, then retry.';
+    const { host, sb, show, press } = await start(snap);
+    host.answers.app_switch_workstream = () => ({ isError: true, content: [{ type: 'text', text: error }] });
+    await press('wsbar:trigger');
+    await press('wsbar:switch:ws_feature');
+    assert.match(show().text, /This workstream still has running or pending workers\. Finish or stop them before switching\./);
+    assert.equal(sb.snapshot.workstream?.name, 'Default');
+    assert.equal(sb.workstreamOpen, true);
+    assert.match(show().get('wsbar:trigger').props.label, /Default/);
+  });
+
+  it('creates a workstream from the form and activates it', async () => {
+    const { host, sb, show, press } = await start();
+    await press('wsbar:new');
+    assert.equal(sb.workstreamOpen, true);
+    assert.equal(sb.settings.creatingWorkstream, true);
+    const name = /^wsbar:name/;
+    const description = /^wsbar:description/;
+    show().get(name).props.onInput('Release');
+    show().get(description).props.onInput('Ship v1');
+    await press('wsbar:create');
+    assert.deepEqual(host.of('app_create_workstream'), [
+      { name: 'Release', description: 'Ship v1', activate: true, workspaceRoot: ROOT },
+    ]);
+    assert.equal(sb.snapshot.workstream?.name, 'Release');
+    assert.equal(sb.workstreamOpen, false);
+    assert.equal(sb.settings.creatingWorkstream, false);
+    assert.match(show().get('wsbar:trigger').props.label, /Release/);
+  });
+
+  it('can create a workstream without opening it when the activate option is unchecked', async () => {
+    const { host, sb, show, press } = await start();
+    await press('wsbar:new');
+    assert.equal(sb.settings.newWorkstreamActivate, true);
+    await press('wsbar:activate');
+    assert.equal(sb.settings.newWorkstreamActivate, false);
+    show().get(/^wsbar:name/).props.onInput('Later');
+    await press('wsbar:create');
+    assert.deepEqual(host.of('app_create_workstream'), [
+      { name: 'Later', activate: false, workspaceRoot: ROOT },
+    ]);
+    assert.equal(sb.snapshot.workstream?.name, 'Default');
+    assert.equal(sb.snapshot.workstreams?.some((stream) => stream.name === 'Later'), true);
+    assert.equal(sb.workstreamOpen, false);
+  });
+
+  it('validates empty and duplicate workstream names before creating', async () => {
+    const { host, sb, show, press } = await start();
+    await press('wsbar:new');
+    await press('wsbar:create');
+    assert.equal(show().text.includes('Enter a workstream name.'), true);
+    assert.equal(host.of('app_create_workstream').length, 0);
+    show().get(/^wsbar:name/).props.onInput('default');
+    await press('wsbar:create');
+    assert.ok(show().text.includes('A workstream named "Default" already exists.'));
+    assert.equal(host.of('app_create_workstream').length, 0);
+    assert.equal(sb.settings.creatingWorkstream, true);
+  });
+
+  it('shows server errors from creating a workstream while keeping the dialog open', async () => {
+    const { sb, show, press, host } = await start();
+    host.answers.app_create_workstream = () => ({ isError: true, content: [{ type: 'text', text: 'disk full' }] });
+    await press('wsbar:new');
+    show().get(/^wsbar:name/).props.onInput('Release');
+    await press('wsbar:create');
+    assert.ok(show().text.includes('Could not update workstreams: disk full'));
+    assert.equal(sb.settings.creatingWorkstream, true);
+    assert.equal(sb.workstreamOpen, true);
+  });
+
+  it('creates a workstream from the settings form and cancels back to the list', async () => {
+    const { host, sb, show, press } = await start();
+    sb.open('settings');
+    await settle();
+    await press('settings-ws:new');
+    assert.equal(sb.settings.creatingWorkstream, true);
+    assert.ok(show().get(/^settings-ws:name/));
+    await press('settings-ws:cancel');
+    assert.equal(sb.settings.creatingWorkstream, false);
+    assert.ok(show().get('settings-ws:new'));
+    assert.ok(show().find('settings-ws:switch:ws_default'));
+    await press('settings-ws:new');
+    show().get(/^settings-ws:name/).props.onInput('Docs');
+    show().get(/^settings-ws:description/).props.onInput('Documentation');
+    await press('settings-ws:create');
+    assert.deepEqual(host.of('app_create_workstream'), [
+      { name: 'Docs', description: 'Documentation', activate: true, workspaceRoot: ROOT },
+    ]);
+    assert.equal(sb.snapshot.workstream?.name, 'Docs');
+    assert.equal(sb.settings.creatingWorkstream, false);
+    assert.ok(show().get('settings-ws:switch:' + 'ws_2'));
+  });
+
+  it('confirms before it switches the mode', async () => {
+    const { host, sb, press } = await start(project());
     sb.open('settings');
     await settle();
     await press('mode:extreme');
     assert.equal(host.of('app_update_worker_profile').length, 0);
     await press('mode-confirm');
     assert.deepEqual(host.of('app_update_worker_profile'), [{ delegationMode: 'extreme', workspaceRoot: ROOT }]);
-    await press('bind');
-    assert.equal(host.of('app_bind_github_project').length, 0);
-    host.snapshot.workers = [worker('w9', 'TASK-1')];
-    await sb.refresh();
-    assert.equal(show().find('source-confirm'), undefined, 'A running worker locks the source');
-    host.snapshot.workers = [];
-    await sb.refresh();
-    await press('source-confirm');
-    assert.deepEqual(host.of('app_bind_github_project'), [{ projectNumber: 11, workspaceRoot: ROOT }]);
+  });
+
+  it('renders compact PR and Issue links in a single-repo workspace and repo-qualified ones in a multi-repo workspace', async () => {
+    const single = project();
+    single.tasks = [task('TASK-1', {
+      links: [{ pr_url: 'https://github.com/o/r/pull/7' }],
+      githubIssue: { owner: 'o', repo: 'r', number: 3, url: 'https://github.com/o/r/issues/3' },
+    })];
+    const one = await start(single);
+    one.sb.tasks.expanded.add('TASK-1');
+    const singleText = one.show().text;
+    assert.match(singleText, /PR #7/);
+    assert.match(singleText, /Issue #3/);
+    assert.doesNotMatch(singleText, /o\/r#7/);
+    one.sb.tasks.view = 'board';
+    assert.match(one.show().text, /PR #7/);
+    one.sb.tasks.view = 'list';
+
+    const multi = project({
+      workspaceRepos: [
+        { id: 'r', name: 'r', path: ROOT, github: { owner: 'o', repo: 'r' } },
+        { id: 'api', name: 'api', path: `${ROOT}/api`, github: { owner: 'acme', repo: 'api' } },
+      ],
+    });
+    multi.tasks = [task('TASK-1', {
+      links: [
+        { pr_url: 'https://github.com/acme/api/pull/9' },
+        { issue: { owner: 'other', repo: 'repo', number: 9, url: 'https://github.com/other/repo/issues/9', label: 'Follow-up' } },
+      ],
+      githubIssue: { owner: 'o', repo: 'r', number: 3, url: 'https://github.com/o/r/issues/3' },
+    })];
+    const many = await start(multi);
+    many.sb.tasks.expanded.add('TASK-1');
+    const multiText = many.show().text;
+    assert.match(multiText, /acme\/api#9/);
+    assert.match(multiText, /other\/repo#9/);
+    assert.match(multiText, /Follow-up/);
+    assert.match(multiText, /o\/r#3/);
+    many.sb.tasks.view = 'board';
+    assert.match(many.show().text, /acme\/api#9/);
+  });
+
+  it('shows linked PR and Issue references in the PRs tab with compact or repo-qualified labels', async () => {
+    for (const multiRepo of [false, true] as const) {
+      const snap = project({
+        workspaceRepos: multiRepo
+          ? [
+            { id: 'r', name: 'r', path: ROOT, github: { owner: 'o', repo: 'r' } },
+            { id: 'api', name: 'api', path: `${ROOT}/api`, github: { owner: 'acme', repo: 'api' } },
+          ]
+          : [{ id: 'r', name: 'r', path: ROOT, github: { owner: 'o', repo: 'r' } }],
+      });
+      snap.tasks = [task('TASK-1', {
+        links: multiRepo
+          ? [
+            { pr_url: 'https://github.com/o/r/pull/9', repo: 'o/r' },
+            { pr_url: 'https://github.com/acme/api/pull/12' },
+            { issue: { owner: 'acme', repo: 'api', number: 5, url: 'https://github.com/acme/api/issues/5' } },
+          ]
+          : [
+            { pr_url: 'https://github.com/o/r/pull/9', repo: 'o/r' },
+            { issue: { owner: 'o', repo: 'r', number: 5, url: 'https://github.com/o/r/issues/5' } },
+          ],
+      })];
+      const { sb, show } = await start(snap);
+      sb.open('prs');
+      await settle();
+      const text = show().text;
+      if (multiRepo) {
+        assert.match(text, /o\/r#9/);
+        assert.match(text, /acme\/api#12/);
+        assert.match(text, /acme\/api#5/);
+        assert.ok(show().nodes.some((n) => n.children.includes('o/r')));
+      } else {
+        assert.match(text, /PR #9/);
+        assert.match(text, /Issue #5/);
+        assert.doesNotMatch(text, /o\/r#9/);
+      }
+    }
   });
 
   it('keeps unsaved worker choices through polls and saves them together', async () => {

@@ -31,6 +31,44 @@ function resolveSqlWasmPath(): string {
   return require.resolve('sql.js/dist/sql-wasm.wasm')
 }
 
+const PULL_REQUEST_COLUMN_NAMES = [
+  'id', 'account_login', 'repo_name', 'number', 'title', 'body', 'url', 'state',
+  'is_draft', 'mergeable', 'merge_state_status', 'head_ref_name', 'head_ref_oid',
+  'base_ref_name', 'additions', 'deletions', 'changed_files', 'review_decision',
+  'checks_state', 'author_login', 'author_avatar_url', 'created_at', 'updated_at',
+  'merged_at', 'closing_issues_json', 'agent_sessions_json'
+] as const
+
+const PULL_REQUESTS_TABLE_BODY = `
+  id TEXT NOT NULL,
+  account_login TEXT NOT NULL COLLATE NOCASE,
+  repo_name TEXT NOT NULL COLLATE NOCASE,
+  number INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'OPEN',
+  is_draft INTEGER NOT NULL DEFAULT 0,
+  mergeable TEXT NOT NULL DEFAULT 'UNKNOWN',
+  merge_state_status TEXT,
+  head_ref_name TEXT NOT NULL DEFAULT '',
+  head_ref_oid TEXT,
+  base_ref_name TEXT NOT NULL DEFAULT '',
+  additions INTEGER NOT NULL DEFAULT 0,
+  deletions INTEGER NOT NULL DEFAULT 0,
+  changed_files INTEGER NOT NULL DEFAULT 0,
+  review_decision TEXT,
+  checks_state TEXT,
+  author_login TEXT NOT NULL DEFAULT '',
+  author_avatar_url TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',
+  merged_at TEXT,
+  closing_issues_json TEXT NOT NULL DEFAULT '[]',
+  agent_sessions_json TEXT NOT NULL DEFAULT '[]',
+  PRIMARY KEY (account_login, repo_name, number)
+`
+
 export function isTemporaryId(id: unknown): boolean {
   return typeof id === 'string' && id.startsWith('temp-')
 }
@@ -93,12 +131,97 @@ export class RailDatabase {
     if (!prColumns.some((c) => c.name === 'head_ref_oid')) {
       this.db.run('ALTER TABLE pull_requests ADD COLUMN head_ref_oid TEXT')
     }
+    this.migrateReposCompositeKey()
+    this.migratePullRequestsCompositeKey()
 
     // Projects v2 boards and the outbox write queue are gone from Rail 2.0. Keep any
     // unsent legacy edits in a read-only archive instead of silently discarding them.
     this.archiveLegacyOutbox()
     this.db.run('DROP TABLE IF EXISTS projects')
     this.db.run('DROP TABLE IF EXISTS project_fields')
+  }
+
+  private migrateReposCompositeKey(): void {
+    const columns = this.queryAll<{ name: string; pk: number }>('PRAGMA table_info(repos)')
+    if (columns.length === 0) return
+    const primaryKey = columns
+      .filter((column) => Number(column.pk) > 0)
+      .sort((a, b) => Number(a.pk) - Number(b.pk))
+      .map((column) => column.name)
+    if (primaryKey.length === 2 && primaryKey.includes('account_login') && primaryKey.includes('id')) return
+
+    this.db.run('BEGIN')
+    try {
+      this.db.run('DROP TABLE IF EXISTS repos__migrated')
+      this.db.run(`
+        CREATE TABLE repos__migrated (
+          id TEXT NOT NULL,
+          account_login TEXT NOT NULL,
+          name_with_owner TEXT NOT NULL,
+          is_private INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (account_login, id)
+        )
+      `)
+      this.db.run(
+        `INSERT INTO repos__migrated(id, account_login, name_with_owner, is_private, updated_at)
+         SELECT id, account_login, name_with_owner, is_private, updated_at FROM repos`
+      )
+      this.db.run('DROP TABLE repos')
+      this.db.run('ALTER TABLE repos__migrated RENAME TO repos')
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_repos_account ON repos(account_login)')
+      this.db.run('COMMIT')
+    } catch (error) {
+      try {
+        this.db.run('ROLLBACK')
+      } catch {
+        // Ignore rollback errors and preserve the original migration failure.
+      }
+      throw error
+    }
+  }
+
+  private migratePullRequestsCompositeKey(): void {
+    const columns = this.queryAll<{ name: string; pk: number }>('PRAGMA table_info(pull_requests)')
+    if (columns.length === 0) return
+    const primaryKey = columns
+      .filter((column) => Number(column.pk) > 0)
+      .sort((a, b) => Number(a.pk) - Number(b.pk))
+      .map((column) => column.name)
+    if (
+      primaryKey.length === 3 &&
+      primaryKey.includes('account_login') &&
+      primaryKey.includes('repo_name') &&
+      primaryKey.includes('number')
+    ) return
+    const existingColumns = new Set(columns.map((column) => column.name))
+    const commonColumns = PULL_REQUEST_COLUMN_NAMES.filter((name) => existingColumns.has(name))
+    if (!commonColumns.includes('account_login') || !commonColumns.includes('repo_name') || !commonColumns.includes('number')) {
+      return
+    }
+    this.db.run('BEGIN')
+    try {
+      this.db.run('DROP TABLE IF EXISTS pull_requests__migrated')
+      this.db.run(`CREATE TABLE pull_requests__migrated (${PULL_REQUESTS_TABLE_BODY})`)
+      const columnList = commonColumns.join(', ')
+      this.db.run(
+        `INSERT OR REPLACE INTO pull_requests__migrated (${columnList})
+         SELECT ${columnList} FROM pull_requests`
+      )
+      this.db.run('DROP TABLE pull_requests')
+      this.db.run('ALTER TABLE pull_requests__migrated RENAME TO pull_requests')
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_prs_id ON pull_requests(id)')
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_prs_repo ON pull_requests(repo_name)')
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_prs_state_updated ON pull_requests(state, updated_at DESC)')
+      this.db.run('COMMIT')
+    } catch (error) {
+      try {
+        this.db.run('ROLLBACK')
+      } catch {
+        // Ignore rollback errors and preserve the original migration failure.
+      }
+      throw error
+    }
   }
 
   private archiveLegacyOutbox(): void {
@@ -189,11 +312,12 @@ export class RailDatabase {
       );
 
       CREATE TABLE IF NOT EXISTS repos (
-        id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
         account_login TEXT NOT NULL,
         name_with_owner TEXT NOT NULL,
         is_private INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL DEFAULT ''
+        updated_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (account_login, id)
       );
 
       CREATE TABLE IF NOT EXISTS settings (
@@ -225,34 +349,7 @@ export class RailDatabase {
         PRIMARY KEY (repo_name, issue_number)
       );
 
-      CREATE TABLE IF NOT EXISTS pull_requests (
-        id TEXT PRIMARY KEY,
-        account_login TEXT NOT NULL,
-        repo_name TEXT NOT NULL,
-        number INTEGER NOT NULL DEFAULT 0,
-        title TEXT NOT NULL,
-        body TEXT NOT NULL DEFAULT '',
-        url TEXT NOT NULL DEFAULT '',
-        state TEXT NOT NULL DEFAULT 'OPEN',
-        is_draft INTEGER NOT NULL DEFAULT 0,
-        mergeable TEXT NOT NULL DEFAULT 'UNKNOWN',
-        merge_state_status TEXT,
-        head_ref_name TEXT NOT NULL DEFAULT '',
-        head_ref_oid TEXT,
-        base_ref_name TEXT NOT NULL DEFAULT '',
-        additions INTEGER NOT NULL DEFAULT 0,
-        deletions INTEGER NOT NULL DEFAULT 0,
-        changed_files INTEGER NOT NULL DEFAULT 0,
-        review_decision TEXT,
-        checks_state TEXT,
-        author_login TEXT NOT NULL DEFAULT '',
-        author_avatar_url TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT '',
-        updated_at TEXT NOT NULL DEFAULT '',
-        merged_at TEXT,
-        closing_issues_json TEXT NOT NULL DEFAULT '[]',
-        agent_sessions_json TEXT NOT NULL DEFAULT '[]'
-      );
+      CREATE TABLE IF NOT EXISTS pull_requests (${PULL_REQUESTS_TABLE_BODY});
 
       CREATE TABLE IF NOT EXISTS api_usage (
         minute INTEGER NOT NULL,
@@ -267,6 +364,7 @@ export class RailDatabase {
       CREATE INDEX IF NOT EXISTS idx_issues_issue_id ON issues(issue_id);
       CREATE INDEX IF NOT EXISTS idx_comments_issue_id ON comments(issue_id);
       CREATE INDEX IF NOT EXISTS idx_repos_account ON repos(account_login);
+      CREATE INDEX IF NOT EXISTS idx_prs_id ON pull_requests(id);
       CREATE INDEX IF NOT EXISTS idx_prs_repo ON pull_requests(repo_name);
       CREATE INDEX IF NOT EXISTS idx_prs_state_updated ON pull_requests(state, updated_at DESC);
     `)
@@ -619,13 +717,24 @@ export class RailDatabase {
 
   // ---- Repositories ----
   replaceAccountRepos(accountLogin: string, repos: RepoSummary[]): void {
-    this.db.run('DELETE FROM repos WHERE account_login = ?', [accountLogin])
-    for (const r of repos) {
-      this.db.run(
-        `INSERT INTO repos(id, account_login, name_with_owner, is_private, updated_at)
-         VALUES(?, ?, ?, ?, ?)`,
-        [r.id, accountLogin, r.nameWithOwner, r.isPrivate ? 1 : 0, r.updatedAt ?? '']
-      )
+    this.db.run('BEGIN')
+    try {
+      this.db.run('DELETE FROM repos WHERE account_login = ?', [accountLogin])
+      for (const r of repos) {
+        this.db.run(
+          `INSERT INTO repos(id, account_login, name_with_owner, is_private, updated_at)
+           VALUES(?, ?, ?, ?, ?)`,
+          [r.id, accountLogin, r.nameWithOwner, r.isPrivate ? 1 : 0, r.updatedAt ?? '']
+        )
+      }
+      this.db.run('COMMIT')
+    } catch (error) {
+      try {
+        this.db.run('ROLLBACK')
+      } catch {
+        // Ignore rollback errors and preserve the original repository write failure.
+      }
+      throw error
     }
     this.schedulePersist()
   }
@@ -865,8 +974,12 @@ export class RailDatabase {
     prs: RailPullRequest[]
   ): void {
     const repoKey = normalizeRepoKey(repoNameWithOwner)
-    if (!repoKey) return
-    this.db.run('DELETE FROM pull_requests WHERE LOWER(repo_name) = ?', [repoKey])
+    const accountKey = accountLogin.trim().toLowerCase()
+    if (!repoKey || !accountKey) return
+    this.db.run(
+      'DELETE FROM pull_requests WHERE LOWER(account_login) = ? AND LOWER(repo_name) = ?',
+      [accountKey, repoKey]
+    )
     for (const pr of prs) this.upsertPullRequest({ ...pr, accountLogin })
     this.schedulePersist()
   }
@@ -880,10 +993,8 @@ export class RailDatabase {
         author_login, author_avatar_url, created_at, updated_at, merged_at,
         closing_issues_json, agent_sessions_json
       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        account_login = excluded.account_login,
-        repo_name = excluded.repo_name,
-        number = excluded.number,
+      ON CONFLICT DO UPDATE SET
+        id = excluded.id,
         title = excluded.title,
         body = excluded.body,
         url = excluded.url,
@@ -940,22 +1051,54 @@ export class RailDatabase {
 
   updatePullRequestState(
     prId: string,
-    patch: Partial<Pick<RailPullRequest, 'state' | 'isDraft' | 'mergedAt'>>
+    patch: Partial<Pick<RailPullRequest, 'state' | 'isDraft' | 'mergedAt'>>,
+    scope?: {
+      accountLogin?: string
+      repoNameWithOwner?: string
+      number?: number
+    }
   ): void {
+    const clauses = ['id = ?']
+    const params: SqlValue[] = [prId]
+    const account = scope?.accountLogin?.trim().toLowerCase()
+    if (account) {
+      clauses.push('LOWER(account_login) = ?')
+      params.push(account)
+    }
+    const repoKey = scope?.repoNameWithOwner ? normalizeRepoKey(scope.repoNameWithOwner) : ''
+    if (repoKey) {
+      clauses.push('LOWER(repo_name) = ?')
+      params.push(repoKey)
+    }
+    if (scope?.number !== undefined) {
+      clauses.push('number = ?')
+      params.push(scope.number)
+    }
+    const where = clauses.join(' AND ')
     const existing = this.queryOne<{
       state: 'OPEN' | 'CLOSED' | 'MERGED'
       is_draft: number
       merged_at: string | null
-    }>('SELECT state, is_draft, merged_at FROM pull_requests WHERE id = ?', [prId])
+    }>(`SELECT state, is_draft, merged_at FROM pull_requests WHERE ${where}`, params)
     if (!existing) return
     const nextState = patch.state ?? existing.state
     const nextDraft = patch.isDraft !== undefined ? (patch.isDraft ? 1 : 0) : existing.is_draft
     const nextMergedAt = patch.mergedAt !== undefined ? patch.mergedAt : existing.merged_at
     this.db.run(
-      'UPDATE pull_requests SET state = ?, is_draft = ?, merged_at = ?, updated_at = ? WHERE id = ?',
-      [nextState, nextDraft, nextMergedAt, new Date().toISOString(), prId]
+      `UPDATE pull_requests SET state = ?, is_draft = ?, merged_at = ?, updated_at = ? WHERE ${where}`,
+      [nextState, nextDraft, nextMergedAt, new Date().toISOString(), ...params]
     )
     this.schedulePersist()
+  }
+
+  getRepoPullRequestAccount(repoNameWithOwner: string): string | null {
+    const repoKey = normalizeRepoKey(repoNameWithOwner)
+    if (!repoKey) return null
+    const rows = this.queryAll<{ account_login: string }>(
+      'SELECT DISTINCT account_login FROM pull_requests WHERE LOWER(repo_name) = ? LIMIT 2',
+      [repoKey]
+    )
+    return rows.length === 1 ? rows[0].account_login || null : null
   }
 
   listPullRequests(): RailPullRequest[] {

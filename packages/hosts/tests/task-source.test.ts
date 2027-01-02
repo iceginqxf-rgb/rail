@@ -16,6 +16,7 @@ import { inferRecordTaskSource, inferStateTaskSource, WorkstreamStore } from '..
 import type { DetectedCliInfo, TaskRecord, WorkerRunMeta, WorkstreamSnapshot } from '../../core/server/types.js';
 import { createDefaultMergePipelineDeps, runMergeAndVerifyPipeline } from '../../core/server/workers/merge-pipeline.js';
 import { WorkerRunner } from '../../core/server/workers/runner.js';
+import { readWorkspaceManifest, writeWorkspaceManifest } from '../../core/server/workstreams.js';
 import { I18nProvider } from '../../ui/i18n/index.js';
 import type { WorkstreamSnapshot as UiSnapshot } from '../../ui/types.js';
 
@@ -43,6 +44,11 @@ function newStore(root = tmpDir()): WorkstreamStore {
   const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: path.join(tmpDir(), 'data') });
   store.ensureLayout();
   return store;
+}
+
+function initGitHubCheckout(root: string, slug: string): void {
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', `https://github.com/${slug}.git`]);
 }
 
 /** A GitHub engine whose only way out (`gh`) is recorded and answered in memory. */
@@ -853,6 +859,7 @@ if [ "$1" = auth ]; then echo fake; else echo '{"state":"OPEN"}'; fi
     const home = tmpDir();
     const store = newStore();
     const workspaceRoot = store.workspaceRoot;
+    initGitHubCheckout(workspaceRoot, 'org/one');
     store.saveState({ githubProject: { ...store.getState().githubProject, owner: 'org', repo: 'one' } });
     const task = store.createTask({ title: 'review' });
     store.updateTask(task.id, { addLinks: [{ pr_url: 'https://github.com/org/one/pull/7' }] });
@@ -893,6 +900,7 @@ if [ "$1" = auth ]; then echo fake; else echo '{"state":"OPEN"}'; fi
     const home = tmpDir();
     const store = newStore();
     const workspaceRoot = store.workspaceRoot;
+    initGitHubCheckout(workspaceRoot, 'org/one');
     store.saveState({ githubProject: { ...store.getState().githubProject, owner: 'org', repo: 'one' } });
     const options = ['合并 org/one#7', '合并 org/one#8'];
     const q = { header: '审批', question: '是否合并？', context: '', options };
@@ -1027,7 +1035,22 @@ if [ "$1" = auth ]; then echo fake; else echo '{"state":"OPEN"}'; fi
     execFileSync('git', ['init', '-q', '-b', 'main', origin]);
     execFileSync('git', ['-C', origin, 'commit', '-qm', 'initial', '--allow-empty']);
     execFileSync('git', ['clone', '-q', origin, workspaceRoot]);
+    execFileSync('git', ['-C', workspaceRoot, 'remote', 'set-url', 'origin', 'https://github.com/org/one.git']);
+    execFileSync('git', ['-C', workspaceRoot, 'config', `url.${origin}.insteadOf`, 'https://github.com/org/one.git']);
     const store = newStore(workspaceRoot);
+    store.initializeProject('Wave');
+    store.createWorkstream({ name: 'Aux', activate: false });
+    const manifest = readWorkspaceManifest(workspaceRoot);
+    if (!manifest) throw new Error('expected workspace manifest');
+    writeWorkspaceManifest(workspaceRoot, {
+      ...manifest,
+      repos: [{
+        id: 'one',
+        name: 'one',
+        path: '.',
+        github: { owner: 'org', repo: 'one' },
+      }],
+    });
     const bind = (repo: string) => store.saveState({
       githubProject: { ...store.getState().githubProject, owner: 'org', repo },
     });
@@ -1086,6 +1109,7 @@ if [ "$1" = auth ]; then echo fake; else echo '{"state":"MERGED"}'; fi
     const home = tmpDir();
     const store = newStore();
     const workspaceRoot = store.workspaceRoot;
+    initGitHubCheckout(workspaceRoot, 'org/one');
     const bind = (repo: string) => store.saveState({
       githubProject: { ...store.getState().githubProject, owner: 'org', repo },
     });

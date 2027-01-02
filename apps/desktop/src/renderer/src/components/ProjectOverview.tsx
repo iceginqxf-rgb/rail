@@ -191,7 +191,7 @@ export function ProjectOverview({
                 ) : (
                   <span
                     key={repo.id}
-                    title={repo.path}
+                    title={repo.path ?? repo.name}
                     className="inline-flex items-center h-[20px] px-1.5 rounded-full bg-[var(--bg-hover)] text-[length:var(--fs-xs)]"
                   >
                     {repo.name}

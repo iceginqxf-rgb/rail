@@ -15,6 +15,8 @@ import {
 } from 'lucide-react'
 import { PROJECT_VIEWS, type ProjectView } from '../../../shared/project-navigation'
 import { findWorkspace } from '../../../shared/workspace-model'
+import { ESCAPE_PRIORITY } from '../../../shared/escape-stack'
+import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useI18n, type MessageKey } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { WorkstreamLineIcon, WorkspaceBadgeIcon } from './ProjectIcon'
@@ -65,6 +67,10 @@ export function CommandPalette(): React.ReactElement | null {
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const theme = snapshot?.settings.resolvedTheme ?? 'light'
+  useEscapeLayer(commandPaletteOpen, () => closePalette(false), {
+    priority: ESCAPE_PRIORITY.popover,
+    dismissOnModalOpen: true
+  })
 
   useEffect(() => {
     if (!commandPaletteOpen) return
@@ -273,9 +279,6 @@ export function CommandPalette(): React.ReactElement | null {
     } else if (event.key === 'Enter') {
       event.preventDefault()
       runAt(activeIndex)
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      closePalette(false)
     }
   }
 
@@ -291,6 +294,7 @@ export function CommandPalette(): React.ReactElement | null {
       <div
         data-command-palette
         role="dialog"
+        aria-modal="true"
         aria-label={t('cmd.searchPlaceholder')}
         className="w-full max-w-[560px] rounded-[12px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] overflow-hidden flex flex-col"
         onKeyDown={onKeyDown}

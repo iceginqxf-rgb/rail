@@ -62,6 +62,7 @@ export interface RailApi {
   workerProfiles: WorkerProfilesApi
   getSnapshot: () => Promise<RailSnapshot>
   refreshAccounts: () => Promise<RailSnapshot>
+  refreshAccountRepos: (login: string) => Promise<RailSnapshot>
   refreshCurrentView: () => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   syncAccount: (login: string) => Promise<{ result: SyncRefreshResult; snapshot: RailSnapshot }>
   syncPullRequests: (
@@ -152,6 +153,10 @@ const api: RailApi = {
       ipcRenderer.invoke('rail:workspace-adopt', root, ids),
     removeWorkstream: (root: string, workstreamId: string) =>
       ipcRenderer.invoke('rail:workspace-remove-workstream', root, workstreamId),
+    renameWorkspace: (root: string, name: string) =>
+      ipcRenderer.invoke('rail:workspace-rename', root, name),
+    renameWorkstream: (root: string, workstreamId: string, name: string) =>
+      ipcRenderer.invoke('rail:workspace-rename-workstream', root, workstreamId, name),
     setWorkspaceIdentity: (root: string, patch: WorkspaceIdentityPatch) =>
       ipcRenderer.invoke('rail:workspace-set-identity', root, patch),
     setWorkstreamIdentity: (root: string, workstreamId: string, patch) =>
@@ -184,6 +189,7 @@ const api: RailApi = {
   },
   getSnapshot: () => ipcRenderer.invoke('rail:get-snapshot'),
   refreshAccounts: () => ipcRenderer.invoke('rail:refresh-accounts'),
+  refreshAccountRepos: (login) => ipcRenderer.invoke('rail:refresh-account-repos', login),
   refreshCurrentView: () => ipcRenderer.invoke('rail:refresh-current'),
   syncAccount: (login) => ipcRenderer.invoke('rail:sync-account', login),
   syncPullRequests: (scope) => ipcRenderer.invoke('rail:sync-pull-requests', scope),

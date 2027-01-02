@@ -6,6 +6,7 @@ import {
   buildWorkspaceTree,
   duplicateWorkstreamNameError,
   filterPullRequestsByRepos,
+  filterPullRequestsForWorkspace,
   isDuplicateWorkstreamName,
   isTemporaryWorkspacePathString,
   listAdoptableWorkstreams,
@@ -16,6 +17,7 @@ import {
   removeWorkspaceRepoEntry,
   repoCountKind,
   sortWorkspaces,
+  workspaceRepoAccountBindings,
   workspaceRepoNameWithOwner,
   workspaceReposByPath
 } from '../src/shared/workspace-model'
@@ -133,9 +135,28 @@ describe('workspace-model tree grouping', () => {
     expect(normalizeWorkspaceRepo(repo({ path: '  ' }))).toEqual({
       id: 'rail',
       name: 'rail',
-      path: '.',
       github: { owner: 'alice', repo: 'rail' }
     })
+    expect(normalizeWorkspaceRepo({
+      id: 'remote',
+      name: 'remote',
+      github: {
+        owner: 'org-a',
+        repo: 'api',
+        accountLogin: 'alice',
+        provider: 'github'
+      }
+    })).toEqual({
+      id: 'remote',
+      name: 'remote',
+      github: {
+        owner: 'org-a',
+        repo: 'api',
+        accountLogin: 'alice',
+        provider: 'github'
+      }
+    })
+    expect(normalizeWorkspaceRepo({ id: 'nowhere', name: 'nowhere' })).toBeNull()
     expect(normalizeWorkspaceRepo({ id: '', name: 'x', path: '.' })).toBeNull()
     expect(normalizeWorkspaceRepo({
       id: 'x',
@@ -144,6 +165,23 @@ describe('workspace-model tree grouping', () => {
       github: { owner: ' ', repo: 'x' }
     })).toEqual({ id: 'x', name: 'x', path: '.' })
     expect(workspaceRepoNameWithOwner(repo())).toBe('alice/rail')
+  })
+
+  it('handles remote-only repos without fabricating a local checkout path', () => {
+    const remoteOnly: WorkspaceRepoRef = {
+      id: 'org-api',
+      name: 'api',
+      github: { owner: 'org', repo: 'api', accountLogin: 'alice', provider: 'github' }
+    }
+    const local: WorkspaceRepoRef = { id: 'local', name: 'local', path: 'packages/local' }
+    const added = addWorkspaceRepoEntry([local], remoteOnly)
+    expect(added.added).toBe(true)
+    expect(added.repos).toHaveLength(2)
+    expect(added.repos[1].path).toBeUndefined()
+    expect(added.repos[1].github).toMatchObject({ owner: 'org', repo: 'api', accountLogin: 'alice', provider: 'github' })
+
+    expect(removeWorkspaceRepoEntry(added.repos, 'org/api').repos.map((item) => item.id)).toEqual(['local'])
+    expect(workspaceReposByPath(added.repos, '/workspace').map((item) => item.id)).toEqual(['local'])
   })
 })
 
@@ -233,6 +271,68 @@ describe('multi-repo PR aggregation and account matching', () => {
     expect(filterPullRequestsByRepos(prs, ['ALICE/RAIL', 'org/shared']).map((pr) => pr.id))
       .toEqual(['1', '3'])
     expect(filterPullRequestsByRepos(prs, [])).toEqual([])
+  })
+
+  it('ignores disabled or removed workspace account bindings and keeps enabled account rows', () => {
+    const repos = [repo({
+      id: 'shared',
+      name: 'shared',
+      path: undefined,
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })]
+    const prs = [
+      { id: 'alice', repoNameWithOwner: 'org/shared', accountLogin: 'alice' },
+      { id: 'bob', repoNameWithOwner: 'org/shared', accountLogin: 'bob' },
+      { id: 'carol', repoNameWithOwner: 'org/shared', accountLogin: 'carol' }
+    ]
+    const disabledAlice = [
+      { login: 'alice', enabled: false },
+      { login: 'bob', enabled: true }
+    ]
+
+    expect(workspaceRepoAccountBindings(repos)).toEqual({ 'org/shared': 'alice' })
+    expect(workspaceRepoAccountBindings(repos, disabledAlice)).toEqual({})
+    expect(filterPullRequestsForWorkspace(prs, ['org/shared'], repos, disabledAlice).map((pr) => pr.id))
+      .toEqual(['bob'])
+
+    const removedAlice = [{ login: 'bob', enabled: true }, { login: 'carol', enabled: true }]
+    expect(workspaceRepoAccountBindings(repos, removedAlice)).toEqual({})
+    expect(filterPullRequestsForWorkspace(prs, ['org/shared'], repos, removedAlice).map((pr) => pr.id))
+      .toEqual(['bob', 'carol'])
+
+    const enabledAlice = [
+      { login: 'alice', enabled: true },
+      { login: 'bob', enabled: true }
+    ]
+    expect(workspaceRepoAccountBindings(repos, enabledAlice)).toEqual({ 'org/shared': 'alice' })
+    expect(filterPullRequestsForWorkspace(prs, ['org/shared'], repos, enabledAlice).map((pr) => pr.id))
+      .toEqual(['alice'])
+  })
+
+  it('shows fallback account PRs only when the linked account has no cached rows for that repo', () => {
+    const repos = [repo({
+      id: 'shared',
+      name: 'shared',
+      path: undefined,
+      github: { owner: 'org', repo: 'shared', accountLogin: 'alice' }
+    })]
+    const bobRow = { id: 'bob', repoNameWithOwner: 'org/shared', accountLogin: 'bob' }
+    const aliceRow = { id: 'alice', repoNameWithOwner: 'org/shared', accountLogin: 'alice' }
+    const enabled = [
+      { login: 'alice', enabled: true },
+      { login: 'bob', enabled: true }
+    ]
+
+    expect(filterPullRequestsForWorkspace([bobRow], ['org/shared'], repos, enabled).map((pr) => pr.id))
+      .toEqual(['bob'])
+    expect(filterPullRequestsForWorkspace([bobRow, aliceRow], ['org/shared'], repos, enabled).map((pr) => pr.id))
+      .toEqual(['alice'])
+
+    const disabledBob = [
+      { login: 'alice', enabled: true },
+      { login: 'bob', enabled: false }
+    ]
+    expect(filterPullRequestsForWorkspace([bobRow], ['org/shared'], repos, disabledBob)).toEqual([])
   })
 })
 

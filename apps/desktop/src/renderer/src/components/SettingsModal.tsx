@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react'
 import { LogIn, Palette, Plug, Plus, Terminal, Trash2, Users, X } from 'lucide-react'
 import type { FontSizePreference, ThemePreference } from '../../../shared/types'
 import { formatRecoveryTime, resolveUserErrorMessageKey, useI18n, type LanguagePreference } from '../i18n'
+import { useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useRailStore } from '../store/useRailStore'
+import { AccountAvatar } from './AccountAvatar'
 import { HostPluginsSection } from './HostPluginsSection'
 import { WorkerCliSection } from './WorkerCliSection'
 import { WorkerProfileSection } from './WorkerProfileSection'
@@ -43,6 +45,7 @@ export function SettingsModal({
   const [addingPat, setAddingPat] = useState(false)
   const [ghLoginBusy, setGhLoginBusy] = useState(false)
   const [ghLoginWaiting, setGhLoginWaiting] = useState(false)
+  useEscapeLayer(settingsOpen && Boolean(snapshot), () => setSettingsOpen(false), true)
 
   useEffect(() => {
     if (!settingsOpen) return
@@ -136,6 +139,9 @@ export function SettingsModal({
       onClick={() => setSettingsOpen(false)}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('settings.title')}
         onClick={(e) => e.stopPropagation()}
         className={
           compact
@@ -261,15 +267,7 @@ export function SettingsModal({
                       <div key={acc.login} className="py-3.5 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2.5 min-w-0">
-                            {acc.avatarUrl ? (
-                              <img
-                                src={acc.avatarUrl}
-                                alt=""
-                                className="w-5 h-5 rounded-full shrink-0"
-                              />
-                            ) : (
-                              <span className="w-5 h-5 rounded-full shrink-0 bg-[var(--bg-surface)] border border-[var(--border-subtle)]" />
-                            )}
+                            <AccountAvatar login={acc.login} avatarUrl={acc.avatarUrl} />
                             <span className="text-[length:var(--fs-base)] font-medium text-[var(--text-primary)] truncate">
                               {acc.login}
                             </span>

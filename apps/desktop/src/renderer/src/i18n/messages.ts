@@ -1071,6 +1071,29 @@ export const MESSAGES = {
   'sidebar.newWorkstream': { zh: '新建工作流', en: 'New workstream' },
   'sidebar.newWorkstreamTooltip': { zh: '在此工作区新建工作流', en: 'Create a workstream in this workspace' },
   'sidebar.removeWorkstream': { zh: '从侧栏移除工作流（保留本地数据）', en: 'Remove workstream from sidebar (keeps local data)' },
+  'sidebar.renameWorkstream': { zh: '重命名工作流', en: 'Rename workstream' },
+  'sidebar.context.openLocalDir': { zh: '打开本地目录', en: 'Open local folder' },
+  'sidebar.context.removeWorkspace': { zh: '从列表移除工作区', en: 'Remove workspace from list' },
+  'renameDialog.workspaceTitle': { zh: '重命名工作区', en: 'Rename workspace' },
+  'renameDialog.workstreamTitle': { zh: '重命名工作流', en: 'Rename workstream' },
+  'renameDialog.placeholder': { zh: '输入新名称', en: 'Enter a new name' },
+  'renameDialog.required': { zh: '请输入名称', en: 'Enter a name' },
+  'workspaceSettings.title': { zh: '工作区设置', en: 'Workspace settings' },
+  'workspaceSettings.nameLabel': { zh: '工作区名称', en: 'Workspace name' },
+  'workspaceSettings.saveName': { zh: '保存名称', en: 'Save name' },
+  'workspaceSettings.nameInvalid': {
+    zh: '请输入 1–120 个字符的工作区名称',
+    en: 'Enter a workspace name of 1–120 characters'
+  },
+  'workspaceSettings.iconLabel': { zh: '图标与颜色', en: 'Icon & color' },
+  'workspaceSettings.addRemoteRepos': {
+    zh: '关联更多远端仓库',
+    en: 'Link more remote repositories'
+  },
+  'workspaceSettings.doneAdding': { zh: '完成', en: 'Done' },
+  'workspaceSettings.remoteRepoBadge': { zh: '远端', en: 'Remote' },
+  'workspaceSettings.localRepoBadge': { zh: '本地', en: 'Local' },
+  'workspaceSettings.reposEmpty': { zh: '还没有关联仓库', en: 'No linked repositories yet' },
   'sidebar.missingDirectory': { zh: '目录失效', en: 'Folder missing' },
   'sidebar.expandWorkspace': { zh: '展开工作区', en: 'Expand workspace' },
   'sidebar.collapseWorkspace': { zh: '收起工作区', en: 'Collapse workspace' },
@@ -1079,11 +1102,32 @@ export const MESSAGES = {
   'createProject.mainFolder': { zh: '本地主目录', en: 'Local main folder' },
   'createProject.chooseFolder': { zh: '选择目录', en: 'Choose folder' },
   'createProject.chooseFolderHint': { zh: '选择一个本地目录作为工作区', en: 'Choose a local folder as the workspace' },
-  'createProject.reposSection': { zh: '仓库检测', en: 'Repositories' },
+  'createProject.reposSection': { zh: '关联仓库', en: 'Linked repositories' },
   'createProject.pureLocalWorkspace': { zh: '纯本地工作区', en: 'Pure local workspace' },
   'createProject.associateMoreRepos': { zh: '关联更多仓库', en: 'Link more repositories' },
-  'createProject.associateMoreReposHint': { zh: '可选：追加关联本地仓库目录。', en: 'Optional: link additional local repository folders.' },
-  'createProject.addAnotherRepo': { zh: '选择仓库目录', en: 'Choose repository folder' },
+  'createProject.associateMoreReposHint': {
+    zh: '可选：从已授权的 GitHub 账号勾选远端仓库。',
+    en: 'Optional: pick remote repositories from authorized GitHub accounts.'
+  },
+  'createProject.remoteNoAccounts': {
+    zh: '尚未登录 GitHub。请先在设置中登录账号，再勾选远端仓库。',
+    en: 'No GitHub account signed in. Sign in from Settings before picking remote repositories.'
+  },
+  'createProject.remoteOpenSettings': { zh: '打开设置', en: 'Open settings' },
+  'createProject.remoteRefresh': { zh: '刷新远端仓库目录', en: 'Refresh repository catalog' },
+  'createProject.remoteSearchPlaceholder': {
+    zh: '搜索 owner/repo 或账号…',
+    en: 'Search owner/repo or account…'
+  },
+  'createProject.remoteEmpty': { zh: '没有匹配的远端仓库', en: 'No matching remote repositories' },
+  'createProject.remoteLoading': { zh: '正在刷新远端仓库…', en: 'Refreshing remote repositories…' },
+  'createProject.remoteAlreadyLinked': { zh: '已关联', en: 'Linked' },
+  'createProject.remoteLocal': { zh: '本地', en: 'Local' },
+  'createProject.remotePrivate': { zh: '私有', en: 'Private' },
+  'createProject.remoteSelectedCount': {
+    zh: '已选 {count} 个远端仓库',
+    en: '{count} remote repositories selected'
+  },
   'createProject.selectAllRepos': { zh: '全选子仓库', en: 'Select all repositories' },
   'createProject.existingWorkstreams': { zh: '已有工作流', en: 'Existing workstreams' },
   'createProject.adoptWorkstream': { zh: '一键采用', en: 'Adopt' },
@@ -1109,10 +1153,9 @@ export const MESSAGES = {
   'properties.owner': { zh: '负责人', en: 'Owner' },
   'properties.repos': { zh: '关联仓库', en: 'Linked repositories' },
   'properties.addLocalRepo': { zh: '添加本地仓库', en: 'Add local repository' },
+  'properties.linkRemoteRepo': { zh: '关联远端仓库', en: 'Link remote repository' },
   'properties.addRepo': { zh: '关联', en: 'Link' },
   'properties.removeRepo': { zh: '移除仓库', en: 'Remove repository' },
-  'properties.repoSlugPlaceholder': { zh: 'owner/repo', en: 'owner/repo' },
-  'properties.repoSlugInvalid': { zh: '请输入 owner/repo 格式的 GitHub 仓库', en: 'Enter a GitHub repository as owner/repo' },
   'properties.removeFromList': { zh: '从列表移除', en: 'Remove from list' },
   'properties.taskIssues': { zh: '任务关联 Issue', en: 'Task GitHub Issues' },
   'properties.taskIssueTask': { zh: '本地任务', en: 'Local task' },

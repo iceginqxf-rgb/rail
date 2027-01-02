@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import {
   existsSync,
   lstatSync,
@@ -11,9 +10,8 @@ import {
   writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { discoverHostProjectRegistries, isDisallowedWorkspaceRoot, isTemporaryWorkspacePath } from '@rail/core/data-dir'
-import { parseGitHubRemote } from '@rail/core/github/github-sync'
 import {
   DEFAULT_STREAM_ID,
   DEFAULT_STREAM_NAME,
@@ -21,6 +19,8 @@ import {
   copyWorkspaceDataForBackup,
   createBackupDir,
   detectWorkspaceRepos,
+  gitHubRemoteForCheckout,
+  isGitCheckoutDirectory,
   manifestPathFor,
   readWorkspaceManifest,
   streamDirFor,
@@ -39,19 +39,19 @@ import {
   normalizeIconId
 } from '../shared/icon-kit'
 import {
-  addWorkspaceRepoEntry,
   aggregateWorkspaceGithubRepos,
   buildWorkspaceTree,
   duplicateWorkstreamNameError,
+  findWorkspaceRepoEntryIndex,
   isDuplicateWorkstreamName,
   isValidWorkstreamName,
   listAdoptableWorkstreams,
   markFoundWorkstreams,
   normalizeWorkspace,
   normalizeWorkspaceRepo,
-  removeWorkspaceRepoEntry,
   repoCountKind,
   sortWorkspaces,
+  upsertWorkspaceRepoEntry,
   workspaceRepoNameWithOwner,
   type WorkspaceTreeEntry
 } from '../shared/workspace-model'
@@ -134,23 +134,35 @@ function normalizeRepoList(raw: unknown): WorkspaceRepoRef[] {
     if (!item || typeof item !== 'object') continue
     const record = item as Record<string, unknown>
     const id = stringValue(record.id)
-    const name = stringValue(record.name)
-    if (!id || !name) continue
-    const repoPath = stringValue(record.path) ?? '.'
-    const githubRaw = record.github && typeof record.github === 'object'
+    const repoPath = stringValue(record.path)
+    const githubRaw = record.github && typeof record.github === 'object' && !Array.isArray(record.github)
       ? record.github as Record<string, unknown>
       : null
     const owner = githubRaw ? stringValue(githubRaw.owner) : undefined
     const repo = githubRaw ? stringValue(githubRaw.repo) : undefined
-    const remoteUrl = githubRaw ? stringValue(githubRaw.remoteUrl) : undefined
+    const github = owner && repo
+      ? { ...githubRaw, owner, repo }
+      : undefined
+    if (!id || (!repoPath && !github)) continue
+    const name = stringValue(record.name) ?? repo
+    if (!name) continue
     out.push({
       id,
       name,
-      path: repoPath,
-      ...(owner && repo ? { github: { owner, repo, ...(remoteUrl ? { remoteUrl } : {}) } } : {})
+      ...(repoPath ? { path: repoPath } : {}),
+      ...(github ? { github: github as WorkspaceRepoRef['github'] } : {})
     })
   }
   return out
+}
+
+function stripAutoDetectedChildGithub(repo: WorkspaceRepoRef): WorkspaceRepoRef | null {
+  if (repo.path === '.') return repo
+  return normalizeWorkspaceRepo({
+    id: repo.id,
+    name: repo.name,
+    ...(repo.path ? { path: repo.path } : {})
+  })
 }
 
 function slugify(value: string): string {
@@ -163,27 +175,6 @@ function uniqueId(base: string, used: Set<string>): string {
   for (let n = 2; used.has(id); n += 1) id = `${slugify(base)}-${n}`
   used.add(id)
   return id
-}
-
-function readGitRemoteUrl(repoRoot: string): string | undefined {
-  try {
-    const output = execFileSync('git', ['-C', repoRoot, 'remote', '-v'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 4000
-    })
-    for (const line of output.split(/\r?\n/)) {
-      const match = /^(\S+)\s+(.+) \((fetch|push)\)/.exec(line)
-      if (match && match[1] === 'origin' && match[3] === 'fetch') return match[2]
-    }
-    for (const line of output.split(/\r?\n/)) {
-      const match = /^(\S+)\s+(.+) \((fetch|push)\)/.exec(line)
-      if (match && match[3] === 'fetch') return match[2]
-    }
-  } catch {
-    // Not a git checkout or git is unavailable.
-  }
-  return undefined
 }
 
 function readStateJson(file: string): Record<string, unknown> | null {
@@ -545,6 +536,7 @@ export class WorkspaceManager {
       schemaVersion: 2,
       ...(manifest.name ? { name: manifest.name } : {}),
       ...(manifest.icon ? { icon: manifest.icon } : {}),
+      ...(manifest.color ? { color: manifest.color } : {}),
       repos: manifest.repos,
       activeWorkstreamId: manifest.activeWorkstreamId,
       streams: manifest.streams
@@ -554,6 +546,7 @@ export class WorkspaceManager {
       schemaVersion: 2,
       ...(stringValue(raw.name) ? { name: stringValue(raw.name) } : {}),
       ...(stringValue(raw.icon) ? { icon: stringValue(raw.icon) } : {}),
+      ...(stringValue(raw.color) ? { color: stringValue(raw.color) } : {}),
       repos: normalizeRepoList(raw.repos) as WorkspaceRepo[],
       activeWorkstreamId: stringValue(raw.activeWorkstreamId) ??
         (Array.isArray(raw.streams)
@@ -913,6 +906,28 @@ export class WorkspaceManager {
     return workspace ? aggregateWorkspaceGithubRepos([workspace]) : []
   }
 
+  repoAccountLogins(root?: string | null, workstreamId?: string | null): Record<string, string> {
+    void workstreamId
+    const workspaces = root
+      ? [this.getWorkspace(root)].filter((workspace): workspace is RailWorkspace => Boolean(workspace))
+      : this.listWorkspaces()
+    const enabledLogins = new Set(
+      this.db.listAccounts()
+        .filter((account) => account.enabled !== false)
+        .map((account) => account.login.trim().toLowerCase())
+        .filter(Boolean)
+    )
+    const out: Record<string, string> = {}
+    for (const workspace of workspaces) {
+      for (const repo of workspace.repos) {
+        const full = workspaceRepoNameWithOwner(repo)?.trim().toLowerCase()
+        const login = repo.github?.accountLogin?.trim()
+        if (full && login && enabledLogins.has(login.toLowerCase()) && !(full in out)) out[full] = login
+      }
+    }
+    return out
+  }
+
   inspectWorkspace(pathInput: string): WorkspaceInspection {
     const root = this.resolveDirectory(pathInput)
     const manifest = readWorkspaceManifest(root)
@@ -926,6 +941,12 @@ export class WorkspaceManager {
       path: repo.path,
       ...(repo.github ? { github: repo.github } : {})
     })).filter((repo): repo is WorkspaceRepoRef => Boolean(repo))
+    const newWorkspaceDetected = manifest || legacyInitialized
+      ? detected
+      : detected.flatMap((repo) => {
+          const stripped = stripAutoDetectedChildGithub(repo)
+          return stripped ? [stripped] : []
+        })
     const manifestRepos = manifest ? normalizeRepoList(this.readRawManifest(root)?.repos ?? manifest.repos) : []
     const visible = this.listWorkspaces().find((workspace) => workspace.root === root) ?? null
     const shownIds = visible ? visible.workstreams.map((stream) => stream.id) : []
@@ -952,7 +973,7 @@ export class WorkspaceManager {
       alreadyShown: stream.alreadyShown,
       active: stream.active
     }))
-    const repos = manifest ? manifestRepos : detected
+    const repos = manifest ? manifestRepos : newWorkspaceDetected
     return {
       root,
       name: visible?.name ?? manifest?.name ?? stringValue(legacyState?.title) ?? basename(root),
@@ -982,15 +1003,21 @@ export class WorkspaceManager {
 
   createWorkspaceOneStep(rawInput: OneStepCreateWorkspaceInput): OneStepCreateWorkspaceResult {
     if (!rawInput || typeof rawInput !== 'object') throw new Error('Invalid create request')
+    const requestedRemoteRepos = Array.isArray(rawInput.remoteRepos) ? rawInput.remoteRepos : []
+    for (const input of requestedRemoteRepos) this.assertAuthorizedRemoteRepoInput(input)
     const root = this.resolveDirectory(rawInput.root)
     // Validate a pre-existing flat state before inspection or any write so a corrupt
     // legacy workspace is refused instead of silently overwritten as uninitialized.
     const validatedFlatState = readStateJsonForWrite(join(workspaceDataDir(root), 'state.json'))
     const inspection = this.inspectWorkspace(root)
     let manifestBefore = readWorkspaceManifest(root)
+    const hadExistingMainCheckout = Boolean(
+      manifestBefore?.repos.some((repo) => repo.path === '.')
+    )
     const rawManifestBeforeCore = this.readRawManifest(root)
     const legacyState = manifestBefore ? null : validatedFlatState
     const legacyInitialized = Boolean(legacyState && legacyState.initialized !== false)
+    const isNewWorkspace = !manifestBefore && !legacyInitialized
     const existingStreams = manifestBefore?.streams.filter((stream) => !stream.archived) ??
       (legacyInitialized
         ? [{
@@ -1103,12 +1130,77 @@ export class WorkspaceManager {
       if (rawManifestBeforeCore?.icon && !stringValue(raw.icon)) raw.icon = rawManifestBeforeCore.icon
       if (rawInput.name && stringValue(rawInput.name)) raw.name = stringValue(rawInput.name)
       if (!raw.name) raw.name = stringValue(rawManifestBefore.name) ?? basename(root)
-      if (rawInput.repoIds !== undefined) {
-        const selected = new Set(rawInput.repoIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+      const remoteInputs = Array.isArray(rawInput.remoteRepos) ? rawInput.remoteRepos : []
+      if (isNewWorkspace || rawInput.repoIds !== undefined || remoteInputs.length > 0) {
         const currentRepos = normalizeRepoList(raw.repos ?? manifest.repos)
         const detected = normalizeRepoList(detectWorkspaceRepos(root))
-        const base = currentRepos.length > 0 ? currentRepos : detected
-        raw.repos = base.filter((repo) => selected.has(repo.id))
+        const detectedByGithub = new Map<string, WorkspaceRepoRef>()
+        if (isNewWorkspace) {
+          for (const repo of detected) {
+            if (repo.path === '.') continue
+            const full = workspaceRepoNameWithOwner(repo)?.trim().toLowerCase()
+            if (full && !detectedByGithub.has(full)) detectedByGithub.set(full, repo)
+          }
+        }
+        const sanitizeForNewWorkspace = (repo: WorkspaceRepoRef): WorkspaceRepoRef | null =>
+          isNewWorkspace ? stripAutoDetectedChildGithub(repo) : repo
+        const rawBase = currentRepos.length > 0 ? currentRepos : detected
+        const base = rawBase.flatMap((repo) => {
+          const sanitized = sanitizeForNewWorkspace(repo)
+          return sanitized ? [sanitized] : []
+        })
+        const hasManifestMainCheckout = hadExistingMainCheckout
+        const selected = rawInput.repoIds !== undefined
+          ? new Set(rawInput.repoIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+          : null
+        let merged = selected
+          ? base.flatMap((repo) => {
+              if (selected.has(repo.id)) return [repo]
+              if (!hasManifestMainCheckout || repo.path !== '.') return []
+              // Keep the existing workspace manifest's main checkout even when
+              // its optional remote link is unchecked; only the remote association is removable.
+              const localOnly = normalizeWorkspaceRepo({
+                id: repo.id,
+                name: repo.name,
+                ...(repo.path ? { path: repo.path } : {})
+              })
+              return localOnly ? [localOnly] : []
+            })
+          : base
+        const used = new Set(merged.map((repo) => repo.id.toLowerCase()))
+        const mainRemote = this.mainCheckoutRemote(root)
+        for (const input of remoteInputs) {
+          let remote = this.remoteRepoInput(input, used)
+          if (!remote) continue
+          const remoteGithub = remote.github
+          if (mainRemote && remoteGithub && this.sameGithubRepo(remoteGithub, mainRemote)) {
+            remote = normalizeWorkspaceRepo({
+              ...remote,
+              path: '.',
+              github: {
+                ...remoteGithub,
+                ...(mainRemote.remoteUrl && !remoteGithub.remoteUrl
+                  ? { remoteUrl: mainRemote.remoteUrl }
+                  : {})
+              }
+            })
+          }
+          if (remote && isNewWorkspace && remoteGithub && remote.path !== '.') {
+            const localDetected = detectedByGithub.get(
+              `${remoteGithub.owner}/${remoteGithub.repo}`.trim().toLowerCase()
+            )
+            if (localDetected) {
+              remote = normalizeWorkspaceRepo({
+                ...remote,
+                id: localDetected.id,
+                path: localDetected.path
+              })
+            }
+          }
+          if (!remote) continue
+          merged = upsertWorkspaceRepoEntry(merged, remote).repos
+        }
+        raw.repos = merged
       }
     })
 
@@ -1183,6 +1275,109 @@ export class WorkspaceManager {
     return this.listWorkspaces()
   }
 
+  renameWorkspace(rootInput: string, nameInput: string): RailWorkspace[] {
+    const root = this.resolveDirectory(rootInput)
+    const name = stringValue(nameInput)
+    if (!name || name.length > 120) throw new Error('Invalid workspace name')
+    this.ensureManifest(root)
+    this.updateManifest(root, (raw) => {
+      raw.name = name
+    })
+    this.db.upsertLocalWorkstreamProject(root, name)
+    this.refreshCache(root)
+    this.notifyWorkspaceLayoutChanged(root)
+    return this.listWorkspaces()
+  }
+
+  renameWorkstream(rootInput: string, streamId: string, nameInput: string): RailWorkspace[] {
+    const root = this.resolveDirectory(rootInput)
+    if (typeof streamId !== 'string' || !streamId.trim()) throw new Error('Workstream not found')
+    const name = stringValue(nameInput)
+    if (!name) throw new Error('Invalid workstream name')
+    if (!existsSync(manifestPathFor(root))) this.ensureManifest(root)
+    const manifest = readWorkspaceManifest(root)
+    if (!manifest) throw new Error('Workspace is not initialized')
+    const store = new WorkstreamStore({ workspaceRoot: root, createIfMissing: false, followProjectHost: true })
+    store.renameWorkstream(streamId.trim(), name)
+    this.refreshCache(root)
+    this.notifyWorkspaceLayoutChanged(root)
+    return this.listWorkspaces()
+  }
+
+  private assertAuthorizedRemoteRepoInput(input: AddWorkspaceRepoInput): void {
+    const owner = stringValue(input?.github?.owner)
+    const repo = stringValue(input?.github?.repo)
+    if (!owner || !repo) return
+    const target = `${owner}/${repo}`
+    const enabledAccounts = this.db.listAccounts().filter((account) => account.enabled !== false)
+    const enabledLogins = new Map(
+      enabledAccounts
+        .map((account) => [account.login.trim().toLowerCase(), account.login.trim()] as const)
+        .filter(([login]) => Boolean(login))
+    )
+    if (enabledLogins.size === 0) {
+      throw new Error(
+        `GitHub repository ${target} is not available: no authorized GitHub account is enabled. ` +
+        `Sign in to GitHub in Settings before linking remote repositories.`
+      )
+    }
+    const requestedLogin = stringValue(input.github?.accountLogin)
+    if (requestedLogin && !enabledLogins.has(requestedLogin.toLowerCase())) {
+      throw new Error(
+        `GitHub repository ${target} is not authorized for account ${requestedLogin}. ` +
+        `Choose a repository from the catalog of an enabled GitHub account.`
+      )
+    }
+    const normalized = target.toLowerCase()
+    const authorized = this.db.listRepos().some((item) => {
+      const login = item.accountLogin.trim().toLowerCase()
+      if (item.nameWithOwner.trim().toLowerCase() !== normalized) return false
+      if (!enabledLogins.has(login)) return false
+      return !requestedLogin || login === requestedLogin.toLowerCase()
+    })
+    if (!authorized) {
+      throw new Error(
+        `GitHub repository ${target} is not in the authorized repository catalog of any enabled GitHub account. ` +
+        `Refresh the account repository catalog and choose from the listed repositories.`
+      )
+    }
+  }
+
+  private remoteRepoInput(input: AddWorkspaceRepoInput, used: Set<string>): WorkspaceRepoRef | null {
+    const owner = stringValue(input?.github?.owner)
+    const repo = stringValue(input?.github?.repo)
+    if (!owner || !repo) return null
+    const name = stringValue(input.name) ?? repo
+    return normalizeWorkspaceRepo({
+      id: stringValue(input.id) ?? uniqueId(`${owner}/${repo}`, used),
+      name,
+      github: {
+        ...input.github,
+        owner,
+        repo,
+        provider: input.github?.provider ?? 'github'
+      }
+    })
+  }
+
+  private mainCheckoutRemote(root: string): { owner: string; repo: string; remoteUrl?: string } | null {
+    if (!isGitCheckoutDirectory(root)) return null
+    const github = gitHubRemoteForCheckout(root)
+    const owner = stringValue(github?.owner)
+    const repo = stringValue(github?.repo)
+    if (!owner || !repo) return null
+    return { owner, repo, ...(github?.remoteUrl ? { remoteUrl: github.remoteUrl } : {}) }
+  }
+
+  private sameGithubRepo(
+    github: WorkspaceRepoRef['github'] | undefined,
+    mainRemote: { owner: string; repo: string } | null
+  ): boolean {
+    if (!github || !mainRemote) return false
+    return github.owner.trim().toLowerCase() === mainRemote.owner.toLowerCase() &&
+      github.repo.trim().toLowerCase() === mainRemote.repo.toLowerCase()
+  }
+
   setWorkspaceIdentity(rootInput: string, patch: WorkspaceIdentityPatch): RailWorkspace[] {
     const root = this.resolveDirectory(rootInput)
     if (!patch || typeof patch !== 'object') throw new Error('Invalid icon update')
@@ -1254,43 +1449,32 @@ export class WorkspaceManager {
     const used = new Set(workspace.repos.map((repo) => repo.id.toLowerCase()))
     let repoInput: WorkspaceRepoRef | null = null
     if (stringValue(input.path)) {
-      const rawPath = stringValue(input.path)!
-      const target = isAbsolute(rawPath) ? rawPath : resolve(root, rawPath)
-      if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error('Repository directory does not exist')
-      const realTarget = realpathSync.native(target)
-      const remoteUrl = readGitRemoteUrl(realTarget)
-      const parsed = remoteUrl ? parseGitHubRemote(remoteUrl) : null
-      const effectiveGithub = parsed
-        ? { owner: parsed.owner, repo: parsed.repo, ...(remoteUrl ? { remoteUrl } : {}) }
-        : input.github
-      const githubFull = effectiveGithub?.owner && effectiveGithub?.repo
-        ? `${effectiveGithub.owner}/${effectiveGithub.repo}`
-        : null
-      const relativePath = (() => {
-        const rel = relative(root, realTarget)
-        if (!rel.startsWith('..') && !isAbsolute(rel)) return rel || '.'
-        return realTarget
-      })()
-      const name = parsed?.repo ?? stringValue(input.name) ?? effectiveGithub?.repo ?? basename(realTarget)
-      repoInput = normalizeWorkspaceRepo({
-        id: stringValue(input.id) ?? uniqueId(githubFull ?? basename(realTarget), used),
-        name,
-        path: relativePath,
-        ...(effectiveGithub ? { github: effectiveGithub } : {})
-      })
-    } else if (input.github?.owner && input.github?.repo) {
-      const name = stringValue(input.name) ?? input.github.repo
-      const githubFull = `${input.github.owner}/${input.github.repo}`
-      repoInput = normalizeWorkspaceRepo({
-        id: stringValue(input.id) ?? uniqueId(githubFull, used),
-        name,
-        path: stringValue(input.path) ?? `${name}`,
-        github: input.github
-      })
+      throw new Error(
+        'Adding local repository folders is not supported. Link an authorized GitHub repository instead.'
+      )
     }
-    if (!repoInput) throw new Error('Repository path or GitHub owner/name is required')
-    const merged = addWorkspaceRepoEntry(workspace.repos, repoInput)
-    if (!merged.added) return this.listWorkspaces()
+    if (input.github?.owner && input.github?.repo) {
+      this.assertAuthorizedRemoteRepoInput(input)
+      repoInput = this.remoteRepoInput(input, used)
+    }
+    if (!repoInput) throw new Error('GitHub owner/name is required')
+    const mainRemote = this.mainCheckoutRemote(root)
+    const repoInputGithub = repoInput.github
+    if (mainRemote && repoInputGithub && this.sameGithubRepo(repoInputGithub, mainRemote)) {
+      repoInput = normalizeWorkspaceRepo({
+        ...repoInput,
+        path: '.',
+        github: {
+          ...repoInputGithub,
+          ...(mainRemote.remoteUrl && !repoInputGithub.remoteUrl
+            ? { remoteUrl: mainRemote.remoteUrl }
+            : {})
+        }
+      })
+      if (!repoInput) throw new Error('GitHub owner/name is required')
+    }
+    const merged = upsertWorkspaceRepoEntry(workspace.repos, repoInput)
+    if (!merged.changed) return this.listWorkspaces()
     this.updateManifest(root, (raw) => {
       raw.repos = merged.repos
     })
@@ -1303,10 +1487,28 @@ export class WorkspaceManager {
     if (typeof target !== 'string' || !target.trim()) throw new Error('Invalid repository')
     this.ensureManifest(root)
     const workspace = this.getWorkspace(root) ?? this.inspectCurrentOrThrow(root)
-    const merged = removeWorkspaceRepoEntry(workspace.repos, target)
-    if (!merged.removed) return this.listWorkspaces()
+    const matchedIndex = findWorkspaceRepoEntryIndex(workspace.repos, target)
+    if (matchedIndex === null) return this.listWorkspaces()
+    const removed = workspace.repos[matchedIndex]
+    const mainRemote = this.mainCheckoutRemote(root)
+    const removedFull = workspaceRepoNameWithOwner(removed)?.toLowerCase() ?? null
+    const rootFull = mainRemote ? `${mainRemote.owner}/${mainRemote.repo}`.toLowerCase() : null
+    const protectsMainCheckout = Boolean(mainRemote) && (
+      removed.path === '.' ||
+      (removedFull !== null && removedFull === rootFull)
+    )
+    const hasOtherMainEntry = workspace.repos.some(
+      (repo, index) => index !== matchedIndex && repo.path === '.'
+    )
+    const nextRepos = protectsMainCheckout
+      ? hasOtherMainEntry
+        ? workspace.repos.filter((_, index) => index !== matchedIndex)
+        : workspace.repos.map((repo, index) => index === matchedIndex
+            ? { id: repo.id, name: repo.name, path: '.' }
+            : { ...repo })
+      : workspace.repos.filter((_, index) => index !== matchedIndex)
     this.updateManifest(root, (raw) => {
-      raw.repos = merged.repos
+      raw.repos = nextRepos
     })
     this.refreshCache(root)
     return this.listWorkspaces()

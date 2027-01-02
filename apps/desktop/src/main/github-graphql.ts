@@ -827,46 +827,78 @@ export async function fetchIssueDetails(
   }
 }
 
+const VIEWER_REPO_PAGE_LIMIT = 5
+const VIEWER_REPO_PAGE_SIZE = 100
+
+interface ViewerReposConnection {
+  pageInfo: { hasNextPage: boolean; endCursor: string | null }
+  nodes: Array<{
+    id: string
+    nameWithOwner: string
+    isPrivate: boolean
+    updatedAt: string
+  } | null>
+}
+
+interface ViewerReposResponse {
+  viewer: { repositories: ViewerReposConnection }
+}
+
+const VIEWER_REPOS_QUERY = `query RailRepos($after: String) {
+  viewer {
+    repositories(
+      first: ${VIEWER_REPO_PAGE_SIZE}
+      after: $after
+      affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]
+      orderBy: { field: UPDATED_AT, direction: DESC }
+    ) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        id
+        nameWithOwner
+        isPrivate
+        updatedAt
+      }
+    }
+  }
+}`
+
 export async function fetchViewerRepos(
   token: string,
   accountLogin: string
 ): Promise<RepoSummary[]> {
-  const data = await graphqlRequest<{
-    viewer: {
-      repositories: {
-        nodes: Array<{
-          id: string
-          nameWithOwner: string
-          isPrivate: boolean
-          updatedAt: string
-        } | null>
-      }
+  const out: RepoSummary[] = []
+  const seen = new Set<string>()
+  let after: string | null = null
+  for (let page = 0; page < VIEWER_REPO_PAGE_LIMIT; page += 1) {
+    const variables: Record<string, unknown> = after ? { after } : {}
+    const data: ViewerReposResponse = await graphqlRequest<ViewerReposResponse>(
+      token,
+      VIEWER_REPOS_QUERY,
+      variables
+    )
+    const connection: ViewerReposConnection = data.viewer.repositories
+    for (const repo of connection.nodes ?? []) {
+      if (!repo) continue
+      const key = repo.nameWithOwner.trim().toLowerCase()
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        id: repo.id,
+        accountLogin,
+        nameWithOwner: repo.nameWithOwner,
+        isPrivate: repo.isPrivate,
+        updatedAt: repo.updatedAt
+      })
     }
-  }>(
-    token,
-    `query RailRepos {
-      viewer {
-        repositories(first: 100, affiliations: [OWNER, COLLABORATOR], orderBy: { field: UPDATED_AT, direction: DESC }) {
-          nodes {
-            id
-            nameWithOwner
-            isPrivate
-            updatedAt
-          }
-        }
-      }
-    }`
-  )
-
-  return (data.viewer.repositories.nodes ?? [])
-    .filter((r): r is NonNullable<typeof r> => Boolean(r))
-    .map((r) => ({
-      id: r.id,
-      accountLogin,
-      nameWithOwner: r.nameWithOwner,
-      isPrivate: r.isPrivate,
-      updatedAt: r.updatedAt
-    }))
+    const nextCursor: string | null = connection.pageInfo?.endCursor ?? null
+    if (!connection.pageInfo?.hasNextPage || !nextCursor) break
+    after = nextCursor
+  }
+  return out
 }
 
 

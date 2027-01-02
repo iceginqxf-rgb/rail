@@ -76,6 +76,17 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
+function normalizeRepoGithub(raw: unknown): WorkspaceRepo['github'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const owner = stringValue(record.owner);
+  const repo = stringValue(record.repo);
+  if (!owner || !repo) return undefined;
+  // Preserve remote extension metadata (accountLogin, provider, remoteUrl, and
+  // any future fields) so workflow switches and renames never drop them.
+  return { ...record, owner, repo } as WorkspaceRepo['github'];
+}
+
 function normalizeRepos(raw: unknown): WorkspaceRepo[] {
   if (!Array.isArray(raw)) return [];
   const out: WorkspaceRepo[] = [];
@@ -83,20 +94,18 @@ function normalizeRepos(raw: unknown): WorkspaceRepo[] {
     if (!item || typeof item !== 'object') continue;
     const record = item as Record<string, unknown>;
     const id = stringValue(record.id);
-    const name = stringValue(record.name);
     const repoPath = stringValue(record.path);
-    if (!id || !name || !repoPath) continue;
-    const githubRaw = record.github;
-    const github = githubRaw && typeof githubRaw === 'object'
-      ? (() => {
-          const owner = stringValue((githubRaw as Record<string, unknown>).owner);
-          const repo = stringValue((githubRaw as Record<string, unknown>).repo);
-          if (!owner || !repo) return undefined;
-          const remoteUrl = stringValue((githubRaw as Record<string, unknown>).remoteUrl);
-          return { owner, repo, ...(remoteUrl && { remoteUrl }) };
-        })()
-      : undefined;
-    out.push({ id, name, path: repoPath, ...(github && { github }) });
+    const github = normalizeRepoGithub(record.github);
+    if (!id) continue;
+    if (!repoPath && !github) continue;
+    const name = stringValue(record.name) ?? github?.repo;
+    if (!name) continue;
+    out.push({
+      id,
+      name,
+      ...(repoPath && { path: repoPath }),
+      ...(github && { github }),
+    });
   }
   return out;
 }
@@ -144,10 +153,12 @@ export function readWorkspaceManifest(workspaceRoot: string): WorkspaceManifest 
     streams.find((stream) => !stream.archived)?.id ?? streams[0]?.id ?? '';
   const name = stringValue(raw.name);
   const icon = stringValue(raw.icon);
+  const color = stringValue(raw.color);
   return {
     schemaVersion: 2,
     ...(name && { name }),
     ...(icon && { icon }),
+    ...(color && { color }),
     repos,
     activeWorkstreamId,
     streams,
@@ -159,6 +170,7 @@ export function writeWorkspaceManifest(workspaceRoot: string, manifest: Workspac
     schemaVersion: 2,
     ...(manifest.name && { name: manifest.name }),
     ...(manifest.icon && { icon: manifest.icon }),
+    ...(manifest.color && { color: manifest.color }),
     repos: manifest.repos,
     activeWorkstreamId: manifest.activeWorkstreamId,
     streams: manifest.streams,
@@ -343,21 +355,78 @@ export function listWorkspaceRepos(workspaceRoot: string): WorkspaceRepo[] {
   return manifest ? manifest.repos : detectWorkspaceRepos(workspaceRoot);
 }
 
+export function isGitCheckoutDirectory(dir: string): boolean {
+  try {
+    if (!fs.statSync(dir).isDirectory() || !hasGitDir(dir)) return false;
+    const output = execFileSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    return output.trim() === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function gitOriginRemoteUrl(repoRoot: string): string | undefined {
+  try {
+    const output = execFileSync('git', ['-C', repoRoot, 'config', '--get', 'remote.origin.url'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    const url = output.trim();
+    return url || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function gitHubRemoteForCheckout(repoRoot: string): WorkspaceRepo['github'] | undefined {
+  const remoteUrl = gitOriginRemoteUrl(repoRoot);
+  const parsed = remoteUrl ? parseGitHubRemote(remoteUrl) : null;
+  if (!parsed) return undefined;
+  return { owner: parsed.owner, repo: parsed.repo, ...(remoteUrl && { remoteUrl }) };
+}
+
+export function isLocalWorkspaceRepo(
+  workspaceRoot: string,
+  repo: WorkspaceRepo
+): repo is WorkspaceRepo & { path: string } {
+  if (typeof repo.path !== 'string' || repo.path.trim().length === 0) return false;
+  return isGitCheckoutDirectory(repoAbsolutePath(workspaceRoot, repo));
+}
+
+/**
+ * Only local checkouts can receive workers, worktrees and merges. Remote-only
+ * links and legacy placeholder paths that do not point at a real Git checkout
+ * still participate in display, PR aggregation and cross-repo links via
+ * `listWorkspaceRepos`.
+ */
+export function listLocalWorkspaceRepos(workspaceRoot: string): WorkspaceRepo[] {
+  const root = path.resolve(workspaceRoot);
+  return listWorkspaceRepos(root).filter((repo) => isLocalWorkspaceRepo(root, repo));
+}
+
 export function repoAbsolutePath(workspaceRoot: string, repo: WorkspaceRepo): string {
+  if (typeof repo.path !== 'string' || repo.path.trim().length === 0) {
+    throw new Error(
+      `Repository "${repo.name}" (${repo.id}) is linked remotely only and has no local checkout in ${path.resolve(workspaceRoot)}.`
+    );
+  }
   return path.isAbsolute(repo.path) ? path.resolve(repo.path) : path.resolve(workspaceRoot, repo.path);
 }
 
 export function matchWorkspaceRepo(
+  workspaceRoot: string,
   repos: ReadonlyArray<WorkspaceRepo>,
   target: string
 ): WorkspaceRepo | null {
+  const root = path.resolve(workspaceRoot);
   const needle = target.trim().toLowerCase();
   if (!needle) return null;
   const tiers: Array<(repo: WorkspaceRepo) => boolean> = [
     (repo) => repo.id.toLowerCase() === needle,
     (repo) => repo.name.toLowerCase() === needle,
-    (repo) => repo.path.toLowerCase() === needle,
-    (repo) => repo.path !== '.' && path.basename(repo.path).toLowerCase() === needle,
+    (repo) => isLocalWorkspaceRepo(root, repo) && repo.path.toLowerCase() === needle,
+    (repo) => isLocalWorkspaceRepo(root, repo) && repo.path !== '.' && path.basename(repo.path).toLowerCase() === needle,
     (repo) => !!repo.github && `${repo.github.owner}/${repo.github.repo}`.toLowerCase() === needle,
   ];
   for (const matches of tiers) {
@@ -389,18 +458,30 @@ const DIRECT_CAPABILITIES: WorkspaceCapabilities = {
   hasGitHubRemote: false,
 };
 
+function formatRepoSuggestion(repos: ReadonlyArray<WorkspaceRepo>): string {
+  return repos.map((repo) =>
+    `${repo.id}${repo.name !== repo.id ? `/${repo.name}` : ''}${repo.github ? ` (${repo.github.owner}/${repo.github.repo})` : ''}`).join(', ') ||
+    '(none)';
+}
+
 export function resolveTargetRepo(
   workspaceRoot: string,
   targetRepo: string | undefined,
   options?: { readOnly?: boolean }
 ): ResolvedTargetRepo {
   const root = path.resolve(workspaceRoot);
-  const repos = listWorkspaceRepos(root);
-  const available = repos.map((repo) =>
-    `${repo.id}${repo.name !== repo.id ? `/${repo.name}` : ''}${repo.github ? ` (${repo.github.owner}/${repo.github.repo})` : ''}`).join(', ') ||
-    '(none)';
+  const allRepos = listWorkspaceRepos(root);
+  const repos = allRepos.filter((repo) => isLocalWorkspaceRepo(root, repo));
+  const available = formatRepoSuggestion(repos);
   if (targetRepo !== undefined && targetRepo.trim()) {
-    const repo = matchWorkspaceRepo(repos, targetRepo);
+    const matched = matchWorkspaceRepo(root, allRepos, targetRepo);
+    if (matched && !isLocalWorkspaceRepo(root, matched)) {
+      throw new Error(
+        `Repository "${matched.name}" (${matched.id}) is linked remotely only and has no local checkout in ${root}. ` +
+          `Available local repositories: ${available}.`
+      );
+    }
+    const repo = matched && isLocalWorkspaceRepo(root, matched) ? matched : null;
     if (!repo) {
       throw new Error(`Unknown targetRepo "${targetRepo}" in ${root}. Available repositories: ${available}.`);
     }
@@ -438,13 +519,14 @@ export function resolveTargetRepo(
 export function resolveWorkerRepoRoot(workspaceRoot: string, targetRepo?: string | null): string {
   const root = path.resolve(workspaceRoot);
   if (!targetRepo) return root;
-  try {
-    const repos = listWorkspaceRepos(root);
-    const repo = matchWorkspaceRepo(repos, targetRepo);
-    return repo ? repoAbsolutePath(root, repo) : root;
-  } catch {
-    return root;
+  const matched = matchWorkspaceRepo(root, listWorkspaceRepos(root), targetRepo);
+  if (!matched) return root;
+  if (!isLocalWorkspaceRepo(root, matched)) {
+    throw new Error(
+      `Repository "${matched.name}" (${matched.id}) is linked remotely only and has no local checkout in ${root}.`
+    );
   }
+  return repoAbsolutePath(root, matched);
 }
 
 function copyDir(src: string, dest: string): void {

@@ -11,6 +11,7 @@ import {
   detectWorkspaceRepos,
   resolveTargetRepo,
   resolveWorkerRepoRoot,
+  writeWorkspaceManifest,
 } from '../../core/server/workstreams.js';
 import { WorkerRunner } from '../../core/server/workers/runner.js';
 import {
@@ -285,6 +286,268 @@ describe('multi-repo target dispatch and task links', () => {
     assert.equal(mergeCalls, 0);
     assert.equal(cleanupCalls, 0);
     assert.equal(commands.length, 0);
+  });
+
+  it('refuses PR merges with zero local repositories or only an unrelated checkout', async (t) => {
+    const base = makeDir('ws-merge-guard-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+    const emptyRoot = path.join(base, 'empty');
+    fs.mkdirSync(emptyRoot);
+    const emptyStore = new WorkstreamStore({ workspaceRoot: emptyRoot, pluginDataDir: path.join(base, 'data-empty') });
+    const emptyDeps = createDefaultMergePipelineDeps({
+      store: emptyStore,
+      runner: new WorkerRunner(emptyStore),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    let mergeCalls = 0;
+    const commands: string[] = [];
+    emptyDeps.mergePullRequest = async () => {
+      mergeCalls += 1;
+      throw new Error('must not merge without a matching checkout');
+    };
+    emptyDeps.runCommand = async (command, args) => {
+      commands.push(`${command} ${args.join(' ')}`);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const zero = await runMergeAndVerifyPipeline(emptyDeps, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(zero.ok, false);
+    assert.match(zero.error!, /unique workspace repository.*no local workspace checkout.*remote-only/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
+
+    const pureRemote = await runMergeAndVerifyPipeline({
+      ...emptyDeps,
+      workspaceRepositories: () => [{
+        targetRepo: 'web',
+        workspaceRoot: '',
+        githubRepo: 'acme/web',
+        name: 'web',
+        path: '',
+      }],
+    }, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(pureRemote.ok, false);
+    assert.match(pureRemote.error!, /no local workspace checkout.*remote-only/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
+
+    const unrelatedRoot = path.join(base, 'unrelated-workspace');
+    fs.mkdirSync(unrelatedRoot);
+    initCommittedRepo(path.join(unrelatedRoot, 'other'), 'git@github.com:acme/other.git');
+    const unrelatedStore = new WorkstreamStore({
+      workspaceRoot: unrelatedRoot,
+      pluginDataDir: path.join(base, 'data-unrelated'),
+    });
+    const unrelatedDeps = createDefaultMergePipelineDeps({
+      store: unrelatedStore,
+      runner: new WorkerRunner(unrelatedStore),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    unrelatedDeps.mergePullRequest = async () => {
+      mergeCalls += 1;
+      throw new Error('must not merge into an unrelated checkout');
+    };
+    unrelatedDeps.runCommand = async (command, args) => {
+      commands.push(`${command} ${args.join(' ')}`);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const oneUnrelated = await runMergeAndVerifyPipeline(unrelatedDeps, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(oneUnrelated.ok, false);
+    assert.match(oneUnrelated.error!, /unique workspace repository.*Available local repositories: other/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
+  });
+
+  it('refuses same-name unbound checkouts and legacy placeholder paths before merging', async (t) => {
+    const base = makeDir('ws-merge-placeholder-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const manifest = (root: string, repoPath: string) => writeWorkspaceManifest(root, {
+      schemaVersion: 2,
+      name: 'Placeholder',
+      repos: [{
+        id: 'web', name: 'web', path: repoPath,
+        github: { owner: 'acme', repo: 'web', provider: 'github' },
+      }],
+      activeWorkstreamId: 'ws_default',
+      streams: [{
+        id: 'ws_default', name: 'Default',
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    });
+    const run = async (root: string, name: string) => {
+      const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: path.join(base, `data-${name}`) });
+      store.initializeProject(name);
+      const deps = createDefaultMergePipelineDeps({
+        store,
+        runner: new WorkerRunner(store),
+        github: { mergePullRequest: async () => ({ merged: true }) } as never,
+      });
+      let mergeCalls = 0;
+      const commands: string[] = [];
+      deps.mergePullRequest = async () => {
+        mergeCalls += 1;
+        throw new Error('must not merge without a real matching checkout');
+      };
+      deps.runCommand = async (command, args) => {
+        commands.push(`${command} ${args.join(' ')}`);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      };
+      const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'acme/web', prNumbers: [7] });
+      assert.equal(result.ok, false);
+      assert.match(result.error!, /unique workspace repository.*no local workspace checkout/i);
+      assert.equal(mergeCalls, 0);
+      assert.equal(commands.length, 0);
+    };
+
+    // A real checkout with the same short name but no GitHub identity must not match by name.
+    const unboundRoot = path.join(base, 'unbound');
+    fs.mkdirSync(unboundRoot);
+    initCommittedRepo(path.join(unboundRoot, 'web'));
+    await run(unboundRoot, 'unbound');
+
+    // Legacy placeholder paths are rejected whether the directory is missing or not a Git checkout.
+    const missingRoot = path.join(base, 'missing');
+    fs.mkdirSync(missingRoot);
+    manifest(missingRoot, 'missing');
+    await run(missingRoot, 'missing');
+
+    const plainRoot = path.join(base, 'plain');
+    fs.mkdirSync(path.join(plainRoot, 'web'), { recursive: true });
+    manifest(plainRoot, 'web');
+    await run(plainRoot, 'plain');
+  });
+
+  it('refuses a stale gitdir pointer before merging', async (t) => {
+    const base = makeDir('ws-merge-stale-gitdir-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const root = path.join(base, 'workspace');
+    fs.mkdirSync(path.join(root, 'web'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'web', '.git'), 'gitdir: /nonexistent/worktree-gitdir\n');
+    writeWorkspaceManifest(root, {
+      schemaVersion: 2,
+      name: 'Stale gitdir',
+      repos: [{
+        id: 'web', name: 'web', path: 'web',
+        github: { owner: 'acme', repo: 'web', provider: 'github' },
+      }],
+      activeWorkstreamId: 'ws_default',
+      streams: [{
+        id: 'ws_default', name: 'Default',
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    });
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: path.join(base, 'data') });
+    store.initializeProject('Stale gitdir');
+    const deps = createDefaultMergePipelineDeps({
+      store,
+      runner: new WorkerRunner(store),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    let mergeCalls = 0;
+    const commands: string[] = [];
+    deps.mergePullRequest = async () => {
+      mergeCalls += 1;
+      throw new Error('must not merge with a stale gitdir pointer');
+    };
+    deps.runCommand = async (command, args) => {
+      commands.push(`${command} ${args.join(' ')}`);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(result.ok, false);
+    assert.match(result.error!, /unique workspace repository.*no local workspace checkout/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
+  });
+
+  it('refuses a manifest binding that conflicts with the real origin before merging', async (t) => {
+    const base = makeDir('ws-merge-origin-conflict-');
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const root = path.join(base, 'workspace');
+    fs.mkdirSync(root);
+    initCommittedRepo(path.join(root, 'web'), 'https://github.com/acme/other.git');
+    writeWorkspaceManifest(root, {
+      schemaVersion: 2,
+      name: 'Origin conflict',
+      repos: [{
+        id: 'web', name: 'web', path: 'web',
+        github: { owner: 'acme', repo: 'web', provider: 'github' },
+      }],
+      activeWorkstreamId: 'ws_default',
+      streams: [{
+        id: 'ws_default', name: 'Default',
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    });
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: path.join(base, 'data') });
+    store.initializeProject('Origin conflict');
+    const deps = createDefaultMergePipelineDeps({
+      store,
+      runner: new WorkerRunner(store),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    let mergeCalls = 0;
+    const commands: string[] = [];
+    deps.mergePullRequest = async () => {
+      mergeCalls += 1;
+      throw new Error('must not merge when manifest binding conflicts with origin');
+    };
+    deps.runCommand = async (command, args) => {
+      commands.push(`${command} ${args.join(' ')}`);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'acme/web', prNumbers: [7] });
+    assert.equal(result.ok, false);
+    assert.match(result.error!, /unique workspace repository.*no local workspace checkout/i);
+    assert.equal(mergeCalls, 0);
+    assert.equal(commands.length, 0);
+  });
+
+  it('matches a real Git checkout by its origin when the manifest has no GitHub binding', async (t) => {
+    const base = makeDir('ws-merge-origin-');
+    const root = path.join(base, 'workspace');
+    fs.mkdirSync(root);
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    initCommittedRepo(path.join(root, 'web'), 'https://github.com/acme/origin.git');
+    writeWorkspaceManifest(root, {
+      schemaVersion: 2,
+      name: 'Origin',
+      repos: [{ id: 'web', name: 'web', path: 'web' }],
+      activeWorkstreamId: 'ws_default',
+      streams: [{
+        id: 'ws_default', name: 'Default',
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    });
+    const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: path.join(base, 'data') });
+    store.initializeProject('Origin');
+    const deps = createDefaultMergePipelineDeps({
+      store,
+      runner: new WorkerRunner(store),
+      github: { mergePullRequest: async () => ({ merged: true }) } as never,
+    });
+    const commands: string[] = [];
+    deps.mergePullRequest = async () => ({
+      merged: true, headRefName: 'ws/wrk_web', headSha: 'a'.repeat(40), taskId: null,
+    } as never);
+    deps.runCommand = async (command, args, { cwd }) => {
+      commands.push(`${path.basename(cwd)}:${command} ${args.join(' ')}`);
+      return {
+        exitCode: 0,
+        stdout: args.includes('--short') ? 'abc1234\n' : '',
+        stderr: '',
+      };
+    };
+    const result = await runMergeAndVerifyPipeline(deps, {
+      expectedRepo: 'acme/origin', prNumbers: [7], verify: false,
+    });
+    assert.equal(result.ok, true, result.error ?? '');
+    assert.ok(commands.length > 0);
+    assert.ok(commands.every((line) => line.startsWith('web:')), commands.join('\n'));
   });
 
   it('resolves an expected GitHub repository from an unbound multi-repo parent', async (t) => {

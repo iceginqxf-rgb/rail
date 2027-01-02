@@ -6,7 +6,14 @@ import { StaleApprovalError, TaskLookupError, type DeliveryIdentity, type Workst
 import type { TaskRecord, WorkerRunMeta, WorkspaceCapabilities } from '../types.js';
 import type { CleanupResult, MergedHead } from './worktree-cleanup.js';
 import { resolveBinary } from './adapters.js';
-import { listWorkspaceRepos, repoAbsolutePath, resolveTargetRepo, resolveWorkerRepoRoot } from '../workstreams.js';
+import {
+  gitHubRemoteForCheckout,
+  isGitCheckoutDirectory,
+  listLocalWorkspaceRepos,
+  repoAbsolutePath,
+  resolveTargetRepo,
+  resolveWorkerRepoRoot,
+} from '../workstreams.js';
 import { isWritingRole, type WorkerRunner } from './runner.js';
 
 export interface MergeVerifyStepResult {
@@ -211,25 +218,52 @@ function validateLinkedWorkerRepos(
   return { repository: finalRepo };
 }
 
+function normalizeGitHubRepoName(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  return `${parts[0]}/${parts[1]}`.toLowerCase();
+}
+
+function checkoutGitHubRepo(repo: MergeWorkspaceRepository): string | null {
+  const configured = normalizeGitHubRepoName(repo.githubRepo);
+  const origin = gitHubRemoteForCheckout(repo.workspaceRoot);
+  const actual = origin ? normalizeGitHubRepoName(`${origin.owner}/${origin.repo}`) : null;
+  // The actual checkout origin must match both expectedRepo and any manifest binding.
+  if (!actual) return null;
+  if (configured && configured !== actual) return null;
+  return actual;
+}
+
 function resolvePrRepositories(
   ctx: PipelineContext,
   expectedRepo: string
 ): { targetRepo: string | null; workspaceRoot: string | null; repositories: MergeWorkspaceRepository[]; error?: string } {
-  const repositories = ctx.deps.workspaceRepositories?.() ?? [];
-  if (repositories.length <= 1) return { targetRepo: null, workspaceRoot: null, repositories };
-  const expected = expectedRepo.trim().toLowerCase();
-  const exact = repositories.filter((repo) => repo.githubRepo?.trim().toLowerCase() === expected);
-  let matches = exact;
-  if (matches.length === 0) {
-    const repoName = expected.split('/').pop() ?? expected;
-    matches = repositories.filter((repo) => !repo.githubRepo && repoMatchesReference(repo, repoName));
+  const allRepositories = ctx.deps.workspaceRepositories?.() ?? [];
+  const repositories: MergeWorkspaceRepository[] = [];
+  for (const repo of allRepositories) {
+    if (typeof repo.workspaceRoot !== 'string' || repo.workspaceRoot.trim().length === 0) continue;
+    const workspaceRoot = path.resolve(repo.workspaceRoot);
+    if (!isGitCheckoutDirectory(workspaceRoot)) continue;
+    repositories.push({ ...repo, workspaceRoot });
   }
+  const expected = normalizeGitHubRepoName(expectedRepo);
+  const matches = expected
+    ? repositories.filter((repo) => checkoutGitHubRepo(repo) === expected)
+    : [];
   if (matches.length === 1) {
     return { targetRepo: matches[0].targetRepo, workspaceRoot: matches[0].workspaceRoot, repositories };
   }
+  const available = repositories.length > 0
+    ? repositories.map((repo) => repo.targetRepo).join(', ')
+    : '(none)';
   const error = matches.length === 0
-    ? `Cannot determine a unique workspace repository for ${expectedRepo}. Repositories: ${repositories.map((repo) => repo.targetRepo).join(', ')}.`
-    : `Multiple workspace repositories match ${expectedRepo}: ${matches.map((repo) => repo.targetRepo).join(', ')}.`;
+    ? `Cannot determine a unique workspace repository for ${expectedRepo}. ` +
+      `No local workspace checkout matches it; remote-only repositories cannot be merged locally. ` +
+      `Available local repositories: ${available}.`
+    : `Cannot determine a unique workspace repository for ${expectedRepo}. ` +
+      `Multiple local workspace checkouts match: ${matches.map((repo) => repo.targetRepo).join(', ')}.`;
   return { targetRepo: null, workspaceRoot: null, repositories, error };
 }
 
@@ -395,19 +429,13 @@ async function mergePullRequests(
   const multiRepo = resolved.repositories.length > 1;
   let targetRepo: string | null | undefined = resolved.targetRepo;
   let targetWorkspaceRoot = resolved.workspaceRoot;
-  if (multiRepo) {
-    // Resolve and pin the exact repository before any local checkout or command.
-    ctx.cwd = deps.workspaceRootFor && targetRepo
-      ? deps.workspaceRootFor(targetRepo)
-      : targetWorkspaceRoot ?? deps.workspaceRoot;
-  } else {
-    // Legacy single-repo workspaces keep their prior writer-based selection.
-    const linkedWorker = deps.listWorkers().find((w) => isWritingRole(w.role) && w.targetRepo);
-    if (linkedWorker) {
-      targetRepo = linkedWorker.targetRepo;
-      switchContextRepo(ctx, deps, targetRepo);
-    }
+  if (!targetRepo) {
+    return fail(`Cannot determine a unique workspace repository for ${input.expectedRepo}.`);
   }
+  // Pin the exact local checkout before any merge mutation, local command, or cleanup.
+  ctx.cwd = targetWorkspaceRoot ?? (deps.workspaceRootFor
+    ? deps.workspaceRootFor(targetRepo)
+    : deps.workspaceRoot);
   const prNumberSet = new Set(prNumbers);
   const prelinkedTaskIds = multiRepo
     ? (deps.listTasks?.() ?? [])
@@ -467,9 +495,9 @@ async function mergePullRequests(
     const finalRepo = validation.repository;
     targetRepo = finalRepo.targetRepo;
     targetWorkspaceRoot = finalRepo.workspaceRoot;
-    ctx.cwd = deps.workspaceRootFor && targetRepo
+    ctx.cwd = targetWorkspaceRoot ?? (deps.workspaceRootFor && targetRepo
       ? deps.workspaceRootFor(targetRepo)
-      : targetWorkspaceRoot;
+      : deps.workspaceRoot);
     for (const entry of pendingCleanups) recordCleanup(ctx, entry.taskId, entry.head);
   }
 
@@ -753,7 +781,7 @@ export function createDefaultMergePipelineDeps(runtime: {
     capabilities: (targetRepo) =>
       resolveTargetRepo(store.workspaceRoot, targetRepo ?? undefined, { readOnly: true }).capabilities,
     workspaceRootFor: (targetRepo) => resolveWorkerRepoRoot(store.workspaceRoot, targetRepo ?? undefined),
-    workspaceRepositories: () => listWorkspaceRepos(store.workspaceRoot).map((repo) => ({
+    workspaceRepositories: () => listLocalWorkspaceRepos(store.workspaceRoot).map((repo) => ({
       targetRepo: repo.id,
       workspaceRoot: repoAbsolutePath(store.workspaceRoot, repo),
       githubRepo: repo.github ? `${repo.github.owner}/${repo.github.repo}` : null,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,6 +66,7 @@ it('未复核失败和异常中断保留各自的波次，不跨越空闲间隔'
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'ws-wave-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['-C', root, 'init', '-q'], { stdio: 'ignore' });
   const store = new WorkstreamStore({ workspaceRoot: root, pluginDataDir: join(root, 'data') });
   const sync = new GitHubProjectSync(store);
   const options = ['In Progress', 'In Review', 'Done', 'QA', 'Staging'].map((name, i) => ({ id: String(i), name }));
@@ -197,8 +199,16 @@ it('合并流水线逐项处理任务，一个看板写入失败不阻断其他�
   f.card(216, '1');
   assert.deepEqual((await f.sync.syncAllTasks()).errors, []);
   f.fail.add(215);
+  execFileSync('git', ['-C', f.store.workspaceRoot, 'remote', 'add', 'origin', 'https://github.com/org/r.git'], { stdio: 'ignore' });
   const deps = createDefaultMergePipelineDeps({ store: f.store, github: f.sync, runner: new WorkerRunner(f.store) });
   deps.capabilities = () => ({ defaultBranch: 'main', hasGitRepo: true, hasGitWorktree: true, hasGitHubRemote: true });
+  deps.workspaceRepositories = () => [{
+    targetRepo: 'r',
+    workspaceRoot: f.store.workspaceRoot,
+    githubRepo: 'org/r',
+    name: 'r',
+    path: '.',
+  }];
   deps.runCommand = async () => ({ exitCode: 0, stdout: 'fbd2407', stderr: '' });
   const result = await runMergeAndVerifyPipeline(deps, { prNumbers: [300], expectedRepo: 'org/r', verify: false });
   assert.deepEqual(result.mergedPrs, [300]);

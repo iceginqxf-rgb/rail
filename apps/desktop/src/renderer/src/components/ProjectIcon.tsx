@@ -11,6 +11,8 @@ import {
   type IconKitKind
 } from '../../../shared/icon-kit'
 import { useI18n } from '../i18n'
+import { ESCAPE_PRIORITY } from '../../../shared/escape-stack'
+import { useEscapeLayer } from '../hooks/useEscapeLayer'
 
 export function WorkspaceBadgeIcon({
   id,
@@ -156,24 +158,17 @@ export function IconPicker({
   const theme = useRailTheme()
   const zh = resolvedLanguage === 'zh-CN'
   const selectedColor = isIconColor(colorId) ? colorId : null
+  useEscapeLayer(true, onClose, { priority: ESCAPE_PRIORITY.menu, dismissOnModalOpen: true })
 
   useEffect(() => {
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0)
     const onPointerDown = (event: MouseEvent): void => {
       if (ref.current && !ref.current.contains(event.target as Node)) onClose()
     }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        onClose()
-      }
-    }
     window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
     return () => {
       window.clearTimeout(timer)
       window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
     }
   }, [onClose])
 

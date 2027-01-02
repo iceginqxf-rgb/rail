@@ -389,8 +389,11 @@ describe('runMergeAndVerifyPipeline', () => {
     const calls: string[] = [];
     const seen = new Map<string, number>();
     const files = new Set(opts.files ?? ['package.json', 'pnpm-lock.yaml']);
+    const repoRoot = tmpDir('ws-pipeline-repo-');
+    execFileSync('git', ['-C', repoRoot, 'init', '-q'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repoRoot, 'remote', 'add', 'origin', 'https://github.com/o/r.git'], { stdio: 'ignore' });
     const deps: MergePipelineDeps = {
-      workspaceRoot: '/repo',
+      workspaceRoot: repoRoot,
       answerQuestionSet: (id) => {
         calls.push(`answer ${id}`);
       },
@@ -409,12 +412,19 @@ describe('runMergeAndVerifyPipeline', () => {
         defaultBranch: 'main',
         hasGitHubRemote: true,
       }),
+      workspaceRepositories: () => [{
+        targetRepo: 'r',
+        workspaceRoot: repoRoot,
+        githubRepo: 'o/r',
+        name: 'r',
+        path: '.',
+      }],
       readTask: () => null,
       listWorkers: () => [],
       completeTask: async () => {},
       runCommand: async (command, args, { cwd, timeoutMs }) => {
         const line = [command, ...args].join(' ');
-        assert.equal(cwd, '/repo');
+        assert.equal(cwd, repoRoot);
         assert.equal(timeoutMs, 180_000);
         calls.push(line);
         const n = (seen.get(line) ?? 0) + 1;
@@ -626,6 +636,8 @@ describe('runMergeAndVerifyPipeline', () => {
     commit(upstream, 'init');
     git(upstream, 'push', 'origin', 'HEAD:main');
     execFileSync('git', ['clone', origin, work], { stdio: 'ignore' });
+    git(work, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+    git(work, 'config', `url.${origin}.insteadOf`, 'https://github.com/o/r.git');
     fs.writeFileSync(path.join(upstream, 'merged.txt'), 'merged on the remote\n');
     commit(upstream, 'merged PR');
     git(upstream, 'push', 'origin', 'HEAD:main');
@@ -637,6 +649,13 @@ describe('runMergeAndVerifyPipeline', () => {
       runner: new WorkerRunner(store),
       github: { mergePullRequest: async () => ({ merged: true, taskId: task.id }) } as never,
     });
+    deps.workspaceRepositories = () => [{
+      targetRepo: 'work',
+      workspaceRoot: work,
+      githubRepo: 'o/r',
+      name: 'work',
+      path: '.',
+    }];
     const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'o/r', prNumbers: [5] });
     assert.equal(result.error, null);
     assert.equal(result.ok, true);

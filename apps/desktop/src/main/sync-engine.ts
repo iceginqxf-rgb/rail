@@ -51,7 +51,9 @@ export type SyncListener = (snapshot: RailSnapshot) => void
 
 export interface WorkspaceReposProvider {
   allGithubRepos(): string[]
-  workspaceGithubRepos(workspaceRoot: string): string[]
+  workspaceGithubRepos(workspaceRoot: string, workstreamId?: string | null): string[]
+  /** Workspace-linked GitHub account preference, keyed by lowercase owner/repo. */
+  repoAccountLogins?(workspaceRoot?: string | null, workstreamId?: string | null): Record<string, string>
 }
 
 const QUOTA_WINDOW_MS = 60 * 60_000
@@ -256,14 +258,63 @@ export class RailSyncEngine {
     }
     if (!this.workspaceRepos) return []
     if (scope?.workspaceRoot) {
-      return this.workspaceRepos.workspaceGithubRepos(scope.workspaceRoot)
+      return this.workspaceRepos.workspaceGithubRepos(scope.workspaceRoot, scope.workstreamId)
     }
     return this.workspaceRepos.allGithubRepos()
+  }
+
+  private repoAccountLogins(scope?: {
+    workspaceRoot?: string | null
+    workstreamId?: string | null
+  }): Record<string, string> {
+    const raw = this.workspaceRepos?.repoAccountLogins?.(
+      scope?.workspaceRoot ?? null,
+      scope?.workstreamId ?? null
+    )
+    if (!raw) return {}
+    const enabledLogins = new Set(
+      this.db.listAccounts()
+        .filter((account) => account.enabled !== false)
+        .map((account) => account.login.trim().toLowerCase())
+        .filter(Boolean)
+    )
+    const out: Record<string, string> = {}
+    for (const [repo, login] of Object.entries(raw)) {
+      const key = repo.trim().toLowerCase()
+      const trimmed = typeof login === 'string' ? login.trim() : ''
+      if (!/^[\w.-]+\/[\w.-]+$/.test(key) || !trimmed) continue
+      if (!enabledLogins.has(trimmed.toLowerCase())) continue
+      out[key] = trimmed
+    }
+    return out
+  }
+
+  private requireEnabledWriteAccount(loginInput: string): GitHubAccount {
+    const login = typeof loginInput === 'string' ? loginInput.trim() : ''
+    if (!login) throw new Error('Missing GitHub account')
+    const account = this.db.listAccounts().find(
+      (candidate) => candidate.login.trim().toLowerCase() === login.toLowerCase()
+    )
+    if (!account) {
+      throw new Error(`GitHub account "${login}" is not connected or has been removed`)
+    }
+    if (account.enabled === false) {
+      throw new Error(`GitHub account "${account.login}" is disabled; enable it in Settings before changing pull requests`)
+    }
+    return account
   }
 
   /** Snapshot is the lightweight account/PR projection of the current workspace repositories. */
   getSnapshot(): RailSnapshot {
     const snapshot = this.db.getSnapshot(this.isSyncing, this.getResolvedTheme())
+    const enabledLogins = new Set(
+      snapshot.accounts
+        .filter((account) => account.enabled !== false)
+        .map((account) => account.login.trim().toLowerCase())
+    )
+    snapshot.pullRequests = snapshot.pullRequests.filter((pr) =>
+      enabledLogins.has(pr.accountLogin.trim().toLowerCase())
+    )
     if (this.workspaceRepos) {
       const repos = this.scopedGithubRepos()
       snapshot.pullRequests = filterPullRequestsByRepos(snapshot.pullRequests, repos)
@@ -313,7 +364,29 @@ export class RailSyncEngine {
     }
     // Reauthorizing in the browser can rotate the token while the login stays the same.
     this.tokenCache.clear()
+    if (typeof this.db.listAccounts === 'function') {
+      for (const account of this.db.listAccounts()) {
+        if (account.enabled === false) continue
+        if (!this.canAutoRefreshCatalog(account.login, account.lastSyncAt)) continue
+        try {
+          await this.fetchAndStoreViewerRepos(account.login)
+          this.db.setAccountSyncState?.(account.login, new Date(Date.now()).toISOString(), null)
+        } catch {
+          // Keep the previously cached catalog when a refresh fails.
+        }
+      }
+    }
     this.emitSnapshot()
+  }
+
+  private canAutoRefreshCatalog(login: string, persistedLastAt?: string | null): boolean {
+    if (this.isAccountBackedOff(login)) return false
+    const cooldown = refreshCooldownMs('focus', 'catalog', this.tierOf(login))
+    if (cooldown === null) return false
+    const persisted = persistedLastAt ? Date.parse(persistedLastAt) : 0
+    const last = this.lastCatalogAtByAccount.get(login) ??
+      (Number.isFinite(persisted) ? persisted : 0)
+    return !(last > 0 && Date.now() - last < cooldown)
   }
 
   async addPatAccount(patToken: string): Promise<void> {
@@ -507,6 +580,24 @@ export class RailSyncEngine {
     ))
   }
 
+  private async fetchAndStoreViewerRepos(login: string): Promise<void> {
+    await this.withToken(login, async (token) => {
+      const repos = await fetchViewerRepos(token, login)
+      this.db.replaceAccountRepos(login, repos)
+    })
+    this.lastCatalogAtByAccount.set(login, Date.now())
+  }
+
+  /** Force-refresh the remote repository catalog for one authorized GitHub account. */
+  async refreshAccountRepos(loginInput: string): Promise<void> {
+    const login = typeof loginInput === 'string' ? loginInput.trim() : ''
+    if (!login) throw new Error('Missing GitHub account')
+    await withApiUsage({ source: 'manual' }, async () => {
+      await this.fetchAndStoreViewerRepos(login)
+      this.emitSnapshot()
+    })
+  }
+
   private async refreshAccount(login: string): Promise<SyncRefreshResult> {
     if (this.syncingAccounts.has(login)) return { status: 'cooldown', cooldownRemainingSec: 2 }
     const retryAt = this.getEarliestRetryAt([login])
@@ -521,10 +612,8 @@ export class RailSyncEngine {
           avatarUrl: viewer.avatarUrl,
           source: this.db.getPatToken(login) ? 'pat' : 'gh'
         })
-        const repos = await fetchViewerRepos(token, login)
-        this.db.replaceAccountRepos(login, repos)
       })
-      this.lastCatalogAtByAccount.set(login, Date.now())
+      await this.fetchAndStoreViewerRepos(login)
       this.db.setAccountSyncState(login, new Date().toISOString(), null)
       return { status: 'refreshed' }
     } catch (err) {
@@ -586,12 +675,17 @@ export class RailSyncEngine {
     repoNameWithOwner: string,
     enabledLogins: string[],
     matchedLogin: string | null | undefined,
-    repoCache: Record<string, string>
+    repoCache: Record<string, string>,
+    preferredLogin?: string | null
   ): string[] {
     const out: string[] = []
     const add = (login: string | null | undefined): void => {
-      if (login && enabledLogins.includes(login) && !out.includes(login)) out.push(login)
+      const needle = login?.trim().toLowerCase()
+      if (!needle) return
+      const canonical = enabledLogins.find((candidate) => candidate.toLowerCase() === needle)
+      if (canonical && !out.includes(canonical)) out.push(canonical)
     }
+    add(preferredLogin)
     add(repoCache[repoNameWithOwner.toLowerCase()])
     add(matchedLogin)
     for (const login of enabledLogins) add(login)
@@ -637,6 +731,7 @@ export class RailSyncEngine {
       ownedReposByLogin
     )
     const assignmentByRepo = new Map(matched.map((item) => [item.repoNameWithOwner.toLowerCase(), item.accountLogin]))
+    const preferredByRepo = this.repoAccountLogins(scope)
     const repoCache = this.repoAccountCache()
     const automatic = options?.automatic === true
     const trigger = options?.trigger ?? 'manual'
@@ -670,11 +765,13 @@ export class RailSyncEngine {
     }
 
     for (const repoNameWithOwner of repos) {
+      const repoKey = repoNameWithOwner.toLowerCase()
       const candidates = this.candidateAccountsForRepo(
         repoNameWithOwner,
         enabledLogins,
-        assignmentByRepo.get(repoNameWithOwner.toLowerCase()),
-        repoCache
+        assignmentByRepo.get(repoKey),
+        repoCache,
+        preferredByRepo[repoKey]
       )
       const eligible: string[] = []
       for (const login of candidates) {
@@ -754,7 +851,7 @@ export class RailSyncEngine {
   ): Promise<void> {
     const pausedUntil = this.getEarliestRetryAt([login])
     if (pausedUntil) throw new AccountPausedError(login, pausedUntil)
-    const key = `${login}:${repoName}`.toLowerCase()
+    const key = `${login.trim().toLowerCase()}:${repoName.trim().toLowerCase()}`
     const fresh = 'fresh' in opts
     if (!fresh && this.repoPullRequests.isFresh(key, opts.reuseMs)) return
     await this.repoPullRequests.read(
@@ -767,10 +864,18 @@ export class RailSyncEngine {
     )
   }
 
-  /** Which account credential owns a repository (successful fallback, owner login, then catalog). */
-  accountForRepo(repoNameWithOwner: string): GitHubAccount | null {
+  /** Which account credential owns a repository (linked preference, successful fallback, owner login, then catalog). */
+  accountForRepo(repoNameWithOwner: string, workspaceRoot?: string | null): GitHubAccount | null {
+    const key = repoNameWithOwner.trim().toLowerCase()
     const accounts = this.db.listAccounts().filter((account) => account.enabled)
-    const cachedLogin = this.repoAccountCache()[repoNameWithOwner.trim().toLowerCase()]
+    const preferredLogin = this.repoAccountLogins({ workspaceRoot })[key]
+    if (preferredLogin) {
+      const preferredAccount = accounts.find(
+        (account) => account.login.toLowerCase() === preferredLogin.toLowerCase()
+      )
+      if (preferredAccount) return preferredAccount
+    }
+    const cachedLogin = this.repoAccountCache()[key]
     const cachedAccount = cachedLogin
       ? accounts.find((account) => account.login === cachedLogin)
       : undefined
@@ -792,7 +897,12 @@ export class RailSyncEngine {
    * account. Accounts are tried in the same order as repository sync, so a
    * successful org repository mapping is reused and failures fall back.
    */
-  async lookupGitHubIssue(owner: string, repo: string, number: number): Promise<LinkedIssueSummary> {
+  async lookupGitHubIssue(
+    owner: string,
+    repo: string,
+    number: number,
+    workspaceRoot?: string | null
+  ): Promise<LinkedIssueSummary> {
     const repoName = `${owner}/${repo}`
     const accounts = this.db.listAccounts().filter((account) => account.enabled)
     if (accounts.length === 0) throw new Error('No enabled GitHub account is configured')
@@ -806,11 +916,13 @@ export class RailSyncEngine {
       accounts.map((account) => ({ login: account.login, enabled: account.enabled })),
       ownedReposByLogin
     )
+    const preferredLogin = this.repoAccountLogins({ workspaceRoot })[repoName.toLowerCase()]
     const candidates = this.candidateAccountsForRepo(
       repoName,
       enabledLogins,
       matchedLogin,
-      this.repoAccountCache()
+      this.repoAccountCache(),
+      preferredLogin
     )
     if (candidates.length === 0) throw new Error('No enabled GitHub account can read this repository')
     const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}`
@@ -916,8 +1028,10 @@ export class RailSyncEngine {
     activity: IssueActivityPayload | null
     affectedIssueIds: string[]
   }> {
-    return await this.once(`merge:${input.pullRequestId}`, () =>
-      withApiUsage({ source: 'merge' }, () => this.confirmAndMergePullRequest(input))
+    const account = this.requireEnabledWriteAccount(input.accountLogin)
+    const scopedInput = { ...input, accountLogin: account.login }
+    return await this.once(`merge:${account.login.trim().toLowerCase()}:${input.pullRequestId}`, () =>
+      withApiUsage({ source: 'merge' }, () => this.confirmAndMergePullRequest(scopedInput))
     )
   }
 
@@ -925,12 +1039,16 @@ export class RailSyncEngine {
     activity: IssueActivityPayload | null
     affectedIssueIds: string[]
   }> {
+    this.requireEnabledWriteAccount(input.accountLogin)
     if (!isPullRequestHeadOid(input.expectedHeadOid)) {
       throw new Error('Review and confirm a GitHub commit before merging')
     }
     const retryAt = this.getEarliestRetryAt([input.accountLogin])
     if (retryAt) throw new Error(`GitHub API rate limit exceeded`)
-    const pr = this.db.listPullRequests().find((candidate) => candidate.id === input.pullRequestId)
+    const matchingPrs = this.db.listPullRequests().filter((candidate) => candidate.id === input.pullRequestId)
+    const pr = matchingPrs.find(
+      (candidate) => candidate.accountLogin.trim().toLowerCase() === input.accountLogin.trim().toLowerCase()
+    ) ?? matchingPrs[0]
     const repoName = pr?.repoNameWithOwner
     let mergeRes
     try {
@@ -956,6 +1074,10 @@ export class RailSyncEngine {
       state: 'MERGED',
       isDraft: false,
       mergedAt: mergeRes.mergedAt
+    }, {
+      accountLogin: input.accountLogin,
+      ...(repoName ? { repoNameWithOwner: repoName } : {}),
+      ...(pr ? { number: pr.number } : {})
     })
     const affectedIssueIds = await this.withToken(input.accountLogin, (token) =>
       fetchIssuesClosedByMerge(token, mergeRes)
@@ -969,17 +1091,22 @@ export class RailSyncEngine {
   }
 
   async markPullRequestReady(input: MarkPullRequestReadyInput): Promise<IssueActivityPayload | null> {
-    return await this.once(`ready:${input.pullRequestId}`, () =>
+    const account = this.requireEnabledWriteAccount(input.accountLogin)
+    const scopedInput = { ...input, accountLogin: account.login }
+    return await this.once(`ready:${account.login.trim().toLowerCase()}:${input.pullRequestId}`, () =>
       withApiUsage({ source: 'merge' }, async () => {
-        const retryAt = this.getEarliestRetryAt([input.accountLogin])
+        this.requireEnabledWriteAccount(scopedInput.accountLogin)
+        const retryAt = this.getEarliestRetryAt([scopedInput.accountLogin])
         if (retryAt) throw new Error('GitHub API rate limit exceeded')
         try {
-          await this.withToken(input.accountLogin, (token) => markPullRequestReady(token, input.pullRequestId))
+          await this.withToken(scopedInput.accountLogin, (token) => markPullRequestReady(token, scopedInput.pullRequestId))
         } catch (err) {
-          this.noteRateLimit(input.accountLogin, err)
+          this.noteRateLimit(scopedInput.accountLogin, err)
           throw err
         }
-        this.db.updatePullRequestState(input.pullRequestId, { isDraft: false })
+        this.db.updatePullRequestState(scopedInput.pullRequestId, { isDraft: false }, {
+          accountLogin: scopedInput.accountLogin
+        })
         this.emitSnapshot()
         return null
       })

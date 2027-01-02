@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import vm from 'node:vm'
 import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
+import * as remoteRepos from '../src/shared/remote-repos'
 import * as workspaceModel from '../src/shared/workspace-model'
 
 const componentsDir = resolve(__dirname, '../src/renderer/src/components')
@@ -37,7 +38,7 @@ function findNodes(node: unknown, predicate: (node: RenderNode) => boolean, out:
 }
 
 describe('CreateProjectModal multi-workstream adoption', () => {
-  it('adopts multiple checked workstreams and applies extra repository paths', async () => {
+  it('adopts multiple checked workstreams without an extra local repository picker', async () => {
     const showToast = vi.fn()
     const createWorkspaceOneStep = vi.fn(async () => ({
       workspace: { root: '/workspace' },
@@ -46,11 +47,14 @@ describe('CreateProjectModal multi-workstream adoption', () => {
     }))
     const addWorkspaceRepo = vi.fn(async () => {})
     const state = {
+      snapshot: { accounts: [], repos: [], repoLocalPaths: {} },
       createProjectOpen: true,
       createProjectInitialRoot: null,
       setCreateProjectOpen: vi.fn(),
+      setSettingsOpen: vi.fn(),
       createWorkspaceOneStep,
       addWorkspaceRepo,
+      refreshAccountRepos: vi.fn(),
       showToast
     }
     const inspection = {
@@ -81,7 +85,7 @@ describe('CreateProjectModal multi-workstream adoption', () => {
       ['repo-1'],
       [],
       true,
-      ['/extra/repo'],
+      [],
       'Fresh workstream',
       '',
       false,
@@ -114,6 +118,9 @@ describe('CreateProjectModal multi-workstream adoption', () => {
         X: 'X'
       },
       '../../../shared/workspace-model': workspaceModel,
+      '../../../shared/remote-repos': remoteRepos,
+      '../hooks/useEscapeLayer': { useEscapeLayer: () => {} },
+      './RemoteRepoPicker': { RemoteRepoPicker: 'RemoteRepoPicker' },
       '../i18n': { useI18n: () => ({ t: (key: string) => key }) },
       '../store/useRailStore': { useRailStore: () => state }
     }
@@ -163,7 +170,143 @@ describe('CreateProjectModal multi-workstream adoption', () => {
       adoptWorkstreamIds: ['ws_1', 'ws_2'],
       activateWorkstreamId: 'ws_1'
     })
-    expect(addWorkspaceRepo).toHaveBeenCalledWith('/workspace', { path: '/extra/repo' })
+    expect(addWorkspaceRepo).not.toHaveBeenCalled()
     expect(showToast).not.toHaveBeenCalled()
+    expect(findNodes(tree, (node) =>
+      node.type === 'button' && node.props?.children === 'createProject.addAnotherRepo'
+    )).toHaveLength(0)
+  })
+
+  it('passes selected remote repositories atomically into createWorkspaceOneStep', async () => {
+    const showToast = vi.fn()
+    const createWorkspaceOneStep = vi.fn(async () => ({
+      workspace: { root: '/workspace' },
+      workstream: { id: 'ws_1' },
+      workspaces: []
+    }))
+    const addWorkspaceRepo = vi.fn(async () => {})
+    const state = {
+      snapshot: { accounts: [], repos: [], repoLocalPaths: {} },
+      createProjectOpen: true,
+      createProjectInitialRoot: null,
+      setCreateProjectOpen: vi.fn(),
+      setSettingsOpen: vi.fn(),
+      createWorkspaceOneStep,
+      addWorkspaceRepo,
+      refreshAccountRepos: vi.fn(),
+      showToast
+    }
+    const inspection = {
+      root: '/workspace',
+      name: 'workspace',
+      repos: [],
+      repoCount: 0,
+      repoDetection: 'none' as const,
+      initialized: true,
+      legacy: false,
+      existingWorkstreams: [
+        { id: 'ws_1', name: 'One', alreadyShown: false, active: false }
+      ],
+      suggestedWorkstreamName: 'workspace',
+      isShown: false
+    }
+    const pendingRemote = {
+      owner: 'org-a',
+      repo: 'api',
+      name: 'api',
+      accountLogin: 'alice'
+    }
+    const initialHookValues: unknown[] = [
+      '/workspace',
+      inspection,
+      false,
+      null,
+      [],
+      ['ws_1'],
+      false,
+      [pendingRemote],
+      'Fresh workstream',
+      '',
+      false,
+      null
+    ]
+    const hooks: unknown[] = []
+    let cursor = 0
+    const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+    const modules: Record<string, unknown> = {
+      react: {
+        useState: (initial: unknown) => {
+          const index = cursor++
+          if (!(index in hooks)) hooks[index] = initialHookValues[index] ?? initial
+          return [hooks[index], (next: unknown) => {
+            hooks[index] = typeof next === 'function'
+              ? (next as (previous: unknown) => unknown)(hooks[index])
+              : next
+          }]
+        },
+        useEffect: () => {},
+        useMemo: (factory: () => unknown) => factory(),
+        useRef: (initial: unknown) => ({ current: initial })
+      },
+      'react/jsx-runtime': { jsx, jsxs: jsx },
+      'lucide-react': {
+        ChevronDown: 'ChevronDown',
+        ChevronRight: 'ChevronRight',
+        FolderOpen: 'FolderOpen',
+        Plus: 'Plus',
+        X: 'X'
+      },
+      '../../../shared/workspace-model': workspaceModel,
+      '../../../shared/remote-repos': remoteRepos,
+      '../hooks/useEscapeLayer': { useEscapeLayer: () => {} },
+      './RemoteRepoPicker': { RemoteRepoPicker: 'RemoteRepoPicker' },
+      '../i18n': { useI18n: () => ({ t: (key: string) => key }) },
+      '../store/useRailStore': { useRailStore: () => state }
+    }
+    const sandbox: Record<string, unknown> = {
+      exports: {},
+      require: (name: string) => modules[name],
+      window: {
+        rail: {
+          workspaces: { inspect: vi.fn() },
+          pickLocalDirectory: vi.fn()
+        }
+      }
+    }
+    const source = readFileSync(resolve(componentsDir, 'CreateProjectModal.tsx'), 'utf8')
+    vm.runInNewContext(transpile(source), sandbox)
+    const CreateProjectModal = (sandbox.exports as {
+      CreateProjectModal: () => RenderNode
+    }).CreateProjectModal
+    const render = (): RenderNode => {
+      cursor = 0
+      return CreateProjectModal()
+    }
+    const tree = render()
+    const adoptSelected = findNodes(tree, (node) =>
+      node.type === 'button' && node.props?.children === 'createProject.adoptSelectedWorkstreams'
+    )[0]
+    expect(adoptSelected).toBeDefined()
+    ;(adoptSelected.props?.onClick as () => void)()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(createWorkspaceOneStep).toHaveBeenCalledWith({
+      root: '/workspace',
+      repoIds: [],
+      remoteRepos: [{
+        name: 'api',
+        github: {
+          owner: 'org-a',
+          repo: 'api',
+          accountLogin: 'alice',
+          provider: 'github'
+        }
+      }],
+      adoptWorkstreamIds: ['ws_1'],
+      activateWorkstreamId: 'ws_1'
+    })
+    expect(addWorkspaceRepo).not.toHaveBeenCalled()
   })
 })

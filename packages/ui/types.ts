@@ -47,8 +47,15 @@ export interface WorkerProfileSelection {
 export interface WorkspaceRepo {
   id: string;
   name: string;
-  path: string;
-  github?: { owner: string; repo: string; remoteUrl?: string };
+  /** Omitted for remote-only GitHub links that have no local checkout. */
+  path?: string;
+  github?: {
+    owner: string;
+    repo: string;
+    remoteUrl?: string;
+    accountLogin?: string;
+    provider?: 'github';
+  };
 }
 
 export interface ActiveWorkstreamInfo {

@@ -855,6 +855,8 @@ describe('task delivery without pull requests', () => {
     commitAll(origin, 'init');
     const work = path.join(base, 'work');
     execFileSync('git', ['clone', '-q', origin, work], { stdio: 'ignore' });
+    execFileSync('git', ['-C', work, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', work, 'config', `url.${origin}.insteadOf`, 'https://github.com/o/r.git'], { stdio: 'ignore' });
     fs.writeFileSync(path.join(origin, 'merged.txt'), 'merged\n');
     commitAll(origin, 'merged PR');
     const store = new WorkstreamStore({ workspaceRoot: work, pluginDataDir: tmpDir('ws-data-') });
@@ -863,6 +865,13 @@ describe('task delivery without pull requests', () => {
       runner: new WorkerRunner(store),
       github: { mergePullRequest: async () => ({ merged: true, taskId: null }) } as never,
     });
+    deps.workspaceRepositories = () => [{
+      targetRepo: 'work',
+      workspaceRoot: work,
+      githubRepo: 'o/r',
+      name: 'work',
+      path: '.',
+    }];
     const result = await runMergeAndVerifyPipeline(deps, { expectedRepo: 'o/r', prNumbers: [1] });
     assert.equal(result.ok, true, result.error ?? '');
     assert.equal(result.baseBranch, 'develop');

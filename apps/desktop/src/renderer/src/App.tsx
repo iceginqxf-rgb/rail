@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Check, PanelLeft, Plus, RefreshCw } from 'lucide-react'
+import { dismissNonModalLayers, ESCAPE_PRIORITY, hasActiveModalLayer } from '../../shared/escape-stack'
 import type { FontSizePreference } from '../../shared/types'
 import { findWorkstream } from '../../shared/workspace-model'
 import { CommandPalette } from './components/CommandPalette'
@@ -12,6 +13,8 @@ import { ProjectPropertiesPanel } from './components/ProjectPropertiesPanel'
 import { PullRequestListView } from './components/PullRequestListView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
+import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal'
+import { useEscapeLayer } from './hooks/useEscapeLayer'
 import { GlobalInboxView, WorkstreamViews } from './components/WorkstreamViews'
 import { useI18n } from './i18n'
 import { useRailStore } from './store/useRailStore'
@@ -28,6 +31,7 @@ export function App(): React.ReactElement {
     activeTab,
     showRightPanel,
     createProjectOpen,
+    workspaceSettingsRoot,
     settingsOpen,
     commandPaletteOpen,
     init,
@@ -50,7 +54,18 @@ export function App(): React.ReactElement {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [windowWidth, setWindowWidth] = useState(window.innerWidth)
   const compact = windowWidth < 680
+  const modalOpen = settingsOpen || createProjectOpen || Boolean(workspaceSettingsRoot)
   const { resolvedLanguage, t } = useI18n()
+
+  useEscapeLayer(
+    compact && !sidebarCollapsed,
+    () => setSidebarCollapsed(true),
+    { priority: ESCAPE_PRIORITY.sidebar, dismissOnModalOpen: false }
+  )
+
+  useEffect(() => {
+    if ((modalOpen || hasActiveModalLayer()) && commandPaletteOpen) setCommandPaletteOpen(false)
+  }, [modalOpen, commandPaletteOpen, setCommandPaletteOpen])
 
   useEffect(() => {
     const unsubscribeLocal = window.rail.workstream.onUpdated((event) => {
@@ -162,6 +177,8 @@ export function App(): React.ReactElement {
 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        if (modalOpen || hasActiveModalLayer() || commandPaletteOpen) return
+        dismissNonModalLayers()
         setCommandPaletteOpen(true)
         return
       }
@@ -172,6 +189,7 @@ export function App(): React.ReactElement {
       }
       if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
         event.preventDefault()
+        if (modalOpen || hasActiveModalLayer()) return
         setSidebarCollapsed((value) => !value)
         return
       }
@@ -192,10 +210,7 @@ export function App(): React.ReactElement {
         void setFontSize('md')
         return
       }
-      if (event.key === 'Escape') {
-        if (compact && !sidebarCollapsed) setSidebarCollapsed(true)
-        return
-      }
+      if (event.key === 'Escape') return
       if (isInput) return
       if (event.key.toLowerCase() === 'f' && !event.metaKey && !event.ctrlKey &&
           !event.altKey && activeNav === 'workspace' && activeTab === 'tasks') {
@@ -207,12 +222,12 @@ export function App(): React.ReactElement {
   }, [
     activeNav,
     activeTab,
-    compact,
+    commandPaletteOpen,
     fontSize,
+    modalOpen,
     refreshCurrentView,
     setCommandPaletteOpen,
-    setFontSize,
-    sidebarCollapsed
+    setFontSize
   ])
 
   const workspace = useMemo(
@@ -387,7 +402,8 @@ export function App(): React.ReactElement {
       </div>
 
       <CreateProjectModal />
-      <CommandPalette />
+      {!modalOpen && <CommandPalette />}
+      <WorkspaceSettingsModal />
       <SettingsModal compact={compact} />
       {toastMessage && (
         <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 h-[32px] px-3.5 rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[length:var(--fs-sm)] font-medium text-[var(--text-primary)]">

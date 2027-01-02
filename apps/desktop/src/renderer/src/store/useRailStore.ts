@@ -36,6 +36,7 @@ import {
   type LanguagePreference
 } from '../i18n/core'
 import type { ProjectView as ActiveTab } from '../../../shared/project-navigation'
+import { workspaceRepoAccountBindings } from '../../../shared/workspace-model'
 
 export type ToastTone = 'done' | 'waiting'
 export type NavMode = 'inbox' | 'pull_requests' | 'workspace'
@@ -111,6 +112,7 @@ interface RailState {
   // Settings
   createProjectOpen: boolean
   createProjectInitialRoot: string | null
+  workspaceSettingsRoot: string | null
   settingsOpen: boolean
   commandPaletteOpen: boolean
   language: LanguagePreference
@@ -157,6 +159,8 @@ interface RailState {
   createWorkspaceOneStep: (input: OneStepCreateWorkspaceInput) => Promise<OneStepCreateWorkspaceResult>
   adoptWorkstreams: (root: string, ids: string[]) => Promise<void>
   removeWorkstream: (root: string, workstreamId: string) => Promise<void>
+  renameWorkspace: (root: string, name: string) => Promise<void>
+  renameWorkstream: (root: string, workstreamId: string, name: string) => Promise<void>
   addWorkspaceRepo: (root: string, input: AddWorkspaceRepoInput) => Promise<void>
   removeWorkspaceRepo: (root: string, target: string) => Promise<void>
   removeWorkspace: (root: string) => Promise<void>
@@ -167,13 +171,14 @@ interface RailState {
   syncAccount: (login: string) => Promise<SyncRefreshResult>
   syncPullRequests: (scope?: PullRequestSyncScope) => Promise<SyncRefreshResult>
   refreshAccounts: () => Promise<void>
+  refreshAccountRepos: (login: string) => Promise<void>
   setAccountEnabled: (login: string, enabled: boolean) => Promise<void>
   addPatAccount: (token: string) => Promise<void>
   removeAccount: (login: string) => Promise<void>
   mergePullRequest: (input: MergePullRequestInput) => Promise<RailSnapshot>
   markPullRequestReady: (input: MarkPullRequestReadyInput) => Promise<RailSnapshot>
-  mergePrFromList: (pr: { id: string; accountLogin: string; headRefOid?: string | null; state?: string; isDraft?: boolean }, method: 'MERGE' | 'SQUASH' | 'REBASE') => Promise<void>
-  markPrReadyFromList: (pr: { id: string; accountLogin: string; isDraft?: boolean }) => Promise<void>
+  mergePrFromList: (pr: { id: string; accountLogin: string; repoNameWithOwner?: string; headRefOid?: string | null; state?: string; isDraft?: boolean }, method: 'MERGE' | 'SQUASH' | 'REBASE') => Promise<void>
+  markPrReadyFromList: (pr: { id: string; accountLogin: string; repoNameWithOwner?: string; isDraft?: boolean }) => Promise<void>
   setTheme: (theme: ThemePreference) => Promise<void>
   setFontSize: (fontSize: FontSizePreference) => Promise<void>
   setLanguage: (language: LanguagePreference) => void
@@ -183,6 +188,7 @@ interface RailState {
 
   // Settings / workers / hosts / dock
   setCreateProjectOpen: (open: boolean, initialRoot?: string | null) => void
+  setWorkspaceSettingsRoot: (root: string | null) => void
   setSettingsOpen: (open: boolean) => void
   setCommandPaletteOpen: (open: boolean) => void
   loadOsIdentity: () => Promise<void>
@@ -208,6 +214,86 @@ const lastSelection = loadLastSelection()
 
 function translateError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function findEnabledAccount(
+  accounts: RailSnapshot['accounts'] | undefined,
+  login: string | null | undefined
+): RailSnapshot['accounts'][number] | null {
+  const needle = login?.trim().toLowerCase()
+  if (!accounts || !needle) return null
+  return accounts.find(
+    (account) => account.enabled !== false && account.login.trim().toLowerCase() === needle
+  ) ?? null
+}
+
+function fallbackEnabledPullRequestAccount(
+  state: Pick<RailState, 'snapshot'>,
+  pr: { accountLogin: string },
+  repoKey: string | undefined
+): string {
+  const accounts = state.snapshot?.accounts
+  if (!accounts) return pr.accountLogin
+  const enabled = accounts.filter((account) => account.enabled !== false)
+  const direct = findEnabledAccount(enabled, pr.accountLogin)
+  if (direct) return direct.login
+  if (repoKey) {
+    const row = state.snapshot?.pullRequests.find((candidate) =>
+      candidate.repoNameWithOwner.trim().toLowerCase() === repoKey &&
+      Boolean(findEnabledAccount(enabled, candidate.accountLogin))
+    )
+    if (row) return findEnabledAccount(enabled, row.accountLogin)!.login
+    const cached = state.snapshot?.repos.find((candidate) =>
+      candidate.nameWithOwner.trim().toLowerCase() === repoKey &&
+      Boolean(findEnabledAccount(enabled, candidate.accountLogin))
+    )
+    if (cached) return findEnabledAccount(enabled, cached.accountLogin)!.login
+  }
+  return enabled[0]?.login ?? pr.accountLogin
+}
+
+function preferredPullRequestAccount(
+  state: Pick<RailState, 'workspaces' | 'selectedWorkspaceRoot' | 'snapshot'>,
+  pr: { id: string; accountLogin: string; repoNameWithOwner?: string }
+): string {
+  const accounts = state.snapshot?.accounts
+  const workspace = state.workspaces.find((item) => item.root === state.selectedWorkspaceRoot)
+  let repoKey = pr.repoNameWithOwner?.trim().toLowerCase()
+  if (!repoKey) {
+    const candidates = state.snapshot?.pullRequests.filter((candidate) => candidate.id === pr.id) ?? []
+    const matched = candidates.find(
+      (candidate) => candidate.accountLogin.trim().toLowerCase() === pr.accountLogin.trim().toLowerCase()
+    ) ?? candidates[0]
+    repoKey = matched?.repoNameWithOwner.trim().toLowerCase()
+  }
+  if (workspace) {
+    const bindings = workspaceRepoAccountBindings(workspace.repos, accounts)
+    const linked = repoKey ? bindings[repoKey] : undefined
+    if (linked) {
+      if (!accounts) return linked
+      const bound = findEnabledAccount(accounts, linked)
+      if (!bound) return fallbackEnabledPullRequestAccount(state, pr, repoKey)
+      const boundHasCachedRows = Boolean(repoKey) && (state.snapshot?.pullRequests ?? []).some(
+        (row) =>
+          row.repoNameWithOwner.trim().toLowerCase() === repoKey &&
+          row.accountLogin.trim().toLowerCase() === bound.login.trim().toLowerCase()
+      )
+      if (boundHasCachedRows) return bound.login
+      // A fallback account may have synced this repository while the bound
+      // account failed, so follow the PR's actual enabled account.
+      const syncedRows = repoKey
+        ? (state.snapshot?.pullRequests ?? []).filter(
+            (row) => row.repoNameWithOwner.trim().toLowerCase() === repoKey
+          )
+        : []
+      const syncedRow = syncedRows.find((row) => row.id === pr.id &&
+        Boolean(findEnabledAccount(accounts, row.accountLogin))) ??
+        syncedRows.find((row) => Boolean(findEnabledAccount(accounts, row.accountLogin)))
+      if (syncedRow) return findEnabledAccount(accounts, syncedRow.accountLogin)!.login
+      return fallbackEnabledPullRequestAccount(state, pr, repoKey)
+    }
+  }
+  return fallbackEnabledPullRequestAccount(state, pr, repoKey)
 }
 
 export const useRailStore = create<RailState>((set, get) => {
@@ -256,6 +342,7 @@ export const useRailStore = create<RailState>((set, get) => {
 
     createProjectOpen: false,
     createProjectInitialRoot: null,
+    workspaceSettingsRoot: null,
     settingsOpen: false,
     commandPaletteOpen: false,
     language,
@@ -475,6 +562,16 @@ export const useRailStore = create<RailState>((set, get) => {
       }
     },
 
+    renameWorkspace: async (root, name) => {
+      const workspaces = await window.rail.workspaces.renameWorkspace(root, name)
+      set({ workspaces })
+    },
+
+    renameWorkstream: async (root, workstreamId, name) => {
+      const workspaces = await window.rail.workspaces.renameWorkstream(root, workstreamId, name)
+      set({ workspaces })
+    },
+
     addWorkspaceRepo: async (root, input) => {
       const workspaces = await window.rail.workspaces.addRepo(root, input)
       set({ workspaces })
@@ -495,7 +592,8 @@ export const useRailStore = create<RailState>((set, get) => {
         workspaces,
         selectedWorkspaceRoot: selected.root,
         selectedWorkstreamId: selected.workstreamId,
-        activeNav: selected.root ? current.activeNav : 'inbox'
+        activeNav: selected.root ? current.activeNav : 'inbox',
+        workspaceSettingsRoot: current.workspaceSettingsRoot === root ? null : current.workspaceSettingsRoot
       })
       if (selected.root) void window.rail.workstream.watchProject(selected.root, selected.workstreamId ?? undefined).catch(() => {})
       else void window.rail.workstream.watchProject(null).catch(() => {})
@@ -511,7 +609,8 @@ export const useRailStore = create<RailState>((set, get) => {
       set({
         workspaces: result.workspaces,
         selectedWorkspaceRoot: selected.root,
-        selectedWorkstreamId: selected.workstreamId
+        selectedWorkstreamId: selected.workstreamId,
+        workspaceSettingsRoot: current.workspaceSettingsRoot === root ? result.root : current.workspaceSettingsRoot
       })
       if (selected.root) void window.rail.workstream.watchProject(selected.root, selected.workstreamId ?? undefined).catch(() => {})
       return result
@@ -535,6 +634,11 @@ export const useRailStore = create<RailState>((set, get) => {
 
     refreshAccounts: async () => {
       const snapshot = await window.rail.refreshAccounts()
+      set({ snapshot })
+    },
+
+    refreshAccountRepos: async (login) => {
+      const snapshot = await window.rail.refreshAccountRepos(login)
       set({ snapshot })
     },
 
@@ -568,7 +672,7 @@ export const useRailStore = create<RailState>((set, get) => {
     mergePrFromList: async (pr, method) => {
       try {
         await get().mergePullRequest({
-          accountLogin: pr.accountLogin,
+          accountLogin: preferredPullRequestAccount(get(), pr),
           pullRequestId: pr.id,
           mergeMethod: method,
           expectedHeadOid: pr.headRefOid ?? ''
@@ -581,7 +685,7 @@ export const useRailStore = create<RailState>((set, get) => {
     markPrReadyFromList: async (pr) => {
       try {
         await get().markPullRequestReady({
-          accountLogin: pr.accountLogin,
+          accountLogin: preferredPullRequestAccount(get(), pr),
           pullRequestId: pr.id
         })
       } catch (error) {
@@ -628,6 +732,7 @@ export const useRailStore = create<RailState>((set, get) => {
       createProjectOpen,
       createProjectInitialRoot: createProjectOpen ? initialRoot : null
     }),
+    setWorkspaceSettingsRoot: (workspaceSettingsRoot) => set({ workspaceSettingsRoot }),
     setSettingsOpen: (settingsOpen) => set(
       settingsOpen ? { settingsOpen, workerClis: null } : { settingsOpen }
     ),

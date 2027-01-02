@@ -6,6 +6,7 @@ import {
   buildLocalTrend,
   isMilestoneTask,
   milestoneProgress,
+  normalizeTaskParentIds,
   unassignedChildCandidates,
   validateParentAssignment
 } from '../src/shared/local-milestones'
@@ -86,6 +87,22 @@ describe('local milestone aggregation', () => {
     expect(buildLocalMilestones(tasks).map((item) => item.task.id)).toEqual(['ACTIVE', 'FULL', 'DONE'])
   })
 
+  it('normalizes mixed-case legacy parent links for milestone aggregation and progress', () => {
+    const raw: LocalTaskRow[] = [
+      task({ id: 'M1', title: 'Milestone', fields: { milestone: true } }),
+      task({ id: 'C1', title: 'Done child', parentTaskId: 'm1', status: 'done' }),
+      task({ id: 'C2', title: 'Canceled child', parentTaskId: 'M1', status: 'canceled' })
+    ]
+    const normalized = normalizeTaskParentIds(raw)
+    expect(normalized.find((item) => item.id === 'C1')?.parentTaskId).toBe('M1')
+    const progress = milestoneProgress(normalized[0], normalized)
+    expect(progress.children.map((child) => child.id).sort()).toEqual(['C1', 'C2'])
+    expect(progress.completed).toBe(1)
+    expect(progress.total).toBe(1)
+    expect(progress.canceled).toBe(1)
+    expect(buildLocalMilestones(raw).map((item) => item.task.id)).toEqual(['M1'])
+  })
+
   it('validates parent assignments and unassigned child candidates', () => {
     const tasks: LocalTaskRow[] = [
       task({ id: 'M1', title: 'Milestone' }),
@@ -154,6 +171,15 @@ describe('local progress, trend, activity and repo display', () => {
     ])
     expect(feed[0].text).toBe('Thread update')
     expect(feed.find((item) => item.kind === 'task_completed')?.taskId).toBe('T1')
+  })
+
+  it('records canceled tasks as task_canceled instead of task_completed', () => {
+    const tasks: LocalTaskRow[] = [
+      task({ id: 'T1', title: 'Canceled item', status: 'canceled', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' })
+    ]
+    const feed = buildLocalActivityFeed({ tasks }, 5)
+    expect(feed.find((item) => item.kind === 'task_canceled')).toMatchObject({ taskId: 'T1', status: 'canceled' })
+    expect(feed.some((item) => item.kind === 'task_completed')).toBe(false)
   })
 
   it('builds repo account labels with GitHub avatar fallback to local user', () => {

@@ -4,6 +4,7 @@ import {
   loadLocalProjectData,
   loadProjectOverviewData,
   readLocalProjectData,
+  readNativeTasks,
   resolveVisibleWorkstreamId,
   subscribeProjectData,
   subscribeSharedProjectData,
@@ -118,6 +119,20 @@ describe('local project workspace data', () => {
     expect(parsed.tasks[0].fields).toEqual({ ok: true })
     expect(parsed.ledger.history).toEqual([])
     expect(parsed.threads[0].author).toBe('orchestrator')
+  })
+
+  it('normalizes mixed-case legacy parentTaskId references in local and snapshot task lists', () => {
+    const tasks = [
+      { id: 'TASK-1', title: 'Parent' },
+      { id: 'TASK-2', title: 'Child', parentTaskId: 'task-1' },
+      { id: 'TASK-3', title: 'Dangling', parentTaskId: 'missing-parent' }
+    ]
+    const parsed = readLocalProjectData({ tasks })
+    expect(parsed.tasks.find((task) => task.id === 'TASK-2')?.parentTaskId).toBe('TASK-1')
+    expect(parsed.tasks.find((task) => task.id === 'TASK-3')?.parentTaskId).toBe('missing-parent')
+
+    const snapshotTasks = readNativeTasks({ tasks })
+    expect(snapshotTasks.find((task) => task.id === 'TASK-2')?.parentTaskId).toBe('TASK-1')
   })
 
   it('rejects empty or hidden workstream ids', () => {

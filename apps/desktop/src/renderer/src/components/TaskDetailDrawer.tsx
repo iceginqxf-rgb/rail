@@ -41,6 +41,19 @@ const PARENT_ERROR_KEYS: Record<ParentAssignmentErrorCode, MessageKey> = {
   children: 'taskDrawer.parentErrorChildren'
 }
 
+type EditableField = 'title' | 'status' | 'priority' | 'notes' | 'targetDate' | 'milestone' | 'parentTaskId'
+type DraftDirtyState = Record<EditableField, boolean>
+
+const CLEAN_DRAFT: DraftDirtyState = {
+  title: false,
+  status: false,
+  priority: false,
+  notes: false,
+  targetDate: false,
+  milestone: false,
+  parentTaskId: false
+}
+
 export function TaskDetailDrawer({
   task,
   tasks,
@@ -66,16 +79,17 @@ export function TaskDetailDrawer({
   const [targetDate, setTargetDate] = useState(task ? taskTargetDate(task) ?? '' : '')
   const [milestone, setMilestone] = useState(task ? isExplicitMilestone(task) : false)
   const [parentTaskId, setParentTaskId] = useState<string>(task?.parentTaskId ?? '')
-  const [parentDirty, setParentDirty] = useState(false)
+  const [draftDirty, setDraftDirty] = useState<DraftDirtyState>(CLEAN_DRAFT)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const externalTargetDate = task ? taskTargetDate(task) ?? '' : ''
+  const externalMilestone = task ? isExplicitMilestone(task) : false
 
   useEscapeLayer(open, onClose, { isModal: true })
 
-  useEffect(() => {
-    setParentTaskId(task?.parentTaskId ?? '')
-    setParentDirty(false)
-  }, [task?.id])
+  const markDirty = (field: EditableField): void => {
+    setDraftDirty((previous) => previous[field] ? previous : { ...previous, [field]: true })
+  }
 
   useEffect(() => {
     if (!task) return
@@ -85,14 +99,34 @@ export function TaskDetailDrawer({
     setNotes(task.notes ?? '')
     setTargetDate(taskTargetDate(task) ?? '')
     setMilestone(isExplicitMilestone(task))
+    setParentTaskId(task.parentTaskId ?? '')
+    setDraftDirty(CLEAN_DRAFT)
     setError(null)
     setBusy(false)
-  }, [task?.id, task?.updatedAt])
+  }, [task?.id])
 
   useEffect(() => {
-    if (!task || parentDirty) return
-    setParentTaskId(task.parentTaskId ?? '')
-  }, [task?.id, task?.parentTaskId, parentDirty])
+    if (!task) return
+    if (!draftDirty.title) setTitle(task.title)
+    if (!draftDirty.status) setStatus(task.status || 'todo')
+    if (!draftDirty.priority) setPriority(task.priority || 'Medium')
+    if (!draftDirty.notes) setNotes(task.notes ?? '')
+    if (!draftDirty.targetDate) setTargetDate(externalTargetDate)
+    if (!draftDirty.milestone) setMilestone(externalMilestone)
+    if (!draftDirty.parentTaskId) setParentTaskId(task.parentTaskId ?? '')
+    setError(null)
+    setBusy(false)
+  }, [
+    task?.id,
+    task?.updatedAt,
+    task?.title,
+    task?.status,
+    task?.priority,
+    task?.notes,
+    task?.parentTaskId,
+    externalTargetDate,
+    externalMilestone
+  ])
 
   const milestoneOptions = useMemo(() => {
     if (!task) return []
@@ -122,7 +156,7 @@ export function TaskDetailDrawer({
       return
     }
     const nextParent = parentTaskId || null
-    const parentChanged = parentDirty && nextParent !== (task.parentTaskId ?? null)
+    const parentChanged = draftDirty.parentTaskId && nextParent !== (task.parentTaskId ?? null)
     if (parentChanged) {
       const parentError = parentAssignmentErrorCode(tasks, task.id, nextParent)
       if (parentError) {
@@ -140,28 +174,28 @@ export function TaskDetailDrawer({
         taskId: task.id
       }
       let changed = false
-      if (trimmed !== task.title) {
+      if (draftDirty.title && trimmed !== task.title) {
         patch.title = trimmed
         changed = true
       }
-      if (status !== (task.status || 'todo')) {
+      if (draftDirty.status && status !== (task.status || 'todo')) {
         patch.status = status as UpdateLocalTaskInput['status']
         changed = true
       }
       const originalPriority = task.priority || 'Medium'
-      if (priority !== originalPriority) {
+      if (draftDirty.priority && priority !== originalPriority) {
         patch.priority = priority as UpdateLocalTaskInput['priority']
         changed = true
       }
-      if (notes !== (task.notes ?? '')) {
+      if (draftDirty.notes && notes !== (task.notes ?? '')) {
         patch.notes = notes
         changed = true
       }
-      if (nextTargetDate !== (taskTargetDate(task) ?? '')) {
+      if (draftDirty.targetDate && nextTargetDate !== (taskTargetDate(task) ?? '')) {
         patch.targetDate = nextTargetDate || null
         changed = true
       }
-      if (milestone !== isExplicitMilestone(task)) {
+      if (draftDirty.milestone && milestone !== isExplicitMilestone(task)) {
         patch.milestone = milestone
         changed = true
       }
@@ -215,7 +249,10 @@ export function TaskDetailDrawer({
           </span>
           <input
             value={title}
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => {
+              setTitle(event.target.value)
+              markDirty('title')
+            }}
             disabled={busy || disabled}
             aria-label={t('taskDrawer.titleLabel')}
             className="w-full h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
@@ -231,7 +268,10 @@ export function TaskDetailDrawer({
               <StatusIcon statusName={status} size={13} />
               <select
                 value={status}
-                onChange={(event) => setStatus(event.target.value)}
+                onChange={(event) => {
+                  setStatus(event.target.value)
+                  markDirty('status')
+                }}
                 disabled={busy || disabled}
                 aria-label={t('properties.status')}
                 className="flex-1 min-w-0 h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
@@ -251,7 +291,10 @@ export function TaskDetailDrawer({
             </span>
             <select
               value={priority}
-              onChange={(event) => setPriority(event.target.value)}
+              onChange={(event) => {
+                setPriority(event.target.value)
+                markDirty('priority')
+              }}
               disabled={busy || disabled}
               aria-label={t('properties.priority')}
               className="w-full h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
@@ -273,7 +316,7 @@ export function TaskDetailDrawer({
             value={parentTaskId}
             onChange={(event) => {
               setParentTaskId(event.target.value)
-              setParentDirty(true)
+              markDirty('parentTaskId')
             }}
             disabled={busy || disabled || parentLocked || milestoneOptions.length === 0}
             aria-label={t('taskDrawer.milestone')}
@@ -294,7 +337,10 @@ export function TaskDetailDrawer({
               id={`task-milestone-${task.id}`}
               type="checkbox"
               checked={milestone}
-              onChange={(event) => setMilestone(event.target.checked)}
+              onChange={(event) => {
+                setMilestone(event.target.checked)
+                markDirty('milestone')
+              }}
               disabled={busy || disabled || hasChildren}
               className="accent-[var(--accent)]"
             />
@@ -319,7 +365,10 @@ export function TaskDetailDrawer({
           <input
             type="date"
             value={targetDate}
-            onChange={(event) => setTargetDate(event.target.value)}
+            onChange={(event) => {
+              setTargetDate(event.target.value)
+              markDirty('targetDate')
+            }}
             disabled={busy || disabled}
             aria-label={t('taskDrawer.targetDate')}
             className="w-full h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
@@ -332,7 +381,10 @@ export function TaskDetailDrawer({
           </span>
           <textarea
             value={notes}
-            onChange={(event) => setNotes(event.target.value)}
+            onChange={(event) => {
+              setNotes(event.target.value)
+              markDirty('notes')
+            }}
             disabled={busy || disabled}
             rows={5}
             placeholder={t('taskDrawer.notesPlaceholder')}

@@ -8,6 +8,7 @@ import * as localMilestones from '../src/shared/local-milestones'
 import * as projectViews from '../src/shared/project-views'
 import * as projectWorkspace from '../src/shared/project-workspace'
 import * as repoDisplay from '../src/shared/repo-display'
+import { translate, type MessageKey } from '../src/renderer/src/i18n/core'
 
 const componentsDir = resolve(__dirname, '../src/renderer/src/components')
 
@@ -55,6 +56,7 @@ function renderPanel(
     workstream?: Record<string, unknown>
     workspaceModule?: typeof projectWorkspace
     runEffects?: boolean
+    language?: 'zh-CN'
   } = {}
 ) {
   const hooks: unknown[] = []
@@ -114,7 +116,14 @@ function renderPanel(
       StatusIcon: 'StatusIcon'
     },
     './TaskDetailDrawer': { TaskDetailDrawer: 'TaskDetailDrawer' },
-    '../i18n': { useI18n: () => ({ t: (key: string) => key, resolvedLanguage: 'zh-CN' }) },
+    '../i18n': {
+      useI18n: () => ({
+        t: options.language
+          ? (key: string) => translate(options.language!, key as MessageKey)
+          : (key: string) => key,
+        resolvedLanguage: options.language ?? 'zh-CN'
+      })
+    },
     '../store/useRailStore': { useRailStore: () => state }
   }
   const sandbox: Record<string, unknown> = {
@@ -365,12 +374,74 @@ describe('ProjectPropertiesPanel local overview cards', () => {
     expect(priorityRowButtons).toHaveLength(0)
     const priorityRows = findNodes(
       tree,
-      (node) => node.type === 'div' && textContent(node) === 'Highproperties.pctOfTotal'
+      (node) => node.type === 'div' && textContent(node) === 'taskDrawer.priorityHighproperties.pctOfTotal'
     )
     expect(priorityRows.length).toBeGreaterThan(0)
     expect(priorityRows[0].props?.onClick).toBeUndefined()
     expect(state.setFilters).not.toHaveBeenCalled()
     expect(state.setActiveTab).not.toHaveBeenCalled()
+  })
+
+  it('renders Chinese progress labels and canceled task activity copy', () => {
+    const makeLocalTask = (
+      id: string,
+      title: string,
+      status: string,
+      priority: string,
+      createdAt: string,
+      updatedAt: string
+    ) => ({
+      id,
+      title,
+      status,
+      priority,
+      parentTaskId: null,
+      fields: {},
+      notes: '',
+      stage: null,
+      links: [],
+      createdAt,
+      updatedAt
+    })
+    const local = {
+      ...projectWorkspace.emptyLocalProjectData(),
+      tasks: [
+        makeLocalTask('T1', '任务一', 'todo', 'High', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z'),
+        makeLocalTask('T2', '任务二', 'canceled', 'Medium', '2026-01-01T00:00:00.000Z', '2026-01-03T00:00:00.000Z')
+      ]
+    }
+    const subscribeSharedProjectData = vi.fn((options: { onData: (data: unknown) => void }) => {
+      options.onData({ brief: null, local })
+      return () => {}
+    })
+    const workspaceModule = {
+      ...projectWorkspace,
+      subscribeSharedProjectData
+    } as unknown as typeof projectWorkspace
+    const { render } = renderPanel([], vi.fn(async () => true), {
+      workspaceModule,
+      runEffects: true,
+      language: 'zh-CN'
+    })
+    let tree = render()
+    let allText = textContent(tree)
+    expect(findNodes(tree, (node) => node.type === 'span' && textContent(node) === '待办')).not.toHaveLength(0)
+    expect(findNodes(tree, (node) => node.type === 'span' && textContent(node) === '已取消')).not.toHaveLength(0)
+    expect(allText).toContain('取消了任务')
+    expect(allText).not.toContain('完成了任务')
+    expect(allText).not.toMatch(/\b(?:Todo|Canceled|High|Medium)\b/)
+
+    const priorityTab = findNodes(
+      tree,
+      (node) => node.type === 'button' && textContent(node) === '优先级'
+    )[0]
+    ;(priorityTab.props?.onClick as () => void)()
+    tree = render()
+    allText = textContent(tree)
+    expect(findNodes(tree, (node) => node.type === 'span' && textContent(node) === '高')).not.toHaveLength(0)
+    expect(findNodes(tree, (node) => node.type === 'span' && textContent(node) === '中')).not.toHaveLength(0)
+    expect(allText).toContain('取消了任务')
+    expect(allText).not.toMatch(/\b(?:High|Medium)\b/)
   })
 
   it('shows an empty state and stops loading when no visible workstream remains', () => {

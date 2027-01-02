@@ -1240,6 +1240,7 @@ export const MESSAGES = {
   'activity.taskCreated': { zh: '创建了任务', en: 'Created task' },
   'activity.taskUpdated': { zh: '更新了任务', en: 'Updated task' },
   'activity.taskCompleted': { zh: '完成了任务', en: 'Completed task' },
+  'activity.taskCanceled': { zh: '取消了任务', en: 'Canceled task' },
   'activity.ledgerUpdate': { zh: '记录了进展', en: 'Progress note' },
   'activity.threadPost': { zh: '发布了动态', en: 'Posted update' },
 

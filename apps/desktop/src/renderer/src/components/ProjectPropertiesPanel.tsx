@@ -35,7 +35,7 @@ import type {
   RailWorkspace,
   WorkspaceWorkstream
 } from '../../../shared/types'
-import { useI18n } from '../i18n'
+import { useI18n, type MessageKey } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
 import { AccountAvatar, PlatformIcon } from './AccountAvatar'
 import { AccountRepoLabel } from './AccountRepoLabel'
@@ -44,6 +44,23 @@ import { formatRelativeTime, MiniProgressRing, StatusIcon } from './StatusIcons'
 import { TaskDetailDrawer } from './TaskDetailDrawer'
 
 type BreakdownTab = 'status' | 'priority'
+
+const STATUS_LABEL_KEYS: Record<string, MessageKey> = {
+  backlog: 'taskDrawer.statusBacklog',
+  todo: 'taskDrawer.statusTodo',
+  in_progress: 'taskDrawer.statusInProgress',
+  in_review: 'taskDrawer.statusInReview',
+  staging: 'taskDrawer.statusStaging',
+  done: 'taskDrawer.statusDone',
+  canceled: 'taskDrawer.statusCanceled'
+}
+
+const PRIORITY_LABEL_KEYS: Record<string, MessageKey> = {
+  Urgent: 'taskDrawer.priorityUrgent',
+  High: 'taskDrawer.priorityHigh',
+  Medium: 'taskDrawer.priorityMedium',
+  Low: 'taskDrawer.priorityLow'
+}
 
 const CHART_WIDTH = 240
 const CHART_BASE = 76
@@ -115,6 +132,7 @@ function activityLabel(item: LocalActivityItem, t: ReturnType<typeof useI18n>['t
   if (item.kind === 'task_created') return t('activity.taskCreated')
   if (item.kind === 'task_updated') return t('activity.taskUpdated')
   if (item.kind === 'task_completed') return t('activity.taskCompleted')
+  if (item.kind === 'task_canceled') return t('activity.taskCanceled')
   if (item.kind === 'ledger') return t('activity.ledgerUpdate')
   return t('activity.threadPost')
 }
@@ -240,8 +258,15 @@ export function ProjectPropertiesPanel({
   }
 
   const breakdownRows = breakdownTab === 'status' ? progress.statusRows : progress.priorityRows
-  const breakdownLabel = (row: LocalProgressRow): string =>
-    breakdownTab === 'priority' && row.key === 'none' ? t('common.noPriority') : row.label
+  const breakdownLabel = (row: LocalProgressRow): string => {
+    if (breakdownTab === 'priority') {
+      if (row.key === 'none') return t('common.noPriority')
+      const key = PRIORITY_LABEL_KEYS[row.key]
+      return key ? t(key) : row.label
+    }
+    const key = STATUS_LABEL_KEYS[row.key]
+    return key ? t(key) : row.label
+  }
 
   if (!workstreamId) {
     return (

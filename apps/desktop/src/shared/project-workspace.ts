@@ -1,4 +1,5 @@
 import type { WorkstreamBrief } from '@rail/core/brief'
+import { normalizeTaskParentIds } from './local-milestones'
 import type { WorkerProfileLike } from './project-views'
 import { acquireSharedWatch, releaseSharedWatch } from './watch-registry'
 import type {
@@ -148,9 +149,11 @@ export function readLocalProjectData(value: unknown): LocalProjectData {
   const record = asRecord(value)
   if (!record) return emptyLocalProjectData()
   return {
-    tasks: Array.isArray(record.tasks)
-      ? record.tasks.map(readLocalTaskRow).filter((task): task is LocalTaskRow => task !== null)
-      : [],
+    tasks: normalizeTaskParentIds(
+      Array.isArray(record.tasks)
+        ? record.tasks.map(readLocalTaskRow).filter((task): task is LocalTaskRow => task !== null)
+        : []
+    ),
     ledger: readLocalLedger(record.ledger),
     threads: readLocalThreads(record.threads),
     profile: readLocalProfile(record.profile)
@@ -180,7 +183,7 @@ export function readNativeTasks(structured: unknown): NativeTaskRow[] {
     const row = readLocalTaskRow(item)
     if (row) rows.push(row)
   }
-  return rows
+  return normalizeTaskParentIds(rows)
 }
 
 function readLocalFromSnapshot(structured: unknown): LocalProjectData {

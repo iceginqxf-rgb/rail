@@ -56,6 +56,7 @@ export type LocalActivityKind =
   | 'task_created'
   | 'task_updated'
   | 'task_completed'
+  | 'task_canceled'
   | 'ledger'
   | 'thread'
 
@@ -84,9 +85,25 @@ export function taskTargetDate(task: LocalTaskRow): string | null {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null
 }
 
+function sameTaskId(a: string | null | undefined, b: string | null | undefined): boolean {
+  return Boolean(a && b && a.toLowerCase() === b.toLowerCase())
+}
+
+/** Legacy records may keep mixed-case parent links; map them to the stored parent's canonical ID. */
+export function normalizeTaskParentIds(tasks: readonly LocalTaskRow[]): LocalTaskRow[] {
+  const canonicalIds = new Map<string, string>()
+  for (const task of tasks) canonicalIds.set(task.id.toLowerCase(), task.id)
+  return tasks.map((task) => {
+    if (!task.parentTaskId) return task
+    const canonical = canonicalIds.get(task.parentTaskId.toLowerCase())
+    if (!canonical || canonical === task.parentTaskId) return task
+    return { ...task, parentTaskId: canonical }
+  })
+}
+
 export function milestoneChildren(milestoneId: string, tasks: readonly LocalTaskRow[]): LocalTaskRow[] {
   return tasks
-    .filter((task) => task.parentTaskId === milestoneId)
+    .filter((task) => sameTaskId(task.parentTaskId, milestoneId))
     .sort((a, b) => {
       const created = Date.parse(a.createdAt) - Date.parse(b.createdAt)
       if (Number.isFinite(created) && created !== 0) return created
@@ -96,7 +113,7 @@ export function milestoneChildren(milestoneId: string, tasks: readonly LocalTask
 
 export function isMilestoneTask(task: LocalTaskRow, allTasks: readonly LocalTaskRow[]): boolean {
   if (isExplicitMilestone(task)) return true
-  return allTasks.some((candidate) => candidate.parentTaskId === task.id)
+  return allTasks.some((candidate) => sameTaskId(candidate.parentTaskId, task.id))
 }
 
 /**
@@ -149,7 +166,7 @@ export function unassignedChildCandidates(
 ): LocalTaskRow[] {
   return tasks
     .filter((task) => {
-      if (task.id === milestoneId) return false
+      if (sameTaskId(task.id, milestoneId)) return false
       if (task.parentTaskId) return false
       if (isMilestoneTask(task, tasks)) return false
       return true
@@ -168,15 +185,16 @@ export function wouldCreateCycle(
   parentTaskId: string | null | undefined
 ): boolean {
   if (!parentTaskId) return false
-  if (taskId === parentTaskId) return true
-  const byId = new Map(tasks.map((task) => [task.id, task]))
+  const target = taskId.toLowerCase()
+  if (parentTaskId.toLowerCase() === target) return true
+  const byId = new Map(tasks.map((task) => [task.id.toLowerCase(), task]))
   const seen = new Set<string>()
-  let cursor: string | null | undefined = parentTaskId
+  let cursor: string | null | undefined = parentTaskId.toLowerCase()
   while (cursor) {
-    if (cursor === taskId) return true
+    if (cursor === target) return true
     if (seen.has(cursor)) return true
     seen.add(cursor)
-    cursor = byId.get(cursor)?.parentTaskId ?? null
+    cursor = byId.get(cursor)?.parentTaskId?.toLowerCase() ?? null
   }
   return false
 }
@@ -197,12 +215,14 @@ export function parentAssignmentErrorCode(
   parentTaskId: string | null | undefined
 ): ParentAssignmentErrorCode | null {
   if (!parentTaskId) return null
-  if (taskId === parentTaskId) return 'self'
+  if (sameTaskId(taskId, parentTaskId)) return 'self'
   if (wouldCreateCycle(tasks, taskId, parentTaskId)) return 'cycle'
-  const parent = tasks.find((task) => task.id === parentTaskId)
+  const parent = tasks.find((task) => sameTaskId(task.id, parentTaskId))
   if (!parent) return 'missing'
   if (parent.parentTaskId) return 'nested'
-  if (tasks.some((task) => task.id !== taskId && task.parentTaskId === taskId)) return 'children'
+  if (tasks.some((task) => !sameTaskId(task.id, taskId) && sameTaskId(task.parentTaskId, taskId))) {
+    return 'children'
+  }
   return null
 }
 
@@ -438,9 +458,10 @@ export function buildLocalActivityFeed(
       status
     })
     if (status === 'done' || status === 'canceled') {
+      const canceled = status === 'canceled'
       add({
-        id: `task:${task.id}:completed`,
-        kind: 'task_completed',
+        id: `task:${task.id}:${canceled ? 'canceled' : 'completed'}`,
+        kind: canceled ? 'task_canceled' : 'task_completed',
         ts: task.updatedAt || task.createdAt,
         text: task.title,
         title: task.title,

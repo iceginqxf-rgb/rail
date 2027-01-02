@@ -381,6 +381,87 @@ describe('TaskDetailDrawer', () => {
     expect(updateLocalTask).not.toHaveBeenCalled()
   })
 
+  it('keeps unsaved drafts while syncing untouched fields on external refresh', async () => {
+    const milestone = makeTask({ id: 'M1', title: 'Milestone', fields: { milestone: true } })
+    const task = makeTask({ id: 'T1', title: 'Original', notes: 'Old notes', parentTaskId: 'M1' })
+    const { render, setProps, updateLocalTask } = setup(task, [milestone, task])
+    let tree = render()
+    const titleInput = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel')!
+    ;(titleInput.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'Draft title' }
+    })
+    tree = render()
+    const notesInput = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.notes')!
+    ;(notesInput.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'Draft notes' }
+    })
+    tree = render()
+
+    const refreshed = makeTask({
+      ...task,
+      title: 'External title',
+      notes: 'External notes',
+      status: 'in_progress',
+      parentTaskId: null,
+      updatedAt: '2026-01-03T00:00:00.000Z'
+    })
+    setProps(refreshed, [milestone, refreshed])
+    tree = render()
+    tree = render()
+
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel')?.props?.value
+    ).toBe('Draft title')
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.notes')?.props?.value
+    ).toBe('Draft notes')
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'properties.status')?.props?.value
+    ).toBe('in_progress')
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')?.props?.value
+    ).toBe('')
+
+    const form = findNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(updateLocalTask).toHaveBeenCalledWith({
+      workspaceRoot: '/ws',
+      workstreamId: 'ws_a',
+      taskId: 'T1',
+      title: 'Draft title',
+      notes: 'Draft notes'
+    })
+  })
+
+  it('resets the full form only when switching to another task id', () => {
+    const first = makeTask({ id: 'T1', title: 'First task', notes: 'First notes' })
+    const second = makeTask({ id: 'T2', title: 'Second task', notes: 'Second notes', status: 'done' })
+    const { render, setProps } = setup(first, [first, second])
+    let tree = render()
+    const titleInput = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel')!
+    ;(titleInput.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'Unsaved first draft' }
+    })
+    tree = render()
+
+    setProps(second, [first, second])
+    tree = render()
+    tree = render()
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel')?.props?.value
+    ).toBe('Second task')
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.notes')?.props?.value
+    ).toBe('Second notes')
+    expect(
+      findNode(tree, (node) => node.props?.['aria-label'] === 'properties.status')?.props?.value
+    ).toBe('done')
+  })
+
   it('locks the milestone flag and explains why when the task has children', () => {
     const milestone = makeTask({ id: 'M1', title: 'Implicit milestone', fields: { milestone: true } })
     const child = makeTask({ id: 'C1', title: 'Child', parentTaskId: 'M1' })

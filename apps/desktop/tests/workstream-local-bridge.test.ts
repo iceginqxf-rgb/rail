@@ -376,15 +376,26 @@ describe('TaskDetailDrawer real bridge integration', () => {
       pluginDataDir,
       createIfMissing: false
     })
+    await new Promise((resolve) => setTimeout(resolve, 5))
     expect(store.deleteTask(milestone.id).deleted).toBe(true)
     const localAfterDelete = bridge.getLocalProject(root)
     const refreshed = localAfterDelete.tasks.find((task) => task.id === child.id)!
     expect(refreshed.parentTaskId).toBeNull()
-    // Simulate a stale snapshot whose external parent change did not bump updatedAt.
-    drawerInput.task = { ...refreshed, updatedAt: child.updatedAt }
+    expect(refreshed.updatedAt).not.toBe(child.updatedAt)
+    drawerInput.task = refreshed
     drawerInput.tasks = localAfterDelete.tasks
     tree = render()
     tree = render()
+    const refreshedTitleInput = findDrawerNode(
+      tree,
+      (node) => node.props?.['aria-label'] === 'taskDrawer.titleLabel'
+    )!
+    expect(refreshedTitleInput.props?.value).toBe('Renamed child')
+    const refreshedParentSelect = findDrawerNode(
+      tree,
+      (node) => node.props?.['aria-label'] === 'taskDrawer.milestone'
+    )!
+    expect(refreshedParentSelect.props?.value).toBe('')
 
     const form = findDrawerNode(tree, (node) => node.type === 'form')!
     await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({

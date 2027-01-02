@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronUp,
@@ -27,26 +27,56 @@ export function LocalMilestonesCard({
   tasks,
   workspaceRoot,
   workstreamId,
-  variant = 'full'
+  variant = 'full',
+  disabled = false
 }: {
   tasks: readonly LocalTaskRow[]
   workspaceRoot: string
   workstreamId?: string
   variant?: 'full' | 'preview'
+  disabled?: boolean
 }): React.ReactElement {
   const { t } = useI18n()
   const { createLocalMilestone, createLocalTask, setTaskParent } = useRailStore()
+  const scopeKey = `${workspaceRoot}::${workstreamId ?? ''}`
+  const canWrite = !disabled && Boolean(workstreamId)
+  const scopeVersion = useRef(0)
   const [createOpen, setCreateOpen] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [previewExpanded, setPreviewExpanded] = useState(false)
   const [childDraft, setChildDraft] = useState<Record<string, string>>({})
   const [attachOpenId, setAttachOpenId] = useState<string | null>(null)
+  const [attachQuery, setAttachQuery] = useState('')
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
   const [drawerTask, setDrawerTask] = useState<LocalTaskRow | null>(null)
 
-  useEscapeLayer(attachOpenId !== null, () => setAttachOpenId(null), {
+  useEffect(() => {
+    scopeVersion.current += 1
+    setCreateOpen(false)
+    setExpanded({})
+    setPreviewExpanded(false)
+    setChildDraft({})
+    setAttachOpenId(null)
+    setAttachQuery('')
+    setBusyKey(null)
+    setError(null)
+    setDetailTaskId(null)
+    setDrawerTask(null)
+  }, [scopeKey])
+
+  useEffect(() => {
+    if (canWrite) return
+    setCreateOpen(false)
+    setAttachOpenId(null)
+    setAttachQuery('')
+  }, [canWrite])
+
+  useEscapeLayer(attachOpenId !== null, () => {
+    setAttachOpenId(null)
+    setAttachQuery('')
+  }, {
     priority: ESCAPE_PRIORITY.popover
   })
 
@@ -73,7 +103,8 @@ export function LocalMilestonesCard({
 
   const addChild = async (milestoneId: string): Promise<void> => {
     const title = (childDraft[milestoneId] ?? '').trim()
-    if (!title || busyKey) return
+    if (!canWrite || !title || busyKey) return
+    const version = scopeVersion.current
     setBusyKey(`add:${milestoneId}`)
     setError(null)
     try {
@@ -83,17 +114,20 @@ export function LocalMilestonesCard({
         title,
         parentTaskId: milestoneId
       })
+      if (scopeVersion.current !== version) return
       setChildDraft((state) => ({ ...state, [milestoneId]: '' }))
       setExpanded((state) => ({ ...state, [milestoneId]: true }))
     } catch (err) {
+      if (scopeVersion.current !== version) return
       reportError(err)
     } finally {
-      setBusyKey(null)
+      if (scopeVersion.current === version) setBusyKey(null)
     }
   }
 
   const attachTask = async (milestoneId: string, taskId: string): Promise<void> => {
-    if (busyKey) return
+    if (!canWrite || busyKey) return
+    const version = scopeVersion.current
     setBusyKey(`attach:${taskId}`)
     setError(null)
     try {
@@ -103,17 +137,21 @@ export function LocalMilestonesCard({
         taskId,
         parentTaskId: milestoneId
       })
+      if (scopeVersion.current !== version) return
       setAttachOpenId(null)
+      setAttachQuery('')
       setExpanded((state) => ({ ...state, [milestoneId]: true }))
     } catch (err) {
+      if (scopeVersion.current !== version) return
       reportError(err)
     } finally {
-      setBusyKey(null)
+      if (scopeVersion.current === version) setBusyKey(null)
     }
   }
 
   const unbindTask = async (taskId: string): Promise<void> => {
-    if (busyKey) return
+    if (!canWrite || busyKey) return
+    const version = scopeVersion.current
     setBusyKey(`unbind:${taskId}`)
     setError(null)
     try {
@@ -124,9 +162,10 @@ export function LocalMilestonesCard({
         parentTaskId: null
       })
     } catch (err) {
+      if (scopeVersion.current !== version) return
       reportError(err)
     } finally {
-      setBusyKey(null)
+      if (scopeVersion.current === version) setBusyKey(null)
     }
   }
 
@@ -135,6 +174,7 @@ export function LocalMilestonesCard({
     notes?: string
     targetDate?: string
   }): Promise<void> => {
+    if (!canWrite) return
     await createLocalMilestone({
       workspaceRoot,
       ...(workstreamId ? { workstreamId } : {}),
@@ -144,7 +184,7 @@ export function LocalMilestonesCard({
 
   const renderCreateModal = (): React.ReactElement => (
     <CreateMilestoneModal
-      open={createOpen}
+      open={createOpen && canWrite}
       onClose={() => setCreateOpen(false)}
       onCreate={createMilestone}
     />
@@ -156,6 +196,7 @@ export function LocalMilestonesCard({
       tasks={tasks}
       workspaceRoot={workspaceRoot}
       workstreamId={workstreamId}
+      disabled={!canWrite}
       onClose={() => {
         setDetailTaskId(null)
         setDrawerTask(null)
@@ -175,10 +216,11 @@ export function LocalMilestonesCard({
           </h2>
           <button
             type="button"
+            disabled={!canWrite}
             onClick={() => setCreateOpen(true)}
             aria-label={t('milestones.create')}
             title={t('milestones.create')}
-            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -266,8 +308,9 @@ export function LocalMilestonesCard({
         </h2>
         <button
           type="button"
+          disabled={!canWrite}
           onClick={() => setCreateOpen(true)}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[length:var(--fs-meta)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-45"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>{t('milestones.create')}</span>
@@ -288,6 +331,14 @@ export function LocalMilestonesCard({
             const target = taskTargetDate(milestone.task)
             const live = milestoneProgress(milestone.task, tasks)
             const candidates = unassignedChildCandidates(tasks, milestoneId)
+            const query = attachQuery.trim().toLowerCase()
+            const visibleCandidates = query
+              ? candidates.filter(
+                  (candidate) =>
+                    candidate.title.toLowerCase().includes(query) ||
+                    candidate.id.toLowerCase().includes(query)
+                )
+              : candidates
             return (
               <div key={milestoneId} className="px-3.5 py-2.5 space-y-2">
                 <div className="flex items-center gap-2 min-w-0">
@@ -356,7 +407,7 @@ export function LocalMilestonesCard({
                             </button>
                             <button
                               type="button"
-                              disabled={busyKey !== null}
+                              disabled={busyKey !== null || !canWrite}
                               onClick={() => void unbindTask(child.id)}
                               title={t('milestones.unbind')}
                               aria-label={t('milestones.unbind')}
@@ -389,7 +440,7 @@ export function LocalMilestonesCard({
                           if (event.key !== 'Enter') return
                           if (event.nativeEvent.isComposing || event.keyCode === 229) return
                         }}
-                        disabled={busyKey !== null}
+                        disabled={busyKey !== null || !canWrite}
                         placeholder={t('milestones.addChildPlaceholder')}
                         aria-label={t('milestones.addChildPlaceholder')}
                         className="flex-1 min-w-0 h-[28px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
@@ -397,7 +448,7 @@ export function LocalMilestonesCard({
                       <button
                         type="submit"
                         disabled={
-                          busyKey !== null || !(childDraft[milestoneId] ?? '').trim()
+                          busyKey !== null || !canWrite || !(childDraft[milestoneId] ?? '').trim()
                         }
                         className="h-[28px] px-2 rounded-[6px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-xs)] font-medium disabled:opacity-45 shrink-0"
                       >
@@ -408,39 +459,55 @@ export function LocalMilestonesCard({
                     <div className="relative">
                       <button
                         type="button"
-                        onClick={() =>
+                        disabled={busyKey !== null || !canWrite}
+                        onClick={() => {
                           setAttachOpenId((current) =>
                             current === milestoneId ? null : milestoneId
                           )
-                        }
+                          setAttachQuery('')
+                        }}
                         aria-expanded={attachOpenId === milestoneId}
-                        className="inline-flex items-center gap-1.5 h-[24px] px-1.5 rounded-md text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                        className="inline-flex items-center gap-1.5 h-[24px] px-1.5 rounded-md text-[length:var(--fs-xs)] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-45"
                       >
                         <Link2 className="w-3 h-3" />
                         <span>{t('milestones.attachExisting')}</span>
                       </button>
                       {attachOpenId === milestoneId && (
-                        <div className="mt-1 rounded-[8px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-1 max-h-[180px] overflow-y-auto space-y-0.5">
-                          {candidates.length === 0 ? (
-                            <div className="px-2 py-1.5 text-[length:var(--fs-xs)] text-[var(--text-muted)]">
-                              {t('milestones.attachEmpty')}
-                            </div>
-                          ) : (
-                            candidates.slice(0, 12).map((candidate) => (
-                              <button
-                                key={candidate.id}
-                                type="button"
-                                disabled={busyKey !== null}
-                                onClick={() => void attachTask(milestoneId, candidate.id)}
-                                className="w-full px-2 py-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center gap-2 text-left disabled:opacity-45"
-                              >
-                                <StatusIcon statusName={candidate.status} size={12} />
-                                <span className="text-[length:var(--fs-meta)] text-[var(--text-primary)] truncate">
-                                  {candidate.title}
-                                </span>
-                              </button>
-                            ))
-                          )}
+                        <div className="mt-1 rounded-[8px] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-1 space-y-0.5">
+                          <input
+                            value={attachQuery}
+                            onChange={(event) => setAttachQuery(event.target.value)}
+                            disabled={!canWrite}
+                            placeholder={t('milestones.attachSearchPlaceholder')}
+                            aria-label={t('milestones.attachSearchPlaceholder')}
+                            className="w-full h-[26px] px-2 mb-1 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-[length:var(--fs-xs)] text-[var(--text-primary)] outline-none disabled:opacity-60"
+                          />
+                          <div className="max-h-[180px] overflow-y-auto space-y-0.5">
+                            {candidates.length === 0 ? (
+                              <div className="px-2 py-1.5 text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+                                {t('milestones.attachEmpty')}
+                              </div>
+                            ) : visibleCandidates.length === 0 ? (
+                              <div className="px-2 py-1.5 text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+                                {t('milestones.attachNoMatch')}
+                              </div>
+                            ) : (
+                              visibleCandidates.map((candidate) => (
+                                <button
+                                  key={candidate.id}
+                                  type="button"
+                                  disabled={busyKey !== null || !canWrite}
+                                  onClick={() => void attachTask(milestoneId, candidate.id)}
+                                  className="w-full px-2 py-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] flex items-center gap-2 text-left disabled:opacity-45"
+                                >
+                                  <StatusIcon statusName={candidate.status} size={12} />
+                                  <span className="text-[length:var(--fs-meta)] text-[var(--text-primary)] truncate">
+                                    {candidate.title}
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>

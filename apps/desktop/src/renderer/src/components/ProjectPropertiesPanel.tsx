@@ -26,8 +26,8 @@ import {
 } from '../../../shared/project-views'
 import {
   emptyLocalProjectData,
-  loadProjectActivityData,
-  subscribeProjectData
+  resolveVisibleWorkstreamId,
+  subscribeSharedProjectData
 } from '../../../shared/project-workspace'
 import { buildWorkspaceRepoDisplays, resolveLeadAccount } from '../../../shared/repo-display'
 import type {
@@ -138,37 +138,53 @@ export function ProjectPropertiesPanel({
     showToast
   } = useRailStore()
 
-  const workstreamId = workstream.id || undefined
-  const [brief, setBrief] = useState<WorkstreamBrief | null>(null)
-  const [local, setLocal] = useState<LocalProjectData>(emptyLocalProjectData)
+  const workstreamId = resolveVisibleWorkstreamId(workspace, workstream.id)
+  const scopeKey = `${workspace.root}::${workstreamId ?? ''}`
+  const [briefState, setBriefState] = useState<WorkstreamBrief | null>(null)
+  const [localState, setLocalState] = useState<LocalProjectData>(emptyLocalProjectData)
+  const [dataScope, setDataScope] = useState(scopeKey)
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('status')
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
 
   useEffect(() => {
+    if (!workstreamId) {
+      setBriefState(null)
+      setLocalState(emptyLocalProjectData())
+      setDataScope(scopeKey)
+      return
+    }
     const api = window.rail.workstream
-    return subscribeProjectData({
+    return subscribeSharedProjectData({
       api,
       root: workspace.root,
       workstreamId,
-      load: () => loadProjectActivityData(api, workspace.root, workstreamId),
+      revision: localRevision,
       onData: (data) => {
-        setBrief(data.brief)
-        setLocal(data.local)
+        setDataScope(scopeKey)
+        setBriefState(data.brief)
+        setLocalState(data.local)
       },
       onError: () => {
-        setBrief(null)
-        setLocal(emptyLocalProjectData())
+        setDataScope(scopeKey)
+        setBriefState(null)
+        setLocalState(emptyLocalProjectData())
       },
       onWatchError: () => {
-        setBrief(null)
-        setLocal(emptyLocalProjectData())
+        setDataScope(scopeKey)
+        setBriefState(null)
+        setLocalState(emptyLocalProjectData())
       }
     })
-  }, [workspace.root, workstreamId, localRevision])
+  }, [scopeKey, workspace.root, workstreamId, localRevision])
 
   useEffect(() => {
     setDetailTaskId(null)
+    setBreakdownTab('status')
   }, [workspace.root, workstreamId])
+
+  const inScope = dataScope === scopeKey
+  const brief = inScope ? briefState : null
+  const local = inScope ? localState : emptyLocalProjectData()
 
   const lead = useMemo(
     () => resolveLeadAccount(workspace.repos, snapshot?.accounts),
@@ -239,6 +255,18 @@ export function ProjectPropertiesPanel({
   const breakdownRows = breakdownTab === 'status' ? progress.statusRows : progress.priorityRows
   const breakdownLabel = (row: LocalProgressRow): string =>
     breakdownTab === 'priority' && row.key === 'none' ? t('common.noPriority') : row.label
+
+  if (!workstreamId) {
+    return (
+      <aside className="w-[340px] 2xl:w-[352px] shrink-0 bg-transparent overflow-y-auto p-3 space-y-3 select-none">
+        <section className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-4">
+          <p className="text-[length:var(--fs-sm)] text-[var(--text-muted)]">
+            {t('workspace.noWorkstream')}
+          </p>
+        </section>
+      </aside>
+    )
+  }
 
   return (
     <aside className="w-[340px] 2xl:w-[352px] shrink-0 bg-transparent overflow-y-auto p-3 space-y-3 select-none">
@@ -376,6 +404,7 @@ export function ProjectPropertiesPanel({
 
       {/* Card 2: Local milestones */}
       <LocalMilestonesCard
+        key={`${workspace.root}::${workstreamId}`}
         tasks={local.tasks}
         workspaceRoot={workspace.root}
         workstreamId={workstreamId}
@@ -624,6 +653,7 @@ export function ProjectPropertiesPanel({
       </section>
 
       <TaskDetailDrawer
+        key={`${workspace.root}::${workstreamId}`}
         task={detailTask}
         tasks={local.tasks}
         workspaceRoot={workspace.root}

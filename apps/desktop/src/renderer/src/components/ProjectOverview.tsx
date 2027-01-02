@@ -8,8 +8,8 @@ import {
 } from '../../../shared/project-views'
 import {
   emptyLocalProjectData,
-  loadLocalProjectData,
-  subscribeProjectData
+  resolveVisibleWorkstreamId,
+  subscribeSharedProjectData
 } from '../../../shared/project-workspace'
 import { buildWorkspaceRepoDisplays } from '../../../shared/repo-display'
 import type { LocalProjectData, RailWorkspace, WorkspaceWorkstream } from '../../../shared/types'
@@ -39,43 +39,65 @@ export function ProjectOverview({
     selectedWorkspaceRoot,
     setWorkstreamIdentity
   } = useRailStore()
-  const [brief, setBrief] = useState<WorkstreamBrief | null>(null)
-  const [profile, setProfile] = useState<WorkerProfileLike | null>(null)
-  const [local, setLocal] = useState<LocalProjectData>(emptyLocalProjectData)
+  const workstreamId = resolveVisibleWorkstreamId(workspace, workstream.id)
+  const scopeKey = `${workspace.root}::${workstreamId ?? ''}`
+  const [briefState, setBriefState] = useState<WorkstreamBrief | null>(null)
+  const [profileState, setProfileState] = useState<WorkerProfileLike | null>(null)
+  const [localState, setLocalState] = useState<LocalProjectData>(emptyLocalProjectData)
+  const [dataScope, setDataScope] = useState(scopeKey)
   const [failed, setFailed] = useState(false)
   const [picker, setPicker] = useState<{ iconId: string; color: string; style: React.CSSProperties } | null>(null)
   const [editingDesc, setEditingDesc] = useState(false)
   const [localNote, setLocalNote] = useState('')
   const [draftDesc, setDraftDesc] = useState('')
 
-  const workstreamId = workstream.id || undefined
-
   useEffect(() => {
+    if (!workstreamId) {
+      setDataScope(scopeKey)
+      setBriefState(null)
+      setProfileState(null)
+      setLocalState(emptyLocalProjectData())
+      setFailed(false)
+      return
+    }
     const api = window.rail.workstream
     setFailed(false)
-    return subscribeProjectData({
+    return subscribeSharedProjectData({
       api,
       root: workspace.root,
       workstreamId,
-      load: () => loadLocalProjectData(api, workspace.root, workstreamId),
+      revision: localRevision,
       onData: (data) => {
-        setBrief(data.brief)
-        setProfile(data.profile)
-        setLocal(data.local)
+        setDataScope(scopeKey)
+        setBriefState(data.brief)
+        setProfileState(data.profile)
+        setLocalState(data.local)
         setFailed(false)
       },
       onError: () => setFailed(true),
       onWatchError: () => setFailed(true)
     })
-  }, [workspace.root, workstreamId, localRevision])
+  }, [scopeKey, workspace.root, workstreamId, localRevision])
+
+  const inScope = dataScope === scopeKey
+  const brief = inScope ? briefState : null
+  const profile = inScope ? profileState : null
+  const local = inScope ? localState : emptyLocalProjectData()
 
   useEffect(() => {
+    setPicker(null)
+    setEditingDesc(false)
+    setDraftDesc('')
+    if (!workstreamId) {
+      setLocalNote('')
+      return
+    }
     try {
-      setLocalNote(localStorage.getItem(noteKey(workspace.root, workstream.id)) ?? '')
+      setLocalNote(localStorage.getItem(noteKey(workspace.root, workstreamId)) ?? '')
     } catch {
       setLocalNote('')
     }
-  }, [workspace.root, workstream.id])
+  }, [workspace.root, workstreamId])
 
   const preferredCli = snapshot?.settings.preferredAgentCli ?? null
   const effectiveProfile = useMemo<WorkerProfileLike | null>(
@@ -106,13 +128,26 @@ export function ProjectOverview({
   }
 
   const saveDescription = (): void => {
+    if (!workstreamId) return
     setLocalNote(draftDesc)
     try {
-      localStorage.setItem(noteKey(workspace.root, workstream.id), draftDesc)
+      localStorage.setItem(noteKey(workspace.root, workstreamId), draftDesc)
     } catch {
       // ignore storage errors
     }
     setEditingDesc(false)
+  }
+
+  if (!workstreamId) {
+    return (
+      <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-canvas)]">
+        <div className={`max-w-[720px] mx-auto ${compact ? 'px-4 py-5' : 'px-8 py-10'}`}>
+          <div className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-5 text-[length:var(--fs-sm)] text-[var(--text-muted)]">
+            {t('workspace.noWorkstream')}
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -298,6 +333,7 @@ export function ProjectOverview({
         </section>
 
         <LocalMilestonesCard
+          key={`${workspace.root}::${workstreamId}`}
           tasks={local.tasks}
           workspaceRoot={workspace.root}
           workstreamId={workstreamId}

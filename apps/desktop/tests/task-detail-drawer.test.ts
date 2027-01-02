@@ -173,4 +173,42 @@ describe('TaskDetailDrawer', () => {
       parentTaskId: 'M1'
     })
   })
+
+  it('lets a childless explicit milestone be unmarked', async () => {
+    const task = makeTask({ id: 'M1', title: 'Explicit milestone', fields: { milestone: true } })
+    const { render, updateLocalTask, setTaskParent, onClose } = setup(task, [task])
+    let tree = render()
+    const checkbox = findNode(tree, (node) => node.props?.id === 'task-milestone-M1')!
+    expect(checkbox.props?.disabled).toBe(false)
+    ;(checkbox.props?.onChange as (event: { target: { checked: boolean } }) => void)({
+      target: { checked: false }
+    })
+    tree = render()
+    const form = findNode(tree, (node) => node.type === 'form')!
+    await (form.props?.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {}
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(updateLocalTask).toHaveBeenCalledWith({
+      workspaceRoot: '/ws',
+      workstreamId: 'ws_a',
+      taskId: 'M1',
+      milestone: false
+    })
+    expect(setTaskParent).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('locks the milestone flag and explains why when the task has children', () => {
+    const milestone = makeTask({ id: 'M1', title: 'Implicit milestone', fields: { milestone: true } })
+    const child = makeTask({ id: 'C1', title: 'Child', parentTaskId: 'M1' })
+    const { render } = setup(milestone, [milestone, child])
+    const tree = render()
+    const checkbox = findNode(tree, (node) => node.props?.id === 'task-milestone-M1')!
+    expect(checkbox.props?.disabled).toBe(true)
+    const select = findNode(tree, (node) => node.props?.['aria-label'] === 'taskDrawer.milestone')!
+    expect(select.props?.disabled).toBe(true)
+    expect(findNode(tree, (node) => node.props?.children === 'taskDrawer.milestoneHasChildrenHint')).toBeTruthy()
+  })
 })

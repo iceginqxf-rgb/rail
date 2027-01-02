@@ -1497,12 +1497,11 @@ export class WorkstreamStore {
     }
     const status = input.status ?? 'todo';
     const change = this.statusChange(taskSource, status, !input.importedIssue);
-    if (input.parentTaskId && input.fields?.milestone === true) {
-      throw new Error(
-        `Milestones cannot be nested: task ${id} is a milestone and cannot belong to parent task ${input.parentTaskId}.`
-      );
+    const nextParentTaskId = input.parentTaskId ?? null;
+    const nextFields = input.fields ? { ...input.fields } : {};
+    if (nextParentTaskId) {
+      this.assertParentAssignment(id, nextParentTaskId, taskSource, nextFields.milestone === true);
     }
-    this.assertParentAssignment(id, input.parentTaskId, taskSource, input.fields?.milestone === true);
     ensureDir(tDir);
     const planFile = this.taskPlanPath(id);
     if (!fs.existsSync(planFile)) {
@@ -1584,7 +1583,7 @@ export class WorkstreamStore {
     taskId: string,
     parentTaskId: string | null | undefined,
     source: TaskSource,
-    isMilestone?: boolean
+    isMilestone: boolean
   ): void {
     if (!parentTaskId) return;
     if (parentTaskId === taskId) {
@@ -1611,26 +1610,27 @@ export class WorkstreamStore {
         `Parent task ${parent.id} belongs to ${taskSourceLabel(parent.taskSource)}; a task and its parent must share one task source.`
       );
     }
-    // Imported GitHub issues may carry existing nested sub-issue hierarchies; local
-    // milestones stay one level deep.
+    if (isMilestone) {
+      throw new Error(
+        `Milestones cannot be nested: task ${taskId} is a milestone and cannot belong to parent task ${parentTaskId}.`
+      );
+    }
+    // Only GitHub Project imports may carry nested sub-issue hierarchies.
+    // Native tasks stay one level deep even when they link a GitHub Issue.
     const current = this.readTask(taskId);
-    const importedHierarchy = Boolean(parent.githubIssue) || Boolean(current?.githubIssue);
-    if (!importedHierarchy) {
-      if (parent.parentTaskId) {
-        throw new Error(
-          `Milestones cannot be nested: parent task ${parent.id} already belongs to ${parent.parentTaskId}.`
-        );
-      }
-      const currentIsMilestone = isMilestone ?? current?.fields?.milestone === true;
-      if (currentIsMilestone) {
-        throw new Error(
-          `Milestones cannot be nested: task ${taskId} is a milestone and cannot belong to parent task ${parentTaskId}.`
-        );
-      }
-      const hasChildren = this.listAllTasks().tasks.some((task) => task.id !== taskId && task.parentTaskId === taskId);
-      if (hasChildren) {
-        throw new Error(`Task ${taskId} has child tasks and cannot belong to parent task ${parentTaskId}.`);
-      }
+    const importedHierarchy =
+      source === 'github_project' && (Boolean(parent.githubIssue) || Boolean(current?.githubIssue));
+    if (importedHierarchy) return;
+    if (parent.parentTaskId) {
+      throw new Error(
+        `Milestones cannot be nested: parent task ${parent.id} already belongs to ${parent.parentTaskId}.`
+      );
+    }
+    const hasChildren = this.listAllTasks().tasks.some(
+      (task) => task.id !== taskId && task.taskSource === source && task.parentTaskId === taskId
+    );
+    if (hasChildren) {
+      throw new Error(`Task ${taskId} has child tasks and cannot belong to parent task ${parentTaskId}.`);
     }
   }
 
@@ -1685,24 +1685,25 @@ export class WorkstreamStore {
     const existing = this.sourceView ? this.requireActiveTask(taskId) : this.readTask(taskId);
     if (!existing) throw new Error(`Task ${taskId} not found`);
 
-    const fields = { ...existing.fields };
+    const nextFields = { ...existing.fields };
     if (input.fields) {
       for (const [k, v] of Object.entries(input.fields)) {
         if (v === null) {
-          delete fields[k];
+          delete nextFields[k];
         } else {
-          fields[k] = v;
+          nextFields[k] = v;
         }
       }
-      if (fields.milestone === true && existing.parentTaskId) {
-        throw new Error(
-          `Milestones cannot be nested: task ${existing.id} already belongs to ${existing.parentTaskId}.`
-        );
-      }
-      if (Object.keys(fields).length > 24) {
+      if (Object.keys(nextFields).length > 24) {
         throw new Error('Task fields map cannot exceed 24 keys');
       }
     }
+    const nextParentTaskId =
+      input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId ?? null;
+    const parentInputChanged = input.parentTaskId !== undefined;
+    const milestoneInputChanged = Boolean(
+      input.fields && Object.prototype.hasOwnProperty.call(input.fields, 'milestone')
+    );
 
     let links = [...existing.links];
     if (input.removeLinks && input.removeLinks.length > 0) {
@@ -1713,13 +1714,13 @@ export class WorkstreamStore {
       links = this.dedupeLinks([...links, ...input.addLinks]);
     }
 
-    if (input.fields?.milestone === true && input.parentTaskId) {
-      throw new Error(
-        `Milestones cannot be nested: task ${existing.id} is a milestone and cannot belong to parent task ${input.parentTaskId}.`
+    if (nextParentTaskId && (parentInputChanged || milestoneInputChanged)) {
+      this.assertParentAssignment(
+        existing.id,
+        nextParentTaskId,
+        existing.taskSource,
+        nextFields.milestone === true
       );
-    }
-    if (input.parentTaskId) {
-      this.assertParentAssignment(existing.id, input.parentTaskId, existing.taskSource, fields.milestone === true);
     }
 
     if (input.startIfTodo && existing.status === 'todo' && input.status === undefined) {
@@ -1768,9 +1769,9 @@ export class WorkstreamStore {
       status,
       stage: input.stage !== undefined ? input.stage : existing.stage,
       priority: input.priority !== undefined ? input.priority : existing.priority,
-      parentTaskId: input.parentTaskId !== undefined ? input.parentTaskId : existing.parentTaskId,
+      parentTaskId: nextParentTaskId,
       githubIssue: issue,
-      fields,
+      fields: nextFields,
       links,
       updatedAt: input.preserveUpdatedAt ? existing.updatedAt : nowIso(),
     };

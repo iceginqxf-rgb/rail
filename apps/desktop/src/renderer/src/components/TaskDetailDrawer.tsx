@@ -21,13 +21,15 @@ export function TaskDetailDrawer({
   tasks,
   workspaceRoot,
   workstreamId,
-  onClose
+  onClose,
+  disabled = false
 }: {
   task: LocalTaskRow | null
   tasks: readonly LocalTaskRow[]
   workspaceRoot: string
   workstreamId?: string
   onClose: () => void
+  disabled?: boolean
 }): React.ReactElement | null {
   const { t, resolvedLanguage } = useI18n()
   const { updateLocalTask, setTaskParent, setActiveTab } = useRailStore()
@@ -70,13 +72,15 @@ export function TaskDetailDrawer({
   if (!task) return null
 
   const hasChildren = tasks.some((candidate) => candidate.parentTaskId === task.id)
-  // A task with children is an implicit milestone; an explicitly marked
-  // milestone must be unmarked before it can be moved under another milestone.
-  const milestoneLocked = hasChildren || (isExplicitMilestone(task) && milestone)
+  // A task with children is an implicit milestone: keep the explicit flag
+  // locked so it cannot be nested, while a childless explicit milestone can
+  // still be unmarked. A marked milestone must be unmarked before it can be
+  // moved under another milestone.
+  const parentLocked = hasChildren || milestone
 
   const save = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault()
-    if (busy) return
+    if (busy || disabled) return
     const trimmed = title.trim()
     if (!trimmed) {
       setError(t('milestones.createEmptyError'))
@@ -180,7 +184,7 @@ export function TaskDetailDrawer({
           <input
             value={title}
             onChange={(event) => setTitle(event.target.value)}
-            disabled={busy}
+            disabled={busy || disabled}
             aria-label={t('taskDrawer.titleLabel')}
             className="w-full h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
           />
@@ -196,7 +200,7 @@ export function TaskDetailDrawer({
               <select
                 value={status}
                 onChange={(event) => setStatus(event.target.value)}
-                disabled={busy}
+                disabled={busy || disabled}
                 aria-label={t('properties.status')}
                 className="flex-1 min-w-0 h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
               >
@@ -216,7 +220,7 @@ export function TaskDetailDrawer({
             <select
               value={priority}
               onChange={(event) => setPriority(event.target.value)}
-              disabled={busy}
+              disabled={busy || disabled}
               aria-label={t('properties.priority')}
               className="w-full h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
             >
@@ -236,7 +240,7 @@ export function TaskDetailDrawer({
           <select
             value={parentTaskId}
             onChange={(event) => setParentTaskId(event.target.value)}
-            disabled={busy || milestoneLocked || milestoneOptions.length === 0}
+            disabled={busy || disabled || parentLocked || milestoneOptions.length === 0}
             aria-label={t('taskDrawer.milestone')}
             className="w-full h-[32px] px-2 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
           >
@@ -249,21 +253,28 @@ export function TaskDetailDrawer({
           </select>
         </label>
 
-        <div className="flex items-center gap-2">
-          <input
-            id={`task-milestone-${task.id}`}
-            type="checkbox"
-            checked={milestone}
-            onChange={(event) => setMilestone(event.target.checked)}
-            disabled={busy || milestoneLocked}
-            className="accent-[var(--accent)]"
-          />
-          <label
-            htmlFor={`task-milestone-${task.id}`}
-            className="text-[length:var(--fs-meta)] text-[var(--text-primary)]"
-          >
-            {t('taskDrawer.markMilestone')}
-          </label>
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <input
+              id={`task-milestone-${task.id}`}
+              type="checkbox"
+              checked={milestone}
+              onChange={(event) => setMilestone(event.target.checked)}
+              disabled={busy || disabled || hasChildren}
+              className="accent-[var(--accent)]"
+            />
+            <label
+              htmlFor={`task-milestone-${task.id}`}
+              className="text-[length:var(--fs-meta)] text-[var(--text-primary)]"
+            >
+              {t('taskDrawer.markMilestone')}
+            </label>
+          </div>
+          {hasChildren && (
+            <p className="text-[length:var(--fs-xs)] text-[var(--text-muted)]">
+              {t('taskDrawer.milestoneHasChildrenHint')}
+            </p>
+          )}
         </div>
 
         <label className="block space-y-1">
@@ -274,7 +285,7 @@ export function TaskDetailDrawer({
             type="date"
             value={targetDate}
             onChange={(event) => setTargetDate(event.target.value)}
-            disabled={busy}
+            disabled={busy || disabled}
             aria-label={t('taskDrawer.targetDate')}
             className="w-full h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[length:var(--fs-meta)] text-[var(--text-primary)] outline-none disabled:opacity-60"
           />
@@ -287,7 +298,7 @@ export function TaskDetailDrawer({
           <textarea
             value={notes}
             onChange={(event) => setNotes(event.target.value)}
-            disabled={busy}
+            disabled={busy || disabled}
             rows={5}
             placeholder={t('taskDrawer.notesPlaceholder')}
             aria-label={t('taskDrawer.notes')}
@@ -328,7 +339,7 @@ export function TaskDetailDrawer({
             </button>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || disabled}
               className="h-[30px] px-3 rounded-[7px] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] text-[length:var(--fs-meta)] font-medium disabled:opacity-45"
             >
               {t('common.save')}

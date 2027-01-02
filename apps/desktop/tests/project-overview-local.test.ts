@@ -35,7 +35,15 @@ function textContent(node: unknown): string {
   return ''
 }
 
-function renderOverview(repos: unknown[]) {
+function renderOverview(
+  repos: unknown[],
+  options: {
+    workspace?: Record<string, unknown>
+    workstream?: Record<string, unknown>
+    workspaceModule?: typeof projectWorkspace
+    runEffects?: boolean
+  } = {}
+) {
   const hooks: unknown[] = []
   let cursor = 0
   const state = {
@@ -62,7 +70,9 @@ function renderOverview(repos: unknown[]) {
         if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
         return [hooks[index], (next: unknown) => { hooks[index] = next }]
       },
-      useEffect: () => {},
+      useEffect: (effect: () => void | (() => void)) => {
+        if (options.runEffects) effect()
+      },
       useMemo: (factory: () => unknown) => factory()
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
@@ -73,7 +83,7 @@ function renderOverview(repos: unknown[]) {
       Terminal: 'Terminal'
     },
     '../../../shared/project-views': projectViews,
-    '../../../shared/project-workspace': projectWorkspace,
+    '../../../shared/project-workspace': options.workspaceModule ?? projectWorkspace,
     '../../../shared/repo-display': repoDisplay,
     '../i18n': { useI18n: () => ({ t: (key: string) => key }) },
     '../store/useRailStore': {
@@ -105,29 +115,33 @@ function renderOverview(repos: unknown[]) {
   const Overview = (sandbox.exports as {
     ProjectOverview: (input: Record<string, unknown>) => unknown
   }).ProjectOverview
+  const workstream = {
+    id: 'ws_default',
+    name: 'Overview Workstream',
+    description: 'Local workstream description',
+    icon: 'project',
+    color: 'forest',
+    host: null,
+    active: true,
+    totalTasks: 0,
+    completedTasks: 0,
+    incompleteTasks: 0,
+    runningWorkers: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    ...options.workstream
+  }
   const tree = Overview({
     workspace: {
       root: '/workspace',
       name: 'Workspace',
       icon: 'terminal',
       color: 'forest',
-      repos
+      repos,
+      workstreams: [workstream],
+      ...options.workspace
     },
-    workstream: {
-      id: 'ws_default',
-      name: 'Overview Workstream',
-      description: 'Local workstream description',
-      icon: 'project',
-      color: 'forest',
-      host: null,
-      active: true,
-      totalTasks: 0,
-      completedTasks: 0,
-      incompleteTasks: 0,
-      runningWorkers: 0,
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-02T00:00:00.000Z'
-    }
+    workstream
   })
   return { tree, state }
 }
@@ -169,5 +183,22 @@ describe('ProjectOverview local refactor', () => {
     const { tree } = renderOverview([])
     expect(textContent(tree)).toContain('overview.onlyLocal')
     expect(findNodes(tree, (node) => node.type === 'AccountRepoLabel')).toHaveLength(0)
+  })
+
+  it('shows an empty state and skips loading when the workstream is not visible', () => {
+    const subscribeSharedProjectData = vi.fn()
+    const workspaceModule = {
+      ...projectWorkspace,
+      subscribeSharedProjectData
+    } as unknown as typeof projectWorkspace
+    const { tree } = renderOverview([], {
+      workspace: { workstreams: [] },
+      workstream: { id: 'ws_hidden' },
+      workspaceModule,
+      runEffects: true
+    })
+    expect(textContent(tree)).toContain('workspace.noWorkstream')
+    expect(findNodes(tree, (node) => node.type === 'LocalMilestonesCard')).toHaveLength(0)
+    expect(subscribeSharedProjectData).not.toHaveBeenCalled()
   })
 })

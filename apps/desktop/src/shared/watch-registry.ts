@@ -12,19 +12,25 @@ interface WatchEntry {
   promise: Promise<void> | null
 }
 
-const registries = new WeakMap<WatchProjectApi, Map<string, WatchEntry>>()
+interface WatchRegistry {
+  entries: Map<string, WatchEntry>
+  activeCount: number
+  version: number
+}
+
+const registries = new WeakMap<WatchProjectApi, WatchRegistry>()
 
 function keyFor(root: string, workstreamId?: string): string {
   return `${root}\u0000${workstreamId ?? ''}`
 }
 
-function mapFor(api: WatchProjectApi): Map<string, WatchEntry> {
-  let map = registries.get(api)
-  if (!map) {
-    map = new Map()
-    registries.set(api, map)
+function registryFor(api: WatchProjectApi): WatchRegistry {
+  let registry = registries.get(api)
+  if (!registry) {
+    registry = { entries: new Map(), activeCount: 0, version: 0 }
+    registries.set(api, registry)
   }
-  return map
+  return registry
 }
 
 export function acquireSharedWatch(
@@ -32,14 +38,16 @@ export function acquireSharedWatch(
   root: string,
   workstreamId?: string
 ): Promise<void> {
-  const map = mapFor(api)
+  const registry = registryFor(api)
   const key = keyFor(root, workstreamId)
-  let entry = map.get(key)
+  let entry = registry.entries.get(key)
   if (!entry) {
     entry = { count: 0, promise: null }
-    map.set(key, entry)
+    registry.entries.set(key, entry)
   }
   entry.count += 1
+  registry.activeCount += 1
+  registry.version += 1
   if (!entry.promise) {
     let started: Promise<void>
     try {
@@ -50,7 +58,7 @@ export function acquireSharedWatch(
       started = Promise.reject(error)
     }
     entry.promise = started.catch((error) => {
-      if (map.get(key) === entry) entry!.promise = null
+      if (registry.entries.get(key) === entry) entry!.promise = null
       throw error
     })
   }
@@ -63,16 +71,22 @@ export function releaseSharedWatch(
   workstreamId?: string,
   options: { deferred?: boolean } = {}
 ): void {
-  const map = mapFor(api)
+  const registry = registryFor(api)
   const key = keyFor(root, workstreamId)
-  const entry = map.get(key)
+  const entry = registry.entries.get(key)
   if (!entry) return
   entry.count -= 1
+  registry.activeCount = Math.max(0, registry.activeCount - 1)
+  registry.version += 1
   if (entry.count > 0) return
-  map.delete(key)
+  registry.entries.delete(key)
+  const releasedVersion = registry.version
   const stop = (): void => {
-    // A new subscriber may have arrived before a deferred release ran.
-    if (map.has(key)) return
+    // Never stop a newer watcher: either another subscription is active or
+    // the registry changed after this release was scheduled.
+    if (registry.entries.has(key)) return
+    if (registry.activeCount > 0) return
+    if (registry.version !== releasedVersion) return
     try {
       void Promise.resolve(api.watchProject(null)).catch(() => {})
     } catch {

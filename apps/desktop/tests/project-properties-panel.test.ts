@@ -47,7 +47,16 @@ function textContent(node: unknown): string {
   return ''
 }
 
-function renderPanel(accounts: unknown[], openLocalDirectory = vi.fn(async () => true)) {
+function renderPanel(
+  accounts: unknown[],
+  openLocalDirectory = vi.fn(async () => true),
+  options: {
+    workspace?: Record<string, unknown>
+    workstream?: Record<string, unknown>
+    workspaceModule?: typeof projectWorkspace
+    runEffects?: boolean
+  } = {}
+) {
   const hooks: unknown[] = []
   let cursor = 0
   const state = {
@@ -76,7 +85,9 @@ function renderPanel(accounts: unknown[], openLocalDirectory = vi.fn(async () =>
             : next
         }]
       },
-      useEffect: () => {},
+      useEffect: (effect: () => void | (() => void)) => {
+        if (options.runEffects) effect()
+      },
       useMemo: (factory: () => unknown) => factory()
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
@@ -92,7 +103,7 @@ function renderPanel(accounts: unknown[], openLocalDirectory = vi.fn(async () =>
     '../../../shared/agent-dispatch': agentDispatch,
     '../../../shared/local-milestones': localMilestones,
     '../../../shared/project-views': projectViews,
-    '../../../shared/project-workspace': projectWorkspace,
+    '../../../shared/project-workspace': options.workspaceModule ?? projectWorkspace,
     '../../../shared/repo-display': repoDisplay,
     './AccountAvatar': { AccountAvatar: 'AccountAvatar', PlatformIcon: 'PlatformIcon' },
     './AccountRepoLabel': { AccountRepoLabel: 'AccountRepoLabel' },
@@ -121,6 +132,13 @@ function renderPanel(accounts: unknown[], openLocalDirectory = vi.fn(async () =>
   const Panel = (sandbox.exports as {
     ProjectPropertiesPanel: (input: Record<string, unknown>) => unknown
   }).ProjectPropertiesPanel
+  const workstream = {
+    id: 'ws_default',
+    name: 'Default',
+    active: true,
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    ...options.workstream
+  }
   const tree = Panel({
     workspace: {
       root: '/workspace',
@@ -136,14 +154,11 @@ function renderPanel(accounts: unknown[], openLocalDirectory = vi.fn(async () =>
           name: 'remote',
           github: { owner: 'org', repo: 'remote', accountLogin: 'alice' }
         }
-      ]
+      ],
+      workstreams: [workstream],
+      ...options.workspace
     },
-    workstream: {
-      id: 'ws_default',
-      name: 'Default',
-      active: true,
-      updatedAt: '2026-01-02T00:00:00.000Z'
-    }
+    workstream
   })
   return { tree, state, openLocalDirectory }
 }
@@ -274,6 +289,12 @@ describe('ProjectPropertiesPanel local overview cards', () => {
     const Panel = (sandbox.exports as {
       ProjectPropertiesPanel: (input: Record<string, unknown>) => unknown
     }).ProjectPropertiesPanel
+    const workstream = {
+      id: 'ws_default',
+      name: 'Default',
+      active: true,
+      updatedAt: '2026-01-02T00:00:00.000Z'
+    }
     const tree = Panel({
       workspace: {
         root: '/workspace',
@@ -282,10 +303,33 @@ describe('ProjectPropertiesPanel local overview cards', () => {
         color: 'forest',
         repos: [],
         githubRepos: [],
+        workstreams: [workstream],
         updatedAt: '2026-01-01T00:00:00.000Z'
       },
-      workstream: { id: 'ws_default', name: 'Default', active: true, updatedAt: '2026-01-02T00:00:00.000Z' }
+      workstream
     })
     expect(textContent(tree)).toContain('overview.onlyLocal')
+  })
+
+  it('shows an empty state and stops loading when no visible workstream remains', () => {
+    const subscribeSharedProjectData = vi.fn()
+    const workspaceModule = {
+      ...projectWorkspace,
+      subscribeSharedProjectData
+    } as unknown as typeof projectWorkspace
+    for (const workstream of [{ id: '' }, { id: 'ws_hidden' }]) {
+      const { tree } = renderPanel([], vi.fn(async () => true), {
+        workspace: {
+          workstreams: workstream.id === 'ws_hidden' ? [{ id: 'ws_visible' }] : []
+        },
+        workstream,
+        workspaceModule,
+        runEffects: true
+      })
+      expect(textContent(tree)).toContain('workspace.noWorkstream')
+      expect(findNodes(tree, (node) => node.type === 'LocalMilestonesCard')).toHaveLength(0)
+      expect(findNodes(tree, (node) => node.type === 'TaskDetailDrawer')).toHaveLength(0)
+    }
+    expect(subscribeSharedProjectData).not.toHaveBeenCalled()
   })
 })

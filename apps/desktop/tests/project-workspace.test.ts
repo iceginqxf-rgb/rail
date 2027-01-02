@@ -4,7 +4,9 @@ import {
   loadLocalProjectData,
   loadProjectOverviewData,
   readLocalProjectData,
+  resolveVisibleWorkstreamId,
   subscribeProjectData,
+  subscribeSharedProjectData,
   type ProjectDataApi
 } from '../src/shared/project-workspace'
 import type { LocalProjectData, WorkstreamUpdate } from '../src/shared/types'
@@ -67,6 +69,10 @@ async function tick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+async function settle(): Promise<void> {
+  for (let i = 0; i < 3; i++) await tick()
+}
+
 describe('local project workspace data', () => {
   it('reads full local tasks, ledger, threads and profile without app_get_snapshot', async () => {
     const { api, callTool } = createApi()
@@ -112,6 +118,87 @@ describe('local project workspace data', () => {
     expect(parsed.tasks[0].fields).toEqual({ ok: true })
     expect(parsed.ledger.history).toEqual([])
     expect(parsed.threads[0].author).toBe('orchestrator')
+  })
+
+  it('rejects empty or hidden workstream ids', () => {
+    const workspace = { workstreams: [{ id: 'ws_visible' }] } as unknown as Parameters<typeof resolveVisibleWorkstreamId>[0]
+    expect(resolveVisibleWorkstreamId(workspace, 'ws_visible')).toBe('ws_visible')
+    expect(resolveVisibleWorkstreamId(workspace, 'ws_hidden')).toBeUndefined()
+    expect(resolveVisibleWorkstreamId(workspace, '')).toBeUndefined()
+    expect(resolveVisibleWorkstreamId(workspace, undefined)).toBeUndefined()
+  })
+})
+
+describe('shared project data subscription', () => {
+  it('shares one local read and watcher between overview and sidebar subscribers', async () => {
+    const { api, watchProject } = createApi()
+    const first: unknown[] = []
+    const second: unknown[] = []
+    const un1 = subscribeSharedProjectData({
+      api,
+      root,
+      workstreamId: 'ws_a',
+      revision: 1,
+      onData: (data) => first.push(data)
+    })
+    const un2 = subscribeSharedProjectData({
+      api,
+      root,
+      workstreamId: 'ws_a',
+      revision: 1,
+      onData: (data) => second.push(data)
+    })
+    await settle()
+    expect(api.getProjectBrief).toHaveBeenCalledTimes(1)
+    expect(api.getLocalProject).toHaveBeenCalledTimes(1)
+    expect(watchProject).toHaveBeenCalledTimes(1)
+    expect(watchProject).toHaveBeenCalledWith(root, 'ws_a')
+    expect(first).toHaveLength(1)
+    expect(second).toHaveLength(1)
+    un1()
+    await tick()
+    expect(watchProject).toHaveBeenCalledTimes(1)
+    un2()
+    await tick()
+    expect(watchProject).toHaveBeenLastCalledWith(null)
+  })
+
+  it('switches ws_a -> ws_b without a trailing null and reads once per shared workstream', async () => {
+    const { api, watchProject } = createApi()
+    const unA1 = subscribeSharedProjectData({
+      api,
+      root,
+      workstreamId: 'ws_a',
+      revision: 1,
+      onData: () => {}
+    })
+    const unA2 = subscribeSharedProjectData({
+      api,
+      root,
+      workstreamId: 'ws_a',
+      revision: 1,
+      onData: () => {}
+    })
+    await settle()
+    expect(api.getLocalProject).toHaveBeenCalledTimes(1)
+    expect(api.getProjectBrief).toHaveBeenCalledTimes(1)
+    unA1()
+    unA2()
+    const unB = subscribeSharedProjectData({
+      api,
+      root,
+      workstreamId: 'ws_b',
+      revision: 1,
+      onData: () => {}
+    })
+    await settle()
+    expect(watchProject.mock.calls.some((call) => call[0] === null)).toBe(false)
+    expect(watchProject).toHaveBeenLastCalledWith(root, 'ws_b')
+    expect(api.getLocalProject).toHaveBeenCalledTimes(2)
+    expect(api.getProjectBrief).toHaveBeenCalledTimes(2)
+    unB()
+    await tick()
+    expect(watchProject).toHaveBeenLastCalledWith(null)
   })
 })
 

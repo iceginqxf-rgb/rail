@@ -7,6 +7,7 @@ import type {
   LocalTaskRow,
   LocalThreadPost,
   LocalWorkerProfile,
+  RailWorkspace,
   WorkstreamUpdate
 } from './types'
 
@@ -251,6 +252,16 @@ export async function loadProjectActivityData(
   }
 }
 
+export function resolveVisibleWorkstreamId(
+  workspace: Pick<RailWorkspace, 'workstreams'>,
+  workstreamId: string | null | undefined
+): string | undefined {
+  if (!workstreamId || !Array.isArray(workspace.workstreams)) return undefined
+  return workspace.workstreams.some((stream) => stream.id === workstreamId)
+    ? workstreamId
+    : undefined
+}
+
 function acquireProjectWatch(api: ProjectDataApi, root: string, workstreamId?: string): Promise<void> {
   return acquireSharedWatch(api, root, workstreamId)
 }
@@ -301,5 +312,90 @@ export function subscribeProjectData<T>(input: {
     request++
     unsubscribe()
     releaseProjectWatch(api, root, workstreamId)
+  }
+}
+
+interface SharedProjectListener {
+  onData: (data: ProjectOverviewData) => void
+  onError?: (error: unknown) => void
+  onWatchError?: () => void
+}
+
+interface SharedProjectEntry {
+  listeners: Set<SharedProjectListener>
+  data: ProjectOverviewData | null
+  error: unknown
+  stop: () => void
+}
+
+const sharedProjectRegistries = new WeakMap<ProjectDataApi, Map<string, SharedProjectEntry>>()
+
+function sharedProjectMap(api: ProjectDataApi): Map<string, SharedProjectEntry> {
+  let map = sharedProjectRegistries.get(api)
+  if (!map) {
+    map = new Map()
+    sharedProjectRegistries.set(api, map)
+  }
+  return map
+}
+
+/**
+ * One underlying local project subscription shared by the overview main pane
+ * and the properties sidebar. A new subscriber reuses the loaded snapshot or
+ * joins the in-flight read instead of triggering its own brief/local read.
+ */
+export function subscribeSharedProjectData(input: {
+  api: ProjectDataApi
+  root: string
+  workstreamId?: string
+  revision?: number
+  onData: (data: ProjectOverviewData) => void
+  onError?: (error: unknown) => void
+  onWatchError?: () => void
+}): () => void {
+  const { api, root, workstreamId, revision = 0, onData, onError, onWatchError } = input
+  const map = sharedProjectMap(api)
+  const key = `${root}\u0000${workstreamId ?? ''}\u0000${revision}`
+  let entry = map.get(key)
+  if (!entry) {
+    const listeners = new Set<SharedProjectListener>()
+    const created: SharedProjectEntry = {
+      listeners,
+      data: null,
+      error: null,
+      stop: () => {}
+    }
+    created.stop = subscribeProjectData({
+      api,
+      root,
+      workstreamId,
+      load: () => loadLocalProjectData(api, root, workstreamId),
+      onData: (data) => {
+        created.data = data
+        created.error = null
+        for (const listener of [...created.listeners]) listener.onData(data)
+      },
+      onError: (error) => {
+        created.error = error
+        for (const listener of [...created.listeners]) listener.onError?.(error)
+      },
+      onWatchError: () => {
+        for (const listener of [...created.listeners]) listener.onWatchError?.()
+      }
+    })
+    map.set(key, created)
+    entry = created
+  }
+  const listener: SharedProjectListener = { onData, onError, onWatchError }
+  entry.listeners.add(listener)
+  if (entry.data) listener.onData(entry.data)
+  else if (entry.error) listener.onError?.(entry.error)
+  const current = entry
+  return () => {
+    if (!current.listeners.delete(listener)) return
+    if (current.listeners.size > 0) return
+    const registry = sharedProjectRegistries.get(api)
+    if (registry?.get(key) === current) registry.delete(key)
+    current.stop()
   }
 }

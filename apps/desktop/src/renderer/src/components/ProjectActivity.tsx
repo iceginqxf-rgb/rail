@@ -7,7 +7,11 @@ import {
   statusEntriesFromBrief,
   statusFilterCondition
 } from '../../../shared/project-views'
-import { loadProjectActivityData, subscribeProjectData, type NativeTaskRow } from '../../../shared/project-workspace'
+import {
+  resolveVisibleWorkstreamId,
+  subscribeSharedProjectData,
+  type NativeTaskRow
+} from '../../../shared/project-workspace'
 import type { RailWorkspace, WorkspaceWorkstream } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useRailStore } from '../store/useRailStore'
@@ -31,30 +35,46 @@ export function ProjectActivity({
     setActiveTab,
     setFilters
   } = useRailStore()
-  const [brief, setBrief] = useState<WorkstreamBrief | null>(null)
-  const [tasks, setTasks] = useState<NativeTaskRow[]>([])
+  const workstreamId = resolveVisibleWorkstreamId(workspace, workstream.id)
+  const scopeKey = `${workspace.root}::${workstreamId ?? ''}`
+  const [briefState, setBriefState] = useState<WorkstreamBrief | null>(null)
+  const [tasksState, setTasksState] = useState<NativeTaskRow[]>([])
+  const [dataScope, setDataScope] = useState(scopeKey)
 
   useEffect(() => {
+    if (!workstreamId) {
+      setDataScope(scopeKey)
+      setBriefState(null)
+      setTasksState([])
+      return
+    }
     const api = window.rail.workstream
-    return subscribeProjectData({
+    return subscribeSharedProjectData({
       api,
       root: workspace.root,
-      workstreamId: workstream.id,
-      load: () => loadProjectActivityData(api, workspace.root, workstream.id),
+      workstreamId,
+      revision: localRevision,
       onData: (data) => {
-        setBrief(data.brief)
-        setTasks(data.tasks)
+        setDataScope(scopeKey)
+        setBriefState(data.brief)
+        setTasksState(data.local.tasks)
       },
       onError: () => {
-        setBrief(null)
-        setTasks([])
+        setDataScope(scopeKey)
+        setBriefState(null)
+        setTasksState([])
       },
       onWatchError: () => {
-        setBrief(null)
-        setTasks([])
+        setDataScope(scopeKey)
+        setBriefState(null)
+        setTasksState([])
       }
     })
-  }, [workspace.root, workstream.id, localRevision])
+  }, [scopeKey, workspace.root, workstreamId, localRevision])
+
+  const inScope = dataScope === scopeKey
+  const brief = inScope ? briefState : null
+  const tasks = inScope ? tasksState : []
 
   useEffect(() => {
     if (!osUsername) void loadOsIdentity()
@@ -71,6 +91,18 @@ export function ProjectActivity({
   const jumpToStatus = (label: string, key: string): void => {
     setFilters([statusFilterCondition(label, key)])
     setActiveTab('tasks')
+  }
+
+  if (!workstreamId) {
+    return (
+      <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-canvas)]">
+        <div className={`max-w-[680px] mx-auto ${compact ? 'px-4 py-5' : 'px-6 py-8'}`}>
+          <div className="rounded-[10px] bg-[var(--bg-elevated)] shadow-[var(--shadow-floating-card)] p-5 text-[length:var(--fs-sm)] text-[var(--text-muted)]">
+            {t('workspace.noWorkstream')}
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronUp,
@@ -23,6 +23,36 @@ import { TaskDetailDrawer } from './TaskDetailDrawer'
 
 const PREVIEW_LIMIT = 4
 
+interface LocalMilestonesUi {
+  scopeKey: string
+  createOpen: boolean
+  expanded: Record<string, boolean>
+  previewExpanded: boolean
+  childDraft: Record<string, string>
+  attachOpenId: string | null
+  attachQuery: string
+  busyKey: string | null
+  error: string | null
+  detailTaskId: string | null
+  drawerTask: LocalTaskRow | null
+}
+
+function initialMilestonesUi(scopeKey: string): LocalMilestonesUi {
+  return {
+    scopeKey,
+    createOpen: false,
+    expanded: {},
+    previewExpanded: false,
+    childDraft: {},
+    attachOpenId: null,
+    attachQuery: '',
+    busyKey: null,
+    error: null,
+    detailTaskId: null,
+    drawerTask: null
+  }
+}
+
 export function LocalMilestonesCard({
   tasks,
   workspaceRoot,
@@ -40,38 +70,76 @@ export function LocalMilestonesCard({
   const { createLocalMilestone, createLocalTask, setTaskParent } = useRailStore()
   const scopeKey = `${workspaceRoot}::${workstreamId ?? ''}`
   const canWrite = !disabled && Boolean(workstreamId)
+  const scopeRef = useRef(scopeKey)
   const scopeVersion = useRef(0)
-  const [createOpen, setCreateOpen] = useState(false)
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
-  const [previewExpanded, setPreviewExpanded] = useState(false)
-  const [childDraft, setChildDraft] = useState<Record<string, string>>({})
-  const [attachOpenId, setAttachOpenId] = useState<string | null>(null)
-  const [attachQuery, setAttachQuery] = useState('')
-  const [busyKey, setBusyKey] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
-  const [drawerTask, setDrawerTask] = useState<LocalTaskRow | null>(null)
-
-  useEffect(() => {
+  if (scopeRef.current !== scopeKey) {
+    scopeRef.current = scopeKey
     scopeVersion.current += 1
-    setCreateOpen(false)
-    setExpanded({})
-    setPreviewExpanded(false)
-    setChildDraft({})
-    setAttachOpenId(null)
-    setAttachQuery('')
-    setBusyKey(null)
-    setError(null)
-    setDetailTaskId(null)
-    setDrawerTask(null)
-  }, [scopeKey])
-
-  useEffect(() => {
-    if (canWrite) return
-    setCreateOpen(false)
-    setAttachOpenId(null)
-    setAttachQuery('')
-  }, [canWrite])
+  }
+  const [rawUi, setRawUi] = useState<LocalMilestonesUi>(initialMilestonesUi(scopeKey))
+  const ui = rawUi.scopeKey === scopeKey ? rawUi : initialMilestonesUi(scopeKey)
+  const updateUi = <K extends keyof LocalMilestonesUi>(
+    key: K,
+    value:
+      | LocalMilestonesUi[K]
+      | ((previous: LocalMilestonesUi[K]) => LocalMilestonesUi[K])
+  ): void => {
+    setRawUi((previous) => {
+      const base = previous.scopeKey === scopeKey ? previous : initialMilestonesUi(scopeKey)
+      const next =
+        typeof value === 'function'
+          ? (value as (previous: LocalMilestonesUi[K]) => LocalMilestonesUi[K])(base[key])
+          : value
+      return { ...base, scopeKey, [key]: next }
+    })
+  }
+  const createOpen = canWrite && ui.createOpen
+  const setCreateOpen = (
+    value: boolean | ((previous: boolean) => boolean)
+  ): void => updateUi('createOpen', value)
+  const expanded = ui.expanded
+  const setExpanded = (
+    value:
+      | Record<string, boolean>
+      | ((previous: Record<string, boolean>) => Record<string, boolean>)
+  ): void => updateUi('expanded', value)
+  const previewExpanded = ui.previewExpanded
+  const setPreviewExpanded = (
+    value: boolean | ((previous: boolean) => boolean)
+  ): void => updateUi('previewExpanded', value)
+  const childDraft = ui.childDraft
+  const setChildDraft = (
+    value:
+      | Record<string, string>
+      | ((previous: Record<string, string>) => Record<string, string>)
+  ): void => updateUi('childDraft', value)
+  const attachOpenId = canWrite ? ui.attachOpenId : null
+  const setAttachOpenId = (
+    value: string | null | ((previous: string | null) => string | null)
+  ): void => updateUi('attachOpenId', value)
+  const attachQuery = canWrite ? ui.attachQuery : ''
+  const setAttachQuery = (
+    value: string | ((previous: string) => string)
+  ): void => updateUi('attachQuery', value)
+  const busyKey = ui.busyKey
+  const setBusyKey = (
+    value: string | null | ((previous: string | null) => string | null)
+  ): void => updateUi('busyKey', value)
+  const error = ui.error
+  const setError = (
+    value: string | null | ((previous: string | null) => string | null)
+  ): void => updateUi('error', value)
+  const detailTaskId = ui.detailTaskId
+  const setDetailTaskId = (
+    value: string | null | ((previous: string | null) => string | null)
+  ): void => updateUi('detailTaskId', value)
+  const drawerTask = ui.drawerTask
+  const setDrawerTask = (
+    value:
+      | LocalTaskRow
+      | null
+      | ((previous: LocalTaskRow | null) => LocalTaskRow | null)
+  ): void => updateUi('drawerTask', value)
 
   useEscapeLayer(attachOpenId !== null, () => {
     setAttachOpenId(null)
@@ -103,7 +171,7 @@ export function LocalMilestonesCard({
 
   const addChild = async (milestoneId: string): Promise<void> => {
     const title = (childDraft[milestoneId] ?? '').trim()
-    if (!canWrite || !title || busyKey) return
+    if (!canWrite || scopeRef.current !== scopeKey || !title || busyKey) return
     const version = scopeVersion.current
     setBusyKey(`add:${milestoneId}`)
     setError(null)
@@ -126,7 +194,7 @@ export function LocalMilestonesCard({
   }
 
   const attachTask = async (milestoneId: string, taskId: string): Promise<void> => {
-    if (!canWrite || busyKey) return
+    if (!canWrite || scopeRef.current !== scopeKey || busyKey) return
     const version = scopeVersion.current
     setBusyKey(`attach:${taskId}`)
     setError(null)
@@ -150,7 +218,7 @@ export function LocalMilestonesCard({
   }
 
   const unbindTask = async (taskId: string): Promise<void> => {
-    if (!canWrite || busyKey) return
+    if (!canWrite || scopeRef.current !== scopeKey || busyKey) return
     const version = scopeVersion.current
     setBusyKey(`unbind:${taskId}`)
     setError(null)
@@ -174,7 +242,7 @@ export function LocalMilestonesCard({
     notes?: string
     targetDate?: string
   }): Promise<void> => {
-    if (!canWrite) return
+    if (!canWrite || scopeRef.current !== scopeKey) return
     await createLocalMilestone({
       workspaceRoot,
       ...(workstreamId ? { workstreamId } : {}),
